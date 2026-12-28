@@ -57,7 +57,7 @@ TEST(holders_a_roster_entry_passed_on_says_what_a_node_stores)
 		Datagram datagram;
 		datagram.sender = 0;
 		datagram.stamp = Stamp{ Incarnation{ 1, 5 }, now };
-		datagram.echo = Stamp{ world.membership.peer_records.incarnation, now - 50 };
+		datagram.echo = Stamp{ world.membership.peer_records().incarnation, now - 50 };
 		RosterEntry entry{ 2, Incarnation{ 1, 7 }, 1, 0, {}, {} };
 		entry.storage_diff.add_extra(1);
 		datagram.roster_entries = { entry };
@@ -89,12 +89,12 @@ TEST(holders_the_counterpart_is_a_node_that_has_not_failed)
 	CHECK(counterpart(300) == 0);  // not failed yet
 	for (uint64_t t = 200 + failure_timeout / 8; t <= failure_timeout + 200; t += failure_timeout / 8)
 		world.receive_record(2, 0, 3, t - 50, t);
-	CHECK(world.membership.liveness.is_failed(0, failure_timeout + 300) &&
-		!world.membership.liveness.is_failed(2, failure_timeout + 300) &&
+	CHECK(world.membership.liveness().is_failed(0, failure_timeout + 300) &&
+		!world.membership.liveness().is_failed(2, failure_timeout + 300) &&
 		counterpart(failure_timeout + 300) == 2);
 	world.receive_record(4, 0, 3, failure_timeout + 240, failure_timeout + 290);
 	world.receive_record(2, 1, 3, failure_timeout + 250, failure_timeout + 300);
-	CHECK(world.membership.placement.is_on_shard(2, 1) && counterpart(failure_timeout + 400) == 4);
+	CHECK(world.membership.placement().is_on_shard(2, 1) && counterpart(failure_timeout + 400) == 4);
 	// On no shard there is no counterpart.
 	CHECK(AskerAt(world, failure_timeout + 400, -1).holders.counterpart(MissingValue{ name }) == -1);
 }
@@ -143,8 +143,7 @@ TEST(holders_askers_of_a_logged_value_each_start_at_another_node)
 				MissingValue missing_value{ stage_output_name(world.request, 0, 3) };
 				missing_value.is_for_log = is_for_log;
 				const AskerAt at(world, 210, layout.home_shard(asker));
-				const int32_t node =
-					at.holders.choose_holder(missing_value, FetchState(), at.slots, 210);
+				const int32_t node = at.holders.choose_holder(missing_value, FetchState(), 210);
 				CHECK(node != no_node && node != asker &&
 					layout.stage(layout.home_shard(node)) == (is_for_log ? 1 : 0));
 				asked_counts[node]++;
@@ -224,7 +223,9 @@ TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 	World world;  // nodes 0 and 2 on shard 0 (stage 0), 1 and 3 on shard 1 (stage 1); node 1 asks
 	HostedShard hosted_shard(world.env);
 	// verify_on: each update compares what is kept with what all the records say.
-	Holders holders(world.env, verify_on, world.membership.peer_records, world.membership.placement, hosted_shard);
+	const ProviderSlots slots(world.env.max_providers());
+	Holders holders(world.env, verify_on, world.membership.peer_records(), world.membership.placement(),
+		hosted_shard, slots);
 	const auto max_log_step = [&](const Holders &asker, int32_t shard) {  // of the stage this shard is in
 		hosted_shard.move_to_shard(shard);
 		return asker.max_stage_log_step();
@@ -242,8 +243,8 @@ TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 	world.receive_record(3, 1, 3, 350, 400);
 	world.log_step = 11;
 	world.receive_record(2, 0, 6, 350, 400);
-	Holders selective(
-		world.env, verify_off, world.membership.peer_records, world.membership.placement, hosted_shard);
+	Holders selective(world.env, verify_off, world.membership.peer_records(), world.membership.placement(),
+		hosted_shard, slots);
 	selective.switch_request(&world.request);
 	selective.update_nodes({}, 300);
 	world.log_step = 13;
@@ -257,7 +258,7 @@ TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 	Datagram datagram;
 	datagram.sender = 3;
 	datagram.stamp = Stamp{ incarnation_of(3), 600 };
-	datagram.echo = Stamp{ world.membership.peer_records.incarnation, 590 };
+	datagram.echo = Stamp{ world.membership.peer_records().incarnation, 590 };
 	datagram.node_record.shard = 1;
 	datagram.lane.request = world.request;
 	datagram.lane.record.has_request = true;
@@ -285,7 +286,9 @@ TEST(holders_nodes_from_another_stage_each_start_at_a_different_candidate)
 				receive_record(membership, world.request, before_first_step, other, 0, 2, 150, 200);
 		HostedShard hosted_shard(env);
 		hosted_shard.move_to_shard(0);
-		const Holders holders(env, verify_off, membership.peer_records, membership.placement, hosted_shard);
+		const ProviderSlots slots(env.max_providers());
+		const Holders holders(
+			env, verify_off, membership.peer_records(), membership.placement(), hosted_shard, slots);
 		offsets.push_back(holders.rotation_offset(MissingValue{ tables_name(0, 0) }));
 		// Consecutive ranges have consecutive offsets.
 		CHECK(holders.rotation_offset(MissingValue{ tables_name(0, 2) }) == offsets.back() + 2);

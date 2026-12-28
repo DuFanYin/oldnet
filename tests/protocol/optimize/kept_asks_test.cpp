@@ -61,7 +61,7 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 			fixture.receive_record(4, kv_cache_step, before_first_step, 2);
 		fixture.receive_record(4, kv_cache_step, before_first_step, 2);
 		CHECK(choose() == std::pair(4, kv_cache_step == 2) &&
-			fixture.membership.liveness.is_failed(0, fixture.now) && fetch.counterpart() == 2 &&
+			fixture.membership.liveness().is_failed(0, fixture.now) && fetch.counterpart() == 2 &&
 			fixture.fetcher.holders().is_stand_in(missing_value, 2));
 		Datagram datagram = fixture.make_datagram(2);  // it computes no request yet
 		datagram.node_record.shard = 0;

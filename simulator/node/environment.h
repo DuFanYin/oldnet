@@ -7,6 +7,7 @@
 
 #include "device/clock.h"
 #include "device/devices.h"
+#include "protocol/base/bytes.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
@@ -37,7 +38,7 @@ struct SimulatedStepTimes;
 // prompt are large. A value is freed once no storage holds it.
 class LogValuePool {
 public:
-	using Bytes = std::shared_ptr<const std::vector<char>>;
+	using Bytes = protocol::SharedBytes;
 	// The given bytes, or the copy already kept if it has the same name and the same bytes.
 	Bytes share(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes)
 	{

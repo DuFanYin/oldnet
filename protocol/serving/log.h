@@ -106,7 +106,7 @@ private:
 	{
 		if (name.kind == ValueKind::table_rows)
 			return table_rows_steps_;
-		return name.kind == ValueKind::partial_sum ? partial_sum_steps_[name.stage_or_shard] : shared_steps_;
+		return name.kind == ValueKind::partial_sum ? partial_sum_steps_[name.shard()] : shared_steps_;
 	}
 	const LoggedSteps *find_group(const ValueName &name) const;  // nullptr: nothing put yet
 

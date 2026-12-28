@@ -61,7 +61,7 @@ std::string describe_sent(const std::vector<SentPiece> &sent, const ValueName &n
 	return text;
 }
 
-Uplink::Bytes value(size_t size)
+SharedBytes value(size_t size)
 {
 	std::vector<char> bytes(size);
 	for (size_t k = 0; k < size; k++)
@@ -78,7 +78,7 @@ TEST(uplink_sends_a_parity_after_each_group)
 	const Timing timing;
 	const ValueName value_a = stage_output_name(r1, 0, 0), value_b = stage_output_name(r1, 1, 0),
 			one = request_name(r1);
-	const Uplink::Bytes four = value(3 * piece_bytes + 100), single = value(40);
+	const SharedBytes four = value(3 * piece_bytes + 100), single = value(40);
 	{
 		Uplink uplink(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
 		uplink.enqueue_pieces(3, Ask{ value_a, 0, 0 }, four, 0, nominal);
@@ -119,7 +119,7 @@ TEST(uplink_parity_group_goes_on_over_several_asks)
 {
 	const Timing timing;
 	const ValueName value_a = stage_output_name(r1, 0, 0);
-	const Uplink::Bytes big = value(200 * piece_bytes);
+	const SharedBytes big = value(200 * piece_bytes);
 	CHECK(timing.max_parity_group(nominal) == 91);
 	Uplink uplink(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
 	std::vector<SentPiece> sent;
@@ -183,8 +183,8 @@ TEST(uplink_waits_for_the_link)
 {
 	const Timing timing;
 	const ValueName log_value = sum_name(r1, 1, 0, 16), partial_sum = partial_sum_name(r1, 0, 0, 3);
-	const Uplink::Bytes big = value(100 * piece_bytes), small = value(2 * piece_bytes),
-			    long_part = value(20 * piece_bytes);
+	const SharedBytes big = value(100 * piece_bytes), small = value(2 * piece_bytes),
+			  long_part = value(20 * piece_bytes);
 	const uint64_t piece_time = timing.transmit_time(nominal, piece_bytes + 100);
 	const size_t max_pieces_ahead = (size_t)(2 * timing.max_wakeup_delay / piece_time) + 1;
 	for (Priority priority : { Priority::step, Priority::background, Priority::extra_copy }) {
@@ -244,7 +244,7 @@ TEST(uplink_sends_extra_copies_last)
 {
 	const Timing timing;
 	const ValueName partial_sum = partial_sum_name(r1, 0, 0, 3), weights = weights_name(2, 0);
-	const Uplink::Bytes big = value(20 * piece_bytes), small = value(2 * piece_bytes);
+	const SharedBytes big = value(20 * piece_bytes), small = value(2 * piece_bytes);
 	const uint64_t piece_time = timing.transmit_time(nominal, piece_bytes + 100);
 	Uplink uplink(timing, nominal, 0, assumed_bytes);
 	uplink.enqueue_pieces(7, Ask{ .name = weights, .length = 20 * piece_bytes, .priority = Priority::extra_copy },
@@ -275,7 +275,7 @@ TEST(uplink_drops_pieces_no_longer_asked_for)
 {
 	const Timing timing;
 	const ValueName partial_sum = partial_sum_name(r1, 0, 0, 3), weights = weights_name(2, 0);
-	const Uplink::Bytes big = value(40 * piece_bytes);
+	const SharedBytes big = value(40 * piece_bytes);
 	const uint64_t expires_after = timing.ask_expires_after(nominal);
 	const auto count = [&](const std::vector<SentPiece> &sent, int32_t asker) {
 		return std::count_if(sent.begin(), sent.end(),
@@ -332,7 +332,7 @@ TEST(uplink_moves_a_value_asked_for_at_another_priority)
 {
 	const Timing timing;
 	const ValueName weights = weights_name(2, 0);
-	const Uplink::Bytes two_pieces = value(2 * piece_bytes);
+	const SharedBytes two_pieces = value(2 * piece_bytes);
 	Uplink uplink(timing, nominal, 0, assumed_bytes);
 	for (int32_t asker : { 6, 7 })
 		uplink.enqueue_pieces(
@@ -420,7 +420,7 @@ TEST(uplink_sends_a_value_whole_before_the_next)
 	const Timing timing;
 	const uint32_t window = count_pieces(timing.window_bytes(nominal)) * piece_bytes;
 	const ValueName names[] = { weights_name(2, 0), weights_name(2, 1) };
-	const Uplink::Bytes whole = value(4 * window);
+	const SharedBytes whole = value(4 * window);
 	Uplink uplink(timing, nominal, 0, 4 * window);
 	uint32_t received[2] = {}, asked[2] = {};
 	const auto ask = [&](int node, uint64_t now) {
@@ -486,7 +486,7 @@ TEST(uplink_frees_the_place_of_a_value_no_longer_asked_for)
 	const Timing timing;
 	const uint32_t window = count_pieces(timing.window_bytes(nominal)) * piece_bytes;
 	const ValueName first = weights_name(2, 0), second = weights_name(2, 1), third = weights_name(2, 2);
-	const Uplink::Bytes whole = value(4 * window);
+	const SharedBytes whole = value(4 * window);
 	const auto senders_order = [&](Uplink &uplink, uint64_t &now) {
 		std::string order;
 		do {
@@ -532,7 +532,7 @@ TEST(uplink_does_not_resend_a_piece_still_in_flight)
 {
 	const Timing timing;
 	const ValueName partial_sum = partial_sum_name(r1, 0, 0, 3), log_value = sum_name(r1, 1, 0, 16);
-	const Uplink::Bytes one_piece = value(piece_bytes);
+	const SharedBytes one_piece = value(piece_bytes);
 	Uplink uplink(timing, nominal, 0, assumed_bytes);
 	uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0 }, one_piece, 0, nominal);
 	uplink.enqueue_pieces(8, Ask{ .name = log_value, .priority = Priority::background }, one_piece, 0, nominal);

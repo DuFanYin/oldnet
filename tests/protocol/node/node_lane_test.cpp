@@ -146,7 +146,7 @@ TEST(node_switches_to_an_earlier_request_after_a_failure_timeout)
 		CHECK(fixture.lane.record().kv_cache_step == 0);
 		if (who_has_every_token == HasEveryToken::a_failed_node)
 			fixture.fail_nodes({ 3 });
-		CHECK(fixture.node.membership().liveness.is_failed(3, fixture.now) ==
+		CHECK(fixture.node.membership().liveness().is_failed(3, fixture.now) ==
 			(who_has_every_token == HasEveryToken::a_failed_node));
 		fixture.begin_request(short_request(request_b, 22));
 		const uint64_t came_at = fixture.now;
@@ -165,7 +165,7 @@ TEST(node_switches_to_an_earlier_request_after_a_failure_timeout)
 			came_at + fixture.node.env.timing.failure_timeout) {
 			fixture.tick();
 			fixture.last_node_message.echo =
-				Stamp{ fixture.node.membership().peer_records.incarnation, fixture.now };
+				Stamp{ fixture.node.membership().peer_records().incarnation, fixture.now };
 			fixture.hear_last_node();
 		}
 		fixture.node.input(
@@ -234,12 +234,12 @@ TEST(node_counts_a_node_that_is_back_as_a_witness_from_the_same_datagram)
 		.is_loaded = false,
 		.request_reports = { { request_a, 4 } },
 		.echo = Stamp{} });
-	CHECK(fixture.lane.request() == request_b && fixture.node.membership().liveness.is_failed(3, fixture.now));
+	CHECK(fixture.lane.request() == request_b && fixture.node.membership().liveness().is_failed(3, fixture.now));
 	fixture.hear({ .node = 3, .shard = 1, .is_loaded = false, .request_reports = { { request_a, 4 } } });
-	CHECK(fixture.lane.request() == request_b && !fixture.node.membership().liveness.is_failed(3, fixture.now));
+	CHECK(fixture.lane.request() == request_b && !fixture.node.membership().liveness().is_failed(3, fixture.now));
 	fixture.fail_nodes({ 2 });
-	CHECK(fixture.node.membership().liveness.is_failed(2, fixture.now) &&
-		!fixture.node.membership().liveness.is_failed(3, fixture.now));
+	CHECK(fixture.node.membership().liveness().is_failed(2, fixture.now) &&
+		!fixture.node.membership().liveness().is_failed(3, fixture.now));
 	CHECK(fixture.lane.request() == request_b);
 }
 

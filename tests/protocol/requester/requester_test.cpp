@@ -237,7 +237,7 @@ TEST(requester_stamps_every_datagram_later_than_the_last)
 			heard++;
 		}
 	CHECK(heard >= 2);
-	CHECK(records_of_node.records_by_node.at(world.layout.N).lane.record.first_missing_token_step == 2);
+	CHECK(records_of_node.records().at(world.layout.N).lane.record.first_missing_token_step == 2);
 }
 
 // A node says it holds the token after the next too. That one is asked for as soon as the next has come, and is not

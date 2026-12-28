@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/base/bytes.h"
 #include "protocol/base/names.h"
 
 namespace protocol {
@@ -36,9 +37,8 @@ public:
 		step,       // for this node's own steps (Lane::drop_unneeded_values)
 		on_demand,  // for other nodes, while they ask for it (OnDemandValues)
 	};
-	using Bytes = std::shared_ptr<const std::vector<char>>;
 	struct HeldValue {
-		Bytes bytes_ptr;
+		SharedBytes bytes_ptr;
 		RetainReason reason = RetainReason::step;
 		const std::vector<char> &bytes() const { return *bytes_ptr; }
 	};
@@ -69,7 +69,7 @@ public:
 		const HeldValue *value = find(name);
 		return value ? value->bytes_ptr.get() : nullptr;
 	}
-	Bytes share_bytes(const ValueName &name) const
+	SharedBytes share_bytes(const ValueName &name) const
 	{
 		const HeldValue *value = find(name);
 		return value ? value->bytes_ptr : nullptr;

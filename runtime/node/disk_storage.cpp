@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "common/file_descriptor.h"
+#include "common/hash.h"
 #include "common/line.h"
 #include "device/clock.h"
 #include "runtime/log.h"
@@ -129,14 +130,7 @@ std::set<int> read_numbers(std::ifstream &file) { return { std::istream_iterator
 
 // ---- what the files hold
 
-// FNV-1a
-uint64_t digest(std::span<const char> bytes)
-{
-	uint64_t hash = 14695981039346656037ull;
-	for (const char byte : bytes)
-		hash = (hash ^ (unsigned char)byte) * 1099511628211ull;
-	return hash;
-}
+uint64_t digest(std::span<const char> bytes) { return common::fnv1a(bytes); }
 
 // Little-endian numbers of so many bytes.
 void put_number(std::vector<char> &out, uint64_t number, size_t bytes)

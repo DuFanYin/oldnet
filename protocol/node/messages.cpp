@@ -23,7 +23,7 @@ void Node::receive_datagram(int sender, std::vector<char> &&bytes)
 		counts_.pieces_in++;
 		// A piece has no stamp: it counts as sent in the incarnation its sender was last heard in.
 		const Fetcher::PieceResult result =
-			fetcher_.take_piece(piece, sender, membership_.peer_records.last_incarnation(sender), now_);
+			fetcher_.take_piece(piece, sender, membership_.peer_records().last_incarnation(sender), now_);
 		counts_.pieces_unused += !result.is_used;
 		if (result.needs_reconcile)
 			reconcile();
@@ -41,13 +41,13 @@ void Node::receive_datagram(int sender, std::vector<char> &&bytes)
 	counts_.datagrams_in++;
 	// In this order: clear_foreign_echo() clears the very echo that shows the storage was wiped.
 	if (membership_.raise_incarnation_past_echo(datagram))
-		storage_.raise_incarnation(membership_.peer_records.incarnation.number);
-	membership_.peer_records.clear_foreign_echo(datagram);
+		storage_.raise_incarnation(membership_.peer_records().incarnation.number);
+	membership_.peer_records().clear_foreign_echo(datagram);
 	const bool owes_datagram = handle_datagram(std::move(datagram));
 	reconcile();
 	// The two rosters differ, and the sender has been sent nothing since. It gets a datagram with this node's
 	// digest and the entries it lacks.
-	if (owes_datagram && membership_.roster.still_owes_datagram(sender))
+	if (owes_datagram && membership_.roster().still_owes_datagram(sender))
 		send_datagram(sender, start_datagram(sender, max_datagram_bytes));
 }
 
@@ -73,7 +73,7 @@ bool Node::handle_datagram(Datagram &&datagram)
 	for (const RequestReport &report : datagram.request_reports)
 		fetcher_.record_report(datagram.sender, report);
 	if (membership_.raise_incarnation_past_roster())
-		storage_.raise_incarnation(membership_.peer_records.incarnation.number);
+		storage_.raise_incarnation(membership_.peer_records().incarnation.number);
 	fetcher_.record_answers(datagram);
 	if (datagram.wants_answer || !datagram.asks.empty())
 		answer_asks(datagram);
@@ -94,7 +94,7 @@ bool Node::is_awaited_word(const Datagram &datagram) const
 	if (!is_lower_node || vacancy_match_.matched_shard == no_shard)
 		return false;
 	const PeerRecord *peer =
-		membership_.peer_records.find_answer_after(datagram.sender, vacancy_match_.matched_at_stamp);
+		membership_.peer_records().find_answer_after(datagram.sender, vacancy_match_.matched_at_stamp);
 	return peer && peer->node_record.shard == hosted_shard_.current_shard();
 }
 
@@ -102,8 +102,7 @@ const PeerRecord *Node::find_record(int32_t node) const
 {
 	if (!env.layout.is_node(node))
 		return nullptr;
-	const auto found = membership_.peer_records.records_by_node.find(node);
-	return found != membership_.peer_records.records_by_node.end() ? &found->second : nullptr;
+	return membership_.peer_records().find_record(node);
 }
 
 RequestId Node::request_computed_by(int32_t node) const
@@ -118,11 +117,11 @@ Datagram Node::start_datagram(int32_t endpoint, size_t max_bytes)
 {
 	Datagram datagram;
 	datagram.sender = env.id;
-	datagram.echo = membership_.peer_records.echo_to(endpoint);
+	datagram.echo = membership_.peer_records().echo_to(endpoint);
 	datagram.node_record = node_record_;
 	datagram.lane = NamedLaneRecord{ lane_.request(), lane_.record() };
 	add_request_reports(endpoint, datagram);
-	datagram.roster_digest = membership_.roster.digest();
+	datagram.roster_digest = membership_.roster().digest();
 	const size_t size = datagram_bytes(datagram);
 	datagram.roster_entries = membership_.entries_to_send(endpoint, max_bytes > size ? max_bytes - size : 0, now_);
 	return datagram;
@@ -183,7 +182,7 @@ void Node::add_request_reports(int32_t endpoint, Datagram &datagram)
 void Node::update_own_entry()
 {
 	const OwnEntryKey key{
-		.incarnation = membership_.peer_records.incarnation,
+		.incarnation = membership_.peer_records().incarnation,
 		.shard = hosted_shard_.current_shard(),
 		.storage_version = hosted_shard_.storage_version(),
 		.logs_version = logs_.version(),
@@ -202,7 +201,7 @@ void Node::update_own_entry()
 void Node::send_probe(int32_t node)
 {
 	// A requester's address is known only once it has sent something.
-	if (node == env.id || (!env.layout.is_node(node) && !membership_.peer_records.has_heard_from(node)))
+	if (node == env.id || (!env.layout.is_node(node) && !membership_.peer_records().has_heard_from(node)))
 		return;
 	Datagram datagram = start_datagram(node, max_datagram_bytes);
 	datagram.wants_answer = true;
@@ -225,7 +224,7 @@ void Node::send_liveness_ages(int32_t node)
 	for (size_t first_node = 0; first_node < (size_t)env.layout.N; first_node += max_age_nodes) {
 		Datagram datagram = start_datagram(node, max_header_bytes);
 		datagram.first_age_node = (uint16_t)first_node;
-		datagram.liveness_ages = membership_.liveness.make_liveness_ages((int32_t)first_node, env.id, now_);
+		datagram.liveness_ages = membership_.liveness().make_liveness_ages((int32_t)first_node, env.id, now_);
 		send_datagram(node, std::move(datagram));
 	}
 }

@@ -384,14 +384,14 @@ size_t Placement::index_among_present(const std::vector<int32_t> &list, int32_t 
 	return (size_t)(std::ranges::lower_bound(list, order(node), {}, order) - list.begin());
 }
 
-int32_t Placement::counterpart(const ValueName &name, int32_t shard, int32_t asker, bool includes_failed) const
+int32_t Placement::counterpart(const ValueName &name, int32_t shard, int32_t asker, Present present) const
 {
 	const int32_t producer_shard = graph.producer_shard_for(name, shard);
 	if (producer_shard == no_shard || producer_shard == shard)
 		return no_node;
-	const std::vector<std::vector<int32_t>> &present = includes_failed ? nodes_on_ : alive_nodes_;
-	const std::vector<int32_t> &askers = present[(size_t)shard];
-	const std::vector<int32_t> &producers = present[(size_t)producer_shard];
+	const std::vector<std::vector<int32_t>> &nodes = present == Present::alive ? alive_nodes_ : nodes_on_;
+	const std::vector<int32_t> &askers = nodes[(size_t)shard];
+	const std::vector<int32_t> &producers = nodes[(size_t)producer_shard];
 	// By its own placement the asker is at its home, which may be the producing shard. It is skipped.
 	const size_t asker_index = index_among_present(producers, producer_shard, asker);
 	const bool lists_asker = asker_index < producers.size() && producers[asker_index] == asker;
@@ -416,9 +416,7 @@ bool Placement::update_node(int32_t node, int32_t shard, const std::vector<int32
 		replace_shards(former_nodes_, former_shards_[(size_t)node], node, former_shards, layout);
 	const bool extra_changed =
 		replace_shards(extra_storing_nodes_, extra_shards_[(size_t)node], node, extra_shards, layout);
-	const bool has_changed = has_moved || former_changed || extra_changed;
-	version_ += has_changed;
-	return has_changed;
+	return has_moved || former_changed || extra_changed;
 }
 
 // Returns whether the node was elsewhere before.

@@ -84,8 +84,7 @@ public:
 	};
 
 	Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-		HostedShard &hosted_shard, NodeStorage &storage, RequestHeaders &headers, Lane &lane,
-		ChangeList &changes);
+		HostedShard &hosted_shard, NodeStorage &storage, RequestHeaders &headers, Lane &lane);
 	void attach(FetchHook *hook) { hook_ = hook; }
 	// The lane's run was replaced or ended: everything about its fetches is dropped. on_demand_values: what the run
 	// that takes its place produces for other nodes (nullptr: there is no run).
@@ -129,8 +128,8 @@ public:
 private:
 	// What is fetched for the lane's run. key: what `inputs` was last laid out from.
 	struct RunFetch {
-		RunFetch(ProviderSlots *slots, std::vector<ValueName> *arriving_changed)
-			: table(slots, arriving_changed)
+		explicit RunFetch(ProviderSlots *slots)
+			: table(slots)
 		{
 		}
 		FetchTable table;
@@ -150,20 +149,27 @@ private:
 	// Asks for every value of this local place that is due. changed_nodes: ChangeList::changed_nodes.
 	void ask_due_values(
 		OutgoingAsks &out, LocalPlace local_place, const std::vector<int32_t> &changed_nodes, uint64_t now);
-	// One attempt to fetch a value that is due. A holder is asked every time. A producer that keeps the ask is
-	// asked again only if the hook says so or there is something new to tell it.
-	void ask_value(OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, uint64_t now);
+	// One attempt to fetch a value that is due, and where the asks it makes go.
+	struct Attempt {
+		OutgoingAsks &out;
+		LocalPlace local_place;
+		FetchTable &fetch_table;  // of this local place
+		FetchState &fetch;
+		const MissingValue &missing_value;
+		uint64_t now;
+	};
+	// Makes the attempt. A holder is asked every time. A producer that keeps the ask is asked again only if the
+	// hook says so or there is something new to tell it.
+	void ask_value(const Attempt &attempt);
 	// Probes the nodes besides the one asked (no_node: nobody is asked) that this value may be asked of later.
-	void probe_other_nodes(OutgoingAsks &out, const MissingValue &missing_value, const FetchState &fetch,
-		int32_t asked_node, uint64_t now) const;
+	void probe_other_nodes(const Attempt &attempt, int32_t asked_node) const;
 	// The producer keeps the ask, and there is nothing new to tell it: only the extra nodes are asked, for the
 	// value's first window. The fetch is suspended for as long as the hook says, at most one refresh interval.
-	void wait_for_producer(
-		OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const FetchTarget &target, uint64_t now);
+	void wait_for_producer(const Attempt &attempt, const FetchTarget &target);
 	// Sends the node asked the asks for the missing pieces of the window, and to a producer also those to repeat
 	// with them (FetchHook::take_asks_to_repeat). Then asks the extra nodes for the same window.
-	void send_asks(OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const FetchTarget &target,
-		const FetchState::LostPieces &lost, bool says_something_new, uint64_t now);
+	void send_asks(const Attempt &attempt, const FetchTarget &target, const FetchState::LostPieces &lost,
+		bool says_something_new);
 	// Asks each of these nodes but excluded_node whether it is there, if that is due (Holders::should_probe).
 	void probe_nodes(
 		OutgoingAsks &out, const std::vector<int32_t> &nodes, int32_t excluded_node, uint64_t now) const;
@@ -171,15 +177,14 @@ private:
 	// slot; else, for an input of the head's partial sum, the node that asked for that partial sum, while it can be
 	// asked; else the next candidate of the round. If the value is asked only from its likely holder, none but the
 	// first applies.
-	FetchTarget choose_target(LocalPlace local_place, const FetchState &fetch, uint64_t now) const;
+	FetchTarget choose_target(const Attempt &attempt) const;
 	// The same, and stores how far the round came. A finished round starts again once a retry interval has passed
 	// since a node was last asked.
-	FetchTarget take_target(LocalPlace local_place, FetchState &fetch, uint64_t now);
+	FetchTarget take_target(const Attempt &attempt);
 	// The node asked is not known to hold the value, so others may be asked for it as well
-	// (FetchHook::choose_extra_search). extra_ask: the ask to send. It must have only_if_held set, so that none of
-	// them keeps the ask or produces the value.
-	void ask_extra_nodes(
-		OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const Ask &extra_ask, uint64_t now);
+	// (FetchHook::choose_extra_search), for this window. Their asks have only_if_held set, so that none of them
+	// keeps the ask or produces the value.
+	void ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, uint32_t window_length);
 
 	// For one local place that accepts the name.
 	PieceResult take_piece_for(LocalPlace local_place, const Piece &piece, int32_t sender,
@@ -190,22 +195,19 @@ private:
 	const Env &env_;
 	const Verifier &verify_;
 	const PeerRecords &peer_records_;
-	const Placement &placement_;
 	HostedShard &hosted_shard_;  // takes complete ranges
 	NodeStorage &storage_;
-	RequestHeaders &request_headers_;  // takes requests and tokens
-	Lane &lane_;                       // takes the run's values
-	// The run's FetchTable adds the values whose pieces start or stop arriving.
-	ChangeList &changes_;
+	RequestHeaders &request_headers_;                   // takes requests and tokens
+	Lane &lane_;                                        // takes the run's values
 	const OnDemandValues *on_demand_values_ = nullptr;  // nullptr: there is no run
 	// nullptr: a value without a known holder is asked from one candidate after another.
 	FetchHook *hook_ = nullptr;
 
 	// ---- its own state
-	Holders holders_;
 	// Shared by all local places. It outlives the run and a move to another shard: what was asked for before may
 	// still arrive.
 	ProviderSlots slots_{ env_.max_providers() };
+	Holders holders_;
 	FetchTable weights_table_{ &slots_ };  // weights and tables
 	FetchTable headers_table_{ &slots_ };  // requests and tokens
 	HeaderSources header_sources_;

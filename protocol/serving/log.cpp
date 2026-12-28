@@ -105,7 +105,7 @@ const LoggedSteps *Log::find_group(const ValueName &name) const
 		return &table_rows_steps_;
 	if (name.kind != ValueKind::partial_sum)
 		return &shared_steps_;
-	const auto found = partial_sum_steps_.find(name.stage_or_shard);
+	const auto found = partial_sum_steps_.find(name.shard());
 	return found == partial_sum_steps_.end() ? nullptr : &found->second;
 }
 
@@ -185,7 +185,7 @@ LogProgress Log::update_progress(int32_t shard, const LoggedNamesByStep &log_nam
 		return name.kind != ValueKind::partial_sum && name.kind != ValueKind::table_rows;
 	});
 	const LoggedNamesByStep partial_sum_names = pick(names, [shard](const ValueName &name) {
-		return name.kind == ValueKind::partial_sum && name.stage_or_shard == shard;
+		return name.kind == ValueKind::partial_sum && name.shard() == shard;
 	});
 	const LoggedNamesByStep table_rows_names =
 		pick(names, [](const ValueName &name) { return name.kind == ValueKind::table_rows; });

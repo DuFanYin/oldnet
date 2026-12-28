@@ -11,7 +11,6 @@
 #include "protocol/base/names.h"
 #include "protocol/exchange/fetch_table.h"
 #include "protocol/membership/peer_records.h"
-#include "protocol/membership/placement.h"
 #include "protocol/serving/hosted_shard.h"
 #include "protocol/serving/lane.h"
 #include "protocol/serving/on_demand_values.h"
@@ -33,14 +32,15 @@ struct WeightsToFetch {
 	// soon after, over and over.
 	int slot_count = 0;
 };
-inline bool is_pulling_extra_copy(const HostedShard &hosted_shard, bool should_pull_first_copy)
+inline Priority pull_priority(const HostedShard &hosted_shard, bool should_pull_first_copy)
 {
-	return hosted_shard.pull_progress() && !(should_pull_first_copy && hosted_shard.is_pulling_own_shard());
+	const bool is_first_copy = should_pull_first_copy && hosted_shard.is_pulling_own_shard();
+	return is_first_copy ? Priority::background : Priority::extra_copy;
 }
 // fetch_table: the ranges it is already fetching go on even if has_more_urgent_fetch. provider_count: how many nodes to
-// pull from at once, HostedShard::ranges_per_provider ranges from each.
+// pull from at once, HostedShard::ranges_per_provider ranges from each. priority: pull_priority.
 WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const FetchTable &fetch_table, int provider_count,
-	bool should_pull_first_copy, bool has_more_urgent_fetch);
+	Priority priority, bool has_more_urgent_fetch);
 
 // ---- what the stored headers lack: requests and their tokens
 // No step waits for these. A token that a step waits for is fetched for the run.
@@ -106,7 +106,7 @@ struct RunContext {
 struct MissingValuesKey {
 	RunInputsKey inputs_key;
 	int32_t request_holder = no_node;  // set only while the request itself is missing
-	uint64_t on_demand_version = 0, placement_version = 0;
+	uint64_t on_demand_version = 0;
 	// It changes when the storage gets a stage's tables, whose rows are read there from then on, not fetched.
 	uint64_t storage_version = 0;
 	std::vector<ValueName> log_backfill;  // from find_log_backfill
@@ -119,8 +119,7 @@ inline std::vector<ValueName> find_log_backfill(
 {
 	return lane.log_values_to_fetch(max_log_step, env.max_providers() - weights_slot_count);
 }
-MissingValuesKey make_missing_values_key(
-	const RunContext &run_context, const Placement &placement, const std::vector<ValueName> &log_backfill);
+MissingValuesKey make_missing_values_key(const RunContext &run_context, const std::vector<ValueName> &log_backfill);
 // The run's missing inputs in the order they are fetched: what it needs to go on (list_run_inputs), then the log
 // backfill, which blocks nothing.
 std::vector<RunInput> list_inputs_with_backfill(

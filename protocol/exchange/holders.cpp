@@ -12,12 +12,13 @@
 namespace protocol {
 
 Holders::Holders(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-	const HostedShard &hosted_shard)
+	const HostedShard &hosted_shard, const ProviderSlots &slots)
 	: env_(env),
 	  verify_(verify),
 	  peer_records_(peer_records),
 	  placement_(placement),
 	  hosted_shard_(hosted_shard),
+	  slots_(slots),
 	  log_progress_(env.layout.G, 0)
 {
 }
@@ -38,7 +39,7 @@ std::vector<int32_t> Holders::update_nodes(const std::vector<int32_t> &changed_n
 	if (!has_read_all_) {
 		has_read_all_ = true;
 		nodes.clear();
-		for (const auto &[node, peer] : peer_records_.records_by_node)
+		for (const auto &[node, peer] : peer_records_.records())
 			nodes.push_back(node);
 	}
 	for (int32_t node : nodes) {
@@ -49,7 +50,7 @@ std::vector<int32_t> Holders::update_nodes(const std::vector<int32_t> &changed_n
 	}
 	verify_.check([&] {
 		PeerLogProgress rebuilt(env_.layout.G, env_.layout.N);
-		for (const auto &[node, peer] : peer_records_.records_by_node)
+		for (const auto &[node, peer] : peer_records_.records())
 			update_progress_of(rebuilt, node, now);
 		return rebuilt == log_progress_;
 	}, "the index of the nodes' log progress differs from one rebuilt from their records");
@@ -70,10 +71,8 @@ void Holders::update_progress_of(PeerLogProgress &log_progress, int32_t node, ui
 
 const PeerRecord *Holders::find_record_of_request(int32_t node) const
 {
-	const auto found = peer_records_.records_by_node.find(node);
-	if (found == peer_records_.records_by_node.end() || found->second.lane.request != request_id_)
-		return nullptr;
-	return &found->second;
+	const PeerRecord *peer = peer_records_.find_record(node);
+	return peer && peer->lane.request == request_id_ ? peer : nullptr;
 }
 
 // ---- one node and one value
@@ -114,27 +113,25 @@ const LaneRecord *Holders::find_lane_record(const PeerRecord &peer, const Reques
 	return peer_records_.is_fresh(peer, now) && peer.lane.request == request ? &peer.lane.record : nullptr;
 }
 
-bool Holders::can_provide(int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch,
-	const ProviderSlots &slots, uint64_t now) const
+bool Holders::can_provide(
+	int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
-	return !fetch.is_skipped(endpoint) && has_slot_for(endpoint, missing_value, slots, now) &&
+	return !fetch.is_skipped(endpoint) && has_slot_for(endpoint, missing_value, now) &&
 		holds(endpoint, missing_value.name, now);
 }
 
-bool Holders::can_known_holder_provide(
-	const MissingValue &missing_value, const FetchState &fetch, const ProviderSlots &slots, uint64_t now) const
+bool Holders::can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
 	const int32_t node = fetch.known_holder();
-	if (!has_address(node) || fetch.is_skipped(node) || !has_slot_for(node, missing_value, slots, now))
+	if (!has_address(node) || fetch.is_skipped(node) || !has_slot_for(node, missing_value, now))
 		return false;
 	return peer_records_.find_fresh_and_responsive(node, now) &&
 		peer_records_.last_incarnation(node) == fetch.known_holder_incarnation();
 }
 
-bool Holders::has_slot_for(
-	int32_t endpoint, const MissingValue &missing_value, const ProviderSlots &slots, uint64_t now) const
+bool Holders::has_slot_for(int32_t endpoint, const MissingValue &missing_value, uint64_t now) const
 {
-	return !needs_slot(missing_value) || slots.can_ask(endpoint, now);
+	return !needs_slot(missing_value) || slots_.can_ask(endpoint, now);
 }
 
 // A failed node is asked for no value until it is heard to be alive again.
@@ -256,25 +253,23 @@ static const std::map<int32_t, int> &asked_counts_for(const MissingValue &missin
 	return missing_value.priority == Priority::step ? none : slots.asked_counts();
 }
 
-int32_t Holders::choose_holder(
-	const MissingValue &missing_value, const FetchState &fetch, const ProviderSlots &slots, uint64_t now) const
+int32_t Holders::choose_holder(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
 	const std::optional<Graph::SharedLogStages> stages = env_.graph.shared_log_stages(missing_value.name);
-	return stages ? choose_logged_holder(missing_value, *stages, fetch, slots, now)
-		      : choose_unlogged_holder(missing_value, fetch, slots, now);
+	return stages ? choose_logged_holder(missing_value, *stages, fetch, now)
+		      : choose_unlogged_holder(missing_value, fetch, now);
 }
 
 // Takes a nearby candidate, the node asked last or the counterpart first (CandidateChoice). Values that no step waits
 // for are spread: over nodes that are asked for none yet, until max_providers nodes are asked, and after that to the
 // node asked for the fewest.
-int32_t Holders::choose_unlogged_holder(
-	const MissingValue &missing_value, const FetchState &fetch, const ProviderSlots &slots, uint64_t now) const
+int32_t Holders::choose_unlogged_holder(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
 	CandidateChoice choice(fetch.asked_node(), fetch.counterpart());
 	for (int32_t node : candidates_from_own_offset(missing_value))
-		choice.add(node, can_provide(node, missing_value, fetch, slots, now));
+		choice.add(node, can_provide(node, missing_value, fetch, now));
 
-	const std::map<int32_t, int> &asked_counts = asked_counts_for(missing_value, slots);
+	const std::map<int32_t, int> &asked_counts = asked_counts_for(missing_value, slots_);
 	const bool enough_nodes = asked_counts.size() >= (size_t)env_.max_providers();
 	const auto asked_count = [&](int32_t node) {
 		const auto found = asked_counts.find(node);
@@ -291,13 +286,13 @@ int32_t Holders::choose_unlogged_holder(
 //
 // If any node can provide the value by its record, this finds one: only the producing and the consuming stage log it.
 int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const Graph::SharedLogStages &stages,
-	const FetchState &fetch, const ProviderSlots &slots, uint64_t now) const
+	const FetchState &fetch, uint64_t now) const
 {
-	const std::map<int32_t, int> &asked_counts = asked_counts_for(missing_value, slots);
+	const std::map<int32_t, int> &asked_counts = asked_counts_for(missing_value, slots_);
 	int32_t least_asked = no_node;
 	int least_count = INT_MAX;
 	for (const auto &[node, count] : asked_counts)
-		if (count < least_count && can_provide(node, missing_value, fetch, slots, now)) {
+		if (count < least_count && can_provide(node, missing_value, fetch, now)) {
 			least_asked = node;
 			least_count = count;
 		}
@@ -306,7 +301,7 @@ int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const G
 		return least_asked;
 
 	const auto is_new_provider = [&](int32_t node) {
-		return !asked_counts.count(node) && can_provide(node, missing_value, fetch, slots, now);
+		return !asked_counts.count(node) && can_provide(node, missing_value, fetch, now);
 	};
 	int first_stage = stages.producer_stage;
 	int second_stage = stages.consumer_stage;
@@ -323,15 +318,14 @@ int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const G
 	return least_asked;
 }
 
-void Holders::verify_none_provides(
-	const MissingValue &missing_value, const FetchState &fetch, const ProviderSlots &slots, uint64_t now) const
+void Holders::verify_none_provides(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
 	verify_.check([&] {
 		if (!env_.graph.shared_log_stages(missing_value.name))
 			return true;
 		const std::vector<int32_t> nodes = all_candidates(missing_value);
 		return std::none_of(nodes.begin(), nodes.end(),
-			[&](int32_t node) { return can_provide(node, missing_value, fetch, slots, now); });
+			[&](int32_t node) { return can_provide(node, missing_value, fetch, now); });
 	}, [&] {
 		return std::format("no node was found to provide {}, though a candidate's record says it holds it",
 			missing_value.name.str());
@@ -350,25 +344,25 @@ bool Holders::may_be_next(int32_t endpoint, const FetchState &fetch, Search sear
 }
 
 Holders::NextCandidate Holders::next_candidate(
-	const MissingValue &missing_value, const FetchState &fetch, const ProviderSlots &slots, uint64_t now) const
+	const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
-	return next_in_round(missing_value, fetch, slots, Search::first, now);
+	return next_in_round(missing_value, fetch, Search::first, now);
 }
 
 Holders::NextCandidate Holders::next_extra_candidate(
-	const MissingValue &missing_value, const FetchState &fetch, const ProviderSlots &slots, uint64_t now) const
+	const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
-	return next_in_round(missing_value, fetch, slots, Search::extra, now);
+	return next_in_round(missing_value, fetch, Search::extra, now);
 }
 
-Holders::NextCandidate Holders::next_in_round(const MissingValue &missing_value, const FetchState &fetch,
-	const ProviderSlots &slots, Search search, uint64_t now) const
+Holders::NextCandidate Holders::next_in_round(
+	const MissingValue &missing_value, const FetchState &fetch, Search search, uint64_t now) const
 {
 	const Candidates candidates = candidates_of(missing_value);
 	const uint64_t begin = placement_.start_key_for(candidates, rotation_offset(missing_value));
 	const auto take_or_wait = [&](int32_t node, const Placement::CandidateCursor &before,
 					  const Placement::CandidateCursor &past) {
-		if (has_slot_for(node, missing_value, slots, now))
+		if (has_slot_for(node, missing_value, now))
 			return NextCandidate{ .node = node, .cursor = past };
 		return NextCandidate{ .cursor = before, .waits_for_slot = true };
 	};

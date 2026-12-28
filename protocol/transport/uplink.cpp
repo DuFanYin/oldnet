@@ -2,6 +2,7 @@
 
 #include <iterator>
 
+#include "protocol/base/expect.h"
 #include "protocol/transport/pieces.h"
 
 namespace protocol {
@@ -24,7 +25,7 @@ void Uplink::reserve_place(int32_t asker, const Ask &ask, uint64_t now)
 }
 
 uint32_t Uplink::enqueue_pieces(
-	int32_t asker, const Ask &ask, const Bytes &bytes, uint64_t asked_at, const Link &asker_link)
+	int32_t asker, const Ask &ask, const SharedBytes &bytes, uint64_t asked_at, const Link &asker_link)
 {
 	const PlaceKey key{ asker, ask.name };
 	QueuePlace &place = find_or_add_place(asker, ask, std::max<uint64_t>(bytes->size(), 1), asked_at);
@@ -51,7 +52,7 @@ uint32_t Uplink::enqueue_pieces(
 
 // The piece stands behind the pieces of its own place, and before every place of its priority that was taken later. No
 // effect if it is queued.
-void Uplink::queue_piece(QueuePlace &place, const PlaceKey &key, uint32_t offset, const Bytes &bytes)
+void Uplink::queue_piece(QueuePlace &place, const PlaceKey &key, uint32_t offset, const SharedBytes &bytes)
 {
 	const auto &[asker, name] = key;
 	const auto [queued, is_new] = sequence_by_piece_.try_emplace({ asker, name, offset });
@@ -78,8 +79,9 @@ void Uplink::release_place(int32_t asker, const ValueName &name)
 
 uint32_t Uplink::bytes_ahead_of(int32_t asker, const ValueName &name) const
 {
-	const QueuePlace &place = places_.at({ asker, name });
-	return bytes_ahead_of(queue_of(place.priority), place.queue_order);
+	const auto place = places_.find({ asker, name });
+	PROTOCOL_EXPECT(place != places_.end());
+	return bytes_ahead_of(queue_of(place->second.priority), place->second.queue_order);
 }
 
 // What the places before this one, and the parities queued among them, have yet to send.
@@ -92,8 +94,7 @@ uint32_t Uplink::bytes_ahead_of(const PieceQueue &queue, uint64_t queue_order)
 			break;
 		bytes += owed.bytes;
 	}
-	// The values above are codes on the wire (Answer::bytes_ahead).
-	return (uint32_t)std::min<uint64_t>(bytes, UINT32_MAX - 3);
+	return (uint32_t)std::min<uint64_t>(bytes, max_bytes_ahead);
 }
 
 bool Uplink::is_preparing_ahead_of_queue(Priority priority) const

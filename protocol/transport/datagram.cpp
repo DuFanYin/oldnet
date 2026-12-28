@@ -1,9 +1,13 @@
 #include "protocol/transport/datagram.h"
 
+#include "common/hash.h"
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
 #include <utility>
+
+#include "protocol/base/expect.h"
 
 namespace protocol {
 
@@ -347,6 +351,7 @@ void Writer::put_asks(const std::vector<Ask> &asks)
 {
 	put((uint8_t)asks.size());
 	for (const Ask &ask : asks) {
+		PROTOCOL_EXPECT(ask.length < 1u << ask_lost_bit);
 		put_name(ask.name);
 		put(ask.offset);
 		put(ask.length | (uint32_t)ask.is_for_lost_bytes << ask_lost_bit |
@@ -376,6 +381,7 @@ std::vector<Ask> Reader::asks()
 // Codes in an answer's bytes_ahead for the cases that have no number: not held; not held, but the ask is kept; held,
 // but still being read or produced.
 constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_preparing = UINT32_MAX - 2;
+static_assert(held_preparing == max_bytes_ahead + 1);
 
 uint32_t encode_answer_state(const Answer &answer)
 {
@@ -638,30 +644,7 @@ void add_answers(
 
 // ---- digests
 
-namespace {
-
-// FNV-1a, one byte at a time.
-struct Fnv1a {
-	uint64_t value = 14695981039346656037ull;
-
-	void add(uint8_t byte)
-	{
-		value ^= byte;
-		value *= 1099511628211ull;
-	}
-	void add_bytes(const std::vector<char> &bytes)
-	{
-		for (char byte : bytes)
-			add((uint8_t)byte);
-	}
-	void add_number(uint64_t number)  // its eight bytes, the lowest first
-	{
-		for (int k = 0; k < 8; k++)
-			add((uint8_t)(number >> (8 * k)));
-	}
-};
-
-}  // namespace
+using common::Fnv1a;
 
 uint32_t name_digest(const ValueName &name)
 {
@@ -678,13 +661,8 @@ uint64_t roster_entry_digest(const RosterEntry &entry)
 	out.put_roster_entry(entry);
 	Fnv1a digest;
 	digest.add_bytes(out.bytes);
-	// SplitMix64's finalizer. A roster's digest is the xor of these digests, so each must be well mixed.
-	uint64_t hash = digest.value;
-	hash ^= hash >> 30;
-	hash *= 0xbf58476d1ce4e5b9ull;
-	hash ^= hash >> 27;
-	hash *= 0x94d049bb133111ebull;
-	return hash ^ (hash >> 31);
+	// A roster's digest is the xor of these digests, so each must be well mixed.
+	return common::mix_bits(digest.value);
 }
 
 uint32_t make_group_id(const Layout &layout, const GroupConfig &group_config, const Timing &timing)

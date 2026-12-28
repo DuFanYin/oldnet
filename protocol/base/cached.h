@@ -45,7 +45,6 @@ struct ChangeList {
 	std::vector<int32_t> changed_nodes;        // nodes whose record, freshness or liveness changed
 	std::vector<ValueName> held_changed;       // values of the run that became held or were dropped
 	std::vector<ValueName> new_header_values;  // the request and tokens that came into the headers' memory
-	std::vector<ValueName> arriving_changed;   // names whose pieces started or stopped arriving
 	// Step values put into the run's memory, one entry for each put. One that was held before is only here, not in
 	// held_changed.
 	std::vector<ValueName> run_value_puts;
@@ -57,7 +56,6 @@ struct ChangeList {
 	void clear_run()
 	{
 		held_changed.clear();
-		arriving_changed.clear();
 		run_value_puts.clear();
 	}
 };

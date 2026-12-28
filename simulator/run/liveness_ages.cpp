@@ -59,8 +59,8 @@ LivenessAges::Ages LivenessAges::ages_now(const SimulatedCluster &cluster)
 		if (!runs[(size_t)node])
 			continue;
 		const SimulatedDevice &device = cluster.nodes[(size_t)node].device;
-		const Liveness &liveness = device.node->membership().liveness;
-		const uint64_t born = device.node->membership().peer_records.started_at;
+		const Liveness &liveness = device.node->membership().liveness();
+		const uint64_t born = device.node->membership().peer_records().started_at;
 		const uint64_t clock = device.local_time();
 		for (int other = 0; other < nodes; other++) {
 			if (other == node)

@@ -12,7 +12,6 @@
 #include "protocol/exchange/reads_for_peers.h"
 #include "protocol/io/storage.h"
 #include "protocol/membership/peer_records.h"
-#include "protocol/membership/placement.h"
 #include "protocol/serving/hosted_shard.h"
 #include "protocol/serving/lane.h"
 #include "protocol/serving/log.h"
@@ -41,7 +40,7 @@ class LocalValues {
 public:
 	// changes: the node's change list, which gets the name of each value read from storage for others.
 	LocalValues(const Env &env, const Lane &lane, RequestHeaders &headers, Logs &logs,
-		const HostedShard &hosted_shard, const Placement &placement, NodeStorage &storage, ChangeList &changes);
+		const HostedShard &hosted_shard, NodeStorage &storage, ChangeList &changes);
 	// The lane's run was replaced (nullptr: it ended).
 	void on_run_changed(OnDemandValues *on_demand_values) { on_demand_values_ = on_demand_values; }
 
@@ -52,14 +51,13 @@ public:
 	std::optional<LocalPlace> find_local_place(const ValueName &name) const;
 	// The value's bytes, shared with its pieces on the uplink (nullptr: they are not in memory). Of what was read
 	// from storage, only what was read for this priority.
-	RunValues::Bytes find_bytes(LocalPlace local_place, const ValueName &name, Priority priority) const;
+	SharedBytes find_bytes(LocalPlace local_place, const ValueName &name, Priority priority) const;
 	// Whether the value can be read from storage when asked for. weights: the storage holds the whole object. logs:
 	// the value, or for a slice the whole value, was given to the storage, written or not. run: the value is table
 	// rows, the storage holds the tables, and the tokens of the rows are here.
 	bool is_in_storage(LocalPlace local_place, const ValueName &name) const;
 	// Whether the run produces the value once it is asked for, so that this node can answer that it holds it. This
-	// is so for the head's partial sum of this node's shard, with the weights loaded. The name must be of the
-	// lane's request, which is not checked here (find_local_place checks it).
+	// is so for the head's partial sum of this node's shard and of the lane's request, with the weights loaded.
 	bool can_produce_on_demand(LocalPlace local_place, const ValueName &name) const;
 	// Whether the local place has or will have a value that is not in memory: it is in storage, or, for the run, it
 	// is produced on demand, or the run will come to it as it computes or gets a token (Graph::will_produce).
@@ -71,7 +69,6 @@ public:
 		bool has_request = false;
 		LaneRecord lane_record = {};
 		uint64_t storage_version = 0;
-		uint64_t placement_version = 0;
 		bool operator==(const WillHoldKey &) const = default;
 	};
 	WillHoldKey make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const;
@@ -99,8 +96,8 @@ public:
 	static uint64_t max_read_bytes(const GroupConfig &group_config);
 
 private:
-	RunValues::Bytes find_run_bytes(const ValueName &name) const;
-	RunValues::Bytes find_log_bytes(const ValueName &name, Priority priority) const;
+	SharedBytes find_run_bytes(const ValueName &name) const;
+	SharedBytes find_log_bytes(const ValueName &name, Priority priority) const;
 	bool start_weights_read(const ValueName &range);  // false: it is not in storage
 
 	const Env &env_;
@@ -108,7 +105,6 @@ private:
 	RequestHeaders &request_headers_;  // used to read stored requests and tokens
 	Logs &logs_;
 	const HostedShard &hosted_shard_;
-	const Placement &placement_;
 	NodeStorage &storage_;
 	OnDemandValues *on_demand_values_ = nullptr;  // nullptr: no run
 	ReadsForPeers weight_reads_;                  // ranges of weights and tables

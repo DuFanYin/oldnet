@@ -13,7 +13,6 @@
 #include "protocol/exchange/hooks.h"
 #include "protocol/exchange/kept_ask_table.h"
 #include "protocol/exchange/local_values.h"
-#include "protocol/membership/peer_records.h"
 #include "protocol/transport/datagram.h"
 #include "protocol/transport/uplink.h"
 
@@ -21,8 +20,7 @@ namespace protocol {
 
 class Provider {
 public:
-	Provider(const Env &env, const Verifier &verify, const PeerRecords &peer_records, Uplink &uplink,
-		LocalValues &local_values);
+	Provider(const Env &env, const Verifier &verify, Uplink &uplink, LocalValues &local_values);
 	void attach(ProvideHook *hook) { hook_ = hook; }
 
 	// Answers a datagram's asks with one answer per value. The asks for one value, one per missing range, must
@@ -54,7 +52,7 @@ private:
 		LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now);
 	// The three cases: the value is in memory; it is in storage or produced on demand; neither.
 	Answer answer_held(
-		LocalPlace local_place, const Ask &ask, int32_t asker, const RunValues::Bytes &bytes, uint64_t now);
+		LocalPlace local_place, const Ask &ask, int32_t asker, const SharedBytes &bytes, uint64_t now);
 	Answer answer_later(LocalPlace local_place, const Ask &ask, int32_t asker, uint64_t now);
 	Answer answer_missing(
 		LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now);
@@ -70,7 +68,6 @@ private:
 		const NodeRecord &node_record, uint64_t now);
 
 	const Env &env_;
-	const PeerRecords &peer_records_;
 	Uplink &uplink_;
 	LocalValues &local_values_;
 	ProvideHook *hook_ = nullptr;  // nullptr: asks for what the run has yet to produce are not kept

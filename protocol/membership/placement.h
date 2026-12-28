@@ -28,8 +28,6 @@ public:
 	// values of, and the shards whose weights it stores beyond the layout. Returns whether anything changed.
 	bool update_node(int32_t node, int32_t shard, const std::vector<int32_t> &former_shards,
 		const std::vector<int32_t> &extra_shards);
-	// one more each time update_node() changed something; set_failed() does not count
-	uint64_t version() const { return version_; }
 	// A failed node stays on its shard's list (listed_nodes) but is left out of the pairing (counterpart).
 	void set_failed(int32_t node, bool has_failed);
 	bool is_failed(int32_t node) const { return failed_[(size_t)node]; }
@@ -56,6 +54,8 @@ public:
 	// it at its home (Roster::put_entry). On another shard it still finds its position among the guests this way.
 	uint32_t position_in_listed_nodes(int32_t shard, int32_t node) const;
 
+	// Which nodes count as present in the pairing.
+	enum class Present : uint8_t { alive, alive_and_failed };
 	// The counterpart: the node that `asker`, on `shard`, asks first for a value, among the nodes that produce it
 	// alike. The present nodes of the two shards are taken in list order, and the asker at index k is paired with
 	// the producer at index k modulo their number. So each producer serves one asker before any serves two. Askers
@@ -63,8 +63,8 @@ public:
 	//
 	// An asker is never its own counterpart, and it need not be on `shard` by this placement. no_node: there is
 	// none (a stored value, a whole sum, a value the asker's own shard produces, or no producer present).
-	// includes_failed: failed nodes count as present.
-	int32_t counterpart(const ValueName &name, int32_t shard, int32_t asker, bool includes_failed = false) const;
+	int32_t counterpart(
+		const ValueName &name, int32_t shard, int32_t asker, Present present = Present::alive) const;
 
 	// ---- the order a value's candidates (Graph::candidates) are tried in
 	// The candidates are on a few lists, tried one after another. The shards that produce the value come first,
@@ -133,7 +133,6 @@ private:
 	// layout.
 	std::vector<std::vector<int32_t>> guest_shards_of_stage_;
 	std::vector<std::vector<int32_t>> table_nodes_;
-	uint64_t version_ = 0;
 };
 
 }  // namespace protocol

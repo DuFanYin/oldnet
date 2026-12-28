@@ -181,11 +181,10 @@ private:
 	// are counted in DuplicateCounts::left_in_flight once a piece brings the size.
 	uint32_t unsized_switches_ = 0, unsized_window_ = 0;
 
-	// When the pieces that are still missing count as lost (0: no deadline; FetchTable::set_loss_deadline).
-	// loss_covers_all_missing_: as in LostPieces.
+	// When the pieces that are still missing count as lost (0: no deadline; FetchTable::set_loss_deadline), and
+	// what take_lost_pieces returns then.
 	uint64_t loss_deadline_ = 0;
-	bool loss_covers_all_missing_ = false;
-	int32_t lost_sender_ = no_node;
+	LostPieces lost_pieces_;
 
 	std::vector<ListPosition> positions_;            // everywhere the value is listed, in list order
 	std::list<FetchState *>::iterator order_entry_;  // its entry in FetchTable::by_asked_at_ or suspended_
@@ -222,11 +221,9 @@ public:
 		DuplicateCounts &operator+=(const DuplicateCounts &other);
 	};
 
-	// slots: where the values asked from each node at a priority no step waits for are counted. arriving_changed:
-	// gets a value's name when its pieces start or stop arriving. Either may be nullptr.
-	explicit FetchTable(ProviderSlots *slots = nullptr, std::vector<ValueName> *arriving_changed = nullptr)
-		: slots_(slots),
-		  arriving_changed_(arriving_changed)
+	// slots: where the values asked from each node at a priority no step waits for are counted (nullptr: nowhere).
+	explicit FetchTable(ProviderSlots *slots = nullptr)
+		: slots_(slots)
 	{
 	}
 	~FetchTable();                            // takes its counts out of slots_
@@ -343,7 +340,6 @@ private:
 	// Ends the suspension, if there is one. Returns the list that still has the fetch; the caller must move it or
 	// erase it.
 	std::list<FetchState *> &end_suspension(FetchState &fetch);
-	PieceAssembly &start_assembly(const ValueName &name);  // created if no piece came yet
 	// A missing piece was stored, and others are still missing.
 	void on_piece_added(FetchState &fetch, const PieceAssembly &assembly, uint64_t now);
 	// Takes the complete bytes and ends the fetch.
@@ -359,18 +355,17 @@ private:
 	void count_unsized_switches(FetchState &fetch, uint32_t total_bytes);
 	void count_duplicate(const FetchState &fetch, const Piece &piece, int32_t node);
 
-	// covers_all_missing: every missing piece; else only those in the kept parity's group. The deadline is one
-	// max jitter after the arrival of something that `sender` sent after those pieces: a datagram arrives at most
-	// that much before one sent ahead of it, so what is still missing by then will not come.
+	// The deadline is one max jitter after the arrival of something that lost_pieces.sender sent after those
+	// pieces: a datagram arrives at most that much before one sent ahead of it, so what is still missing by then
+	// will not come.
 	//
 	// A deadline for all pieces is never replaced. Until there is one the latest call counts, because only the
 	// latest parity is kept.
-	void set_loss_deadline(FetchState &fetch, uint64_t deadline, bool covers_all_missing, int32_t sender);
+	void set_loss_deadline(FetchState &fetch, uint64_t deadline, const FetchState::LostPieces &lost_pieces);
 	void lower_next_loss_deadline(uint64_t deadline);
 	void make_lost_due(uint64_t now);  // those past their loss deadline
 
 	ProviderSlots *const slots_;
-	std::vector<ValueName> *const arriving_changed_;
 	std::map<ValueName, PieceAssembly> assemblies_;  // values with at least one piece so far
 	// A value that arrived whole has no entry until the next commit().
 	std::map<ValueName, FetchState> states_;

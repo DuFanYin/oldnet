@@ -3,15 +3,11 @@
 #pragma once
 #include <cstdint>
 
+#include "common/hash.h"
+
 namespace simulator {
 
-// The last steps of splitmix64.
-inline uint64_t mix_bits(uint64_t z)
-{
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-	return z ^ (z >> 31);
-}
+using common::mix_bits;
 
 // Two numbers in one: the seed of a stream, or a hash.
 inline uint64_t mix64(uint64_t a, uint64_t b)

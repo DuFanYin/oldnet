@@ -17,19 +17,18 @@ namespace {
 
 const RequestId other_request{ 6, 1 };  // a request the lane does not compute
 
-RunValues::Bytes make_bytes(size_t n) { return std::make_shared<const std::vector<char>>(n, 'v'); }
+SharedBytes make_bytes(size_t n) { return std::make_shared<const std::vector<char>>(n, 'v'); }
 
 // Node 0 of the lane fixture, with what it holds for others.
 struct LocalValuesNode : OneLane {
-	const Placement placement{ env.graph };
-	LocalValues local_values{ env, lane, headers, logs, hosted_shard, placement, storage, changes };
+	LocalValues local_values{ env, lane, headers, logs, hosted_shard, storage, changes };
 	explicit LocalValuesNode(GroupConfig group_config = make_group_config(make_block_layout(2, 1, 5, 1)),
 		Layout layout = make_block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(group_config), std::move(layout))
 	{
 	}
 	bool stores(const ValueName &name) const { return local_values.is_in_storage(LocalPlace::logs, name); }
-	RunValues::Bytes find_read(const ValueName &name, Priority priority = Priority::step) const
+	SharedBytes find_read(const ValueName &name, Priority priority = Priority::step) const
 	{
 		return local_values.find_bytes(LocalPlace::logs, name, priority);
 	}
@@ -55,7 +54,7 @@ TEST(local_values_the_run_shares_the_bytes_in_its_memory)
 	CHECK(!fixture.local_values.find_bytes(LocalPlace::run, stage_output, Priority::step) &&
 		fixture.local_values.find_bytes(LocalPlace::run, request_name(fixture.request), Priority::step));
 	fixture.lane.put_value(stage_output, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
-	const RunValues::Bytes bytes = fixture.local_values.find_bytes(LocalPlace::run, stage_output, Priority::step);
+	const SharedBytes bytes = fixture.local_values.find_bytes(LocalPlace::run, stage_output, Priority::step);
 	CHECK(bytes && bytes == fixture.lane.run()->values.share_bytes(stage_output) &&
 		!fixture.local_values.find_bytes(
 			LocalPlace::run, stage_output_name(fixture.request, 0, 2), Priority::step));
@@ -103,7 +102,7 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 	fixture.local_values.finish_log_read(whole, true, std::vector<char>(sum), 0);
 	CHECK(fixture.logs.finish_read(LogId{ other_request, 0 }, whole, true));
 	{
-		std::vector<RunValues::Bytes> slices;
+		std::vector<SharedBytes> slices;
 		for (int rank = 0; rank < 3; rank++) {
 			slices.push_back(fixture.find_read(slice_name(whole, rank)));
 			CHECK(slices.back() && *slices.back() == *graph.cut_slice(slice_name(whole, rank), sum));

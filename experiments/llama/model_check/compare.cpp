@@ -13,7 +13,6 @@
 
 #include "experiments/llama/model_check/local_nodes.h"
 #include "experiments/llama/model_check/reference.h"
-#include "experiments/llama/model_check/step_times.h"
 #include "model/kv_cache.h"
 #include "model/model.h"
 #include "model/run/cpu_backend.h"
@@ -83,6 +82,32 @@ int count_rerouted(const std::vector<float> &probs, const std::vector<int32_t> &
 	}
 	return rerouted;
 }
+
+// What a node's steps took, as the mean of a step.
+class MeanStepTimes {
+public:
+	void add(const model::StepTimes &times)
+	{
+		build_ms_ += times.build_ns / 1e6;
+		compute_ms_ += times.compute_ns / 1e6;
+		wait_ms_ += times.wait_ns / 1e6;
+		graphs_ += times.graphs;
+		step_count_++;
+	}
+
+	// One line, after `whose`.
+	void print(const std::string &whose) const
+	{
+		const double n = (double)step_count_;
+		std::println(
+			"{}, per step: {:.0f} graphs, build {:.2f} ms, compute {:.2f} ms, waiting for the others {:.2f} ms",
+			whose, graphs_ / n, build_ms_ / n, compute_ms_ / n, wait_ms_ / n);
+	}
+
+private:
+	double graphs_ = 0, build_ms_ = 0, compute_ms_ = 0, wait_ms_ = 0;
+	size_t step_count_ = 0;
+};
 
 }  // namespace
 

@@ -45,10 +45,11 @@ void RosterConvergence::sample(const SimulatedCluster &cluster)
 		const int32_t shard = process_of(node).node_record().shard;
 		const int32_t guest_on = shard == layout.home_shard(node) ? no_shard : shard;
 		for (int other : running_nodes)
-			if (other != node && process_of(other).membership().placement.guest_shard_of(node) != guest_on)
+			if (other != node &&
+				process_of(other).membership().placement().guest_shard_of(node) != guest_on)
 				is_any_placement_wrong = true;
-		if (process_of(node).membership().roster.digest() !=
-			process_of(running_nodes.front()).membership().roster.digest())
+		if (process_of(node).membership().roster().digest() !=
+			process_of(running_nodes.front()).membership().roster().digest())
 			do_rosters_differ = true;
 	}
 	unknown_placement_spans_.sample(is_any_placement_wrong, cluster.env.queue.now);

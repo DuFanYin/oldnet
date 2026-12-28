@@ -412,8 +412,9 @@ bool Graph::will_produce_soon(
 
 bool Graph::is_valid_name(const ValueName &name) const
 {
-	const bool has_stage = layout.is_stage(name.stage());
-	const bool has_shard = layout.is_shard(name.shard());
+	// (of whichever kind the name is: each case below takes the one that its kind has)
+	const bool has_stage = layout.is_stage(name.stage_or_shard);
+	const bool has_shard = layout.is_shard(name.stage_or_shard);
 	const bool has_step = name.step >= 0;
 	const bool has_slice = name.slice == no_slice || (name.is_slice() && name.slice < layout.P);
 	const bool is_plain = name.slice == no_slice && name.allreduce_number == 0;

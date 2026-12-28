@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/base/expect.h"
 #include "protocol/base/layout.h"
 
 namespace protocol {
@@ -76,10 +77,24 @@ struct ValueName {
 
 	bool is_slice() const { return slice >= 0; }
 
-	// Each of these is valid only for the kinds named.
-	int stage() const { return stage_or_shard; }      // stage_output, sum, table_rows, tables
-	int32_t shard() const { return stage_or_shard; }  // partial_sum, weights
-	int32_t range() const { return step; }            // weights, tables
+	// Each of these requires one of the kinds named. Code that treats every kind alike (the wire format, a
+	// storage's files, the check of a name) reads the fields themselves.
+	int stage() const  // stage_output, sum, table_rows, tables
+	{
+		PROTOCOL_EXPECT(kind == ValueKind::stage_output || kind == ValueKind::sum ||
+			kind == ValueKind::table_rows || kind == ValueKind::tables);
+		return stage_or_shard;
+	}
+	int32_t shard() const  // partial_sum, weights
+	{
+		PROTOCOL_EXPECT(kind == ValueKind::partial_sum || kind == ValueKind::weights);
+		return stage_or_shard;
+	}
+	int32_t range() const  // weights, tables
+	{
+		PROTOCOL_EXPECT(kind == ValueKind::weights || kind == ValueKind::tables);
+		return step;
+	}
 
 	std::strong_ordering operator<=>(const ValueName &other) const
 	{

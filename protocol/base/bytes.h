@@ -1,12 +1,16 @@
-// Appends and reads the int32 fields of a value's bytes. They are little-endian, as the host must be
-// (protocol/base/names.h asserts it).
+// A value's bytes: how they are shared, and how their int32 fields are appended and read. They are little-endian, as
+// the host must be (protocol/base/names.h asserts it).
 #pragma once
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace protocol {
+
+// A value's bytes, which whoever holds the value shares and nobody changes.
+using SharedBytes = std::shared_ptr<const std::vector<char>>;
 
 inline void append_int(std::vector<char> &bytes, int32_t value)
 {

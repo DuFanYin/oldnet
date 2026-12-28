@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/base/bytes.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
 
@@ -25,9 +26,8 @@ namespace protocol {
 // asker stays with the node because they shrink.
 class Uplink {
 public:
-	// A value's bytes, shared with whoever holds the value, not copied. They stay alive until their last queued
-	// piece has left, even if the node drops the value.
-	using Bytes = std::shared_ptr<const std::vector<char>>;
+	// A value's bytes are shared with whoever holds the value, not copied (SharedBytes). They stay alive until
+	// their last queued piece has left, even if the node drops the value.
 
 	// link: this node's own. max_parity_group: the most pieces one parity covers (0: no parity is sent).
 	// max_value_bytes: the size assumed for a value that is still being read or produced.
@@ -53,7 +53,7 @@ public:
 	//
 	// Returns the bytes ahead of the value (0: it is next, or a piece asked for is in flight).
 	uint32_t enqueue_pieces(
-		int32_t asker, const Ask &ask, const Bytes &bytes, uint64_t asked_at, const Link &asker_link);
+		int32_t asker, const Ask &ask, const SharedBytes &bytes, uint64_t asked_at, const Link &asker_link);
 	// The value will not be sent to `asker` after all. Its place is freed, unless pieces of it are still queued.
 	void release_place(int32_t asker, const ValueName &name);
 
@@ -129,7 +129,7 @@ private:
 		int32_t asker = no_node;
 		ValueName name;
 		uint32_t offset = 0;
-		Bytes bytes;
+		SharedBytes bytes;
 		uint8_t parity_count = 0;  // nonzero: the parity of this many pieces from offset on
 	};
 	// The place in a queue of one value asked for by one node, from its first ask until the asker stops asking.
@@ -193,7 +193,7 @@ private:
 	// ---- the places
 	QueuePlace &find_or_add_place(int32_t asker, const Ask &ask, uint64_t size, uint64_t asked_at);
 	void move_to_priority(QueuePlace &place, const PlaceKey &key, Priority priority);
-	void queue_piece(QueuePlace &place, const PlaceKey &key, uint32_t offset, const Bytes &bytes);
+	void queue_piece(QueuePlace &place, const PlaceKey &key, uint32_t offset, const SharedBytes &bytes);
 	void update_owed(const QueuePlace &place);
 	Places::iterator erase_place(Places::iterator place);
 	static uint32_t bytes_ahead_of(const PieceQueue &queue, uint64_t queue_order);

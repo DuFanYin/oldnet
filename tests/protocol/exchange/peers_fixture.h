@@ -35,7 +35,7 @@ inline void receive_record(Membership &membership, const RequestId &request, int
 		datagram.liveness_ages = { 0 };
 	}
 	datagram.stamp = Stamp{ incarnation_of(node), now };
-	datagram.echo = Stamp{ membership.peer_records.incarnation, echo };
+	datagram.echo = Stamp{ membership.peer_records().incarnation, echo };
 	datagram.node_record.shard = shard;
 	datagram.node_record.is_loaded = true;
 	if (extra_shard >= 0)
@@ -47,7 +47,7 @@ inline void receive_record(Membership &membership, const RequestId &request, int
 	// its own roster entry: where it is and what it stores
 	datagram.roster_entries = { RosterEntry{
 		node, datagram.stamp.incarnation, (uint32_t)now, shard, datagram.node_record.storage_diff, {} } };
-	membership.peer_records.clear_foreign_echo(datagram);
+	membership.peer_records().clear_foreign_echo(datagram);
 	membership.record_datagram(datagram, now);
 }
 
@@ -95,14 +95,15 @@ struct AskerAt {
 	const World &world;
 	const uint64_t now;
 	HostedShard hosted_shard;
-	Holders holders;
 	ProviderSlots slots;  // all free, unless the test takes some
+	Holders holders;
 	AskerAt(const World &world, uint64_t now, int32_t shard = 1, const Verifier &verify = verify_off)
 		: world(world),
 		  now(now),
 		  hosted_shard(world.env),
-		  holders(world.env, verify, world.membership.peer_records, world.membership.placement, hosted_shard),
-		  slots(world.env.max_providers())
+		  slots(world.env.max_providers()),
+		  holders(world.env, verify, world.membership.peer_records(), world.membership.placement(),
+			  hosted_shard, slots)
 	{
 		hosted_shard.move_to_shard(shard);
 		start_run();
@@ -119,10 +120,10 @@ struct AskerAt {
 	{
 		start_run();
 		fetch.start_attempt(holders.counterpart(missing_value), false, now);
-		const FetchTarget target = choose_provider(holders, missing_value, fetch, slots, now);
+		const FetchTarget target = choose_provider(holders, missing_value, fetch, now);
 		if (target.node != no_node || missing_value.only_from_likely_holder)
 			return target;
-		return FetchTarget(holders.next_candidate(missing_value, fetch, slots, now));
+		return FetchTarget(holders.next_candidate(missing_value, fetch, now));
 	}
 };
 

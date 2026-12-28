@@ -40,9 +40,9 @@ struct World {
 		Datagram datagram;
 		datagram.sender = node;
 		datagram.stamp = Stamp{ Incarnation{ 1, (uint32_t)node + 1 }, now };
-		datagram.echo = Stamp{ membership.peer_records.incarnation, stamp };
+		datagram.echo = Stamp{ membership.peer_records().incarnation, stamp };
 		datagram.node_record.shard = layout.home_shard(node);
-		datagram.liveness_ages = membership.liveness.make_liveness_ages(0, node, now);
+		datagram.liveness_ages = membership.liveness().make_liveness_ages(0, node, now);
 		membership.record_datagram(datagram, now);
 		return membership.finish_gossip(datagram);
 	}
@@ -55,12 +55,14 @@ TEST(membership_gossips_with_every_other_node_in_turn)
 {
 	World world(9, 4);
 	uint64_t now = timing.refresh_interval;
-	world.membership.peer_records.record_ask(2, now);
-	world.membership.peer_records.record_ask(7, now);
+	Datagram ask;
+	ask.wants_answer = true;
+	world.membership.stamp_and_record(2, ask, now);
+	world.membership.stamp_and_record(7, ask, now);
 	now += timing.failure_timeout + timing.refresh_interval;
-	CHECK(world.membership.peer_records.has_timed_out(2, now) &&
-		world.membership.peer_records.has_timed_out(7, now) &&
-		!world.membership.peer_records.has_timed_out(3, now));
+	CHECK(world.membership.peer_records().has_timed_out(2, now) &&
+		world.membership.peer_records().has_timed_out(7, now) &&
+		!world.membership.peer_records().has_timed_out(3, now));
 	std::vector<int32_t> first, second;
 	for (int k = 0; k < 8; k++) {
 		first.push_back(world.membership.take_gossip_partner(now, true));
@@ -71,8 +73,8 @@ TEST(membership_gossips_with_every_other_node_in_turn)
 		now += timing.refresh_interval;
 	}
 	CHECK(std::set<int32_t>(first.begin(), first.end()) == (std::set<int32_t>{ 0, 1, 2, 3, 5, 6, 7, 8 }));
-	CHECK(second == first && world.membership.peer_records.has_timed_out(2, now) &&
-		world.membership.peer_records.has_timed_out(7, now));
+	CHECK(second == first && world.membership.peer_records().has_timed_out(2, now) &&
+		world.membership.peer_records().has_timed_out(7, now));
 	// Another node's order is its own, with every node but that one.
 	World other(9, 5);
 	std::vector<int32_t> other_order;
@@ -145,7 +147,7 @@ TEST(membership_lets_a_node_leave_on_a_lower_nodes_word)
 		Datagram datagram;
 		datagram.sender = node;
 		datagram.stamp = Stamp{ Incarnation{ incarnation, (uint32_t)node + 1 }, now += 1000 };
-		datagram.echo = Stamp{ world.membership.peer_records.incarnation, echo };
+		datagram.echo = Stamp{ world.membership.peer_records().incarnation, echo };
 		datagram.node_record.shard = shard;
 		datagram.liveness_ages = std::move(ages);
 		datagram.roster_entries = std::move(entries);
@@ -216,7 +218,7 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 		Datagram datagram;
 		datagram.sender = 0;
 		datagram.stamp = Stamp{ Incarnation{ 1, 1 }, now += 1000 };
-		datagram.echo = Stamp{ world.membership.peer_records.incarnation, now - 1 };
+		datagram.echo = Stamp{ world.membership.peer_records().incarnation, now - 1 };
 		datagram.node_record.shard = 0;
 		datagram.liveness_ages = std::move(ages);
 		datagram.roster_entries = std::move(entries);
@@ -257,7 +259,7 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 	CHECK(unconfirmed.shard_to_move_to == -1);
 	CHECK(unconfirmed.node_to_confirm == 0);
 	CHECK(last_match.matched_shard == 1 &&
-		last_match.matched_at_stamp == world.membership.peer_records.last_stamp());
+		last_match.matched_at_stamp == world.membership.peer_records().last_stamp());
 	const uint64_t since = last_match.matched_at_stamp;
 	// Node 0 answers what was sent just before the match, echoing exactly that stamp: that is still no word to
 	// leave on.
@@ -265,7 +267,7 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 		Datagram datagram;
 		datagram.sender = 0;
 		datagram.stamp = Stamp{ Incarnation{ 1, 1 }, now += 1000 };
-		datagram.echo = Stamp{ world.membership.peer_records.incarnation, echo };
+		datagram.echo = Stamp{ world.membership.peer_records().incarnation, echo };
 		datagram.node_record.shard = 0;
 		datagram.liveness_ages = { 0, age_unknown, 0, age_unknown, 0 };
 		world.membership.record_datagram(datagram, now);
@@ -282,7 +284,7 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 	CHECK(other_match.shard_to_move_to == -1);
 	CHECK(other_match.node_to_confirm == 0);
 	CHECK(other_match.match.matched_shard == 1);
-	CHECK(other_match.match.matched_at_stamp == world.membership.peer_records.last_stamp());
+	CHECK(other_match.match.matched_at_stamp == world.membership.peer_records().last_stamp());
 	// Node 0 answers what was sent since: the node goes. The match is still the same one.
 	says_echoing(world.membership.stamp_and_record(0, sent, now));
 	const MoveDecision confirmed = decide(0);
@@ -303,7 +305,7 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 	Datagram datagram;
 	datagram.sender = 0;
 	datagram.stamp = Stamp{ Incarnation{ 1, 1 }, now += 1000 };
-	datagram.echo = Stamp{ world.membership.peer_records.incarnation, now - 1 };
+	datagram.echo = Stamp{ world.membership.peer_records().incarnation, now - 1 };
 	datagram.node_record.shard = 1;
 	datagram.liveness_ages = { 0, age_unknown, 0, age_unknown, 0 };
 	world.membership.record_datagram(datagram, now);
@@ -315,8 +317,8 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 	CHECK(elsewhere.node_to_confirm == 0);
 }
 
-// The two differ for a node that has timed out since take_changed_nodes, and for one that was set wrongly, either way.
-// A node that hears no one judges no one.
+// The two differ for a node that has failed since take_changed_nodes, and for one that has come back since. A node that
+// hears no one judges no one.
 TEST(membership_finds_where_placement_and_liveness_differ)
 {
 	World world(4, 1);
@@ -329,22 +331,24 @@ TEST(membership_finds_where_placement_and_liveness_differ)
 	hear_from({ 0, 2, 3 });
 	world.membership.take_changed_nodes(now);
 	CHECK(world.membership.find_liveness_mismatch(now) == no_node);
-	world.membership.placement.set_failed(2, true);
-	CHECK(world.membership.find_liveness_mismatch(now) == 2);
-	world.membership.placement.set_failed(2, false);
-	CHECK(world.membership.find_liveness_mismatch(now) == no_node);
 	const uint64_t heard_last = now;
 	while (now <= heard_last + timing.failure_timeout) {  // node 3 says nothing more
 		now += timing.refresh_interval;
 		hear_from({ 0, 2 });
 	}
-	CHECK(world.membership.liveness.is_failed(3, now) && world.membership.find_liveness_mismatch(now) == 3);
+	// failed by the liveness, not yet by the placement
+	CHECK(world.membership.liveness().is_failed(3, now) && world.membership.find_liveness_mismatch(now) == 3);
 	world.membership.take_changed_nodes(now);
-	CHECK(world.membership.placement.is_failed(3) && world.membership.find_liveness_mismatch(now) == no_node);
-	world.membership.placement.set_failed(3, false);
-	CHECK(world.membership.find_liveness_mismatch(now) == 3);
-	now += timing.failure_timeout;  // no one is heard
-	CHECK(!world.membership.liveness.is_connected(now) && world.membership.find_liveness_mismatch(now) == no_node);
+	CHECK(world.membership.placement().is_failed(3) && world.membership.find_liveness_mismatch(now) == no_node);
+	now += timing.failure_timeout;  // no one is heard: the placement keeps node 3 as failed, the liveness judges no
+					// one
+	CHECK(!world.membership.liveness().is_connected(now) && world.membership.placement().is_failed(3) &&
+		world.membership.find_liveness_mismatch(now) == no_node);
+	// back by the liveness, still failed by the placement
+	hear_from({ 0, 2, 3 });
+	CHECK(!world.membership.liveness().is_failed(3, now) && world.membership.find_liveness_mismatch(now) == 3);
+	world.membership.take_changed_nodes(now);
+	CHECK(!world.membership.placement().is_failed(3) && world.membership.find_liveness_mismatch(now) == no_node);
 }
 
 // The stamps grow even if the clock stood still or went back. A datagram that wants an answer is recorded as an ask
@@ -361,13 +365,13 @@ TEST(membership_stamps_every_datagram_later_than_the_last)
 		datagram.stamp == (Stamp{ incarnation, 101 }));
 	CHECK(world.membership.stamp_and_record(3, datagram, 60) == 102);
 	CHECK(world.membership.stamp_and_record(3, datagram, 500) == 500 && datagram.stamp.time == 500);
-	const PeerRecords &peer_records = world.membership.peer_records;
-	CHECK(peer_records.records_by_node.count(2) == 0);  // none of them wanted an answer
+	const PeerRecords &peer_records = world.membership.peer_records();
+	CHECK(peer_records.records().count(2) == 0);  // none of them wanted an answer
 	datagram.wants_answer = true;
 	const uint64_t asked = world.membership.stamp_and_record(2, datagram, 500);
-	CHECK(asked == 501 && peer_records.records_by_node.at(2).unanswered_since == 501 &&
-		peer_records.records_by_node.at(2).last_ask_stamp == 501);
+	CHECK(asked == 501 && peer_records.records().at(2).unanswered_since == 501 &&
+		peer_records.records().at(2).last_ask_stamp == 501);
 	CHECK(world.membership.stamp_and_record(2, datagram, 900) == 900 &&
-		peer_records.records_by_node.at(2).unanswered_since == 501 &&
-		peer_records.records_by_node.at(2).last_ask_stamp == 900);
+		peer_records.records().at(2).unanswered_since == 501 &&
+		peer_records.records().at(2).last_ask_stamp == 900);
 }

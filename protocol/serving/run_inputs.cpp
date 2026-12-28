@@ -124,14 +124,14 @@ AllreduceState make_allreduce_state(const Lane &lane, int32_t shard, const Allre
 	state.gathered_count = (uint32_t)state.partial_sums.size();
 	state.has_own_partial_sum = state.gathered_count > 0 && lane.has_locally(partial_sum_of(allreduce, shard));
 	for (const ValueName &partial_sum : allreduce.partial_sums)
-		if (partial_sum.stage_or_shard != shard)
+		if (partial_sum.shard() != shard)
 			state.partial_sums.push_back(look_up_own_slice(partial_sum));
 	for (uint32_t position = 0; position < state.partial_sums.size(); position++)
-		state.positions_by_shard.emplace_back(state.partial_sums[position].name.stage_or_shard, position);
+		state.positions_by_shard.emplace_back(state.partial_sums[position].name.shard(), position);
 	std::sort(state.positions_by_shard.begin(), state.positions_by_shard.end());
 	if (allreduce.is_sliced)
 		for (const ValueName &partial_sum : allreduce.partial_sums)
-			if (const int other_rank = layout.rank(partial_sum.stage_or_shard); other_rank != rank)
+			if (const int other_rank = layout.rank(partial_sum.shard()); other_rank != rank)
 				state.slices.push_back(look_up(slice_name(allreduce.sum, other_rank)));
 	return state;
 }

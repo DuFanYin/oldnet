@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "protocol/base/expect.h"
+
 namespace protocol {
 
 // ---- the pieces of a value
@@ -51,6 +53,8 @@ static void xor_piece(std::vector<char> &sum, const std::vector<char> &bytes, ui
 Piece make_parity(const ValueName &name, const std::vector<char> &bytes, uint32_t offset, uint32_t count)
 {
 	const uint32_t total = (uint32_t)bytes.size();
+	PROTOCOL_EXPECT(
+		count >= 1 && offset % piece_bytes == 0 && (uint64_t)offset + (count - 1) * piece_bytes < total);
 	Piece parity{ .name = name,
 		.offset = offset,
 		.total_bytes = total,
@@ -95,6 +99,7 @@ bool PieceAssembly::is_valid(const Piece &piece)
 
 PieceAssembly::AddResult PieceAssembly::add_piece(const Piece &piece)
 {
+	PROTOCOL_EXPECT(is_valid(piece));
 	if (arrived.empty() || total_bytes != piece.total_bytes) {
 		const uint32_t pieces = count_pieces(piece.total_bytes);
 		*this = PieceAssembly{ .total_bytes = piece.total_bytes,

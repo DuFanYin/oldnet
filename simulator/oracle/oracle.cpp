@@ -243,7 +243,7 @@ void Oracle::check_values_of_step(int node)
 	for (const Allreduce &allreduce : inputs_outputs.allreduces) {
 		check_claim(node, allreduce.sum);
 		for (const ValueName &partial_sum : allreduce.partial_sums)
-			if (partial_sum.stage_or_shard == node_record.shard)
+			if (partial_sum.shard() == node_record.shard)
 				check_claim(node, partial_sum);
 	}
 	for (const ValueName &name : inputs_outputs.outputs)
@@ -258,9 +258,8 @@ void Oracle::check_shard_left(int node, int shard)
 	Move move{ .confirmed_by = process.move_confirmed_by(),
 		.confirmed_by_incarnation = {},
 		.incarnation_number = cluster.nodes[(size_t)node].device.incarnation };
-	const auto &records = process.membership().peer_records.records_by_node;
-	if (const auto record = records.find(move.confirmed_by); record != records.end())
-		move.confirmed_by_incarnation = record->second.record_stamp.incarnation;
+	if (const PeerRecord *record = process.membership().peer_records().find_record(move.confirmed_by))
+		move.confirmed_by_incarnation = record->record_stamp.incarnation;
 	moves_[{ node, shard }] = move;
 	if (!is_any_node_on(shard, node) && !is_excused_by_failure(move, shard))
 		emptied_shards.push_back(EmptiedShard{
@@ -286,7 +285,7 @@ bool Oracle::is_excused_by_failure(const Move &move, int shard) const
 	for (int i = 0; i < cluster.env.layout.N && current && current->confirmed_by != no_node; i++) {
 		const SimulatedDevice &speaker = cluster.nodes[(size_t)current->confirmed_by].device;
 		const bool has_failed = speaker.power != Power::running || !speaker.node ||
-			speaker.node->membership().peer_records.incarnation.nonce !=
+			speaker.node->membership().peer_records().incarnation.nonce !=
 				current->confirmed_by_incarnation.nonce;
 		if (has_failed)
 			return true;

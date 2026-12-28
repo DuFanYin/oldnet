@@ -68,10 +68,8 @@ TEST(placement_lists_the_candidates_of_each_kind_of_value)
 	CHECK(moved.listed_nodes(3).back() == 6);
 	CHECK(moved.update_node(6, 2, {}, {}));
 	// On no shard: still on its home's list, but not on the shard.
-	const uint64_t version_before = moved.version();
 	CHECK(moved.update_node(6, -1, {}, {}));
 	CHECK(!moved.update_node(6, -1, {}, {}));
-	CHECK(moved.version() == version_before + 1);
 	CHECK(!moved.is_on_shard(6, 2));
 	CHECK(moved.listed_nodes(2) == placement.listed_nodes(2));
 	CHECK(moved.update_node(6, 2, {}, {}));
@@ -236,7 +234,7 @@ TEST(placement_pairs_only_the_nodes_present)
 	CHECK(counterpart_of(3) == 0);
 	CHECK(counterpart_of(12) == 18);
 	CHECK(counterpart_of(21) == 0);
-	CHECK(placement.counterpart(output, 3, 12, true) == 9);
+	CHECK(placement.counterpart(output, 3, 12, Placement::Present::alive_and_failed) == 9);
 	set_failed({ 9, 12 });
 	CHECK(counterpart_of(3) == 0 && counterpart_of(21) == 18);
 	set_failed({ 0, 9, 18 });
@@ -249,7 +247,7 @@ TEST(placement_pairs_only_the_nodes_present)
 	CHECK(!placement.is_on_shard(9, 0));
 	CHECK(placement.is_on_shard(0, 0));
 	CHECK(counterpart_of(12) == 18);
-	CHECK(placement.counterpart(output, 3, 12, true) == 18);
+	CHECK(placement.counterpart(output, 3, 12, Placement::Present::alive_and_failed) == 18);
 	placement.update_node(18, -1, {}, {});
 	CHECK(!placement.is_on_shard(18, 0) && placement.guest_shard_of(18) == -1 &&
 		placement.listed_nodes(0) == (std::vector<int32_t>{ 0, 9, 18 }));

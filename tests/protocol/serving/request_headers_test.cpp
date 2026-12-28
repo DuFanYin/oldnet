@@ -23,7 +23,7 @@ using namespace protocol;
 
 namespace {
 
-using Bytes = std::shared_ptr<const std::vector<char>>;
+using Bytes = SharedBytes;
 
 // A storage that does one write at a time, in the order asked, when the test says so.
 struct Storage : NodeStorage {

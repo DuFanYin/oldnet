@@ -150,8 +150,8 @@ TEST(node_has_a_finished_steps_values_only_in_its_log)
 	// The node of at_home starts on its home shard, 0, with three logs. A log with a shard's own partial sum of the
 	// handoff counts for that shard, one without for the first shard of its stage. The log of its own stage counts
 	// for none, as that stage's nodes are asked anyway.
-	CHECK(fixture.node.membership().roster.find_entry(6)->former_shards.empty() &&
-		fixture.node.membership().roster.find_entry(6)->shard == 0);
+	CHECK(fixture.node.membership().roster().find_entry(6)->former_shards.empty() &&
+		fixture.node.membership().roster().find_entry(6)->shard == 0);
 	OneNode at_home({
 		.layout = make_block_layout(3, 2, 13, 1),
 		.id = 6,
@@ -162,8 +162,8 @@ TEST(node_has_a_finished_steps_values_only_in_its_log)
 		},
 	});
 	at_home.hear_last_node();
-	CHECK(at_home.node.membership().roster.find_entry(6) &&
-		at_home.node.membership().roster.find_entry(6)->former_shards == (std::vector<int32_t>{ 3, 4 }));
+	CHECK(at_home.node.membership().roster().find_entry(6) &&
+		at_home.node.membership().roster().find_entry(6)->former_shards == (std::vector<int32_t>{ 3, 4 }));
 }
 
 // ---- a log backfilled from the nodes of its stage

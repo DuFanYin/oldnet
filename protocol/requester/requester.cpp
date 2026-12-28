@@ -151,7 +151,7 @@ void Requester::answer_ask(int32_t to, const Ask &ask)
 
 void Requester::send_value(int32_t to, const Ask &ask, const std::vector<char> &value)
 {
-	for (const Piece &piece : asked_pieces(ask, value, timing.window_bytes(peer_records_.link_to(to))))
+	for (const Piece &piece : asked_pieces(ask, value, timing.window_bytes(config.link)))
 		network_.send(to, encode_piece(piece, id, group_id));
 }
 
@@ -220,7 +220,7 @@ int32_t Requester::choose_token_provider(const ValueName &token) const
 {
 	const int32_t last_asked = asked_token_.node;
 	std::vector<int32_t> nodes;
-	for (const auto &[endpoint, peer] : peer_records_.records_by_node)
+	for (const auto &[endpoint, peer] : peer_records_.records())
 		if (layout.is_node(endpoint) && holds(endpoint, peer, token))
 			nodes.push_back(endpoint);
 	const int32_t holder = peer_records_.next_candidate(nodes, now_, (uint32_t)id, last_asked);

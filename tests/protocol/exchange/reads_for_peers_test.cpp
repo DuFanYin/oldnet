@@ -20,7 +20,7 @@ constexpr uint64_t retention = 100;        // how long a value is held after its
 ValueName value_name(int32_t k) { return stage_output_name(request, 0, k); }
 ValueName range_name(int32_t k) { return weights_name(1, k); }
 
-ReadsForPeers::Bytes make_bytes(size_t n) { return std::make_shared<const std::vector<char>>(n, 'a'); }
+SharedBytes make_bytes(size_t n) { return std::make_shared<const std::vector<char>>(n, 'a'); }
 
 // The reads that start at an update.
 struct StartedReads {
@@ -173,7 +173,7 @@ TEST(reads_for_peers_holds_a_value_for_each_priority_apart)
 	started.update(reads_for_peers);  // the fourth, and then the extra copy
 	CHECK(started.names == (std::vector<ValueName>{ range_name(3), range_name(0) }));
 	reads_for_peers.finish_read(range_name(0), make_bytes(max_value_bytes), 200);
-	const ReadsForPeers::Bytes shared_bytes = reads_for_peers.find_bytes(range_name(0), Priority::extra_copy);
+	const SharedBytes shared_bytes = reads_for_peers.find_bytes(range_name(0), Priority::extra_copy);
 	reads_for_peers.record_provided(range_name(0), Priority::extra_copy, 200);
 	reads_for_peers.queue_read(range_name(0), Priority::background, 200);
 	started.update(reads_for_peers);
@@ -187,7 +187,7 @@ TEST(reads_for_peers_holds_a_value_for_each_priority_apart)
 	started.update(served_together);
 	served_together.finish_read(range_name(8), make_bytes(max_value_bytes), 10);
 	served_together.record_provided(range_name(8), Priority::background, 10);
-	const ReadsForPeers::Bytes extra_copy_bytes = served_together.find_bytes(range_name(8), Priority::extra_copy);
+	const SharedBytes extra_copy_bytes = served_together.find_bytes(range_name(8), Priority::extra_copy);
 	served_together.record_provided(range_name(8), Priority::extra_copy, 50);
 	served_together.drop_unused(11 + retention, retention, 0);
 	CHECK(started.names == (std::vector<ValueName>{ range_name(8) }) && extra_copy_bytes &&
@@ -208,8 +208,7 @@ TEST(reads_for_peers_holds_a_value_for_a_while_after_its_last_piece_left)
 	CHECK(ChangeList::take(arrived) == (std::vector<ValueName>{ range_name(0) }) &&
 		ChangeList::take(arrived).empty() && reads_for_peers.memory_bytes() == 100);
 	{
-		const ReadsForPeers::Bytes shared_bytes =
-			reads_for_peers.find_bytes(range_name(0), Priority::background);
+		const SharedBytes shared_bytes = reads_for_peers.find_bytes(range_name(0), Priority::background);
 		reads_for_peers.record_provided(range_name(0), Priority::background, 20);
 		reads_for_peers.drop_unused(1000, retention, 0);
 		CHECK(reads_for_peers.find_bytes(range_name(0), Priority::background));

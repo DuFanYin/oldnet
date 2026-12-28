@@ -21,10 +21,10 @@ static uint32_t gossip_stride(int32_t id, int32_t nodes)
 }
 
 Membership::Membership(const Env &env, std::vector<int32_t> &changed)
-	: peer_records(env.timing, env.config.link, env.layout.N),
-	  liveness(env.timing, env.config.link, env.layout.N),
-	  placement(env.graph),
-	  roster(env, placement),
+	: peer_records_(env.timing, env.config.link, env.layout.N),
+	  liveness_(env.timing, env.config.link, env.layout.N),
+	  placement_(env.graph),
+	  roster_(env, placement_),
 	  env_(env),
 	  changed_nodes_(changed),
 	  gossip_stride_(gossip_stride(env.id, env.layout.N))
@@ -33,8 +33,8 @@ Membership::Membership(const Env &env, std::vector<int32_t> &changed)
 
 bool Membership::raise_incarnation_past_roster()
 {
-	const std::optional<Incarnation> &other = roster.conflicting_incarnation();
-	return other && peer_records.raise_incarnation_past(*other);
+	const std::optional<Incarnation> &other = roster_.conflicting_incarnation();
+	return other && peer_records_.raise_incarnation_past(*other);
 }
 
 // ---- what comes in
@@ -48,17 +48,17 @@ bool Membership::record_datagram(const Datagram &datagram, uint64_t now)
 	// Set if this datagram shows that the network was cut: the network was whole until that time. Must be read
 	// before the datagram is recorded, which clears the ask it answers.
 	const std::optional<uint64_t> connected_until =
-		is_node ? peer_records.find_connected_until(datagram, now) : std::nullopt;
-	const RecordChange change = peer_records.record_datagram(datagram, now);
-	liveness.record_datagram(datagram, now);
-	const bool owes_datagram = roster.record_datagram(datagram, peer_records.incarnation, now);
+		is_node ? peer_records_.find_connected_until(datagram, now) : std::nullopt;
+	const RecordChange change = peer_records_.record_datagram(datagram, now);
+	liveness_.record_datagram(datagram, now);
+	const bool owes_datagram = roster_.record_datagram(datagram, peer_records_.incarnation, now);
 	const bool has_changed =
 		change.node_changed || change.lane_changed || change.responsiveness_changed || change.has_restarted;
 	if (is_node && has_changed)
 		changed_nodes_.push_back(sender);
 	// The network was cut, so the other nodes that timed out meanwhile may be present too.
 	if (connected_until)
-		for (int32_t node : peer_records.void_timeouts(now, *connected_until))
+		for (int32_t node : peer_records_.void_timeouts(now, *connected_until))
 			changed_nodes_.push_back(node);
 	return owes_datagram;
 }
@@ -66,16 +66,16 @@ bool Membership::record_datagram(const Datagram &datagram, uint64_t now)
 // Every node is recorded, and at most max_requesters requesters. One more is ignored until another is forgotten.
 bool Membership::may_keep_record_of(int32_t endpoint) const
 {
-	if (env_.layout.is_node(endpoint) || peer_records.records_by_node.count(endpoint))
+	if (env_.layout.is_node(endpoint) || peer_records_.records().count(endpoint))
 		return true;
-	const auto first_requester = peer_records.records_by_node.lower_bound(env_.layout.N);
-	return std::distance(first_requester, peer_records.records_by_node.end()) < env_.config.max_requesters;
+	const auto first_requester = peer_records_.records().lower_bound(env_.layout.N);
+	return std::distance(first_requester, peer_records_.records().end()) < env_.config.max_requesters;
 }
 
 // A forgotten requester has no record left for PeerRecords::take_time_changes to report, so it is noted here.
 void Membership::forget_timed_out_requesters(uint64_t now)
 {
-	for (int32_t requester : peer_records.forget_timed_out_requesters(now))
+	for (int32_t requester : peer_records_.forget_timed_out_requesters(now))
 		changed_nodes_.push_back(requester);
 }
 
@@ -83,17 +83,17 @@ void Membership::forget_timed_out_requesters(uint64_t now)
 
 std::vector<RosterEntry> Membership::entries_to_send(int32_t to, size_t room, uint64_t now)
 {
-	const bool is_responsive = peer_records.find_fresh_and_responsive(to, now) != nullptr;
-	return roster.entries_to_send(to, room, now, is_responsive);
+	const bool is_responsive = peer_records_.find_fresh_and_responsive(to, now) != nullptr;
+	return roster_.entries_to_send(to, room, now, is_responsive);
 }
 
 uint64_t Membership::stamp_and_record(int32_t to, Datagram &datagram, uint64_t now)
 {
-	datagram.stamp = peer_records.take_stamp(now);
+	datagram.stamp = peer_records_.take_stamp(now);
 	if (datagram.wants_answer)
-		peer_records.record_ask(to, datagram.stamp.time);
+		peer_records_.record_ask(to, datagram.stamp.time);
 	if (!datagram.roster_entries.empty())
-		roster.record_sent(to, datagram.stamp.time, now);
+		roster_.record_sent(to, datagram.stamp.time, now);
 	return datagram.stamp.time;
 }
 
@@ -129,12 +129,12 @@ bool Membership::finish_gossip(const Datagram &datagram)
 std::vector<int32_t> Membership::take_changed_nodes(uint64_t now)
 {
 	std::vector<int32_t> taken = std::exchange(changed_nodes_, {});
-	for (int32_t endpoint : peer_records.take_time_changes(now))
+	for (int32_t endpoint : peer_records_.take_time_changes(now))
 		taken.push_back(endpoint);
-	for (int32_t node : liveness.take_changes(now)) {
+	for (int32_t node : liveness_.take_changes(now)) {
 		if (node == env_.id)
 			continue;
-		placement.set_failed(node, liveness.was_reported_failed(node));
+		placement_.set_failed(node, liveness_.was_reported_failed(node));
 		taken.push_back(node);
 	}
 	return taken;
@@ -143,10 +143,10 @@ std::vector<int32_t> Membership::take_changed_nodes(uint64_t now)
 int32_t Membership::find_liveness_mismatch(uint64_t now) const
 {
 	// While it hears no one it judges no one, and the placement stays as it was.
-	if (!liveness.is_connected(now))
+	if (!liveness_.is_connected(now))
 		return no_node;
 	for (int32_t node = 0; node < env_.layout.N; node++)
-		if (node != env_.id && placement.is_failed(node) != liveness.is_failed(node, now))
+		if (node != env_.id && placement_.is_failed(node) != liveness_.is_failed(node, now))
 			return node;
 	return no_node;
 }

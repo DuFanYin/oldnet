@@ -43,14 +43,18 @@ TEST(missing_values_have_two_ranges_for_each_provider)
 	OneLane node(0, eight_ranges(layout), layout);  // node 0 on shard 0, its storage empty
 	const FetchTable empty_table;
 	// nothing is being pulled yet
-	CHECK(find_weights_to_fetch(node.hosted_shard, empty_table, 2, true, false).missing_values.empty());
+	CHECK(find_weights_to_fetch(node.hosted_shard, empty_table, 2, Priority::background, false)
+			.missing_values.empty());
 	CHECK(node.hosted_shard.start_pull() && node.hosted_shard.is_pulling_own_shard() &&
-		!is_pulling_extra_copy(node.hosted_shard, true) && is_pulling_extra_copy(node.hosted_shard, false));
+		pull_priority(node.hosted_shard, true) == Priority::background &&
+		pull_priority(node.hosted_shard, false) == Priority::extra_copy);
 	const int max_providers = node.env.config.link.max_providers();
-	const WeightsToFetch from_one = find_weights_to_fetch(node.hosted_shard, empty_table, 1, true, false);
-	const WeightsToFetch from_two = find_weights_to_fetch(node.hosted_shard, empty_table, 2, true, false);
+	const WeightsToFetch from_one =
+		find_weights_to_fetch(node.hosted_shard, empty_table, 1, Priority::background, false);
+	const WeightsToFetch from_two =
+		find_weights_to_fetch(node.hosted_shard, empty_table, 2, Priority::background, false);
 	const WeightsToFetch from_many =
-		find_weights_to_fetch(node.hosted_shard, empty_table, max_providers, true, false);
+		find_weights_to_fetch(node.hosted_shard, empty_table, max_providers, Priority::background, false);
 	CHECK(from_one.missing_values.size() == (size_t)HostedShard::ranges_per_provider && from_one.slot_count == 1 &&
 		from_one.missing_values[0].name == weights_name(0, 0) &&
 		from_one.missing_values[0].priority == Priority::background);
@@ -60,16 +64,18 @@ TEST(missing_values_have_two_ranges_for_each_provider)
 			std::min<size_t>(8, (size_t)(max_providers * HostedShard::ranges_per_provider)) &&
 		from_many.slot_count == std::min(max_providers, 8));
 	// an extra copy
-	const WeightsToFetch extra_copy = find_weights_to_fetch(node.hosted_shard, empty_table, 2, false, false);
+	const WeightsToFetch extra_copy =
+		find_weights_to_fetch(node.hosted_shard, empty_table, 2, Priority::extra_copy, false);
 	CHECK(extra_copy.missing_values.size() == from_two.missing_values.size() && extra_copy.slot_count == 0 &&
 		extra_copy.missing_values[0].priority == Priority::extra_copy);
 	FetchTable table;
 	table.replace_all({ MissingValue{ weights_name(0, 1) } });
-	const WeightsToFetch while_pressed = find_weights_to_fetch(node.hosted_shard, table, 2, false, true);
+	const WeightsToFetch while_pressed =
+		find_weights_to_fetch(node.hosted_shard, table, 2, Priority::extra_copy, true);
 	CHECK(names(while_pressed.missing_values) == std::vector<ValueName>{ weights_name(0, 1) } &&
 		while_pressed.slot_count == 0);
 	// the first copy goes on regardless
-	CHECK(find_weights_to_fetch(node.hosted_shard, table, 2, true, true).missing_values.size() ==
+	CHECK(find_weights_to_fetch(node.hosted_shard, table, 2, Priority::background, true).missing_values.size() ==
 		from_two.missing_values.size());
 }
 
@@ -87,24 +93,24 @@ TEST(missing_values_of_a_header_are_asked_from_the_node_that_reported_them)
 	// node 3 was never heard from
 	CHECK(request_holders.sources().size() == 1 &&
 		find_header_values_to_fetch(
-			world.membership.peer_records, node.headers, request_holders.sources(), nullptr, now)
+			world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, now)
 			.empty());
 	world.receive_record(3, 1, 2, 150, 200);
 	const std::vector<MissingValue> first = find_header_values_to_fetch(
-		world.membership.peer_records, node.headers, request_holders.sources(), nullptr, now);
+		world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, now);
 	CHECK(first.size() == 1 && first[0].name == request_name(node.request) && first[0].likely_holder == 3 &&
 		first[0].only_from_likely_holder && first[0].priority == Priority::background &&
 		first[0].blocked_since == BlockedSince::not_blocking);
 	node.put_request();  // the prompt is one step: tokens are missing from step 1 on
 	const int32_t first_missing = node.headers.first_missing_token_step(node.request).value();
 	const std::vector<MissingValue> tokens = find_header_values_to_fetch(
-		world.membership.peer_records, node.headers, request_holders.sources(), nullptr, now);
+		world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, now);
 	CHECK(tokens.size() == (size_t)max_header_names && tokens[0].name == token_name(node.request, first_missing) &&
 		tokens.back().name == token_name(node.request, first_missing + max_header_names - 1));
 	FetchTable run_table;
 	run_table.replace_all({ MissingValue{ token_name(node.request, first_missing) } });
 	CHECK(find_header_values_to_fetch(
-		      world.membership.peer_records, node.headers, request_holders.sources(), &run_table, now)[0]
+		      world.membership.peer_records(), node.headers, request_holders.sources(), &run_table, now)[0]
 			.name == token_name(node.request, first_missing + 1));
 	request_holders.drop_outdated(node.headers);
 	CHECK(request_holders.sources().size() == 1);
@@ -242,9 +248,8 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 			for (const MissingValue &missing_value : fetch_table.missing_values())
 				CHECK(!node.lane.has_locally(missing_value.name) &&
 					!(node.lane.has_locally(partial_sum_name(request, 1, head_allreduce, 3)) &&
-						(missing_value.name.stage_or_shard == 5 ||
-							missing_value.name.stage_or_shard == 6) &&
-						missing_value.name.kind == ValueKind::partial_sum));
+						missing_value.name.kind == ValueKind::partial_sum &&
+						(missing_value.name.shard() == 5 || missing_value.name.shard() == 6)));
 		}
 	}
 	CHECK(done_count > 1000 && missing_sum_count > 1000);

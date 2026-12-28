@@ -20,17 +20,17 @@ using namespace node_tests;
 TEST(node_ignores_datagrams_from_itself_and_from_unknown_senders)
 {
 	OneNode fixture;
-	const Incarnation incarnation = fixture.node.membership().peer_records.incarnation;
+	const Incarnation incarnation = fixture.node.membership().peer_records().incarnation;
 	const Stamp later_stamp{ .incarnation = { .number = incarnation.number + 4, .nonce = 9 }, .time = fixture.now };
 	const uint64_t before = fixture.node.counts().datagrams_in;
 	for (int sender : { fixture.node.env.id, -1 }) {
 		fixture.hear({ .node = sender, .shard = 0, .echo = later_stamp });
-		CHECK(fixture.node.membership().peer_records.incarnation == incarnation,
+		CHECK(fixture.node.membership().peer_records().incarnation == incarnation,
 			std::format("said by {}", sender));
 		CHECK(fixture.node.counts().datagrams_in == before);
 	}
 	fixture.hear({ .node = 2, .shard = 0, .echo = later_stamp });
-	CHECK(fixture.node.membership().peer_records.incarnation.number == incarnation.number + 5);
+	CHECK(fixture.node.membership().peer_records().incarnation.number == incarnation.number + 5);
 	CHECK(fixture.node.counts().datagrams_in == before + 1);
 }
 
@@ -333,7 +333,7 @@ TEST(node_reports_at_most_three_requests_and_news_first)
 TEST(node_gossips_with_every_node_and_tells_its_roster_entry_after_a_move)
 {
 	OneNode fixture({ .id = 3 });
-	const Roster &roster = fixture.node.membership().roster;
+	const Roster &roster = fixture.node.membership().roster();
 	// The last node speaks, having heard the last datagram sent to it.
 	const auto hear_and_echo = [&](bool wants_answer) {
 		if (const auto last = fixture.network.last_stamps.find(fixture.last_node);
@@ -383,6 +383,6 @@ TEST(node_gossips_with_every_node_and_tells_its_roster_entry_after_a_move)
 		.former_shards = {} } };
 	hear_and_echo(false);
 	const Incarnation after{ .number = 6, .nonce = 1 };
-	CHECK(fixture.node.membership().peer_records.incarnation == after);
+	CHECK(fixture.node.membership().peer_records().incarnation == after);
 	CHECK(roster.find_entry(3)->incarnation == after && roster.find_entry(3)->shard == 0);
 }

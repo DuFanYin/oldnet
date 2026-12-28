@@ -43,8 +43,8 @@ bool PeerRecords::raise_incarnation_past(const Incarnation &other)
 
 const PeerRecord *PeerRecords::find_record(int32_t endpoint) const
 {
-	const auto found = records_by_node.find(endpoint);
-	return found == records_by_node.end() ? nullptr : &found->second;
+	const auto found = records_by_node_.find(endpoint);
+	return found == records_by_node_.end() ? nullptr : &found->second;
 }
 
 bool PeerRecords::has_timed_out(int32_t endpoint, uint64_t now) const
@@ -56,7 +56,7 @@ bool PeerRecords::has_timed_out(int32_t endpoint, uint64_t now) const
 bool PeerRecords::is_unresponsive(int32_t endpoint, uint64_t now) const
 {
 	const PeerRecord *peer = find_record(endpoint);
-	return peer && is_unresponsive(endpoint, *peer, now);
+	return peer && is_unresponsive(*peer, now);
 }
 
 const PeerRecord *PeerRecords::find_fresh(int32_t endpoint, uint64_t now) const
@@ -68,7 +68,7 @@ const PeerRecord *PeerRecords::find_fresh(int32_t endpoint, uint64_t now) const
 const PeerRecord *PeerRecords::find_fresh_and_responsive(int32_t endpoint, uint64_t now) const
 {
 	const PeerRecord *peer = find_record(endpoint);
-	return peer && is_fresh_and_responsive(endpoint, *peer, now) ? peer : nullptr;
+	return peer && is_fresh_and_responsive(*peer, now) ? peer : nullptr;
 }
 
 const LaneRecord *PeerRecords::find_fresh_lane_record(int32_t node, const RequestId &request, uint64_t now) const
@@ -122,9 +122,9 @@ std::optional<uint64_t> PeerRecords::find_connected_until(const Datagram &datagr
 RecordChange PeerRecords::record_datagram(const Datagram &datagram, uint64_t now)
 {
 	const int32_t sender = datagram.sender;
-	PeerRecord &peer = records_by_node[sender];
+	PeerRecord &peer = records_by_node_[sender];
 	const bool was_fresh = is_within_timeout(peer.echo, now);
-	const bool was_responsive = is_fresh_and_responsive(sender, peer, now);
+	const bool was_responsive = is_fresh_and_responsive(peer, now);
 
 	RecordChange change;
 	change.has_restarted = peer.latest_stamp.time != 0 &&
@@ -143,7 +143,7 @@ RecordChange PeerRecords::record_datagram(const Datagram &datagram, uint64_t now
 		if (!datagram.request_reports.empty())
 			peer.last_reported_requester = datagram.request_reports.front().request.requester;
 	}
-	change.responsiveness_changed = was_responsive != is_fresh_and_responsive(sender, peer, now);
+	change.responsiveness_changed = was_responsive != is_fresh_and_responsive(peer, now);
 	schedule_check(sender, peer);
 	return change;
 }
@@ -157,7 +157,7 @@ void PeerRecords::record_answer(int32_t endpoint, PeerRecord &peer, uint64_t ech
 	clear_ask(endpoint, peer);
 	if (peer.last_ask_stamp > echo) {
 		peer.unanswered_since = peer.last_ask_stamp;
-		retries_.insert({ next_retry_at(endpoint, peer), endpoint });
+		retries_.insert({ next_retry_at(peer), endpoint });
 	} else {
 		peer.unanswered_since = 0;
 		peer.unanswered_repeats = 0;
@@ -171,9 +171,9 @@ std::vector<int32_t> PeerRecords::take_time_changes(uint64_t now)
 	while (!checks_.empty() && checks_.begin()->first <= now) {
 		const int32_t endpoint = checks_.begin()->second;
 		checks_.erase(checks_.begin());
-		const auto found = records_by_node.find(endpoint);
+		const auto found = records_by_node_.find(endpoint);
 		// The check of a requester that was forgotten is still in the list.
-		if (found == records_by_node.end())
+		if (found == records_by_node_.end())
 			continue;
 		PeerRecord &peer = found->second;
 		peer.next_check_at = 0;
@@ -198,11 +198,11 @@ std::vector<int32_t> PeerRecords::void_timeouts(uint64_t now, uint64_t connected
 	for (auto check = checks_.begin(); check != checks_.end() && check->first <= now; ++check) {
 		const int32_t endpoint = check->second;
 		if (endpoint < nodes && has_timed_out(endpoint, now) &&
-			records_by_node.at(endpoint).unanswered_since >= earliest_voidable_ask)
+			records_by_node_.at(endpoint).unanswered_since >= earliest_voidable_ask)
 			voided.insert(endpoint);
 	}
 	for (int32_t node : voided) {
-		PeerRecord &peer = records_by_node.at(node);
+		PeerRecord &peer = records_by_node_.at(node);
 		clear_ask(node, peer);
 		peer.unanswered_since = 0;
 		peer.last_ask_stamp = 0;
@@ -221,7 +221,7 @@ void PeerRecords::schedule_check(int32_t endpoint, PeerRecord &peer)
 	};
 	const Span spans[] = {
 		{ .from = peer.echo, .length = timing.failure_timeout },
-		{ .from = peer.unanswered_since, .length = timing.unresponsive_after(link_to(endpoint)) },
+		{ .from = peer.unanswered_since, .length = timing.unresponsive_after(nominal_) },
 		{ .from = peer.unanswered_since, .length = timing.failure_timeout },
 	};
 	uint64_t next = 0;  // 0: never
@@ -244,41 +244,41 @@ void PeerRecords::schedule_check(int32_t endpoint, PeerRecord &peer)
 
 void PeerRecords::record_ask(int32_t endpoint, uint64_t stamp)
 {
-	PeerRecord &peer = records_by_node[endpoint];
-	const bool was_in_retries = retries_.erase({ next_retry_at(endpoint, peer), endpoint }) > 0;
+	PeerRecord &peer = records_by_node_[endpoint];
+	const bool was_in_retries = retries_.erase({ next_retry_at(peer), endpoint }) > 0;
 	peer.last_ask_stamp = stamp;
 	if (peer.unanswered_since != 0) {
 		peer.unanswered_repeats++;
 		if (was_in_retries)
-			retries_.insert({ next_retry_at(endpoint, peer), endpoint });
+			retries_.insert({ next_retry_at(peer), endpoint });
 		return;
 	}
 	peer.unanswered_since = stamp;
 	peer.unanswered_repeats = 0;
-	retries_.insert({ next_retry_at(endpoint, peer), endpoint });
+	retries_.insert({ next_retry_at(peer), endpoint });
 	schedule_check(endpoint, peer);
 }
 
 // From the latest ask to the next: Timing::retry_interval, doubled with each repeat, at most a failure timeout.
-uint64_t PeerRecords::retry_interval_for(int32_t endpoint, const PeerRecord &peer) const
+uint64_t PeerRecords::retry_interval_for(const PeerRecord &peer) const
 {
 	// The bound of 20 only keeps the shift from overflowing.
 	const uint32_t doublings = std::min<uint32_t>(peer.unanswered_repeats, 20);
-	return std::min(timing.retry_interval(link_to(endpoint)) << doublings, timing.failure_timeout);
+	return std::min(timing.retry_interval(nominal_) << doublings, timing.failure_timeout);
 }
 
 // Takes the endpoint out of retries_ or timed_out_. Call before its ask fields change: its place there is found by
 // them.
 void PeerRecords::clear_ask(int32_t endpoint, const PeerRecord &peer)
 {
-	if (!retries_.erase({ next_retry_at(endpoint, peer), endpoint }))
+	if (!retries_.erase({ next_retry_at(peer), endpoint }))
 		timed_out_.erase({ peer.unanswered_since, endpoint });
 }
 
 // The endpoint has timed out: due_retries() does not return it.
 void PeerRecords::stop_retrying(int32_t endpoint, const PeerRecord &peer)
 {
-	retries_.erase({ next_retry_at(endpoint, peer), endpoint });
+	retries_.erase({ next_retry_at(peer), endpoint });
 	if (endpoint < nodes)
 		timed_out_.insert({ peer.unanswered_since, endpoint });
 }
@@ -290,7 +290,7 @@ std::vector<int32_t> PeerRecords::due_retries(uint64_t now)
 		due.insert(retry->second);
 	std::vector<int32_t> to_ask_again;
 	for (int32_t endpoint : due) {
-		const PeerRecord &peer = records_by_node.at(endpoint);
+		const PeerRecord &peer = records_by_node_.at(endpoint);
 		// take_time_changes() may have taken it out already, but takes out nodes alone, and a requester's own
 		// process never calls it.
 		if (has_timed_out(peer, now))
@@ -306,8 +306,8 @@ bool PeerRecords::is_ask_due(int32_t endpoint, uint64_t now) const
 	const PeerRecord *peer = find_record(endpoint);
 	if (!peer || peer->last_ask_stamp == 0)
 		return true;
-	return now >= (peer->unanswered_since != 0 ? next_retry_at(endpoint, *peer)
-						   : peer->last_ask_stamp + timing.refresh_interval);
+	return now >=
+		(peer->unanswered_since != 0 ? next_retry_at(*peer) : peer->last_ask_stamp + timing.refresh_interval);
 }
 
 int32_t PeerRecords::next_candidate(
@@ -331,7 +331,7 @@ int32_t PeerRecords::next_candidate(
 
 void PeerRecords::start_timeout(int32_t endpoint, uint64_t now)
 {
-	PeerRecord &peer = records_by_node[endpoint];
+	PeerRecord &peer = records_by_node_[endpoint];
 	if (peer.unanswered_since != 0 || is_fresh(peer, now))
 		return;
 	peer.unanswered_since = now;
@@ -341,15 +341,15 @@ void PeerRecords::start_timeout(int32_t endpoint, uint64_t now)
 std::vector<int32_t> PeerRecords::forget_timed_out_requesters(uint64_t now)
 {
 	std::vector<int32_t> forgotten;
-	for (auto each = records_by_node.lower_bound(nodes); each != records_by_node.end();) {
+	for (auto each = records_by_node_.lower_bound(nodes); each != records_by_node_.end();) {
 		const int32_t requester = each->first;
 		start_timeout(requester, now);
 		if (!has_timed_out(each->second, now)) {
 			++each;
 			continue;
 		}
-		retries_.erase({ next_retry_at(requester, each->second), requester });
-		each = records_by_node.erase(each);
+		retries_.erase({ next_retry_at(each->second), requester });
+		each = records_by_node_.erase(each);
 		forgotten.push_back(requester);
 	}
 	return forgotten;

@@ -10,11 +10,8 @@ FetchState::LostPieces FetchState::take_lost_pieces(uint64_t now)
 {
 	if (loss_deadline_ == 0 || now < loss_deadline_)
 		return {};
-	const LostPieces lost{ .sender = lost_sender_, .covers_all_missing = loss_covers_all_missing_ };
 	loss_deadline_ = 0;
-	loss_covers_all_missing_ = false;
-	lost_sender_ = no_node;
-	return lost;
+	return std::exchange(lost_pieces_, {});
 }
 
 void FetchState::start_attempt(int32_t counterpart, bool is_counterpart_silent, uint64_t now)
@@ -224,8 +221,7 @@ void FetchTable::commit()
 		if (entry == states_.end() || !entry->second.positions_.empty())
 			continue;
 		erase(entry);
-		if (assemblies_.erase(name) > 0 && arriving_changed_)
-			arriving_changed_->push_back(name);
+		assemblies_.erase(name);
 	}
 }
 
@@ -246,12 +242,6 @@ std::vector<MissingValue> FetchTable::missing_values() const
 				out.push_back(*missing_value);
 		}
 	return out;
-}
-
-const FetchState *FetchTable::find(const ValueName &name) const
-{
-	const auto found = states_.find(name);
-	return found != states_.end() ? &found->second : nullptr;
 }
 
 const PieceAssembly *FetchTable::find_assembly(const ValueName &name) const
@@ -479,14 +469,6 @@ void FetchTable::record_held(
 		fetch.update_stalled(answer, stamp, min_gap);
 }
 
-PieceAssembly &FetchTable::start_assembly(const ValueName &name)
-{
-	const auto [assembly, is_new] = assemblies_.try_emplace(name);
-	if (is_new && arriving_changed_)
-		arriving_changed_->push_back(name);
-	return assembly->second;
-}
-
 // A piece counts whichever node sent it: a value's bytes are the same on every node.
 FetchTable::PieceResult FetchTable::take_piece(
 	const Piece &piece, int32_t node, const Incarnation &incarnation, uint64_t now, uint64_t max_jitter)
@@ -500,7 +482,7 @@ FetchTable::PieceResult FetchTable::take_piece(
 		.is_added = false,
 		.priority = fetch.priority_,
 		.whole = {} };
-	PieceAssembly &assembly = start_assembly(piece.name);
+	PieceAssembly &assembly = assemblies_[piece.name];
 	const PieceAssembly::AddResult put_result = assembly.add_piece(piece);
 	count_unsized_switches(fetch, assembly.total_bytes);
 	if (put_result == PieceAssembly::AddResult::nothing) {
@@ -513,7 +495,7 @@ FetchTable::PieceResult FetchTable::take_piece(
 	}
 	if (put_result == PieceAssembly::AddResult::parity_kept) {
 		fetch.record_sender(node);
-		set_loss_deadline(fetch, now + max_jitter, false, node);
+		set_loss_deadline(fetch, now + max_jitter, { .sender = node, .covers_all_missing = false });
 		return result;
 	}
 	fetch.record_holder(node, incarnation);
@@ -532,7 +514,7 @@ void FetchTable::on_piece_added(FetchState &fetch, const PieceAssembly &assembly
 	if (fetch.suspended_until_ != 0)
 		restart_retry_interval(fetch, now);
 	// Without a kept parity, nothing of its group is missing.
-	if (!fetch.loss_covers_all_missing_ && !assembly.kept_parity)
+	if (!fetch.lost_pieces_.covers_all_missing && !assembly.kept_parity)
 		fetch.loss_deadline_ = 0;
 	// Except when suspended, a piece does not postpone the next ask: a node may stop sending if it is not asked
 	// again (Timing::ask_expires_after).
@@ -546,8 +528,6 @@ std::vector<char> FetchTable::finish_value(std::map<ValueName, FetchState>::iter
 	const auto assembly = assemblies_.find(name);
 	std::vector<char> bytes = std::move(assembly->second.bytes);
 	assemblies_.erase(assembly);
-	if (arriving_changed_)
-		arriving_changed_->push_back(name);
 	completed_.emplace_back(name, std::move(entry->second.positions_));
 	erase(entry);
 	return bytes;
@@ -604,16 +584,15 @@ void FetchTable::count_duplicate(const FetchState &fetch, const Piece &piece, in
 void FetchTable::set_loss_deadline(const ValueName &name, uint64_t deadline, int32_t sender)
 {
 	if (FetchState *fetch = find(name))
-		set_loss_deadline(*fetch, deadline, true, sender);
+		set_loss_deadline(*fetch, deadline, { .sender = sender, .covers_all_missing = true });
 }
 
-void FetchTable::set_loss_deadline(FetchState &fetch, uint64_t deadline, bool covers_all_missing, int32_t sender)
+void FetchTable::set_loss_deadline(FetchState &fetch, uint64_t deadline, const FetchState::LostPieces &lost_pieces)
 {
-	if (fetch.loss_deadline_ != 0 && fetch.loss_covers_all_missing_)
+	if (fetch.loss_deadline_ != 0 && fetch.lost_pieces_.covers_all_missing)
 		return;
 	fetch.loss_deadline_ = deadline;
-	fetch.loss_covers_all_missing_ = covers_all_missing;
-	fetch.lost_sender_ = sender;
+	fetch.lost_pieces_ = lost_pieces;
 	lower_next_loss_deadline(deadline);
 }
 
@@ -665,6 +644,12 @@ std::string FetchTable::describe_waiting(uint64_t now) const
 			line += std::format("; {} {} of {} pieces missing", name.str(), assembly.missing_count,
 				assembly.arrived.size());
 	return line;
+}
+
+const FetchState *FetchTable::find(const ValueName &name) const
+{
+	const auto found = states_.find(name);
+	return found != states_.end() ? &found->second : nullptr;
 }
 
 }  // namespace protocol

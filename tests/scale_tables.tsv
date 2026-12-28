@@ -1,7 +1,8 @@
 # The tables in protocol/ that have an entry a node, or an entry a node of one shard or of one stage
 # (tests/scale_bounds.py): file that declares it, name (a function that hands one out: with its (), and what it is
 # called with if anything), what its entries are of, tab-separated. Every walk of one is listed in scale_bounds.tsv.
-protocol/membership/peer_records.h	records_by_node	the endpoints heard of: every node, and the requesters heard (GroupConfig::max_requesters at most)
+protocol/membership/peer_records.h	records_by_node_	the endpoints heard of: every node, and the requesters heard (GroupConfig::max_requesters at most)
+protocol/membership/peer_records.h	records()	the same table, as others read it
 protocol/membership/liveness.h	last_known_alive_	every node: when it was last known alive
 protocol/membership/peer_records.h	checks_	the endpoints heard of, by when each is next looked at
 protocol/membership/roster.h	entries_	the roster: the entry of each node that said it is not as the layout has it

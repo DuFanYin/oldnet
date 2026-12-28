@@ -57,16 +57,18 @@ struct RecordChange {
 // comes. It is never evidence.
 class PeerRecords {
 public:
-	// nominal: the link taken for every endpoint (link_to). nodes: their number; an endpoint numbered from there on
+	// nominal: the link taken for every endpoint. nodes: their number; an endpoint numbered from there on
 	// is a requester.
 	PeerRecords(const Timing &timing, const Link &nominal, int32_t nodes);
 	const Timing timing;
 	const int32_t nodes;
-	std::map<int32_t, PeerRecord> records_by_node;
+	// What it has of each endpoint, by id. Only this class changes them.
+	const std::map<int32_t, PeerRecord> &records() const { return records_by_node_; }
+	const PeerRecord *find_record(int32_t endpoint) const;  // nullptr: it has none
 
 	// ---- this endpoint's own incarnation and stamps
 	Incarnation incarnation;  // a requester's stays 0
-	uint64_t started_at = 0;  // when its process started, by its clock
+	uint64_t started_at = 0;  // when its process started, by its clock; the protocol does not read it
 	void start_process(uint64_t now, const Incarnation &own_incarnation);
 	// The stamp for a datagram sent now: the clock's time, or one more than the last stamp if that is later. No two
 	// are the same.
@@ -90,8 +92,6 @@ public:
 	bool is_fresh(const PeerRecord &peer, uint64_t now) const { return is_within_timeout(peer.echo, now); }
 	bool has_timed_out(int32_t endpoint, uint64_t now) const;
 	bool is_unresponsive(int32_t endpoint, uint64_t now) const;
-	// Every timing that depends on the peer reads its link here.
-	const Link &link_to(int32_t) const { return nominal_; }
 	const PeerRecord *find_fresh(int32_t endpoint, uint64_t now) const;
 	// Its record if it is fresh and not unresponsive: a value may be asked of it by what it said.
 	const PeerRecord *find_fresh_and_responsive(int32_t endpoint, uint64_t now) const;
@@ -174,8 +174,6 @@ public:
 	}
 
 private:
-	const PeerRecord *find_record(int32_t endpoint) const;
-
 	// `echo` may be a little past `now`: take_stamp() never gives the same stamp twice.
 	bool is_within_timeout(uint64_t echo, uint64_t now) const
 	{
@@ -190,25 +188,23 @@ private:
 	{
 		return unanswered_time(peer, now) > timing.failure_timeout;
 	}
-	bool is_unresponsive(int32_t endpoint, const PeerRecord &peer, uint64_t now) const
+	bool is_unresponsive(const PeerRecord &peer, uint64_t now) const
 	{
-		return unanswered_time(peer, now) > timing.unresponsive_after(link_to(endpoint));
+		return unanswered_time(peer, now) > timing.unresponsive_after(nominal_);
 	}
-	bool is_fresh_and_responsive(int32_t endpoint, const PeerRecord &peer, uint64_t now) const
+	bool is_fresh_and_responsive(const PeerRecord &peer, uint64_t now) const
 	{
-		return is_within_timeout(peer.echo, now) && !is_unresponsive(endpoint, peer, now);
+		return is_within_timeout(peer.echo, now) && !is_unresponsive(peer, now);
 	}
 
-	uint64_t retry_interval_for(int32_t endpoint, const PeerRecord &peer) const;
-	uint64_t next_retry_at(int32_t endpoint, const PeerRecord &peer) const
-	{
-		return peer.last_ask_stamp + retry_interval_for(endpoint, peer);
-	}
+	uint64_t retry_interval_for(const PeerRecord &peer) const;
+	uint64_t next_retry_at(const PeerRecord &peer) const { return peer.last_ask_stamp + retry_interval_for(peer); }
 	void record_answer(int32_t endpoint, PeerRecord &peer, uint64_t echo);
 	void clear_ask(int32_t endpoint, const PeerRecord &peer);
 	void stop_retrying(int32_t endpoint, const PeerRecord &peer);
 	void schedule_check(int32_t endpoint, PeerRecord &peer);
 
+	std::map<int32_t, PeerRecord> records_by_node_;
 	const Link nominal_;
 	uint64_t last_stamp_ = 0;
 	// The endpoints with an unanswered ask that is still repeated, by when to repeat it.

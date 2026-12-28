@@ -39,15 +39,15 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	  request_headers_(logs_, storage_, env.config.n_ctx, changes_.new_header_values),
 	  request_reporter_(layout.N),
 	  lane_(env, verifier_, hosted_shard_, compute_, storage_, logs_, request_headers_, changes_),
-	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, membership_.placement, storage_, changes_),
-	  provider_(env, verifier_, membership_.peer_records, uplink_, local_values_),
-	  fetcher_(env, verifier_, membership_.peer_records, membership_.placement, hosted_shard_, storage_,
-		  request_headers_, lane_, changes_)
+	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, storage_, changes_),
+	  provider_(env, verifier_, uplink_, local_values_),
+	  fetcher_(env, verifier_, membership_.peer_records(), membership_.placement(), hosted_shard_, storage_,
+		  request_headers_, lane_)
 {
 	if (make_optimizations(settings).kept_asks) {
 		provider_.attach(&kept_ask_provider_.emplace(env, verifier_, local_values_));
 		fetcher_.attach(&kept_ask_fetcher_.emplace(
-			env, membership_.peer_records, lane_, hosted_shard_, request_headers_, fetcher_));
+			env, membership_.peer_records(), lane_, hosted_shard_, request_headers_, fetcher_));
 	}
 }
 
@@ -221,7 +221,7 @@ void Node::reconcile()
 	update_own_entry();
 	node_record_ = NodeRecord{ .shard = hosted_shard_.current_shard(),
 		.is_loaded = hosted_shard_.is_loaded(),
-		.storage_diff = membership_.roster.own_entry().storage_diff };
+		.storage_diff = membership_.roster().own_entry().storage_diff };
 	lane_.update_record();
 	// The change list is taken here and nowhere else, each list once. held_changed has two readers,
 	// answer_kept_asks and make_asks, and both read this one copy. changed_nodes is taken before make_asks, which
@@ -249,7 +249,6 @@ void Node::reconcile()
 			membership_.find_liveness_mismatch(now_));
 	});
 	taken_changes.run_value_puts = ChangeList::take(changes_.run_value_puts);
-	taken_changes.arriving_changed = ChangeList::take(changes_.arriving_changed);
 	send_asks(fetcher_.make_asks(taken_changes, shard_peers_.should_pull_first_copy(), now_));
 	use_free_uplink();
 }
@@ -282,7 +281,7 @@ bool Node::take_own_rows()
 	const std::optional<ValueName> rows = lane_.find_missing_rows();
 	if (!rows)
 		return false;
-	if (const RunValues::Bytes bytes = local_values_.find_bytes(LocalPlace::run, *rows, Priority::step)) {
+	if (const SharedBytes bytes = local_values_.find_bytes(LocalPlace::run, *rows, Priority::step)) {
 		lane_.take_own_rows(*rows, *bytes);
 		return true;
 	}

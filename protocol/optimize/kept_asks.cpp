@@ -370,7 +370,7 @@ std::vector<FetchHook::Deadline> KeptAskFetcher::on_piece(LocalPlace local_place
 	std::vector<Deadline> deadlines;
 	if (!result.is_first)
 		return deadlines;
-	const uint64_t deadline = now + peer_records_.link_to(sender).max_jitter_ns;
+	const uint64_t deadline = now + env_.config.link.max_jitter_ns;
 	for (const auto &[other, kept_ask] : states) {
 		const FetchState *fetch = find_fetch_kept_by(sender, local_place, other);
 		if (fetch && fetch->priority() == result.priority && env_.graph.is_produced_before(other, name))

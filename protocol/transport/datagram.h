@@ -42,8 +42,7 @@ struct Answer {
 	ValueName name;
 	// It holds the value, in memory or in storage, or produces it on demand for this ask.
 	bool is_held = false;
-	// Only if is_held: the bytes of the ask's priority that leave its uplink first. Below 2^32 - 3, because the
-	// wire uses the values above as codes.
+	// Only if is_held: the bytes of the ask's priority that leave its uplink first, max_bytes_ahead at most.
 	uint32_t bytes_ahead = 0;
 	// Only if is_held: a value that is still being read from storage or produced on demand, this one or one before
 	// it, leaves next. Such an answer is not compared with others.
@@ -53,6 +52,9 @@ struct Answer {
 	bool is_ask_kept = false;
 	bool operator==(const Answer &) const = default;
 };
+
+// The most that Answer::bytes_ahead says: the wire uses the three values above it as codes.
+constexpr uint32_t max_bytes_ahead = UINT32_MAX - 3;
 
 // Repeats in one word all the asks that the sender left with the receiver and that the receiver confirmed keeping
 // (Answer::is_ask_kept): their count and the xor of their names' digests (name_digest). If the receiver keeps the same

@@ -12,15 +12,15 @@ namespace protocol {
 bool OnDemandValues::can_produce(const ValueName &name) const
 {
 	const RequestHeaders::LoadedRequest *request = lane_.loaded_request();
-	return request && name.step < request->steps.step_count() && lane_.env().graph.is_on_demand(name) &&
-		name.stage_or_shard == hosted_shard_.current_shard();
+	return request && name.request == lane_.request() && name.step < request->steps.step_count() &&
+		lane_.env().graph.is_on_demand(name) && name.shard() == hosted_shard_.current_shard();
 }
 
 bool OnDemandValues::stores_tables_of(const ValueName &rows) const
 {
 	const RequestHeaders::LoadedRequest *request = lane_.loaded_request();
 	return request && rows.request == lane_.request() && rows.step < request->steps.step_count() &&
-		hosted_shard_.stored_tables().contains(rows.stage_or_shard);
+		hosted_shard_.stored_tables().contains(rows.stage());
 }
 
 bool OnDemandValues::can_read_rows(const ValueName &name) const
@@ -40,7 +40,7 @@ std::vector<ValueName> OnDemandValues::inputs_of(const ValueName &name) const
 	if (name.kind == ValueKind::partial_sum) {
 		names.push_back(stage_output_name(request, lane_.env().graph.last_stage(), name.step));
 	} else if (name.kind == ValueKind::table_rows) {
-		const Lane::RowTokens rows = lane_.find_row_tokens(name.stage_or_shard, name.step);
+		const Lane::RowTokens rows = lane_.find_row_tokens(name.stage(), name.step);
 		for (int32_t step : rows.missing_steps)
 			names.push_back(token_name(request, step));
 	}
@@ -96,7 +96,7 @@ bool OnDemandValues::start_rows_read(const ValueName &rows, NodeStorage &storage
 {
 	if (!can_read_rows(rows))
 		return false;
-	Lane::RowTokens row_tokens = lane_.find_row_tokens(rows.stage_or_shard, rows.step);
+	Lane::RowTokens row_tokens = lane_.find_row_tokens(rows.stage(), rows.step);
 	storage.read_table_rows(
 		rows, lane_.loaded_request()->steps.token_count(rows.step), std::move(row_tokens.tokens));
 	return true;

@@ -133,7 +133,7 @@ TEST(node_pulls_everything_its_storage_is_to_hold)
 		if (const auto last = fixture.network.last_stamps.find(node); last != fixture.network.last_stamps.end())
 			datagram.echo = last->second;
 		// Its roster is the same as the node's, so no entry is sent back.
-		datagram.roster_digest = fixture.node.membership().roster.digest();
+		datagram.roster_digest = fixture.node.membership().roster().digest();
 		fixture.receive(datagram);
 	};
 	const auto tick = [&] {  // ... then every node answers
@@ -632,8 +632,8 @@ private:
 			for (int other : others)
 				if (network.last_stamps.count(other))
 					hear_node(other);
-			if (node.membership().peer_records.find_fresh(0, now) &&
-				node.membership().peer_records.find_fresh(5, now))
+			if (node.membership().peer_records().find_fresh(0, now) &&
+				node.membership().peer_records().find_fresh(5, now))
 				return true;
 		}
 		return false;

@@ -325,7 +325,7 @@ TEST(faults_unread_empties_the_storage_and_the_request_is_still_done)
 		int count = 0;
 		for (const auto &[id, values] : node.storage.logs)
 			for (const auto &[name, bytes] : values)
-				count += name.kind == ValueKind::stage_output && name.stage_or_shard == stage;
+				count += name.kind == ValueKind::stage_output && name.stage() == stage;
 		return count;
 	};
 	run.run_until(12);

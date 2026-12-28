@@ -295,12 +295,12 @@ TEST(node_asks_a_failed_node_for_no_value_until_it_answers)
 		return asked;
 	};
 	const uint64_t two_timeouts = 2 * fixture.node.env.timing.failure_timeout;
-	CHECK(fixture.node.membership().liveness.is_failed(2, fixture.now));
+	CHECK(fixture.node.membership().liveness().is_failed(2, fixture.now));
 	CHECK(asked_in(two_timeouts, false) == (std::set<int>{ 0, 1, 4, 5, 6, 7, 8 }));
-	CHECK(fixture.node.membership().liveness.is_failed(2, fixture.now));
+	CHECK(fixture.node.membership().liveness().is_failed(2, fixture.now));
 	CHECK(asked_about_itself);
 	CHECK(asked_in(two_timeouts, true) == (std::set<int>{ 0, 1, 2, 4, 5, 6, 7, 8 }));
-	CHECK(!fixture.node.membership().liveness.is_failed(2, fixture.now));
+	CHECK(!fixture.node.membership().liveness().is_failed(2, fixture.now));
 }
 
 // Node 2 is the counterpart of node 3 of the last stage. It says nothing in either case.

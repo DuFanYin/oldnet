@@ -23,7 +23,6 @@ namespace protocol {
 // lost piece can be sent again without another read.
 class ReadsForPeers {
 public:
-	using Bytes = RunValues::Bytes;
 	// max_value_bytes: the bytes of the longest value it reads, a range of weights. The quota of a priority is
 	// three of these: one is being sent, the next is read and waits, and the one before is held for its lost
 	// pieces. Of shorter values there are as many as fit in the same bytes.
@@ -72,10 +71,10 @@ public:
 	}
 	// The storage read the value: it is held for each priority it was being read for, and its name is appended to
 	// arrived_values. No effect if it was not being read here.
-	void finish_read(const ValueName &name, const Bytes &bytes, uint64_t now);
-	void fail_read(const ValueName &name);                             // the storage could not read it
-	Bytes find_bytes(const ValueName &name, Priority priority) const;  // nullptr: not held for this priority
-	bool has_bytes(const ValueName &name) const;                       // for any priority
+	void finish_read(const ValueName &name, const SharedBytes &bytes, uint64_t now);
+	void fail_read(const ValueName &name);                                   // the storage could not read it
+	SharedBytes find_bytes(const ValueName &name, Priority priority) const;  // nullptr: not held for this priority
+	bool has_bytes(const ValueName &name) const;                             // for any priority
 	void record_provided(const ValueName &name, Priority priority, uint64_t now);  // pieces of it were provided
 	// Drops the values no piece of which waits on the uplink: at once if nothing of them was provided, else
 	// `retention` + `interval` after the last use. A piece waits as long as somebody else shares the bytes. This
@@ -91,10 +90,13 @@ private:
 		uint64_t last_asked_at = 0;
 	};
 	struct StartedRead {
-		Bytes bytes;  // nullptr: it is being read
+		SharedBytes bytes;  // nullptr: it is being read
 		// When it arrived, or a piece of it was last provided or found waiting on the uplink.
 		uint64_t last_used_at = 0;
 		bool was_provided = false;  // a piece of it was provided
+		// Whether somebody besides this entry has the bytes: a piece that waits on the uplink, or a slice cut
+		// from them. For as long they stay in memory, whoever has them, and count in the quota.
+		bool is_shared() const { return bytes.use_count() > 1; }
 	};
 	// The entries of this name that are being read, at most one per priority.
 	std::vector<std::map<ReadKey, StartedRead>::iterator> unfinished_reads_of(const ValueName &name);

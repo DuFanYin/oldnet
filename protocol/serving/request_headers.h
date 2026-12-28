@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/base/bytes.h"
 #include "protocol/base/names.h"
 #include "protocol/base/request_steps.h"
 #include "protocol/io/storage.h"
@@ -27,12 +28,11 @@ namespace protocol {
 // after a restart.
 class RequestHeaders {
 public:
-	using Bytes = std::shared_ptr<const std::vector<char>>;
 	using IsAlive = std::function<bool(int32_t)>;  // whether an endpoint (or no_node) is a live node
 	// The request that is kept in memory (load_request).
 	struct LoadedRequest {
 		RequestId id;
-		Bytes bytes;  // the request itself, encoded (nullptr: not here yet)
+		SharedBytes bytes;  // the request itself, encoded (nullptr: not here yet)
 		Request request;
 		RequestSteps steps;
 		std::map<int32_t, int32_t> tokens;  // by step
@@ -90,7 +90,7 @@ public:
 	// nullptr: another request is kept in memory, or the request itself has not arrived yet
 	const LoadedRequest *loaded_request(const RequestId &request) const;
 	bool is_in_memory(const ValueName &name) const;
-	Bytes find_value(const ValueName &name) const;  // nullptr: not in memory
+	SharedBytes find_value(const ValueName &name) const;  // nullptr: not in memory
 
 	// ---- what the node tells others: only what is written
 	RequestReport report_for(int32_t requester) const;  // number 0: the requester is unknown
@@ -192,7 +192,7 @@ private:
 	void write_mark(RequesterEntry &entry);          // hands the mark to the storage, if it has changed
 	// If every token is written, marks the request as complete and drops its logs. Returns whether it did.
 	bool complete_if_all_written(const RequesterEntry &entry);
-	void keep_in_memory(const ValueName &name, Bytes bytes);  // if it is of the request being computed
+	void keep_in_memory(const ValueName &name, SharedBytes bytes);  // if it is of the request being computed
 
 	Logs &logs_;
 	NodeStorage &storage_;

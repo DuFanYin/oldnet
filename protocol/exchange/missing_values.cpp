@@ -10,17 +10,16 @@ namespace protocol {
 // ---- the weights and the tables
 
 WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const FetchTable &fetch_table, int provider_count,
-	bool should_pull_first_copy, bool has_more_urgent_fetch)
+	Priority priority, bool has_more_urgent_fetch)
 {
 	WeightsToFetch out;
 	if (!hosted_shard.pull_progress())
 		return out;
-	const bool is_extra = is_pulling_extra_copy(hosted_shard, should_pull_first_copy);
+	const bool is_extra = priority == Priority::extra_copy;
 	const bool may_start_range = !(is_extra && has_more_urgent_fetch);
 	for (const ValueName &range : hosted_shard.ranges_to_fetch(provider_count * HostedShard::ranges_per_provider))
 		if (may_start_range || fetch_table.find(range))
-			out.missing_values.push_back(MissingValue{
-				.name = range, .priority = is_extra ? Priority::extra_copy : Priority::background });
+			out.missing_values.push_back(MissingValue{ .name = range, .priority = priority });
 	out.slot_count = is_extra ? 0 : std::min(provider_count, hosted_shard.pull_progress()->remaining_count());
 	return out;
 }
@@ -100,14 +99,12 @@ std::vector<RunInput> list_inputs_with_backfill(
 	return out;
 }
 
-MissingValuesKey make_missing_values_key(
-	const RunContext &run_context, const Placement &placement, const std::vector<ValueName> &log_backfill)
+MissingValuesKey make_missing_values_key(const RunContext &run_context, const std::vector<ValueName> &log_backfill)
 {
 	const RunInputsKey inputs_key = make_run_inputs_key(run_context.lane, run_context.hosted_shard);
 	return MissingValuesKey{ .inputs_key = inputs_key,
 		.request_holder = inputs_key.has_request ? no_node : run_context.request_holder,
 		.on_demand_version = run_context.on_demand_values.version(),
-		.placement_version = placement.version(),
 		.storage_version = run_context.hosted_shard.storage_version(),
 		.log_backfill = log_backfill };
 }
@@ -118,8 +115,8 @@ namespace {
 void add_missing(const RunContext &run_context, std::vector<MissingValue> &out, const ValueName &name,
 	BlockedSince blocked_since, int32_t likely_holder = no_node)
 {
-	const bool is_in_own_tables = name.kind == ValueKind::table_rows &&
-		run_context.hosted_shard.stored_tables().contains(name.stage_or_shard);
+	const bool is_in_own_tables =
+		name.kind == ValueKind::table_rows && run_context.hosted_shard.stored_tables().contains(name.stage());
 	if (!run_context.lane.has_locally(name) && !is_in_own_tables)
 		out.push_back(MissingValue{ .name = name,
 			.likely_holder = likely_holder,
@@ -182,8 +179,9 @@ std::vector<MissingValue> values_for_input(const RunContext &run_context, const 
 	case Kind::on_demand_inputs:
 		add_on_demand_inputs(run_context, out, run_input.blocked_since);
 		break;
+	// find_missing_at has its values.
 	case Kind::allreduce:
-		break;  // see find_missing_at
+		break;
 	case Kind::value:
 		add_missing(run_context, out, run_input.name, run_input.blocked_since);
 		break;
@@ -204,14 +202,14 @@ static bool allreduce_depends_on(const Env &env, const RunInput &run_input, cons
 	if (name.step != run_input.step || name.allreduce_number != allreduce.number)
 		return false;
 	if (name.kind == ValueKind::sum)
-		return name.stage_or_shard == allreduce.partial_sum_stage;
+		return name.stage() == allreduce.partial_sum_stage;
 	if (name.kind != ValueKind::partial_sum)
 		return false;
 	// The head also gathers partial sums from shards of other stages.
-	const bool is_gathered = std::any_of(allreduce.gathered_partial_sums.begin(),
-		allreduce.gathered_partial_sums.end(),
-		[&](const ValueName &partial_sum) { return partial_sum.stage_or_shard == name.stage_or_shard; });
-	return is_gathered || env.layout.stage(name.stage_or_shard) == allreduce.partial_sum_stage;
+	const bool is_gathered =
+		std::any_of(allreduce.gathered_partial_sums.begin(), allreduce.gathered_partial_sums.end(),
+			[&](const ValueName &partial_sum) { return partial_sum.shard() == name.shard(); });
+	return is_gathered || env.layout.stage(name.shard()) == allreduce.partial_sum_stage;
 }
 
 bool depends_on_value(const Env &env, const RunInput &run_input, const ValueName &name)
@@ -298,8 +296,7 @@ void RunInputTable::update(const RunContext &run_context, std::vector<RunInput> 
 			return depends_on_value(run_context.lane.env(), entry.input, name);
 		};
 		const bool may_differ = new_inputs ||
-			std::any_of(changes.held_changed.begin(), changes.held_changed.end(), affects_input) ||
-			std::any_of(changes.arriving_changed.begin(), changes.arriving_changed.end(), affects_input);
+			std::any_of(changes.held_changed.begin(), changes.held_changed.end(), affects_input);
 		if (may_differ)
 			fetch_table.set_missing(group, values_for_input(run_context, entry.input));
 	}

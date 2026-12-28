@@ -36,9 +36,9 @@ struct OneFetcher : lane_fixture::OneLane {
 		: OneLane(id, group_config, block_layout),
 		  membership(env, changed_nodes),
 		  on_demand_values(lane, hosted_shard, compute),
-		  fetcher(env, verify, membership.peer_records, membership.placement, hosted_shard, storage, headers,
-			  lane, changes),
-		  kept_ask_fetcher(env, membership.peer_records, lane, hosted_shard, headers, fetcher)
+		  fetcher(env, verify, membership.peer_records(), membership.placement(), hosted_shard, storage,
+			  headers, lane),
+		  kept_ask_fetcher(env, membership.peer_records(), lane, hosted_shard, headers, fetcher)
 	{
 		fetcher.attach(&kept_ask_fetcher);
 	}
@@ -77,7 +77,7 @@ struct OneFetcher : lane_fixture::OneLane {
 		Datagram datagram;
 		datagram.sender = node;
 		datagram.stamp = Stamp{ peers_fixture::incarnation_of(node), now };
-		datagram.echo = Stamp{ membership.peer_records.incarnation, now };
+		datagram.echo = Stamp{ membership.peer_records().incarnation, now };
 		return datagram;
 	}
 	void receive_answer(int32_t node, const ValueName &name, bool is_held, bool is_ask_kept = false)

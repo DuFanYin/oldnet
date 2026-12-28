@@ -11,17 +11,15 @@
 namespace protocol {
 
 Fetcher::Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-	HostedShard &hosted_shard, NodeStorage &storage, RequestHeaders &headers, Lane &lane, ChangeList &changes)
+	HostedShard &hosted_shard, NodeStorage &storage, RequestHeaders &headers, Lane &lane)
 	: env_(env),
 	  verify_(verify),
 	  peer_records_(peer_records),
-	  placement_(placement),
 	  hosted_shard_(hosted_shard),
 	  storage_(storage),
 	  request_headers_(headers),
 	  lane_(lane),
-	  changes_(changes),
-	  holders_(env, verify, peer_records, placement, hosted_shard)
+	  holders_(env, verify, peer_records, placement, hosted_shard, slots_)
 {
 }
 
@@ -32,7 +30,7 @@ void Fetcher::on_run_changed(const OnDemandValues *on_demand_values)
 	run_fetch_.reset();
 	on_demand_values_ = on_demand_values;
 	if (on_demand_values)
-		run_fetch_.emplace(&slots_, &changes_.arriving_changed);
+		run_fetch_.emplace(&slots_);
 	holders_.switch_request(on_demand_values ? &lane_.request() : nullptr);
 	if (hook_)
 		hook_->on_run_changed();
@@ -79,7 +77,8 @@ uint64_t Fetcher::memory_bytes() const
 
 uint64_t Fetcher::max_memory_bytes(const Layout &layout, const GroupConfig &group_config, int tokens)
 {
-	const uint64_t request_bytes = max_request_bytes(group_config.n_ctx) + piece_bytes;  // with a kept parity
+	const uint64_t kept_parity_bytes = piece_bytes;
+	const uint64_t request_bytes = max_request_bytes(group_config.n_ctx) + kept_parity_bytes;
 	const uint64_t names = max_asked_names(layout, group_config, tokens);
 	return FetchTable::max_memory_bytes(names) + (uint64_t)group_config.max_requesters * request_bytes;
 }
@@ -109,11 +108,12 @@ OutgoingAsks Fetcher::make_asks(const ChangeList &changes, bool should_pull_firs
 	const HostedShard &hosted_shard = hosted_shard_;
 	OutgoingAsks out;
 
-	const bool has_more_urgent_fetch = is_pulling_extra_copy(hosted_shard, should_pull_first_copy) && run_fetch_ &&
+	const Priority weights_priority = pull_priority(hosted_shard, should_pull_first_copy);
+	const bool has_more_urgent_fetch = weights_priority == Priority::extra_copy && run_fetch_ &&
 		run_fetch_->table.is_fetching(Priority::background);
 	const int provider_count = std::clamp(holders_.count_nodes_to_pull_from(now), 1, env_.max_providers());
 	const WeightsToFetch weights = find_weights_to_fetch(
-		hosted_shard, weights_table_, provider_count, should_pull_first_copy, has_more_urgent_fetch);
+		hosted_shard, weights_table_, provider_count, weights_priority, has_more_urgent_fetch);
 	weights_table_.replace_all(weights.missing_values);
 	ask_due_values(out, LocalPlace::weights, changes.changed_nodes, now);
 
@@ -149,7 +149,7 @@ void Fetcher::update_run_missing(const ChangeList &changes, int weights_slot_cou
 		.on_demand_values = *on_demand_values_,
 		.request_holder = holders_.request_holder() };
 	std::optional<std::vector<RunInput>> new_inputs;
-	if (run_fetch.key.update(make_missing_values_key(run_context, placement_, log_backfill)))
+	if (run_fetch.key.update(make_missing_values_key(run_context, log_backfill)))
 		new_inputs = list_inputs_with_backfill(lane, hosted_shard_, log_backfill);
 	run_fetch.inputs.update(run_context, new_inputs ? &*new_inputs : nullptr, changes, run_fetch.table);
 	verify_.check([&] {
@@ -181,19 +181,26 @@ void Fetcher::ask_due_values(
 	verify_.check([&] { return fetch_table.verify_due(due, now, env_.retry_interval()); },
 		"the fetches taken as due differ from those found by walking the whole list");
 	for (FetchState *fetch : due)
-		ask_value(out, local_place, *fetch, now);
+		ask_value(Attempt{ .out = out,
+			.local_place = local_place,
+			.fetch_table = fetch_table,
+			.fetch = *fetch,
+			.missing_value = fetch_table.missing_value(*fetch),
+			.now = now });
 }
 
-void Fetcher::ask_value(OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, uint64_t now)
+void Fetcher::ask_value(const Attempt &attempt)
 {
-	FetchTable &fetch_table = *find_table(local_place);
-	const MissingValue &missing_value = fetch_table.missing_value(fetch);
+	FetchTable &fetch_table = attempt.fetch_table;
+	FetchState &fetch = attempt.fetch;
+	const MissingValue &missing_value = attempt.missing_value;
+	const uint64_t now = attempt.now;
 	const FetchState::LostPieces lost = fetch.take_lost_pieces(now);
 	fetch.start_attempt(holders_.counterpart(missing_value), holders_.is_counterpart_silent(fetch, now), now);
-	const FetchTarget target = take_target(local_place, fetch, now);
+	const FetchTarget target = take_target(attempt);
 
-	const bool waits_for_partial_sums =
-		missing_value.can_be_summed_here && !target.is_holder && fetch_table.are_partial_sums_expected(fetch);
+	const bool waits_for_partial_sums = missing_value.can_be_summed_here && target.role != TargetRole::holder &&
+		fetch_table.are_partial_sums_expected(fetch);
 	if (waits_for_partial_sums) {
 		fetch_table.restart_retry_interval(fetch, now);
 		return;
@@ -204,67 +211,52 @@ void Fetcher::ask_value(OutgoingAsks &out, LocalPlace local_place, FetchState &f
 	const bool loss_covers_all_missing = lost.covers_all_missing && lost.sender == target.node;
 	const bool says_something_new = fetch.priority() != missing_value.priority ||
 		fetch_table.find_assembly(missing_value.name) || loss_covers_all_missing;
-	fetch_table.set_asked_node(fetch, target.node, target.role(), now);
-	probe_other_nodes(out, missing_value, fetch, target.node, now);
+	fetch_table.set_asked_node(fetch, target.node, target.role, now);
+	probe_other_nodes(attempt, target.node);
 	if (target.node == no_node)
 		return;
 	if (target.producer_choice.is_ask_kept && !says_something_new)
-		wait_for_producer(out, local_place, fetch, target, now);
+		wait_for_producer(attempt, target);
 	else
-		send_asks(out, local_place, fetch, target, lost, says_something_new, now);
+		send_asks(attempt, target, lost, says_something_new);
 }
 
-void Fetcher::probe_other_nodes(OutgoingAsks &out, const MissingValue &missing_value, const FetchState &fetch,
-	int32_t asked_node, uint64_t now) const
+void Fetcher::probe_other_nodes(const Attempt &attempt, int32_t asked_node) const
 {
 	// Ranges are pulled from as many nodes as are known to hold them. So every nearby candidate that is silent is
 	// asked whether it is there, not only the node the range is asked from.
-	if (is_stored_object(missing_value.name))
-		probe_nodes(out, holders_.candidates_from_own_offset(missing_value), asked_node, now);
+	if (is_stored_object(attempt.missing_value.name))
+		probe_nodes(attempt.out, holders_.candidates_from_own_offset(attempt.missing_value), asked_node,
+			attempt.now);
 	// The counterpart is asked too while another node is asked for the value: once it answers, the next value can
 	// be asked from it.
-	if (asked_node != no_node && fetch.counterpart() != no_node)
-		probe_nodes(out, { fetch.counterpart() }, asked_node, now);
+	const int32_t counterpart = attempt.fetch.counterpart();
+	if (asked_node != no_node && counterpart != no_node)
+		probe_nodes(attempt.out, { counterpart }, asked_node, attempt.now);
 }
 
-void Fetcher::wait_for_producer(
-	OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const FetchTarget &target, uint64_t now)
+void Fetcher::wait_for_producer(const Attempt &attempt, const FetchTarget &target)
 {
-	FetchTable &fetch_table = *find_table(local_place);
-	const MissingValue &missing_value = fetch_table.missing_value(fetch);
-	ask_extra_nodes(out, local_place, fetch,
-		Ask{ .name = missing_value.name,
-			.offset = 0,
-			.length = env_.timing.window_bytes(peer_records_.link_to(target.node)),
-			.only_if_held = true,
-			.priority = missing_value.priority },
-		now);
+	ask_extra_nodes(attempt, 0, env_.timing.window_bytes(env_.config.link));
 	if (target.producer_choice.suspended_until != 0)
-		fetch_table.suspend_until(
-			fetch, std::min(target.producer_choice.suspended_until, now + env_.timing.refresh_interval));
+		attempt.fetch_table.suspend_until(attempt.fetch,
+			std::min(target.producer_choice.suspended_until, attempt.now + env_.timing.refresh_interval));
 }
 
-void Fetcher::send_asks(OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const FetchTarget &target,
-	const FetchState::LostPieces &lost, bool says_something_new, uint64_t now)
+void Fetcher::send_asks(
+	const Attempt &attempt, const FetchTarget &target, const FetchState::LostPieces &lost, bool says_something_new)
 {
-	FetchTable &fetch_table = *find_table(local_place);
-	const MissingValue &missing_value = fetch_table.missing_value(fetch);
-	const Link &link = peer_records_.link_to(target.node);
-	for (const Ask &ask : fetch_table.make_asks(fetch, env_.timing.window_bytes(link), lost))
-		out.add(target.node, ask);
-	if (needs_slot(missing_value))
+	const Link &link = env_.config.link;
+	const uint64_t now = attempt.now;
+	for (const Ask &ask : attempt.fetch_table.make_asks(attempt.fetch, env_.timing.window_bytes(link), lost))
+		attempt.out.add(target.node, ask);
+	if (needs_slot(attempt.missing_value))
 		slots_.take_slot(target.node, now, now + env_.timing.provider_slot_expires_after(link));
 	if (target.producer_choice.node != no_node)
-		for (const Ask &ask :
-			hook_->take_asks_to_repeat(local_place, missing_value, fetch, says_something_new, now))
-			out.add(target.node, ask);
-	ask_extra_nodes(out, local_place, fetch,
-		Ask{ .name = missing_value.name,
-			.offset = fetch.window_offset(),
-			.length = fetch.window_length(),
-			.only_if_held = true,
-			.priority = missing_value.priority },
-		now);
+		for (const Ask &ask : hook_->take_asks_to_repeat(
+			     attempt.local_place, attempt.missing_value, attempt.fetch, says_something_new, now))
+			attempt.out.add(target.node, ask);
+	ask_extra_nodes(attempt, attempt.fetch.window_offset(), attempt.fetch.window_length());
 }
 
 void Fetcher::probe_nodes(
@@ -275,14 +267,17 @@ void Fetcher::probe_nodes(
 			out.add_probe(node);
 }
 
-FetchTarget Fetcher::choose_target(LocalPlace local_place, const FetchState &fetch, uint64_t now) const
+FetchTarget Fetcher::choose_target(const Attempt &attempt) const
 {
-	const MissingValue &missing_value = find_table(local_place)->missing_value(fetch);
-	const FetchTarget target = choose_provider(holders_, missing_value, fetch, slots_, now);
+	const MissingValue &missing_value = attempt.missing_value;
+	const FetchState &fetch = attempt.fetch;
+	const uint64_t now = attempt.now;
+	const FetchTarget target = choose_provider(holders_, missing_value, fetch, now);
 	if (target.node != no_node || missing_value.only_from_likely_holder)
 		return target;
 	if (hook_ && !needs_slot(missing_value)) {
-		const FetchHook::ProducerChoice choice = hook_->choose_producer(local_place, missing_value, fetch, now);
+		const FetchHook::ProducerChoice choice =
+			hook_->choose_producer(attempt.local_place, missing_value, fetch, now);
 		if (choice.node != no_node)
 			return FetchTarget(choice);
 	}
@@ -291,16 +286,17 @@ FetchTarget Fetcher::choose_target(LocalPlace local_place, const FetchState &fet
 	if (missing_value.likely_holder != no_node && env_.graph.is_head_input(missing_value.name) &&
 		holders_.can_be_asked(missing_value.likely_holder, now))
 		return FetchTarget(missing_value.likely_holder);
-	return FetchTarget(holders_.next_candidate(missing_value, fetch, slots_, now));
+	return FetchTarget(holders_.next_candidate(missing_value, fetch, now));
 }
 
-FetchTarget Fetcher::take_target(LocalPlace local_place, FetchState &fetch, uint64_t now)
+FetchTarget Fetcher::take_target(const Attempt &attempt)
 {
-	FetchTarget target = choose_target(local_place, fetch, now);
+	FetchState &fetch = attempt.fetch;
+	FetchTarget target = choose_target(attempt);
 	if (target.round_done) {
 		fetch.start_new_round();
-		const bool is_retry_due = now - fetch.last_asked_at() >= env_.retry_interval();
-		target = is_retry_due ? choose_target(local_place, fetch, now) : FetchTarget();
+		const bool is_retry_due = attempt.now - fetch.last_asked_at() >= env_.retry_interval();
+		target = is_retry_due ? choose_target(attempt) : FetchTarget();
 	}
 	if (target.round_done)
 		fetch.set_cursor({});
@@ -310,26 +306,33 @@ FetchTarget Fetcher::take_target(LocalPlace local_place, FetchState &fetch, uint
 	return target;
 }
 
-void Fetcher::ask_extra_nodes(
-	OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const Ask &extra_ask, uint64_t now)
+void Fetcher::ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, uint32_t window_length)
 {
-	const MissingValue &missing_value = find_table(local_place)->missing_value(fetch);
+	const MissingValue &missing_value = attempt.missing_value;
+	FetchState &fetch = attempt.fetch;
+	const uint64_t now = attempt.now;
 	// A value that needs a slot is asked from one node at a time.
 	if (!hook_ || fetch.is_from_holder() || needs_slot(missing_value))
 		return;
-	const FetchHook::ExtraSearch search = hook_->choose_extra_search(local_place, missing_value, fetch, now);
+	const Ask extra_ask{ .name = missing_value.name,
+		.offset = window_offset,
+		.length = window_length,
+		.only_if_held = true,
+		.priority = missing_value.priority };
+	const FetchHook::ExtraSearch search =
+		hook_->choose_extra_search(attempt.local_place, missing_value, fetch, now);
 	if (search.likely_nodes)
 		for (int32_t node : holders_.likely_other_holders(missing_value, fetch, now))
-			out.add(node, extra_ask);
+			attempt.out.add(node, extra_ask);
 	if (!search.next_candidate)
 		return;
 	// One try may only end the round, and one may find the counterpart, which is not asked here.
 	constexpr int max_tries = 3;
 	for (int i = 0; i < max_tries; i++) {
-		const Holders::NextCandidate next = holders_.next_extra_candidate(missing_value, fetch, slots_, now);
+		const Holders::NextCandidate next = holders_.next_extra_candidate(missing_value, fetch, now);
 		fetch.set_cursor(next.round_done ? Placement::CandidateCursor{} : next.cursor);
 		if (next.node != no_node && next.node != fetch.counterpart()) {
-			out.add(next.node, extra_ask);
+			attempt.out.add(next.node, extra_ask);
 			return;
 		}
 	}
@@ -357,7 +360,7 @@ Fetcher::PieceResult Fetcher::take_piece_for(
 	LocalPlace local_place, const Piece &piece, int32_t sender, const Incarnation &incarnation, uint64_t now)
 {
 	FetchTable &fetch_table = *find_table(local_place);
-	const uint64_t max_jitter = peer_records_.link_to(sender).max_jitter_ns;
+	const uint64_t max_jitter = env_.config.link.max_jitter_ns;
 	FetchTable::PieceResult result = fetch_table.take_piece(piece, sender, incarnation, now, max_jitter);
 	if (!result.is_used)
 		return {};
@@ -402,8 +405,7 @@ void Fetcher::record_answers(const Datagram &datagram)
 	const FetchHook::AnswerSource source{
 		.node = datagram.sender, .incarnation = datagram.stamp.incarnation, .echo = datagram.echo.time
 	};
-	const std::array<uint64_t, priority_count> min_gaps =
-		min_answer_comparison_gaps(env_.timing, peer_records_.link_to(datagram.sender));
+	const std::array<uint64_t, priority_count> min_gaps = min_answer_comparison_gaps(env_.timing, env_.config.link);
 	for (const Answer &answer : datagram.answers)
 		for (LocalPlace local_place : all_local_places) {
 			FetchTable *fetch_table = find_table(local_place);

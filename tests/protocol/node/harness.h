@@ -399,7 +399,7 @@ struct OneNode {
 		const Incarnation first_incarnation{ .number = 1, .nonce = (uint32_t)message.node + 10 };
 		datagram.stamp = Stamp{ .incarnation = message.incarnation.value_or(first_incarnation), .time = now };
 		datagram.echo = message.echo.value_or(
-			Stamp{ .incarnation = node.membership().peer_records.incarnation, .time = now - 1 });
+			Stamp{ .incarnation = node.membership().peer_records().incarnation, .time = now - 1 });
 		datagram.node_record.shard = message.shard;
 		datagram.node_record.is_loaded = message.is_loaded;
 		datagram.lowest_free_request_number = message.lowest_free_request_number;
@@ -431,7 +431,7 @@ struct OneNode {
 		for (const uint64_t until = now + node.env.timing.failure_timeout + 2 * node.env.timing.gossip_interval;
 			now < until;) {
 			tick();
-			last_node_message.echo = Stamp{ node.membership().peer_records.incarnation, now };
+			last_node_message.echo = Stamp{ node.membership().peer_records().incarnation, now };
 			hear_last_node();
 		}
 		last_node_message.liveness_ages.clear();

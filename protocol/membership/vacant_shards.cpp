@@ -1,5 +1,7 @@
 #include "protocol/membership/vacant_shards.h"
 
+#include "common/hash.h"
+
 #include <algorithm>
 #include <optional>
 #include <utility>
@@ -28,13 +30,10 @@ struct VacantShard {
 	std::optional<PairOrder> last_tried = {};  // the last pair it tried: the next one ranks after it
 };
 
-// A hash of the pair (the finalizer of splitmix64).
+// A hash of the pair.
 uint64_t pair_hash(int32_t node, int32_t shard)
 {
-	uint64_t hash = ((uint64_t)(uint32_t)node << 32 | (uint32_t)shard) + 0x9e3779b97f4a7c15ull;
-	hash = (hash ^ hash >> 30) * 0xbf58476d1ce4e5b9ull;
-	hash = (hash ^ hash >> 27) * 0x94d049bb133111ebull;
-	return hash ^ hash >> 31;
+	return common::mix_bits(((uint64_t)(uint32_t)node << 32 | (uint32_t)shard) + 0x9e3779b97f4a7c15ull);
 }
 
 bool stores_weights(const Layout &layout, const std::vector<NodePlace> &placed, int32_t node, int32_t shard)
@@ -145,19 +144,19 @@ std::vector<int32_t> match_spare_nodes(const Layout &layout, const std::vector<N
 ShardPeers find_shard_peers(const Env &env, const Membership &membership, int32_t shard, uint64_t since, uint64_t now)
 {
 	ShardPeers found;
-	for (int32_t node : membership.placement.listed_nodes(shard)) {
+	for (int32_t node : membership.placement().listed_nodes(shard)) {
 		// listed_nodes also has the nodes whose home this is while they are on another shard.
-		if (node == env.id || !membership.placement.is_on_shard(node, shard) ||
-			membership.liveness.is_failed(node, now))
+		if (node == env.id || !membership.placement().is_on_shard(node, shard) ||
+			membership.liveness().is_failed(node, now))
 			continue;
-		const RosterEntry *entry = membership.roster.find_entry(node);
+		const RosterEntry *entry = membership.roster().find_entry(node);
 		if (env.layout.stores_weights(node, entry ? entry->storage_diff : StorageDiff{}, shard))
 			found.has_other_copy_on_shard = true;
 		if (node > env.id)
 			continue;
 		if (found.lowest_alive_below_self == no_node || node < found.lowest_alive_below_self)
 			found.lowest_alive_below_self = node;
-		const PeerRecord *answer = membership.peer_records.find_answer_after(node, since);
+		const PeerRecord *answer = membership.peer_records().find_answer_after(node, since);
 		const bool says_so = answer && answer->node_record.shard == shard;
 		if (says_so &&
 			(found.lowest_confirmed_below_self == no_node || node < found.lowest_confirmed_below_self))
@@ -170,9 +169,9 @@ int32_t find_matched_shard(const Env &env, const Membership &membership, uint64_
 {
 	std::vector<NodePlace> placed((size_t)env.layout.N);
 	for (int32_t node = 0; node < env.layout.N; node++) {
-		if (node != env.id && membership.liveness.is_failed(node, now))
+		if (node != env.id && membership.liveness().is_failed(node, now))
 			continue;
-		const RosterEntry *entry = membership.roster.find_entry(node);  // nullptr: as the layout says
+		const RosterEntry *entry = membership.roster().find_entry(node);  // nullptr: as the layout says
 		placed[(size_t)node] = entry ? NodePlace{ .shard = entry->shard, .storage = &entry->storage_diff }
 					     : NodePlace{ .shard = env.layout.home_shard(node) };
 	}
@@ -193,7 +192,7 @@ MoveDecision decide_move(
 	// The match has changed: nothing heard so far answers what is sent from now on.
 	if (vacant != last_match.matched_shard) {
 		decision.match = vacant != no_shard ? VacancyMatch{ .matched_shard = vacant,
-			.matched_at_stamp = membership.peer_records.last_stamp() }
+			.matched_at_stamp = membership.peer_records().last_stamp() }
 						    : VacancyMatch{};
 		decision.shard_peers.lowest_confirmed_below_self = no_node;
 	}

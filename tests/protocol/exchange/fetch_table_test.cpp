@@ -194,8 +194,7 @@ TEST(fetch_table_fetches_a_value_listed_at_two_places_once)
 {
 	const RequestId request{ 9, 1 };
 	const ValueName first = token_name(request, 1), second = token_name(request, 2), third = token_name(request, 3);
-	std::vector<ValueName> arriving_changed;
-	FetchTable table(nullptr, &arriving_changed);
+	FetchTable table;
 	table.resize_groups(2);
 	table.set_missing(0, { MissingValue{ first }, MissingValue{ second } });
 	table.set_missing(1, { MissingValue{ second, 7 }, MissingValue{ third } });
@@ -226,8 +225,7 @@ TEST(fetch_table_fetches_a_value_listed_at_two_places_once)
 	table.set_missing(1, 0, std::nullopt);
 	table.commit();
 	CHECK(table.missing_values() == (std::vector<MissingValue>{ MissingValue{ third }, MissingValue{ first } }) &&
-		table.memory_bytes() == 0 && !table.find_assembly(second) && !table.find(second) &&
-		arriving_changed == (std::vector<ValueName>{ second, second }));
+		table.memory_bytes() == 0 && !table.find_assembly(second) && !table.find(second));
 	CHECK(table.take_piece(make_piece(first, std::vector<char>(4, 'y'), 0), 5, Incarnation{ 1, 5 }, 20, ms_to_ns(4))
 			.whole &&
 		!table.find(first));

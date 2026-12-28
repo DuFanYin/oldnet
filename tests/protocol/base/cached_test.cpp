@@ -37,13 +37,12 @@ TEST(cached_change_lists_are_empty_once_taken)
 	changes.changed_nodes = { 3, 1 };
 	changes.held_changed = { token_name(request, 1) };
 	changes.new_header_values = { request_name(request) };
-	changes.arriving_changed = { token_name(request, 2) };
 	changes.run_value_puts = { token_name(request, 3) };
 	changes.logs_read_for_peers = { token_name(request, 4) };
 	CHECK(ChangeList::take(changes.changed_nodes) == (std::vector<int32_t>{ 3, 1 }));
 	CHECK(changes.changed_nodes.empty() && ChangeList::take(changes.changed_nodes).empty());
 	changes.clear_run();
-	CHECK(changes.held_changed.empty() && changes.arriving_changed.empty() && changes.run_value_puts.empty());
+	CHECK(changes.held_changed.empty() && changes.run_value_puts.empty());
 	CHECK(changes.new_header_values.size() == 1 && changes.logs_read_for_peers.size() == 1);
 }
 

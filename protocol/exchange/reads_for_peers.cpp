@@ -28,7 +28,7 @@ std::vector<std::map<ReadsForPeers::ReadKey, ReadsForPeers::StartedRead>::iterat
 	return reads;
 }
 
-void ReadsForPeers::finish_read(const ValueName &name, const Bytes &bytes, uint64_t now)
+void ReadsForPeers::finish_read(const ValueName &name, const SharedBytes &bytes, uint64_t now)
 {
 	const auto reads = unfinished_reads_of(name);
 	for (const auto &entry : reads) {
@@ -36,7 +36,7 @@ void ReadsForPeers::finish_read(const ValueName &name, const Bytes &bytes, uint6
 		uint64_t &used_bytes = used_bytes_[(size_t)key.first];
 		used_bytes = used_bytes - max_value_bytes_ + bytes->size() + value_overhead_bytes;
 		// An alias with a use count of its own, which shows who still shares this copy.
-		read.bytes = Bytes(bytes.get(), [bytes](const std::vector<char> *) {});
+		read.bytes = SharedBytes(bytes.get(), [bytes](const std::vector<char> *) {});
 		read.last_used_at = now;
 	}
 	if (!reads.empty())
@@ -52,7 +52,7 @@ void ReadsForPeers::fail_read(const ValueName &name)
 	}
 }
 
-RunValues::Bytes ReadsForPeers::find_bytes(const ValueName &name, Priority priority) const
+SharedBytes ReadsForPeers::find_bytes(const ValueName &name, Priority priority) const
 {
 	const auto found = started_.find({ priority, name });
 	return found != started_.end() ? found->second.bytes : nullptr;
@@ -82,8 +82,7 @@ void ReadsForPeers::drop_unused(uint64_t now, uint64_t retention, uint64_t inter
 		auto &[key, read] = entry;
 		if (!read.bytes)
 			return false;
-		const bool is_being_sent = read.bytes.use_count() > 1;
-		if (is_being_sent) {
+		if (read.is_shared()) {
 			read.last_used_at = now;
 			return false;
 		}

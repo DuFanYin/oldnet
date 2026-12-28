@@ -33,7 +33,8 @@ TEST_NAME = re.compile(r"(^|/)(test_\w+|\w+_tests?)\.(h|cpp|c|py)$")
 # a layer (a folder, or a file without its extension) -> the layers it may include besides its own (a folder, or a
 # file of one)
 MAY = {
-    # the lines a process writes for programs to read (common/line.h), and the owner of a file descriptor
+    # the lines a process writes for programs to read (common/line.h), the owner of a file descriptor, and the two
+    # hashes (common/hash.h)
     "common": (),
     "device": ("common/file_descriptor",),
     "model": (),
@@ -50,8 +51,8 @@ MAY = {
     # rate
     "protocol/base": ("device/network",),
     "protocol/io": PROTOCOL[:1],
-    "protocol/transport": ("device/network",) + PROTOCOL[:2],
-    "protocol/membership": PROTOCOL[:3],
+    "protocol/transport": ("device/network", "common/hash") + PROTOCOL[:2],
+    "protocol/membership": ("common/hash",) + PROTOCOL[:3],
     "protocol/serving": PROTOCOL[:3],
     "protocol/exchange": PROTOCOL[:5],
     "protocol/optimize": PROTOCOL[:6],
@@ -65,7 +66,7 @@ MAY = {
     # lines as a device's process writes them (base, on common/line.h); the made-up model (model), its times by the
     # devices, and the network (network), neither on the other; a node (node); the cluster and its faults (cluster);
     # the oracle; a run built, run and reported (run), which alone takes the planning; what is run (scenarios)
-    "simulator/base": ("common/line",),
+    "simulator/base": ("common/line", "common/hash"),
     "simulator/model": ("device/devices", "simulator/base") + PROTOCOL[:3],
     "simulator/network": ("device/network", "simulator/base") + PROTOCOL[:1],
     "simulator/node": ("device",) + SIMULATOR[:3] + PROTOCOL,
@@ -101,7 +102,7 @@ ORDER = {
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic and what it puts on a
     # node, the settings, the value graph; the datagram and the uplink; what a node heard; the values a node holds,
     # takes and gives; where a node is, and the logs it keeps
-    "protocol/base": ("layout", "names", "request_steps", "bytes", "formats", "cached", "reduce", "allreduce_load",
+    "protocol/base": ("expect", "layout", "names", "request_steps", "bytes", "formats", "cached", "reduce", "allreduce_load",
                       "number", "settings", "graph", "env"),
     "protocol/transport": ("datagram", "pieces", "uplink"),
     "protocol/membership": ("candidate_choice", "peer_records", "liveness", "placement", "roster", "membership",

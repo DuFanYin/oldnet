@@ -35,11 +35,11 @@ TEST(fetch_target_is_not_a_sender_that_restarted)
 	Datagram datagram;
 	datagram.sender = 5;
 	datagram.stamp = Stamp{ Incarnation{ 2, 3 }, 7 };
-	datagram.echo = Stamp{ world.membership.peer_records.incarnation, 215 };
+	datagram.echo = Stamp{ world.membership.peer_records().incarnation, 215 };
 	datagram.node_record.shard = 1;
 	datagram.node_record.storage_diff = world.layout.make_storage_diff(5, {}, {});
 	world.receive_datagram(datagram, 230);
-	CHECK(world.membership.peer_records.find_fresh_and_responsive(5, 240) && choose_node(240) == 3);
+	CHECK(world.membership.peer_records().find_fresh_and_responsive(5, 240) && choose_node(240) == 3);
 }
 
 // Nodes 0, 2 and 4 on shard 0 computed step 3. Node 1 needs their stage output of it, and node 0 is its counterpart.
@@ -52,14 +52,14 @@ TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 		Datagram datagram;
 		datagram.sender = node;
 		datagram.stamp = Stamp{ Incarnation{ 1, (uint32_t)node + 5 }, 200 };
-		datagram.echo = Stamp{ world.membership.peer_records.incarnation, 150 };
+		datagram.echo = Stamp{ world.membership.peer_records().incarnation, 150 };
 		datagram.node_record.shard = 0;
 		datagram.node_record.is_loaded = true;
 		NamedLaneRecord &lane_record = datagram.lane;
 		lane_record.request = world.request;
 		lane_record.record.kv_cache_step = 3;
 		lane_record.record.log_progress = LogProgress{ 3, before_first_step };
-		world.membership.peer_records.clear_foreign_echo(datagram);
+		world.membership.peer_records().clear_foreign_echo(datagram);
 		world.receive_datagram(datagram, 200);
 	}
 	world.receive_record(5, 1, 2, 150, 200);
@@ -78,22 +78,23 @@ TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 	};
 	AskerAt moment(world, 210, 1, verify_on);
 	const auto choose_target = [&] { return moment.choose_target(MissingValue{ name }, fetch); };
-	CHECK(choose_target() == (FetchTarget{ 0, true }));
+	CHECK(choose_target() == FetchTarget(0, TargetRole::holder));
 	ask_and_answer(0, false);
 	const FetchTarget next = choose_target();
-	CHECK(next.is_holder && (next.node == 2 || next.node == 4));
+	CHECK(next.role == TargetRole::holder && (next.node == 2 || next.node == 4));
 	ask_node(table, fetch, next.node, ++time);
 	CHECK(choose_target() == next);
 	answers(next.node, false);
-	CHECK(choose_target() == (FetchTarget{ 6 - next.node, true }));
+	CHECK(choose_target() == FetchTarget(6 - next.node, TargetRole::holder));
 	answers(5, true);
-	CHECK(choose_target() == (FetchTarget{ 6 - next.node, true }));
+	CHECK(choose_target() == FetchTarget(6 - next.node, TargetRole::holder));
 	ask_and_answer(6 - next.node, false);
-	CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 0, 2, 4 }) && choose_target() == (FetchTarget{ 5, true }));
+	CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 0, 2, 4 }) &&
+		choose_target() == FetchTarget(5, TargetRole::holder));
 	ask_and_answer(5, false);
 	// the last candidate: it may hold the value although its record does not say so
 	const FetchTarget by_name = choose_target();
-	CHECK(by_name.node == 3 && !by_name.is_holder && by_name.cursor && !by_name.round_done);
+	CHECK(by_name.node == 3 && by_name.role == TargetRole::candidate && by_name.cursor && !by_name.round_done);
 	// a node asked in the round is not asked that way again: the round is done
 	fetch.set_cursor(*by_name.cursor);
 	CHECK(choose_target().node == -1 && choose_target().round_done);
@@ -104,7 +105,7 @@ TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 	// the provider says it holds the value: it is kept, whatever the records of others say
 	fetch.start_new_round();
 	ask_and_answer(5, true);
-	CHECK(choose_target() == (FetchTarget{ 5, true }));
+	CHECK(choose_target() == FetchTarget(5, TargetRole::holder));
 }
 
 // Node 1, on stage 1, lacks stage 0's output of step 3. Node 2 has no weights loaded but says its log of stage 0, its
@@ -118,12 +119,12 @@ TEST(fetch_target_is_found_wherever_the_holders_log_is)
 		Datagram datagram;
 		datagram.sender = node;
 		datagram.stamp = Stamp{ Incarnation{ 1, (uint32_t)node + 5 }, 200 };
-		datagram.echo = Stamp{ world.membership.peer_records.incarnation, 150 };
+		datagram.echo = Stamp{ world.membership.peer_records().incarnation, 150 };
 		datagram.node_record.shard = shard;
 		datagram.node_record.is_loaded = is_loaded;
 		datagram.lane.request = world.request;
 		datagram.lane.record.log_progress = LogProgress{ 3, before_first_step };
-		world.membership.peer_records.clear_foreign_echo(datagram);
+		world.membership.peer_records().clear_foreign_echo(datagram);
 		world.receive_datagram(datagram, 200);
 	};
 	reports(2, 0, false);
@@ -133,25 +134,26 @@ TEST(fetch_target_is_found_wherever_the_holders_log_is)
 	const auto choose_target = [&](const MissingValue &missing_value) {
 		return moment.choose_target(missing_value, fetch);
 	};
-	CHECK(choose_target(MissingValue{ name }) == (FetchTarget{ 2, true }));
+	CHECK(choose_target(MissingValue{ name }) == FetchTarget(2, TargetRole::holder));
 	reports(3, 1, true);
 	MissingValue for_log{ name };
 	for_log.is_for_log = true;
 	for_log.priority = Priority::background;
-	CHECK(choose_target(for_log) == (FetchTarget{ 3, true }));
+	CHECK(choose_target(for_log) == FetchTarget(3, TargetRole::holder));
 	FetchTable table;
 	table.replace_all({ for_log });
 	FetchState &skipped_fetch = *table.find(name);
 	ask_node(table, skipped_fetch, 3, 211);
 	table.record_answer(Answer{ name }, 3, Stamp{ Incarnation{ 1, 8 }, 211 }, { 1, 1, 1 });
-	CHECK(skipped_fetch.is_skipped(3) && moment.choose_target(for_log, skipped_fetch) == (FetchTarget{ 2, true }));
+	CHECK(skipped_fetch.is_skipped(3) &&
+		moment.choose_target(for_log, skipped_fetch) == FetchTarget(2, TargetRole::holder));
 	MissingValue other_value{ sum_name(world.request, 1, 0, 3) };
 	other_value.priority = Priority::background;
 	other_table.replace_all({ other_value });
 	ask_node(other_table, *other_table.find(other_value.name), 3, 211);
-	CHECK(choose_target(for_log) == (FetchTarget{ 2, true }));
+	CHECK(choose_target(for_log) == FetchTarget(2, TargetRole::holder));
 	ask_node(other_table, *other_table.find(other_value.name), 2, 212);
-	CHECK(choose_target(for_log) == (FetchTarget{ 3, true }));
+	CHECK(choose_target(for_log) == FetchTarget(3, TargetRole::holder));
 }
 
 // The layout assigns the shard's weights to 25 nodes, of which four answer and say they store them, so eight ranges
@@ -165,10 +167,10 @@ TEST(fetch_target_spreads_ranges_over_their_holders)
 	Datagram datagram;
 	datagram.sender = 9;
 	datagram.stamp = Stamp{ Incarnation{ 1, 14 }, 200 };
-	datagram.echo = Stamp{ world.membership.peer_records.incarnation, 150 };
+	datagram.echo = Stamp{ world.membership.peer_records().incarnation, 150 };
 	datagram.node_record.shard = 1;
 	datagram.node_record.storage_diff = world.layout.make_storage_diff(9, {}, {});
-	world.membership.peer_records.clear_foreign_echo(datagram);
+	world.membership.peer_records().clear_foreign_echo(datagram);
 	world.receive_datagram(datagram, 200);
 	AskerAt moment(world, 210);
 	std::map<int32_t, int> counts;
@@ -176,7 +178,7 @@ TEST(fetch_target_spreads_ranges_over_their_holders)
 		FetchState fetch;
 		const MissingValue range{ weights_name(1, index) };
 		const FetchTarget target = moment.choose_target(range, fetch);
-		CHECK(target.is_holder && moment.holders.all_candidates(range).size() == 24);
+		CHECK(target.role == TargetRole::holder && moment.holders.all_candidates(range).size() == 24);
 		counts[target.node]++;
 	}
 	CHECK(counts == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));
@@ -206,7 +208,7 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 		choose_target(full, range(3)).node == -1);
 	MissingValue for_step = range(3);
 	for_step.priority = Priority::step;
-	CHECK(!needs_slot(for_step) && choose_target(full, for_step).is_holder);
+	CHECK(!needs_slot(for_step) && choose_target(full, for_step).role == TargetRole::holder);
 	// one slot belongs to a node that holds the shard: every range is asked from it, and none from the other
 	// holders
 	AskerAt one(world, 210);
@@ -214,7 +216,7 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 		one.slots.take_slot(2 + 2 * k, 205, 500);
 	one.slots.take_slot(25, 205, 500);
 	for (int32_t index = 3; index < 8; index++)
-		CHECK(choose_target(one, range(index)) == (FetchTarget{ 25, true }));
+		CHECK(choose_target(one, range(index)) == FetchTarget(25, TargetRole::holder));
 	for (int32_t node : holders)
 		world.receive_record(node, 1, 2, 450, 495);
 	AskerAt sooner(world, 499), later(world, 500);
@@ -223,7 +225,7 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 		later.slots.take_slot(2 + 2 * k, 205, 500);
 	}
 	const FetchTarget target = choose_target(later, range(9));
-	CHECK(choose_target(sooner, range(9)).node == -1 && target.is_holder &&
+	CHECK(choose_target(sooner, range(9)).node == -1 && target.role == TargetRole::holder &&
 		std::count(holders.begin(), holders.end(), target.node) == 1);
 	// Without a slot, neither the last provider nor a node that sent a piece is asked. The round waits before the
 	// node that cannot get a slot: nobody is passed over.
@@ -233,7 +235,7 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 	ask_node(table, last_fetch, 23, 205);
 	CHECK(full.choose_target(range(3), last_fetch).node == -1);
 	table.record_answer(Answer{ range(3).name, true }, 23,
-		Stamp{ world.membership.peer_records.last_incarnation(23), 206 }, { 1, 1, 1 });
+		Stamp{ world.membership.peer_records().last_incarnation(23), 206 }, { 1, 1, 1 });
 	CHECK(last_fetch.known_holder() == 23 && full.choose_target(range(3), last_fetch).node == -1 &&
 		one.choose_target(range(3), last_fetch).node == 25);
 	const FetchTarget waits = choose_target(full, range(3));

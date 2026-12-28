@@ -20,8 +20,9 @@ inline uint64_t s_to_ns(double s) { return (uint64_t)(s * 1e9); }
 // ---- the settings, as a run is given them
 
 // refresh_interval_ms, gossip_interval_ms, failure_timeout_ms and required_writers are chosen by hand. Their defaults
-// are for 320 to 1600 nodes, a 24 ms one-way delay, 20 Mbit/s uplinks and one datagram in a thousand lost.
-// planning/numbers.h gives the range that a run's conditions leave the refresh interval and the failure timeout.
+// are for 320 to 1600 nodes, a 24 ms one-way delay, 20 Mbit/s uplinks and one datagram in a thousand lost. Of the four
+// only the refresh interval and the failure timeout have a range that is reckoned from a run's conditions
+// (planning/numbers.h); the gossip interval and required_writers stand on the reasons that are written at them.
 struct Settings {
 	double tick_ms = 25;  // a node is called at least this often
 	// How often a kept ask is repeated, and how often a requester repeats itself to a node. At least as long as an
@@ -81,8 +82,8 @@ inline double one_way_delay_ms(const Settings &settings) { return (settings.retr
 
 // ---- the three parts the protocol keeps: GroupConfig, Optimizations, Timing
 
-// A link's condition. A node reads it from one of three places: GroupConfig::link where all nodes must decide alike,
-// Env::own_link for its own link, PeerRecords::link_to for a peer's. All three hold the configured profile.
+// A link's condition. A node reads it from one of two places: GroupConfig::link where all nodes must decide alike,
+// which is also what it takes for a peer's link, and Env::own_link for its own. Both hold the configured profile.
 struct Link {
 	uint64_t one_way_delay_ns = ms_to_ns(24);  // the longest, jitter included
 	double up_mbit = 20;
@@ -159,7 +160,8 @@ struct Optimizations {
 	bool kept_asks = true, parity = true;
 };
 
-// The most pieces one parity covers. The count travels in one byte (Piece::parity_count), where 0 means a data piece.
+// The most pieces one parity covers. The count travels in one byte (Piece::parity_count), where 0 means a data piece,
+// so 255 is the most that the format takes. 254 is no more than the number every run so far was made with.
 constexpr uint32_t max_parity_count = 254;
 
 // Every duration of the protocol; it holds no state. The group's times must be the same on all nodes: one end drops a

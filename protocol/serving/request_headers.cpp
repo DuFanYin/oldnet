@@ -133,7 +133,7 @@ bool RequestHeaders::put_value(const ValueName &name, std::vector<char> &&bytes)
 	RequesterEntry *entry = find_latest(name.request);
 	if (!entry)
 		return false;
-	const Bytes value = std::make_shared<const std::vector<char>>(std::move(bytes));
+	const SharedBytes value = std::make_shared<const std::vector<char>>(std::move(bytes));
 	const bool is_taken =
 		name.kind == ValueKind::request ? fill_entry_from(*entry, *value) : put_token(*entry, name, *value);
 	if (!is_taken)
@@ -322,7 +322,7 @@ void RequestHeaders::load_request(const std::optional<RequestId> &request)
 		start_read(token_name(*request, entry->first_token_step + position), /*is_for_step=*/true);
 }
 
-void RequestHeaders::keep_in_memory(const ValueName &name, Bytes bytes)
+void RequestHeaders::keep_in_memory(const ValueName &name, SharedBytes bytes)
 {
 	if (!loaded_ || loaded_->id != name.request || is_in_memory(name))
 		return;
@@ -356,7 +356,7 @@ bool RequestHeaders::is_in_memory(const ValueName &name) const
 	return name.kind == ValueKind::token && loaded_->tokens.count(name.step) > 0;
 }
 
-RequestHeaders::Bytes RequestHeaders::find_value(const ValueName &name) const
+SharedBytes RequestHeaders::find_value(const ValueName &name) const
 {
 	if (!is_in_memory(name))
 		return nullptr;

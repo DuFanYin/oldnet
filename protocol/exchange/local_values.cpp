@@ -7,13 +7,12 @@
 namespace protocol {
 
 LocalValues::LocalValues(const Env &env, const Lane &lane, RequestHeaders &headers, Logs &logs,
-	const HostedShard &hosted_shard, const Placement &placement, NodeStorage &storage, ChangeList &changes)
+	const HostedShard &hosted_shard, NodeStorage &storage, ChangeList &changes)
 	: env_(env),
 	  lane_(lane),
 	  request_headers_(headers),
 	  logs_(logs),
 	  hosted_shard_(hosted_shard),
-	  placement_(placement),
 	  storage_(storage),
 	  weight_reads_(env.config.range_bytes, changes.weights_read_for_peers),
 	  log_reads_(env.config.range_bytes, changes.logs_read_for_peers)
@@ -52,7 +51,7 @@ std::optional<LocalPlace> LocalValues::find_local_place(const ValueName &name) c
 	return is_lane_request ? std::optional(LocalPlace::run) : std::nullopt;
 }
 
-RunValues::Bytes LocalValues::find_bytes(LocalPlace local_place, const ValueName &name, Priority priority) const
+SharedBytes LocalValues::find_bytes(LocalPlace local_place, const ValueName &name, Priority priority) const
 {
 	switch (local_place) {
 	case LocalPlace::weights:
@@ -60,20 +59,20 @@ RunValues::Bytes LocalValues::find_bytes(LocalPlace local_place, const ValueName
 	case LocalPlace::logs:
 		return find_log_bytes(name, priority);
 	case LocalPlace::run:
-		if (const RunValues::Bytes bytes = find_run_bytes(name))
+		if (const SharedBytes bytes = find_run_bytes(name))
 			return bytes;
 		return name.kind == ValueKind::table_rows ? log_reads_.find_bytes(name, priority) : nullptr;
 	}
 	return nullptr;
 }
 
-RunValues::Bytes LocalValues::find_run_bytes(const ValueName &name) const
+SharedBytes LocalValues::find_run_bytes(const ValueName &name) const
 {
 	if (!lane_.run())
 		return nullptr;
-	if (RunValues::Bytes bytes = request_headers_.find_value(name))
+	if (SharedBytes bytes = request_headers_.find_value(name))
 		return bytes;
-	if (RunValues::Bytes bytes = lane_.run()->values.share_bytes(name))
+	if (SharedBytes bytes = lane_.run()->values.share_bytes(name))
 		return bytes;
 	if (std::optional<std::vector<char>> slice = lane_.find_slice(name))
 		return std::make_shared<const std::vector<char>>(std::move(*slice));
@@ -81,16 +80,20 @@ RunValues::Bytes LocalValues::find_run_bytes(const ValueName &name) const
 }
 
 // The slice shares the whole value, so ReadsForPeers holds that until the last piece of the slice has left.
-RunValues::Bytes LocalValues::find_log_bytes(const ValueName &name, Priority priority) const
+SharedBytes LocalValues::find_log_bytes(const ValueName &name, Priority priority) const
 {
-	const RunValues::Bytes whole = log_reads_.find_bytes(whole_name(name), priority);
+	const SharedBytes whole = log_reads_.find_bytes(whole_name(name), priority);
 	if (!whole || !name.is_slice())
 		return whole;
 	std::optional<std::vector<char>> slice = env_.graph.cut_slice(name, *whole);
 	if (!slice)
 		return nullptr;
-	return RunValues::Bytes(new const std::vector<char>(std::move(*slice)),
-		[whole](const std::vector<char> *bytes) { delete bytes; });
+	struct CutSlice {
+		SharedBytes whole;
+		std::vector<char> bytes;
+	};
+	const auto cut = std::make_shared<const CutSlice>(CutSlice{ .whole = whole, .bytes = std::move(*slice) });
+	return SharedBytes(cut, &cut->bytes);
 }
 
 bool LocalValues::is_in_storage(LocalPlace local_place, const ValueName &name) const
@@ -132,8 +135,7 @@ LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place,
 		return WillHoldKey{ .shard = node_record.shard,
 			.is_loaded = node_record.is_loaded,
 			.has_request = lane_.loaded_request() != nullptr,
-			.lane_record = lane_.record(),
-			.placement_version = placement_.version() };
+			.lane_record = lane_.record() };
 	}
 	return {};
 }

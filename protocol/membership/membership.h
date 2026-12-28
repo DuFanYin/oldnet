@@ -19,34 +19,34 @@ class Membership {
 public:
 	// changed: the list to which an endpoint is added when what is known of it changes (ChangeList::changed_nodes).
 	Membership(const Env &env, std::vector<int32_t> &changed);
-	PeerRecords peer_records;
-	Liveness liveness;    // updated by every datagram that PeerRecords records
-	Placement placement;  // written by Roster (where a node is) and by take_changed_nodes (whether it failed)
-	Roster roster;        // tells whom to ask; never evidence that a node holds a value
+	// What it knows, to read. Every change to these goes through this class.
+	const PeerRecords &peer_records() const { return peer_records_; }
+	const Liveness &liveness() const { return liveness_; }
+	const Placement &placement() const { return placement_; }
+	const Roster &roster() const { return roster_; }
 
 	// ---- the process
-	// Others only read peer_records: every change to it goes through this class.
 
 	void start_process(uint64_t now, const Incarnation &incarnation)
 	{
-		peer_records.start_process(now, incarnation);
+		peer_records_.start_process(now, incarnation);
 	}
 	// If the storage was wiped, the node may start with an incarnation number that others already know. These two
 	// detect that, from a datagram's echo and from another node's roster entry for this node, and move to a later
-	// incarnation. They return whether peer_records.incarnation changed. The caller must then give the storage the
+	// incarnation. They return whether this node's incarnation changed. The caller must then give the storage the
 	// number (NodeStorage::raise_incarnation).
 	bool raise_incarnation_past_echo(const Datagram &datagram)
 	{
-		return peer_records.raise_incarnation_past_echo(datagram);
+		return peer_records_.raise_incarnation_past_echo(datagram);
 	}
 	bool raise_incarnation_past_roster();
 	// Sets this node's own roster entry (Roster::set_own_entry), under its current incarnation. Returns whether the
 	// entry changed.
 	bool update_own_entry(int32_t shard, const StorageDiff &storage_diff, const std::vector<int32_t> &shards)
 	{
-		return roster.set_own_entry(peer_records.incarnation, shard, storage_diff, shards);
+		return roster_.set_own_entry(peer_records_.incarnation, shard, storage_diff, shards);
 	}
-	std::vector<int32_t> due_retries(uint64_t now) { return peer_records.due_retries(now); }
+	std::vector<int32_t> due_retries(uint64_t now) { return peer_records_.due_retries(now); }
 
 	// ---- what comes in
 	// Records a datagram from another endpoint: what it says of itself and of its lane, its liveness ages and its
@@ -68,7 +68,7 @@ public:
 	// Whether what is queued for `to` need not be sent: it is a failed node, or a requester that has timed out.
 	bool is_unreachable(int32_t to, uint64_t now) const
 	{
-		return env_.layout.is_node(to) ? liveness.is_failed(to, now) : peer_records.has_timed_out(to, now);
+		return env_.layout.is_node(to) ? liveness_.is_failed(to, now) : peer_records_.has_timed_out(to, now);
 	}
 
 	// ---- gossip
@@ -108,6 +108,11 @@ public:
 
 private:
 	bool may_keep_record_of(int32_t endpoint) const;
+
+	PeerRecords peer_records_;
+	Liveness liveness_;    // updated by every datagram that PeerRecords records
+	Placement placement_;  // written by Roster (where a node is) and by take_changed_nodes (whether it failed)
+	Roster roster_;        // tells whom to ask; never evidence that a node holds a value
 
 	const Env &env_;
 	std::vector<int32_t> &changed_nodes_;  // the caller's list: what changed until take_changed_nodes

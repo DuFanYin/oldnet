@@ -36,8 +36,6 @@ inline GroupConfig make_config(uint64_t range_bytes, uint64_t shard_bytes, doubl
 struct OneProvider : lane_fixture::OneLane {
 	const Timing &timing = env.timing;
 	const Link &link = env.config.link;
-	PeerRecords peer_records;
-	Placement placement;
 	Uplink uplink;
 	OnDemandValues on_demand_values;
 	LocalValues local_values;
@@ -48,12 +46,10 @@ struct OneProvider : lane_fixture::OneLane {
 	explicit OneProvider(GroupConfig group_config = make_config(GroupConfig{}.range_bytes, 0),
 		uint64_t max_value_bytes = 100 * piece_size, Layout layout = make_block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(group_config), std::move(layout)),
-		  peer_records(env.timing, env.config.link, 50),
-		  placement(env.graph),
 		  uplink(env.timing, env.config.link, 0, max_value_bytes),
 		  on_demand_values(lane, hosted_shard, compute),
-		  local_values(env, lane, headers, logs, hosted_shard, placement, storage, changes),
-		  provider(env, verify, peer_records, uplink, local_values),
+		  local_values(env, lane, headers, logs, hosted_shard, storage, changes),
+		  provider(env, verify, uplink, local_values),
 		  kept_ask_provider(env, verify, local_values)
 	{
 		node_record.shard = hosted_shard.current_shard();

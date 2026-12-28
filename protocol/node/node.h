@@ -160,7 +160,7 @@ private:
 
 	bool is_alive(int32_t node) const
 	{
-		return env.layout.is_node(node) && !membership_.liveness.is_failed(node, now_);
+		return env.layout.is_node(node) && !membership_.liveness().is_failed(node, now_);
 	}
 	// Whether an answer of the compute side, by its ticket, still belongs to the node's state. run: the same
 	// weights are loaded and the run is not over. kv_cache: and the run still has that KV cache. step: and it still

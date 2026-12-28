@@ -12,10 +12,8 @@ static KeptAskTable make_table(
 		KeptAskTable::max_count_for_uplink(env.own_link, env.retry_interval()));
 }
 
-Provider::Provider(const Env &env, const Verifier &verify, const PeerRecords &peer_records, Uplink &uplink,
-	LocalValues &local_values)
+Provider::Provider(const Env &env, const Verifier &verify, Uplink &uplink, LocalValues &local_values)
 	: env_(env),
-	  peer_records_(peer_records),
 	  uplink_(uplink),
 	  local_values_(local_values),
 	  promised_asks_{ make_table(env, verify, local_values, LocalPlace::weights),
@@ -71,7 +69,7 @@ Provider::AnswerResult Provider::answer_asks(const Datagram &datagram, const Nod
 Answer Provider::answer_ask(
 	LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now)
 {
-	if (const RunValues::Bytes bytes = local_values_.find_bytes(local_place, ask.name, ask.priority))
+	if (const SharedBytes bytes = local_values_.find_bytes(local_place, ask.name, ask.priority))
 		return answer_held(local_place, ask, asker, bytes, now);
 	const bool is_produced_for_it = !ask.only_if_held && local_values_.can_produce_on_demand(local_place, ask.name);
 	if (is_produced_for_it || local_values_.is_in_storage(local_place, ask.name))
@@ -80,10 +78,10 @@ Answer Provider::answer_ask(
 }
 
 Answer Provider::answer_held(
-	LocalPlace local_place, const Ask &ask, int32_t asker, const RunValues::Bytes &bytes, uint64_t now)
+	LocalPlace local_place, const Ask &ask, int32_t asker, const SharedBytes &bytes, uint64_t now)
 {
 	local_values_.record_provided(local_place, ask.name, asker, ask.priority, now);
-	const uint32_t bytes_ahead = uplink_.enqueue_pieces(asker, ask, bytes, now, peer_records_.link_to(asker));
+	const uint32_t bytes_ahead = uplink_.enqueue_pieces(asker, ask, bytes, now, env_.config.link);
 	const bool is_waiting_for_value = bytes_ahead > 0 && uplink_.is_preparing_ahead_of_queue(ask.priority);
 	if (is_waiting_for_value)
 		return Answer{ .name = ask.name, .is_held = true, .is_preparing = true };
@@ -156,7 +154,7 @@ std::set<int32_t> Provider::answer_kept_asks(
 	const std::vector<EndedAsk> ended = take_ended(local_place, held_changed, node_record, now);
 	const KeptAskTable::EndedAsk *last_provided = nullptr;
 	// The value of *last_provided: one copy for all who ask for it.
-	RunValues::Bytes bytes;
+	SharedBytes bytes;
 	for (const auto &[should_send, ended_ask] : ended) {
 		if (!should_send) {
 			uplink_.release_place(ended_ask.asker, ended_ask.name);
@@ -177,8 +175,8 @@ std::set<int32_t> Provider::answer_kept_asks(
 				.offset = range.offset,
 				.length = range.length,
 				.priority = ask.priority };
-			uplink_.enqueue_pieces(ended_ask.asker, ask_for_range, bytes, ask.last_asked_at,
-				peer_records_.link_to(ended_ask.asker));
+			uplink_.enqueue_pieces(
+				ended_ask.asker, ask_for_range, bytes, ask.last_asked_at, env_.config.link);
 		}
 	}
 	return unavailable_askers;
@@ -191,8 +189,8 @@ std::vector<Provider::EndedAsk> Provider::take_ended(
 	for (KeptAskTable::EndedAsk &ended_ask :
 		promised_asks_[(size_t)local_place].take_ended(held_changed, node_record, now)) {
 		// An asker that stopped repeating its ask has the value or asks another node.
-		const bool is_still_repeated = now - ended_ask.kept_ask.last_asked_at <=
-			env_.timing.ask_expires_after(peer_records_.link_to(ended_ask.asker));
+		const bool is_still_repeated =
+			now - ended_ask.kept_ask.last_asked_at <= env_.timing.ask_expires_after(env_.config.link);
 		ended.push_back(
 			{ .should_send = ended_ask.outcome == KeptAskTable::Outcome::available && is_still_repeated,
 				.ended_ask = std::move(ended_ask) });
