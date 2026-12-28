@@ -7,13 +7,17 @@ and the most that may be killed for them, are survival-odds' (exact). Here, by t
 groups' ways to lose nodes): every group of nodes keeping j or more, for the blocks (the worst block's nodes left, which
 sets the weights' pull: recovery) and for the shards (each still has a node of its own: none has to move).
 
+Two bounds make it up, and the first to be met decides: enough nodes, and every block's weights on one of them. A node
+on one shard at a time, S nodes; were each to serve m in turn, S / m (its weights read of the storage every token:
+rotation). The second bound knows no m: whoever takes over, a shard that no node stores is lost.
+
 Beside it, by the same counting, what other ways to keep a group going leave of the same nodes: each shard's nodes a
 majority of themselves; five nodes that decide for all; no node moving to another shard; and a stage's logs, on all its
 nodes or on one node a shard.
 """
 
 from fractions import Fraction
-from math import comb
+from math import ceil, comb
 
 from . import facts
 
@@ -75,6 +79,46 @@ def max_killed(odds_of, N, want):
     return lo
 
 
+def weights_most_killed(N, S, c, want=Fraction(99, 100)):
+    """The most killed with which every one of S shards is stored by a node left, with the odds wanted."""
+    sizes = block_sizes(N, S, c)
+    return max_killed(lambda X: keeps_at_least(sizes, X, 1), N, want)
+
+
+def most_killed(N, S, c, in_turn=1):
+    """The most killed for 99% to finish, a node serving so many shards in turn: the lesser of the two bounds."""
+    return min(N - ceil(S / in_turn), weights_most_killed(N, S, c))
+
+
+def none_pulled(N, S, c, X):
+    """Of the kill sets the request survives, the share with no weights pulled: as many nodes left in every block as it
+    has shards."""
+    sizes, starts = block_sizes(N, S, c), block_starts(S, c)
+    longest = max(b - a for a, b in zip(starts, starts[1:], strict=False))
+    return float(keeps_at_least(sizes, X, longest) / keeps_at_least(sizes, X, 1))
+
+
+def bounds(N):
+    """the two bounds, by the shards a node stores and those it serves in turn"""
+    S, other = facts.layout()[2], facts.layout(facts.OTHER_DATA)[2]
+    share = lambda X: f"{X / N * 100:.1f}%"
+    for c in (8, 16, 32):
+        by_turns = [most_killed(N, S, c, m) for m in (1, 2, 4)]
+        assert by_turns[0] == facts.max_killed(N, c, 0.99), "survival-odds says otherwise"
+        facts.say(f"bound_c{c}", ",".join(map(share, by_turns)), "killed for 99%: 1, 2, 4 shards served in turn")
+        facts.say(f"bound_c{c}_weights", share(weights_most_killed(N, S, c)), "... the weights' bound alone")
+    left = float(keeps_at_least(block_sizes(N, S, facts.SHARDS_PER_NODE), N - S, 1))
+    facts.say(f"finish_{N}_left_{S}", f"{left * 100:.2f}%", "as few nodes left as shards")
+    three = float(keeps_at_least(block_sizes(N, S, facts.SHARDS_PER_NODE), N * 3 // 4, 1))
+    facts.say(f"finish_{N}_kill_{N * 3 // 4}_finer", f"{three * 100:.3f}%", "three quarters killed")
+    X = most_killed(N, other, facts.SHARDS_PER_NODE)
+    facts.say(f"most_killed_99_{N}_of_{other}_shards", X, "the other layout's shards")
+    facts.say(f"most_killed_99_{N}_of_{other}_shards_share", share(X))
+    for shards in (S, other):
+        none = none_pulled(N, shards, facts.SHARDS_PER_NODE, N * 3 // 4)
+        facts.say(f"none_pulled_{shards}_shards", f"{none * 100:.0f}%", "three quarters killed: no weights pulled")
+
+
 def compared(k):
     """k nodes a shard: what other ways leave"""
     G, P, S = facts.layout()
@@ -90,6 +134,9 @@ def compared(k):
     ):
         max_killed_count = max_killed(odds, N, Fraction(99, 100))
         facts.say(f"{name}_most_99", f"{max_killed_count / N * 100:.1f}%", f"{what}: the most killed for 99%")
+        facts.say(f"{name}_most_99_nodes", max_killed_count, "... nodes")
+        at = ",".join(f"{float(odds(X)) * 100:.2f}%" for X in (max_killed_count, max_killed_count + 1))
+        facts.say(f"{name}_most_99_odds", at, "... the odds with so many killed, and with one more")
         facts.say(f"{name}_kill_half", f"{float(odds(half)):.2f}", "... half killed")
     kept = float(keeps_at_least(home_counts(N, S), half, 1))
     facts.say("none_emptied_1600_kill_800", f"{kept:.0e}", "half killed: every shard keeps a node, none has to move")
@@ -125,6 +172,7 @@ def main():
             f"{w[j - 1] * 100:.0f}%",
             f"of those that finish, the worst block left with {j}",
         )
+    bounds(N_LARGE)
     compared(5)
 
 

@@ -28,19 +28,19 @@ def ready_s(m=None, askers=1):
     return found_s() + (link.pull_s(m, askers) if m else 0) + link.load_s()
 
 
-def later_s(stage, at, ready, prompt, decoded, t=token_time.MEASURED_DEFAULT_S):
+def later_s(stage, at, ready, prompt, decoded):
     """by how much the request is later for it, `at` seconds into a step when the shard was lost, the shard's node
     ready `ready` seconds after: of this token, of the next"""
-    G = facts.layout()[0]
+    G, t = facts.layout()[0], token_time.decode_s()
     there, r = stage * t / G, replay.steps_s(stage, prompt, decoded)
     if at > there:
         return max(0.0, ready + HEAD_S - (t - at)), max(0.0, r - there)
     return max(0.0, ready + r - (there - at)), 0.0
 
 
-def anew_s(steps, t=token_time.MEASURED_DEFAULT_S):
+def anew_s(steps):
     """a stage's steps made anew, no log of them left"""
-    return steps * t / facts.layout()[0]
+    return steps * token_time.decode_s() / facts.layout()[0]
 
 
 def main():

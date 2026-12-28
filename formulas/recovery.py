@@ -45,7 +45,8 @@ class Cluster:
 
 def draw(cluster, f, rng):
     """One kill set: feasible; when the last shard is filled (t_filled, from the fault), how many move, the weights'
-    pull (the slowest block's) and the weights in (pull and read), how many nodes compute each shard then."""
+    pull (the slowest block's) and the weights in (pull and read), how many nodes compute each shard then; who goes to
+    which shard (goes), which of them pull (pulls), when each has its weights in (ready)."""
     N, S = cluster.N, cluster.S
     dead = set(rng.sample(range(N), int(f * N + 0.5)))
     alive = [n for n in range(N) if n not in dead]
@@ -74,17 +75,24 @@ def draw(cluster, f, rng):
     for q, n in goes.items():
         count[n % S] -= 1
         count[q] += 1
-    slowest = (0.0, None)
+    slowest, pull_of = (0.0, None), {}
     for b in {cluster.block[q] for q in pulls}:
         m, j = left[b], sum(cluster.block[q] == b for q in pulls)
-        slowest = max(slowest, (link.pull_s(m, j), (m, j)))
+        pull_of[b] = link.pull_s(m, j)
+        slowest = max(slowest, (pull_of[b], (m, j)))
+    found = cluster.F - link.last_word_s()
+    filled = {q: found + cluster.C * rng.random() for q in goes}
+    pulled = {q: pull_of[cluster.block[q]] for q in pulls}
     out.update(
-        t_filled=cluster.F - link.last_word_s() + cluster.C * max((rng.random() for _ in goes), default=0),
+        t_filled=max(filled.values(), default=found),
         moves=len(goes),
         pull=slowest[0],
         worst=slowest[1],
         weights=slowest[0] + cluster.R if vacant else 0.0,
         on=count,
+        goes=goes,
+        pulls=pulls,
+        ready={q: t + pulled.get(q, 0.0) + cluster.R for q, t in filled.items()},
     )
     return out
 
@@ -106,10 +114,11 @@ def cell(cluster, f, n=DRAWS, seed=7):
     return [r for r in (draw(cluster, f, rng) for _ in range(n)) if r["feasible"]]
 
 
-def pulls_storing(k, f, c, n=DRAWS, seed=1):
+def pulls_storing(k, f, c, n=DRAWS, seed=1, pull_s=link.pull_s):
     """Each node storing c shards, a share f of S k destroyed at random: of the feasible kill sets, the weights
     pulled (a block of m nodes left covers min(m, c) of its vacant shards; the rest come from outside and pull) and the
-    slowest block's pull: the mean of the first, the median and nine in ten of the second."""
+    slowest block's pull, as pull_s(storers, askers) has it: the mean of the first, the median and nine in ten of the
+    second."""
     cluster = Cluster(k, c)
     N, S = cluster.N, cluster.S
     X = round(f * N)
@@ -127,7 +136,7 @@ def pulls_storing(k, f, c, n=DRAWS, seed=1):
             continue
         p = [max(0, size[b] - m[b]) for b in range(B)]
         pulls.append(sum(p))
-        times.append(max((link.pull_s(m[b], p[b]) for b in range(B) if p[b]), default=0))
+        times.append(max((pull_s(m[b], p[b]) for b in range(B) if p[b]), default=0))
     return st.mean(pulls), st.median(times), quantile(times, 0.9)
 
 

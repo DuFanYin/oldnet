@@ -22,13 +22,14 @@ def mib(n):
     return f"{n / MIB:.2f}"
 
 
-def max_nodes(over=100):
-    """the most nodes a shard (at most `over`) with which the heaviest node fits its memory"""
+def max_nodes(over=100, c=facts.SHARDS_PER_NODE):
+    """the most nodes, a whole number a shard (at most `over`) and each storing c shards, with which the heaviest node
+    fits its memory"""
     memory = facts.device()["memory"] * MIB
     lo, hi = 1, over
     while lo < hi:
         k = (lo + hi + 1) // 2
-        lo, hi = (k, hi) if facts.plan(k=k).heaviest()["peak"] <= memory else (lo, k - 1)
+        lo, hi = (k, hi) if facts.plan(k=k, shards_per_node=c).heaviest()["peak"] <= memory else (lo, k - 1)
     return lo * facts.layout()[2]
 
 

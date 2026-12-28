@@ -8,16 +8,12 @@ the layout               a shard's weights, the least and the most over the stag
                          shards more it has room for (a shard pulled is never dropped), each as heavy as the heaviest
 """
 
-from . import facts, link
+from . import facts, link, stored_shards
 
 
 def stored_gb():
-    """(weights, tables, logs) of the fullest storage: a node's that stores the tables, and with them its block's
-    shards, all of the first stage (a block is less than a stage)"""
-    p = facts.plan()
-    first = p.stages[0]
-    logs = p.settings["n_ctx"] * p.numbers["logs_token_bytes"]
-    return facts.SHARDS_PER_NODE * first["weights"] / 1e9, first["tables"] / 1e9, logs / 1e9
+    """(weights, tables, logs) of the fullest storage"""
+    return tuple(x / 1e9 for x in stored_shards.fullest())
 
 
 def shards_besides():

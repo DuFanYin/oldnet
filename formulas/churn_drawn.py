@@ -3,12 +3,11 @@ alone (no datagram): who takes a shard with no node, what is pulled of how many,
 form beside it.
 """
 
-import functools
 import heapq
 import math
 import random
 
-from . import link, recovery, replay, snapshot
+from . import facts, link, recovery, replay, snapshot
 
 HOUR = 3600
 TOKENS = 2048
@@ -16,7 +15,7 @@ WARM_S = 1800  # the nodes come and go for this long before the request drawn be
 GIVEN_UP = 6  # a request not done in so many times what it takes with nobody gone is given up
 
 
-@functools.cache
+@facts.cached
 def snapshot_s():
     """a snapshot got of another node, as much for one more taken"""
     return link.value_s(snapshot.max_bytes(TOKENS))

@@ -31,6 +31,19 @@ one that echoes a stamp given since.
   of F chosen    a node cut off, or stopped, for F - told(N) is taken as failed by none: the oldest word of it, and as
                  long again as it was not heard; for F and a gossip interval, by all; no value asked of a node gone
                  after 4 A
+  there, failed  a node that is there is failed to another when the latest word of it that came to the other is older
+                 than F. u(r): the share of the N' nodes left that a word has not come to, r gossip rounds after it was
+                 said. A node it has not come to stays so through a round unless its own gossip is with one that has it
+                 (the ask and the answer come: (1 - u)(1 - p)^2), or one that has it gossips with it (the ask, the
+                 answer and the reply come; they pick it as any other: exp(-(1 - u)(1 - p)^3)):
+                   u(0) = 1 - 1 / N',  u(r + 1) = u(r) (1 - (1 - u(r))(1 - p)^2) exp(-(1 - u(r))(1 - p)^3)
+                 While few have it they are three times as many a round, as told(N) has it; once few lack it, the
+                 share that does is squared a round, and with loss falls by q / e a round at the least. The odds for a
+                 pair at an instant: u(floor(F / round)), at the most (words heard of the node itself are left out)
+  hears nothing  a node judges anew once it hears after a silence of T + 4 A. By loss alone, with no request computed
+                 (a node that computes one hears its stage a refresh interval): none of its own gossips of the silence
+                 is answered, each of its tries at one gone or lost (g^n + (1 - g^n) q a gossip interval, g the share
+                 gone, n the tries), and no other's gossip comes to it (exp(-(silence / C)(1 - g^n)(1 - p)))
 """
 
 import math
@@ -98,6 +111,69 @@ def min_failure_timeout_s(N):
     return told + max(told / 2, isolated_after_s())
 
 
+def silence_bound_s(N, killed=0):
+    """What the timeout has to cover so that a node that was cut off for less than a silence takes none that is there
+    as failed: the oldest word of one of those left of N, so many of them destroyed at once, and a silence."""
+    return link.gossip_spread_s(N - killed, killed / N) + isolated_after_s()
+
+
+def margin_bound_s(N, killed=0):
+    """One and a half times the oldest word of one of those left of N: what the timeout has to cover so that the
+    datagrams lost at other times make no node that is there failed."""
+    return 1.5 * link.gossip_spread_s(N - killed, killed / N)
+
+
+def max_killed_within(F, N, S, bound=silence_bound_s):
+    """The most of N destroyed at once with which, and with every fewer, the timeout F covers the bound; a node of each
+    of the S shards is left at the least."""
+    killed = 0
+    while killed < N - S and bound(N, killed + 1) <= F:
+        killed += 1
+    return killed
+
+
+def timeout_covering_s(N, S):
+    """The least timeout that covers both bounds however many of N are destroyed, down to a node a shard."""
+    return max(max(silence_bound_s(N, killed), margin_bound_s(N, killed)) for killed in range(N - S + 1))
+
+
+def unheard_share(N, rounds, p):
+    """u(rounds): of N nodes that gossip, the share that a word has not come to so many rounds after it was said."""
+    u = 1 - 1 / N
+    for _ in range(rounds):
+        u *= (1 - (1 - u) * (1 - p) ** 2) * math.exp(-(1 - u) * (1 - p) ** 3)
+    return u
+
+
+def misjudged_odds(F, N, killed=0):
+    """A node that is there is failed to another, at an instant, at the most: of N, so many destroyed at once."""
+    rounds = math.floor(F / link.gossip_round_s(killed / N) + 1e-9)
+    return unheard_share(N - killed, rounds, link.settings()["loss"])
+
+
+def misjudged_an_hour(F, N, killed=0):
+    """The pairs of nodes there, one failed to the other, an hour: a pair counts once each gossip round it is so."""
+    left = N - killed
+    return left * (left - 1) * misjudged_odds(F, N, killed) * 3600 / link.gossip_round_s(killed / N)
+
+
+def max_killed_misjudged_rarely(F, N, S, an_hour=1.0):
+    """The most of N destroyed at once with which, and with every fewer, fewer pairs than that an hour are so."""
+    killed = 0
+    while killed < N - S and misjudged_an_hour(F, N, killed + 1) < an_hour:
+        killed += 1
+    return killed
+
+
+def hears_nothing_odds(N, killed=0):
+    """A node that computes no request hears nothing for a silence, by loss and by its tries at nodes gone alone."""
+    p, gone = link.settings()["loss"], killed / N
+    intervals = isolated_after_s() / link.gossip_interval_s()
+    reached = 1 - gone ** link.gossip_tries()
+    own = (1 - reached + reached * q()) ** math.floor(intervals + 1e-9)
+    return own * math.exp(-intervals * reached * (1 - p))
+
+
 def timeout_range(N):
     """The plan's range of the timeout, ms, for N nodes."""
     n = facts.plan(k=N // facts.layout()[2]).numbers
@@ -132,6 +208,40 @@ def main():
         "with which F as chosen is at least the least",
     )
     facts.say("timeout_most_ms", f"{max_timeout_ms:.0f}", "the most: what a replacement takes")
+    facts.say(
+        f"killed_most_within_F_{N}",
+        max_killed_within(F, N, S),
+        "destroyed at once: F still covers the oldest word of one left and a silence",
+    )
+    facts.say(
+        f"killed_most_with_margin_{N}",
+        max_killed_within(F, N, S, margin_bound_s),
+        "... F is still one and a half times the oldest word",
+    )
+    covering = timeout_covering_s(N, S)
+    facts.say(f"timeout_covering_{N}_ms", f"{1e3 * covering:.0f}", "the least that covers both down to a node a shard")
+    outage = of_timeout(covering, N)["outage_s"]
+    facts.say(f"outage_{N}_covering_s", f"{outage:.2f}", "... cut off this long, failed to none")
+    for killed in (N * 3 // 4, N - S):
+        bound = silence_bound_s(N, killed)
+        facts.say(f"silence_bound_{N}_killed_{killed}_s", f"{bound:.2f}", "... what F has to cover")
+    facts.say(f"misjudged_odds_{N}", f"{misjudged_odds(F, N):.0e}", "a node there failed to another, at an instant")
+    for killed in (0, N * 3 // 4, N - S):
+        of = f"_killed_{killed}" if killed else ""
+        an_hour = misjudged_an_hour(F, N, killed)
+        facts.say(
+            f"misjudged_an_hour_{N}{of}", f"{an_hour:.0e}" if an_hour < 10 else f"{an_hour:.0f}", "... pairs an hour"
+        )
+        silent = hears_nothing_odds(N, killed)
+        facts.say(f"hears_nothing_odds_{N}{of}", f"{silent:.0e}", "a node with no request hears nothing for a silence")
+        if killed:
+            every_s = isolated_after_s() / (silent * (N - killed))
+            facts.say(f"hears_nothing_every_{N}{of}_s", f"{every_s:.0f}", "... one of those left, once in so long")
+    facts.say(
+        f"killed_most_misjudged_rarely_{N}",
+        max_killed_misjudged_rarely(F, N, S),
+        "destroyed at once: fewer than a pair an hour, one there failed to the other",
+    )
     facts.say("outage_s", f"{o['outage_s']:.2f}", f"cut off or stopped this long, taken as failed by none of {S}")
     facts.say(f"outage_{N}_s", f"{of_timeout(F, N)['outage_s']:.2f}", f"... of {N}")
     facts.say("outage_seen_s", f"{o['outage_seen_s']:.2f}", "... by all")

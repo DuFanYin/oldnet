@@ -3,7 +3,9 @@ numbers the write-up cites, a line each: "key value  # what it is". From the rep
 build made (build/):
 
   python3 -m formulas.<section>          survival, token_time, after_loss, memory, link, absence, log, replay,
-                                         shard_lost, recovery, ideal_time, chosen, churn, snapshot, example
+                                         shard_lost, recovery, resumed, traffic, ideal_time, chosen, churn, token_only,
+                                         snapshot, stored_shards, rotation, example; other_spec, the same sections of
+                                         another model, on other devices (facts.using)
 
 Each fact comes from where it is kept (facts.py): the layout's profile and the model's data (simulator/profiles/),
 the device's and the network's spec (device-info --device), the plan (plan, of planning/), the survival odds

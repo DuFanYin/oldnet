@@ -24,7 +24,6 @@ Beside the closed form the same rules drawn one leaving after another (churn_dra
 nodes back before their shard is filled by another, too few nodes for a while.
 """
 
-import functools
 import math
 import random
 import statistics as st
@@ -55,7 +54,7 @@ def binom_least(n, p, m):
     )
 
 
-@functools.cache
+@facts.cached
 def more_s(k, there):
     """what a token takes more, `there` of the S k nodes there and every shard filled"""
     cluster, rng, got = recovery.Cluster(k), random.Random(3), []
@@ -72,10 +71,11 @@ def among(k, X, A, B, token_s):
     return (token_s + more_s(k, round(M * (1 - u)))) / (1 - min(0.9, (GO_S + READY_S) * M / (A + B)))
 
 
-def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
+def pace_of(k, X, A, B, token_s, n, redone_s, back_s):
     """Of S k nodes, X destroyed: u; the odds of enough nodes; shards vacated a second; a stop's length at the
-    request's first step; the pace over n tokens, of one with nobody gone. snapshot: had whoever comes on a shard a
-    snapshot of its KV cache every so many steps, it would replay half as many on average, however long the request"""
+    request's first step; the pace over n tokens, of one with nobody gone. What is particular to a way of going on after
+    a stop: redone_s(p), what is made again p steps on once a vacated shard's weights are in; back_s(p, t), how long
+    until a node back computes with the request, a token of t seconds"""
     G, P, S = facts.layout()
     N, M, u = S * k, S * k - X, B / (A + B)
     enough = binom_least(M, 1 - u, S)
@@ -91,19 +91,29 @@ def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
     for _ in range(50):  # (those away from home, and who is there with them, are spared at no loss to a home)
         rate = emptied / (1 - again * (1 - min(1, 2 * rate * A / spare if spare else 1)))
     rate = max(rate, (S - spare) / A)
-    t, t_r, R = among(k, X, A, B, token_s), replay.mean_step_s(), link.load_s()
-    D0 = shard_lost.found_s() + R + (PULL_S if spare < S / 2 else 0) - t / 2
+    t = among(k, X, A, B, token_s)
+    D0 = shard_lost.found_s() + link.load_s() + (PULL_S if spare < S / 2 else 0) - t / 2
     slow, parts = 0.0, 64
     for i in range(parts):
         p = (i + 0.5) / parts * n
-        again_s = (snapshot / 2 + snapshot_s() / t_r if snapshot and p > snapshot else p) * t_r
-        T = (R + again_s) / (1 - t_r / t)
+        T = back_s(p, t)
         v = (1 - u) * math.exp(-T / A)
         replaying = S * sum(left[j] * max(0.0, last(j, v) - last(j, 1 - u)) for j in range(1, k + 1)) / A
-        slow += math.exp(min(50, rate * (D0 + again_s) + replaying * T / 2)) / parts
-    if snapshot:
-        t += snapshot_s() / snapshot
+        slow += math.exp(min(50, rate * (D0 + redone_s(p)) + replaying * T / 2)) / parts
     return u, enough, rate, D0, enough * token_s / t / slow
+
+
+def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
+    """pace_of the protocol as it is, the log replayed a step at a time. snapshot: had whoever comes on a shard a
+    snapshot of its KV cache every so many steps, it would replay half as many on average, however long the request"""
+    t_r, R = replay.mean_step_s(), link.load_s()
+    replayed_s = lambda p: (snapshot / 2 + snapshot_s() / t_r if snapshot and p > snapshot else p) * t_r
+    back_s = lambda p, t: (R + replayed_s(p)) / (1 - t_r / t)
+    *rest, pace = pace_of(k, X, A, B, token_s, n, replayed_s, back_s)
+    if snapshot:
+        t = among(k, X, A, B, token_s)
+        pace *= t / (t + snapshot_s() / snapshot)
+    return *rest, pace
 
 
 # (k, destroyed, up, off): the write-up's cells

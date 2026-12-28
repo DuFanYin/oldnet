@@ -10,21 +10,59 @@
                            the steps that fit, the numbers chosen against their conditions; of any number of nodes
   the survival odds        survival-odds (formulas/survival_odds.cpp)
 
+Those are the research's specification, RESEARCH: a model on a layout, a device, a network. The same sections reckon for
+another (Spec) inside `with using(spec):`; what is kept from one call to the next is kept by specification (cached).
+What was measured of the research's layout alone is said so where it is.
+
 The programs are the build's: build/ at the repository's root, or $OLDNET_BUILD. They run where they were built (the
 container).
 """
 
+import contextlib
 import functools
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ.get("OLDNET_BUILD", ROOT / "build"))
-PROFILE = ROOT / "simulator/profiles/qwen4-20x16.txt"
-DATA = ROOT / "simulator/profiles/qwen4-20x16-data.txt"
 OTHER_DATA = ROOT / "simulator/profiles/qwen4-40x4-data.txt"  # (model-info --model-data, as the layout's)
 DEVICE = "duo256m"
+
+
+@dataclass(frozen=True)
+class Spec:
+    """What the sections reckon for: a layout's profile and the model's data on it, files; the device and the network,
+    as device-info names them, or their facts themselves, (name, value) each, as device() gives them."""
+
+    profile: Path
+    data: Path
+    device: str | tuple = DEVICE
+
+
+RESEARCH = Spec(ROOT / "simulator/profiles/qwen4-20x16.txt", ROOT / "simulator/profiles/qwen4-20x16-data.txt")
+_specs = [RESEARCH]  # the last is the one reckoned for
+
+
+def spec():
+    return _specs[-1]
+
+
+@contextlib.contextmanager
+def using(other):
+    """The sections reckon for another specification inside."""
+    _specs.append(other)
+    try:
+        yield
+    finally:
+        _specs.pop()
+
+
+def cached(f):
+    """A function's values kept, those of each specification apart."""
+    kept = functools.cache(lambda _, *args, **named: f(*args, **named))
+    return functools.wraps(f)(lambda *args, **named: kept(spec(), *args, **named))
 
 
 def say(key, value, what=""):
@@ -39,11 +77,11 @@ def print_heading(text):
 SHARDS_PER_NODE = 8  # shards a node stores: the research's choice
 
 
-@functools.cache
-def layout(data=DATA):
+@cached
+def layout(data=None):
     """The profile's layout as the model's data has it, or the one of the data given: (G, P, S)."""
     d = {}
-    for line in data.read_text().splitlines():
+    for line in (data or spec().data).read_text().splitlines():
         words = line.split()
         if len(words) == 2 and words[0] in ("P", "S"):
             d[words[0]] = int(words[1])
@@ -61,11 +99,11 @@ def program(name, *args, codes=(0,)):
 # ---- the layout's profile
 
 
-@functools.cache
+@cached
 def profile():
     """The profile's items: a number, or a list by stage (comma-separated); 'allreduce' by stage, (own, added) each."""
     p = {"allreduce": {}}
-    for line in PROFILE.read_text().splitlines():
+    for line in spec().profile.read_text().splitlines():
         line = line.split("#", 1)[0].split()
         if not line:
             continue
@@ -81,12 +119,14 @@ def profile():
 # ---- the device and the network
 
 
-@functools.cache
+@cached
 def device():
     """The compute node's facts as a run's plan has them: core (ns in, ns out, ps an instruction, instructions a
     message), storage_mbs, storage_ms, memory (MiB), link_* (the network's spec)."""
+    if not isinstance(spec().device, str):
+        return dict(spec().device)
     d = {}
-    for line in program("device-info", "--device", DEVICE).splitlines():
+    for line in program("device-info", "--device", spec().device).splitlines():
         key, *v = line.split()
         d[key] = [float(x) for x in v] if len(v) > 1 else float(v[0])
     return d
@@ -126,13 +166,18 @@ class Plan:
         return max(self.stages, key=lambda s: s["peak"])
 
 
-@functools.cache
-def plan(k=1, extra_nodes=0, shards_per_node=SHARDS_PER_NODE, sets=(), core=None, mem_mb=None, data=DATA):
+@cached
+def plan(k=1, extra_nodes=0, shards_per_node=SHARDS_PER_NODE, sets=(), core=None, mem_mb=None, data=None):
     """The plan of the profile's layout (or of the one whose data is given), k nodes a shard and `extra_nodes` besides,
     each storing `shards_per_node` shards; the settings' defaults but `sets` (NAME=VALUE); the device's core, a message
     charged the protocol's work as the profile counts it (protocol_core), or `core` (in, out, ps, instructions); its
-    memory, or mem_mb."""
-    args = [data, "--replication", k, "--extra-nodes", extra_nodes, "--shards-per-node", shards_per_node]
+    memory, or mem_mb. The program knows one device and one network: of another specification's it is told the core, the
+    memory and the link's rates; what it reckons of the others (a datagram's way, the storage) is the research's."""
+    if spec() is not RESEARCH:
+        d = device()
+        mem_mb = mem_mb or d["memory"]
+        sets = (*(f"{way}_mbit={d[f'link_{way}_mbit']:g}" for way in ("up", "down")), *sets)
+    args = [data or spec().data, "--replication", k, "--extra-nodes", extra_nodes, "--shards-per-node", shards_per_node]
     for s in sets:
         args += ["--set", s]
     args += ["--core", ",".join(map(str, core or protocol_core()))]

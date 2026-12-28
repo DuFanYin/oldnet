@@ -16,9 +16,9 @@ tell each other as they gossip.
   void      what was asked of a node that says no more is no longer on its way: as long as it is asked again unanswered
             (4 A), two one-way delays at the longest, and what each end hands its link ahead, there and back
             (Timing::provider_slot_expires_after)
-  refilled  a storage wiped holds the shards the layout has it hold again (SHARDS_PER_NODE): one after another, and the
-            read of the first, its node's own, between, which takes the storage; its stage's tables after, at the same
-            pace
+            pull_least_s: the same j each asking five of its own, as far as m goes: no rule has them do better
+  refilled  a storage wiped holds the shards the layout has it hold again (c of them): one after another, and the read
+            of the first, its node's own, between, which takes the storage; its stage's tables after, at the same pace
   g         a parity every g pieces at most: where a piece more on the link costs what the repairs it saves take
   gossips   every node gossips with another each C: an ask, and a column of a byte a node from each; it asks once and is
             asked once. What one says has come to all in log3 N + ln ln N gossips one after another, each C and a
@@ -44,7 +44,9 @@ def fmt():
 
 
 def one_way_delay_s():
-    return facts.plan().conditions["one_way_delay_s"]
+    """the longest a datagram takes: the delay, and its jitter at the most, twice the mean"""
+    d = facts.device()
+    return (d["link_delay_ms"] + 2 * d["link_jitter_ms"]) / 1e3
 
 
 def tick_s():
@@ -52,7 +54,7 @@ def tick_s():
 
 
 def uplink_bps():
-    return settings()["up_mbit"] * 1e6
+    return facts.device()["link_up_mbit"] * 1e6
 
 
 def retry_interval_s():
@@ -119,9 +121,14 @@ def pull_s(m, askers=1, shard=None):
     return on_link_s(shard or shard_bytes()) * askers / min(m, MAX_PROVIDERS)
 
 
-def refilled_s(m):
-    """m: the nodes left that store the block's shards"""
-    return facts.SHARDS_PER_NODE * pull_s(m) + load_s()
+def pull_least_s(m, askers=1):
+    """the least that D(m, j) may be: the askers' providers are others as far as there are any"""
+    return on_link_s(shard_bytes()) * askers / min(m, MAX_PROVIDERS * askers)
+
+
+def refilled_s(m, c=facts.SHARDS_PER_NODE):
+    """m: the nodes left that store the block's c shards"""
+    return c * pull_s(m) + load_s()
 
 
 def shard_bytes():
@@ -144,10 +151,20 @@ def gossip_interval_s():
     return settings()["gossip_interval_ms"] / 1e3
 
 
+def gossip_tries():
+    """The partners a node tries in a gossip interval at the most: the next one once a retry interval has passed."""
+    return math.floor(gossip_interval_s() / a_s()) + 1
+
+
+def gossip_round_s(gone=0.0):
+    """From one gossip of a node that a partner answers to the next, and a one-way delay; gone: the share of the group's
+    that is not there, which a node picks as any other."""
+    return gossip_interval_s() / (1 - gone ** gossip_tries()) + one_way_delay_s()
+
+
 def gossip_spread_s(N, gone=0.0):
     """What one of the N nodes there says has come to all; gone: the share of the group's that is not there."""
-    mean_gossip_interval_s = gossip_interval_s() / (1 - gone ** (math.floor(gossip_interval_s() / a_s()) + 1))
-    return (math.log(N, 3) + math.log(math.log(N))) * (mean_gossip_interval_s + one_way_delay_s())
+    return (math.log(N, 3) + math.log(math.log(N))) * gossip_round_s(gone)
 
 
 def last_word_s():
@@ -210,6 +227,7 @@ def main():
         f"a trip {one_way_delay_s() * 1e3:.0f} ms at its longest"
     )
     A = retry_interval_s()
+    assert one_way_delay_s() == facts.plan().conditions["one_way_delay_s"], "a datagram's way: the plan says otherwise"
     assert round(A * 1e3) == facts.plan().numbers["A_ms"], "A: the plan says otherwise"
     facts.say("A_ms", f"{A * 1e3:.0f}", "an answer has come by")
     facts.say("a_ms", f"{a_s() * 1e3:.0f}", "asked again as it goes: the first tick after A")

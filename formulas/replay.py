@@ -50,9 +50,9 @@ def steps_s(stage, prompt, decoded):
     return sum(step_s(stage, n) for n in chunks) + decoded * step_s(stage)
 
 
-def going_on_s(n, t_token=token_time.MEASURED_DEFAULT_S):
+def going_on_s(n):
     t = mean_step_s(asked=False)
-    return (link.load_s() + n * t) / (1 - t / t_token)
+    return (link.load_s() + n * t) / (1 - t / token_time.decode_s())
 
 
 def backfill_s(stage, steps, providers):
