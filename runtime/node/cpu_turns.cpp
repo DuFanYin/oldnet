@@ -12,6 +12,11 @@ void CpuTurns::update_first_waiting()
 void CpuTurns::lock(uint64_t claim)
 {
 	std::unique_lock<std::mutex> lock(mutex_);
+	take_turn(claim, lock);
+}
+
+void CpuTurns::take_turn(uint64_t claim, std::unique_lock<std::mutex> &lock)
+{
 	const std::pair<uint64_t, uint64_t> mine{ claim, asked_count_++ };
 	waiting_.insert(mine);
 	update_first_waiting();
@@ -33,9 +38,10 @@ void CpuTurns::unlock()
 
 void CpuTurns::yield()
 {
-	const uint64_t claim = holder_.load(std::memory_order_relaxed);
-	unlock();
-	lock(claim);
+	std::unique_lock<std::mutex> lock(mutex_);
+	is_held_ = false;
+	changed_.notify_all();  // they look once this one waits too
+	take_turn(holder_.load(std::memory_order_relaxed), lock);
 }
 
 void CpuHold::let_go()

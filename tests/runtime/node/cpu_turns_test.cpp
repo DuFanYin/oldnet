@@ -3,6 +3,7 @@
 
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <thread>
@@ -73,6 +74,26 @@ TEST(cpu_turns_holder_yields_to_a_claim_before_its_own)
 	later.join();
 	sooner.join();
 	CHECK((order == std::vector<int>{ 0, 1, 3, 2 }));
+}
+
+// Also if nobody waits with a claim before its own: one with a later claim does not get in between.
+TEST(cpu_turns_holder_that_yields_keeps_its_place)
+{
+	CpuTurns cpu;
+	std::atomic<bool> has_later_had_it{ false };
+	cpu.lock(cpu_turn_order(1));
+	WaitingThread later([&] {
+		cpu.lock(cpu_turn_order(2));
+		has_later_had_it = true;
+		cpu.unlock();
+	});
+	CHECK(later.comes_to_wait());
+	for (int i = 0; i < 20000 && !has_later_had_it; i++)
+		cpu.yield();
+	const bool is_overtaken = has_later_had_it;
+	cpu.unlock();
+	later.join();
+	CHECK(!is_overtaken);
 }
 
 // A hold lets the CPU go for another to have it, waits to take it again, and gives it back at its end, or not, if it

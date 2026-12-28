@@ -24,6 +24,7 @@ public:
 	void yield();  // the CPU to that one, and taken again for the holder's claim
 
 private:
+	void take_turn(uint64_t claim, std::unique_lock<std::mutex> &lock);  // waits among the others
 	void update_first_waiting();
 
 	std::mutex mutex_;
