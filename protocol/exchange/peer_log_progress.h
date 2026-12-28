@@ -43,22 +43,30 @@ public:
 		return by_stage_[(size_t)stage].rbegin()->step;
 	}
 
-	// A node of the stage whose log has this step and for which is_suitable(node) is true (no_node: none). The
-	// search goes from (step, first_node) on to the farther logs, then wraps to the nodes at this same step before
-	// first_node.
+	// A node of the stage whose log has this step and for which is_suitable(node) is true (no_node: none). The logs
+	// that just reached the step come first, the farthest last. Among the nodes whose logs are equally far the
+	// search starts at first_node and goes round by id, so that askers with different first nodes find different
+	// ones.
 	template <class Suitable>
 	int32_t find_holder(int stage, int32_t step, int32_t first_node, Suitable is_suitable) const
 	{
 		if (max_step(stage) < step)
 			return no_node;
 		const std::set<LogEntry> &logs = by_stage_[(size_t)stage];
-		const auto start = logs.lower_bound({ step, first_node });
-		for (auto log = start; log != logs.end(); ++log)
-			if (is_suitable(log->node))
+		const auto find_among = [&](auto log, auto end) {
+			while (log != end && !is_suitable(log->node))
+				++log;
+			return log;
+		};
+		for (auto first = logs.lower_bound({ step, INT_MIN }); first != logs.end();) {
+			const auto start = logs.lower_bound({ first->step, first_node });
+			const auto end = logs.upper_bound({ first->step, INT_MAX });
+			if (const auto log = find_among(start, end); log != end)
 				return log->node;
-		for (auto log = logs.lower_bound({ step, INT_MIN }); log != start; ++log)
-			if (is_suitable(log->node))
+			if (const auto log = find_among(first, start); log != start)
 				return log->node;
+			first = end;
+		}
 		return no_node;
 	}
 

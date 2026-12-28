@@ -90,6 +90,10 @@ public:
 	// started yet starts at `start_key`.
 	std::optional<int32_t> advance_cursor(
 		const Candidates &candidates, CandidateCursor &cursor, uint64_t start_key) const;
+	// The node at home on one of `shards` that the asker with index `offset` among its peers starts at. They are
+	// counted shard by shard, each shard's by id, and round again: as many askers as there are such nodes start at
+	// as many nodes. There is at least one shard.
+	int32_t home_node_at(const Candidates::ShardRange &shards, uint32_t offset) const;
 	// Where the asker with index `rotation_offset` among its peers starts its round, so that different askers start
 	// at different candidates. It need not be a candidate's key: the round starts at the first key from it on.
 	uint64_t start_key_for(const Candidates &candidates, uint32_t rotation_offset) const;

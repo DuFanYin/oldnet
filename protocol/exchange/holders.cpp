@@ -174,9 +174,10 @@ uint32_t Holders::rotation_offset(const MissingValue &missing_value) const
 	return position_in_stage() + (one_of_several ? (uint32_t)missing_value.name.step : 0);
 }
 
-int32_t Holders::own_start_node(const MissingValue &missing_value) const
+int32_t Holders::own_start_node(const MissingValue &missing_value, int stage) const
 {
-	return (int32_t)(rotation_offset(missing_value) * (uint32_t)env_.layout.P % (uint32_t)env_.layout.N);
+	const Candidates::ShardRange shards{ .first = stage * env_.layout.P, .end = (stage + 1) * env_.layout.P };
+	return placement_.home_node_at(shards, rotation_offset(missing_value));
 }
 
 int32_t Holders::counterpart(const MissingValue &missing_value) const
@@ -307,14 +308,15 @@ int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const G
 	const auto is_new_provider = [&](int32_t node) {
 		return !asked_counts.count(node) && can_provide(node, missing_value, fetch, slots, now);
 	};
-	const int32_t first_node = own_start_node(missing_value);
 	int first_stage = stages.producer_stage;
 	int second_stage = stages.consumer_stage;
 	if (missing_value.is_for_log && own_stage() == stages.consumer_stage)
 		std::swap(first_stage, second_stage);
 	for (int stage : { first_stage, second_stage }) {
-		const int32_t node =
-			log_progress_.find_holder(stage, missing_value.name.step, first_node, is_new_provider);
+		if (stage == no_stage)
+			continue;
+		const int32_t node = log_progress_.find_holder(
+			stage, missing_value.name.step, own_start_node(missing_value, stage), is_new_provider);
 		if (node != no_node)
 			return node;
 	}

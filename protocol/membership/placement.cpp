@@ -302,6 +302,14 @@ std::optional<int32_t> Placement::advance_cursor(
 	return node_of_key(*key);
 }
 
+int32_t Placement::home_node_at(const Candidates::ShardRange &shards, uint32_t offset) const
+{
+	const uint32_t nodes_per_shard = (uint32_t)std::max(layout.N / layout.S, 1);
+	const uint32_t shard_count = (uint32_t)(shards.end - shards.first);
+	const int32_t shard = shards.first + (int32_t)(offset / nodes_per_shard % shard_count);
+	return shard + (int32_t)(offset % nodes_per_shard) * layout.S;
+}
+
 // `rotation_offset` counts through the nodes by home, shard by shard. For a stored value it counts through the nodes
 // that store it by the layout.
 uint64_t Placement::start_key_for(const Candidates &candidates, uint32_t rotation_offset) const
@@ -320,11 +328,8 @@ uint64_t Placement::start_key_for(const Candidates &candidates, uint32_t rotatio
 	const Candidates::ShardRange &shards = shards_in(candidates, group);
 	if (shards.first >= shards.end)
 		return 0;
-	const uint32_t nodes_per_shard = (uint32_t)std::max(layout.N / layout.S, 1);
-	const int32_t shard =
-		shards.first + (int32_t)(rotation_offset / nodes_per_shard % (uint32_t)(shards.end - shards.first));
-	const int32_t node = shard + (int32_t)(rotation_offset % nodes_per_shard) * layout.S;
-	return encode_key({ .list = list_of(group, shard, ListedAs::home), .node = node });
+	const int32_t node = home_node_at(shards, rotation_offset);
+	return encode_key({ .list = list_of(group, layout.home_shard(node), ListedAs::home), .node = node });
 }
 
 // ---- a shard's nodes

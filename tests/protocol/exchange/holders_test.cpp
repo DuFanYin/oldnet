@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <format>
+#include <map>
 #include <set>
 #include <string>
 #include <tuple>
@@ -124,6 +125,39 @@ TEST(holders_log_backfill_is_asked_only_of_the_own_stage)
 	CHECK(world.log_progress(410).max_step(1) == 9 && world.log_progress(410).max_step(0) == 12);
 }
 
+// The nodes of a stage that ask for the same logged value ask as many different nodes of the stage that made it: each
+// starts at the one with its own position. It is so whether those nodes' logs just reached the step or are all equally
+// far past it, and so for the log backfill, asked of the own stage, where a node never asks itself.
+TEST(holders_askers_of_a_logged_value_each_start_at_another_node)
+{
+	const int shards_per_stage = 4, nodes = 16;  // two nodes a shard, eight a stage
+	const Layout layout = make_block_layout(2, shards_per_stage, nodes, 1);
+	for (const int32_t log_step : { 3, 9 })
+		for (const bool is_for_log : { false, true }) {
+			std::map<int32_t, int> asked_counts;  // how many asked each node
+			for (int32_t asker = 0; asker < nodes; asker++) {
+				if (layout.stage(layout.home_shard(asker)) != 1)
+					continue;
+				World world(nodes, shards_per_stage, asker);
+				world.log_step = log_step;
+				for (int32_t node = 0; node < nodes; node++)
+					if (node != asker)
+						world.receive_record(node, layout.home_shard(node), log_step, 150, 200);
+				MissingValue missing_value{ stage_output_name(world.request, 0, 3) };
+				missing_value.is_for_log = is_for_log;
+				const AskerAt at(world, 210, layout.home_shard(asker));
+				const int32_t node =
+					at.holders.choose_holder(missing_value, FetchState(), at.slots, 210);
+				CHECK(node != no_node && node != asker &&
+					layout.stage(layout.home_shard(node)) == (is_for_log ? 1 : 0));
+				asked_counts[node]++;
+			}
+			CHECK(asked_counts.size() == 8,
+				std::format("logs at {}, for the log {}: {} nodes asked", log_step, is_for_log,
+					asked_counts.size()));
+		}
+}
+
 // PeerLogProgress, updated one node at a time, answers the same as a search through all nodes.
 TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 {
@@ -143,17 +177,16 @@ TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 			      excluded = (int32_t)draw_below(nodes);
 		const auto is_suitable = [&](int32_t other) { return other % 3 != excluded % 3; };
 		int32_t max_step = no_step;
-		std::pair<std::tuple<int, int32_t, int32_t>, int32_t> holder{ { 2, 0, 0 }, -1 };
+		std::pair<std::tuple<int32_t, bool, int32_t>, int32_t> holder{ { INT32_MAX, false, 0 }, -1 };
 		std::pair<std::pair<int32_t, int32_t>, int32_t> closest_behind{ { INT32_MIN, 0 }, -1 };
 		for (int32_t other = 0; other < nodes; other++) {
 			const auto &[other_stage, other_step] = positions[(size_t)other];
 			if (other_stage != stage)
 				continue;
 			max_step = std::max(max_step, other_step);
-			// Nodes at exactly this step with an id before `first_node` come last.
+			// The nearest log first; of equally far ones, those with an id before `first_node` last.
 			if (is_suitable(other) && other_step >= step)
-				holder = std::min(holder,
-					{ { other_step == step && other < first_node, other_step, other }, other });
+				holder = std::min(holder, { { other_step, other < first_node, other }, other });
 			if (is_suitable(other) && other_step < step)
 				closest_behind = std::max(closest_behind, { { other_step, other }, other });
 		}

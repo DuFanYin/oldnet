@@ -87,8 +87,9 @@ public:
 	// among its stage's nodes. For the log backfill and for ranges of weights or tables, the step or range is
 	// added, so that consecutive ones are asked of different nodes.
 	uint32_t rotation_offset(const MissingValue &missing_value) const;
-	// Where this node starts among the nodes whose logs have the same step (PeerLogProgress::find_holder).
-	int32_t own_start_node(const MissingValue &missing_value) const;
+	// Where this node starts among the nodes of a stage whose logs are equally far (PeerLogProgress::find_holder):
+	// at the node that has the same position there as this node in its own stage.
+	int32_t own_start_node(const MissingValue &missing_value, int stage) const;
 	// This node's counterpart for the value: the producer that it asks first, and that few other askers have
 	// (Placement::counterpart). It is one of the nodes that have not failed. no_node: there is none, or any node of
 	// the stage will do. It only decides who is asked first. is_stand_in: it is the counterpart only because the

@@ -52,7 +52,8 @@ inline void receive_record(Membership &membership, const RequestId &request, int
 }
 
 // Two stages of one shard with two nodes each: nodes 0 and 2 on shard 0, nodes 1 and 3 on shard 1. With more nodes,
-// they alternate between the shards in the same way. Node 1 is the asker: it lacks the output of stage 0 for step 3.
+// they alternate between the shards in the same way. Node 1 is the asker, or `id`: it lacks the output of stage 0 for
+// step 3.
 struct World {
 	const Layout layout;
 	GroupConfig group_config;
@@ -64,10 +65,10 @@ struct World {
 	LaneRecord lane_record;
 	const RequestId request;               // the one the lane computes
 	int32_t log_step = before_first_step;  // the log step a node reports in receive_record
-	explicit World(int nodes = 4, int shards_per_stage = 1)
+	explicit World(int nodes = 4, int shards_per_stage = 1, int32_t id = 1)
 		: layout(make_block_layout(2, shards_per_stage, nodes, 1)),
 		  group_config(make_group_config()),
-		  env(1, layout, group_config, timing, 0),
+		  env(id, layout, group_config, timing, 0),
 		  membership(env, changed_nodes),
 		  request{ nodes, 1 }
 	{
