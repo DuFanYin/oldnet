@@ -10,6 +10,7 @@
 #include "protocol/base/reduce.h"
 #include "protocol/serving/log.h"
 #include "tests/check.h"
+#include "tests/protocol/null_storage.h"
 
 using namespace protocol;
 
@@ -17,7 +18,7 @@ namespace {
 
 const RequestId r1{ 9, 1 }, r2{ 9, 2 };
 
-struct Storage : NodeStorage {
+struct Storage : tests::NullStorage {
 	std::vector<std::pair<LogId, ValueName>> put, read;
 	std::vector<LogId> dropped;
 	void append_log(const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>>) override

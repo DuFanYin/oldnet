@@ -85,11 +85,11 @@ public:
 	void give_stage_output(const std::vector<float> &output) override
 	{
 		has_given_stage_output_ = true;
-		compute_.answer(ComputeAnswer::stage_output(step_.ticket, bytes_of(output)));
+		compute_.answer(StageOutputComputed(step_.ticket, bytes_of(output)));
 	}
 	void give_handoff(std::vector<float> &&partial_sum) override
 	{
-		compute_.answer(ComputeAnswer::partial_sum(step_.ticket, handoff_allreduce, bytes_of(partial_sum)));
+		compute_.answer(PartialSumComputed(step_.ticket, handoff_allreduce, bytes_of(partial_sum)));
 	}
 
 private:
@@ -143,10 +143,9 @@ RealCompute::RealCompute(const RunPlan &plan, int id, InputGate &gate, DiskStora
 	  storage_(storage),
 	  backend_(plan.threads),
 	  slot_(plan, id, backend_.backend, cpu_, storage_thread, std::move(make_device),
-		  { .log = [](const std::string &line) { log_own(line); },
-			  .loaded = [this](uint32_t load_epoch, bool is_ok) {
-				  answer(ComputeAnswer::loaded(load_epoch, is_ok));
-			  } })
+		  { .log = [](const std::string &line) {
+			   log_own(line);
+		   }, .loaded = [this](uint32_t load_epoch, bool is_ok) { answer(ShardLoaded(load_epoch, is_ok)); } })
 {
 	head_thread_ = std::thread([this] { compute_heads(); });
 }
@@ -295,7 +294,7 @@ void RealCompute::compute_heads()
 				job.run.request, job.step);
 		});
 		if (!best.empty())
-			answer(ComputeAnswer::head_partial_sum(
+			answer(HeadPartialSumComputed(
 				{ job.load_epoch, job.run.number, 0, job.step }, std::move(best)));
 	}
 }
@@ -413,7 +412,7 @@ void RealCompute::do_step(Step &&step)
 	StepResult result;
 	if (yields_token) {
 		// the head's input goes out at once, as every other shard's rows take it, then come this shard's rows
-		answer(ComputeAnswer::stage_output(step.ticket, bytes_of(output.head_input)));
+		answer(StageOutputComputed(step.ticket, bytes_of(output.head_input)));
 		const std::optional<int32_t> token = choose_token(step, output.head_input);
 		if (!token)
 			return;
@@ -422,7 +421,7 @@ void RealCompute::do_step(Step &&step)
 		!exchange.has_given_stage_output())  // with a handoff it was given as soon as it was produced
 		exchange.give_stage_output(output.hidden_state);
 	count_step(step, output.times);
-	answer(ComputeAnswer::done(step.ticket, std::move(result)));
+	answer(StepDone(step.ticket, std::move(result)));
 }
 
 // What the job says, as the Runner takes it. Nothing if it is not what the step takes: the protocol is told that the KV
@@ -503,7 +502,7 @@ std::optional<std::vector<char>> RealCompute::wait_for_sum(
 	AllreduceWait &wait = step.request.allreduce_wait;
 	if (!wait.begin(step.op_number, { step.ticket.kv_cache_version, allreduce, step.job.step }))
 		return std::nullopt;
-	answer(ComputeAnswer::partial_sum(step.ticket, allreduce, std::move(partial_sum)));
+	answer(PartialSumComputed(step.ticket, allreduce, std::move(partial_sum)));
 	std::optional<AllreduceInput> input;
 	CoreEvents::log_idle();
 	step.cpu_wait_ns += step.shard.with_cpu_released([&](auto with_cpu) {
@@ -514,18 +513,19 @@ std::optional<std::vector<char>> RealCompute::wait_for_sum(
 				return;
 			}
 			with_cpu([&] {
+				const PartialSumSlices &given = std::get<PartialSumSlices>(*came);
 				const size_t slice_bytes =
-					slice_range(added_bytes, (int)came->slice, plan_.layout.P).size;
-				add_partial_sums(step, allreduce, slice_bytes, came->partial_sums);
+					slice_range(added_bytes, (int)given.slice, plan_.layout.P).size;
+				add_partial_sums(step, allreduce, slice_bytes, given.slices);
 			});
 		}
 	});
 	CoreEvents::log(step.job.step);
 	if (!input)
 		return std::nullopt;
-	if (input->kind == AllreduceInput::Kind::sum)
-		return std::move(input->sum);
-	return add_partial_sums(step, allreduce, added_bytes, input->partial_sums);
+	if (WholeSum *whole = std::get_if<WholeSum>(&*input))
+		return std::move(whole->sum);
+	return add_partial_sums(step, allreduce, added_bytes, std::get<PartialSums>(*input).partial_sums);
 }
 
 // Adds the partial sums of an all-reduce, or a slice of each, and gives the sum to the protocol too, once the device
@@ -545,7 +545,7 @@ std::vector<char> RealCompute::add_partial_sums(
 			allreduce, sum.error_or(""));
 		return {};
 	}
-	answer(ComputeAnswer::sum(step.ticket, allreduce, std::vector<char>(*sum)));
+	answer(SumComputed(step.ticket, allreduce, std::vector<char>(*sum)));
 	return std::move(*sum);
 }
 
@@ -553,8 +553,7 @@ std::vector<char> RealCompute::add_partial_sums(
 void RealCompute::lose_kv_cache(const Step &step)
 {
 	log_own(common::Line("kv_cache_lost").put("run", step.ticket.run_number).str());
-	answer(ComputeAnswer::kv_cache_lost(
-		{ step.ticket.load_epoch, step.ticket.run_number, step.ticket.kv_cache_version }));
+	answer(KvCacheLost({ step.ticket.load_epoch, step.ticket.run_number, step.ticket.kv_cache_version }));
 }
 
 void RealCompute::count_step(const Step &step, const StepTimes &times)

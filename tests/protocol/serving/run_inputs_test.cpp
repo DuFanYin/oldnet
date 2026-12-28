@@ -27,17 +27,17 @@ TEST(run_inputs_without_a_kv_cache_are_of_no_step)
 {
 	OneLane fixture(1);
 	fixture.begin_request();
-	CHECK(kinds(list_run_inputs(fixture.lane, fixture.hosted_shard)) == std::vector<Kind>{ Kind::request });
+	CHECK(kinds(list_run_inputs(*fixture.lane.run(), fixture.hosted_shard)) == std::vector<Kind>{ Kind::request });
 	fixture.put_request();
 	// the weights are not loaded
-	CHECK(kinds(list_run_inputs(fixture.lane, fixture.hosted_shard)) ==
+	CHECK(kinds(list_run_inputs(*fixture.lane.run(), fixture.hosted_shard)) ==
 		std::vector<Kind>{ Kind::on_demand_inputs });
 	fixture.load_weights();
 	// there is no KV cache
-	CHECK(kinds(list_run_inputs(fixture.lane, fixture.hosted_shard)) ==
+	CHECK(kinds(list_run_inputs(*fixture.lane.run(), fixture.hosted_shard)) ==
 		std::vector<Kind>{ Kind::on_demand_inputs });
 	fixture.hosted_shard.move_to_shard(-1);
-	CHECK(kinds(list_run_inputs(fixture.lane, fixture.hosted_shard)) ==
+	CHECK(kinds(list_run_inputs(*fixture.lane.run(), fixture.hosted_shard)) ==
 		std::vector<Kind>{ Kind::on_demand_inputs });
 }
 
@@ -49,9 +49,9 @@ TEST(run_inputs_of_the_next_steps_block_only_at_the_first)
 	fixture.begin_request();
 	fixture.put_request();
 	fixture.load_weights();
-	CHECK(fixture.lane.advance() && fixture.lane.run()->kv_cache.last_step == before_first_step &&
-		!has_all_stage_sums(fixture.lane));
-	const std::vector<RunInput> run_inputs = list_run_inputs(fixture.lane, fixture.hosted_shard);
+	CHECK(fixture.lane.run()->advance() && fixture.lane.run()->kv_cache().last_step == before_first_step &&
+		!has_all_stage_sums(*fixture.lane.run()));
+	const std::vector<RunInput> run_inputs = list_run_inputs(*fixture.lane.run(), fixture.hosted_shard);
 	CHECK(run_inputs.front().kind == Kind::on_demand_inputs);
 	std::vector<ValueName> listed_inputs;
 	for (const RunInput &run_input : run_inputs)
@@ -60,8 +60,8 @@ TEST(run_inputs_of_the_next_steps_block_only_at_the_first)
 	std::vector<ValueName> inputs;
 	for (int32_t step = 0; step < fetch_ahead_steps && step < fixture.lane.loaded_request()->steps.step_count();
 		step++) {
-		CHECK(fixture.lane.step_inputs_outputs(step).input.has_value());
-		inputs.push_back(*fixture.lane.step_inputs_outputs(step).input);
+		CHECK(fixture.lane.run()->step_inputs_outputs(step).input.has_value());
+		inputs.push_back(*fixture.lane.run()->step_inputs_outputs(step).input);
 	}
 	CHECK(inputs.size() >= 2 && listed_inputs == inputs);
 	for (const RunInput &run_input : run_inputs)
@@ -77,21 +77,21 @@ TEST(run_inputs_key_changes_with_the_request_the_weights_and_the_kv_cache)
 {
 	OneLane fixture(1);
 	fixture.begin_request();
-	const RunInputsKey without_request = make_run_inputs_key(fixture.lane, fixture.hosted_shard);
-	CHECK(without_request == make_run_inputs_key(fixture.lane, fixture.hosted_shard) &&
+	const RunInputsKey without_request = make_run_inputs_key(*fixture.lane.run(), fixture.hosted_shard);
+	CHECK(without_request == make_run_inputs_key(*fixture.lane.run(), fixture.hosted_shard) &&
 		!without_request.has_request && without_request.shard == 1 &&
 		without_request.kv_cache_step == no_step && without_request.computing_step == no_step);
 	fixture.put_request();
-	const RunInputsKey with_request = make_run_inputs_key(fixture.lane, fixture.hosted_shard);
+	const RunInputsKey with_request = make_run_inputs_key(*fixture.lane.run(), fixture.hosted_shard);
 	CHECK(!(with_request == without_request) && with_request.has_request);
 	fixture.load_weights();
-	const RunInputsKey loaded = make_run_inputs_key(fixture.lane, fixture.hosted_shard);
+	const RunInputsKey loaded = make_run_inputs_key(*fixture.lane.run(), fixture.hosted_shard);
 	CHECK(!(loaded == with_request) && loaded.loaded_shard == 1);
-	CHECK(fixture.lane.advance());
-	CHECK(!(make_run_inputs_key(fixture.lane, fixture.hosted_shard) == loaded) &&
-		make_run_inputs_key(fixture.lane, fixture.hosted_shard).kv_cache_step == before_first_step &&
-		make_run_inputs_key(fixture.lane, fixture.hosted_shard) ==
-			make_run_inputs_key(fixture.lane, fixture.hosted_shard));
+	CHECK(fixture.lane.run()->advance());
+	CHECK(!(make_run_inputs_key(*fixture.lane.run(), fixture.hosted_shard) == loaded) &&
+		make_run_inputs_key(*fixture.lane.run(), fixture.hosted_shard).kv_cache_step == before_first_step &&
+		make_run_inputs_key(*fixture.lane.run(), fixture.hosted_shard) ==
+			make_run_inputs_key(*fixture.lane.run(), fixture.hosted_shard));
 }
 
 // In slices: this rank's slice of each value, and the other slices of the sum. At the head's: first the partial sums
@@ -104,11 +104,11 @@ TEST(run_inputs_allreduce_state_follows_what_the_lane_holds)
 	fixture.begin_request();
 	const RequestId request = fixture.request;
 	const int32_t shard = fixture.hosted_shard.current_shard();
-	const auto put = [&](const ValueName &name) { fixture.lane.put_value(name, { 'v' }); };
+	const auto put = [&](const ValueName &name) { fixture.lane.run()->put_value(name, { 'v' }); };
 	Allreduce allreduce{ 0, 0, sum_name(request, 0, 0, 3), {}, {} };
 	for (int32_t other_shard = 0; other_shard < 4; other_shard++)
 		allreduce.partial_sums.push_back(partial_sum_name(request, other_shard, 0, 3));
-	AllreduceState state = make_allreduce_state(fixture.lane, shard, allreduce);
+	AllreduceState state = make_allreduce_state(*fixture.lane.run(), shard, allreduce);
 	CHECK(!state.is_done && state.sum.name == allreduce.sum && !state.sum.is_held &&
 		state.partial_sums.size() == 3 && state.slices.empty() && state.size() == 4 &&
 		state.gathered_count == 0);
@@ -117,12 +117,12 @@ TEST(run_inputs_allreduce_state_follows_what_the_lane_holds)
 		state.partial_sums[1].name == allreduce.partial_sums[2] && state.is_partial_sum_missing(1));
 	put(allreduce.partial_sums[2]);
 	const AllreduceChange partial_sum_change =
-		update_allreduce_state(fixture.lane, shard, allreduce, state, allreduce.partial_sums[2]);
+		update_allreduce_state(*fixture.lane.run(), shard, allreduce, state, allreduce.partial_sums[2]);
 	CHECK(!partial_sum_change.is_all && partial_sum_change.positions == std::vector<size_t>{ 1 });
-	CHECK(!state.is_partial_sum_missing(1) && state == make_allreduce_state(fixture.lane, shard, allreduce));
+	CHECK(!state.is_partial_sum_missing(1) && state == make_allreduce_state(*fixture.lane.run(), shard, allreduce));
 	put(allreduce.sum);
-	CHECK(update_allreduce_state(fixture.lane, shard, allreduce, state, allreduce.sum).is_all);
-	CHECK(state.is_done && make_allreduce_state(fixture.lane, shard, allreduce).is_done);
+	CHECK(update_allreduce_state(*fixture.lane.run(), shard, allreduce, state, allreduce.sum).is_all);
+	CHECK(state.is_done && make_allreduce_state(*fixture.lane.run(), shard, allreduce).is_done);
 	// in slices
 	Allreduce sliced_allreduce = allreduce;
 	sliced_allreduce.number = 1;
@@ -130,14 +130,14 @@ TEST(run_inputs_allreduce_state_follows_what_the_lane_holds)
 	for (int32_t other_shard = 0; other_shard < 4; other_shard++)
 		sliced_allreduce.partial_sums[(size_t)other_shard] = partial_sum_name(request, other_shard, 1, 3);
 	sliced_allreduce.is_sliced = true;
-	AllreduceState sliced_state = make_allreduce_state(fixture.lane, shard, sliced_allreduce);
+	AllreduceState sliced_state = make_allreduce_state(*fixture.lane.run(), shard, sliced_allreduce);
 	CHECK(sliced_state.sum.name == slice_name(sliced_allreduce.sum, 1) && sliced_state.partial_sums.size() == 3 &&
 		sliced_state.partial_sums[0].name == slice_name(sliced_allreduce.partial_sums[0], 1) &&
 		sliced_state.slices.size() == 3 && sliced_state.slices[0].name == slice_name(sliced_allreduce.sum, 0) &&
 		sliced_state.size() == 7);
 	put(slice_name(sliced_allreduce.sum, 2));
 	const AllreduceChange slice_change = update_allreduce_state(
-		fixture.lane, shard, sliced_allreduce, sliced_state, slice_name(sliced_allreduce.sum, 2));
+		*fixture.lane.run(), shard, sliced_allreduce, sliced_state, slice_name(sliced_allreduce.sum, 2));
 	CHECK(!slice_change.is_all && slice_change.positions == std::vector<size_t>{ 3 + 1 + 1 });
 	CHECK(sliced_state.slices[1].is_held);
 	// the head's all-reduce: the shard gathers the partial sums of shards 5 and 6
@@ -145,14 +145,14 @@ TEST(run_inputs_allreduce_state_follows_what_the_lane_holds)
 		{ partial_sum_name(request, 5, head_allreduce, 3), partial_sum_name(request, 6, head_allreduce, 3) } };
 	for (int32_t other_shard = 4; other_shard < 8; other_shard++)
 		gathering_allreduce.partial_sums.push_back(partial_sum_name(request, other_shard, head_allreduce, 3));
-	AllreduceState gathering_state = make_allreduce_state(fixture.lane, shard, gathering_allreduce);
+	AllreduceState gathering_state = make_allreduce_state(*fixture.lane.run(), shard, gathering_allreduce);
 	CHECK(gathering_state.gathered_count == 2 && !gathering_state.has_own_partial_sum &&
 		gathering_state.partial_sums.size() == 2 + 4 && gathering_state.is_partial_sum_missing(0) &&
 		gathering_state.is_partial_sum_missing(2));
 	// with its own partial sum here, the gathered ones are no longer needed
 	put(partial_sum_name(request, 1, head_allreduce, 3));
-	const AllreduceChange own_partial_sum_change = update_allreduce_state(fixture.lane, shard, gathering_allreduce,
-		gathering_state, partial_sum_name(request, 1, head_allreduce, 3));
+	const AllreduceChange own_partial_sum_change = update_allreduce_state(*fixture.lane.run(), shard,
+		gathering_allreduce, gathering_state, partial_sum_name(request, 1, head_allreduce, 3));
 	CHECK(!own_partial_sum_change.is_all && own_partial_sum_change.positions == (std::vector<size_t>{ 0, 1 }));
 	CHECK(gathering_state.has_own_partial_sum && !gathering_state.is_partial_sum_missing(0) &&
 		!gathering_state.is_partial_sum_missing(1) && gathering_state.is_partial_sum_missing(2));

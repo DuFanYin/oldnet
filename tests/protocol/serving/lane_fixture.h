@@ -11,6 +11,7 @@
 #include "protocol/serving/lane.h"
 #include "protocol/serving/log.h"
 #include "protocol/serving/request_headers.h"
+#include "tests/protocol/null_storage.h"
 
 namespace lane_fixture {
 
@@ -25,7 +26,7 @@ struct Compute : ComputeSide {
 	void end_run(uint32_t) override {}
 	void load_shard(int, uint32_t) override {}
 };
-struct Storage : NodeStorage {
+struct Storage : tests::NullStorage {
 	// What was asked to be read: table rows, with the tokens they are read by, and ranges.
 	std::vector<std::pair<ValueName, std::vector<int32_t>>> rows;
 	std::vector<ValueName> ranges;

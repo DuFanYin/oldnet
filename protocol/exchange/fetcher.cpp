@@ -139,23 +139,24 @@ void Fetcher::update_run_missing(const ChangeList &changes, int weights_slot_cou
 {
 	RunFetch &run_fetch = *run_fetch_;
 	const Lane &lane = lane_;
+	const RequestRun &run = *lane.run();
 	limit_suspensions_for(changes.run_value_puts, now);
 	const std::vector<int32_t> changed_nodes = holders_.update_nodes(changes.changed_nodes, now);
 	if (hook_)
 		hook_->on_nodes_changed(changed_nodes);
 	const std::vector<ValueName> log_backfill =
-		find_log_backfill(env_, lane, holders_.max_stage_log_step(), weights_slot_count);
-	const RunContext run_context{ .lane = lane,
+		find_log_backfill(env_, run, holders_.max_stage_log_step(), weights_slot_count);
+	const RunContext run_context{ .run = run,
 		.hosted_shard = hosted_shard_,
 		.on_demand_values = *on_demand_values_,
 		.request_holder = holders_.request_holder() };
 	std::optional<std::vector<RunInput>> new_inputs;
 	if (run_fetch.key.update(make_missing_values_key(run_context, log_backfill)))
-		new_inputs = list_inputs_with_backfill(lane, hosted_shard_, log_backfill);
+		new_inputs = list_inputs_with_backfill(run, hosted_shard_, log_backfill);
 	run_fetch.inputs.update(run_context, new_inputs ? &*new_inputs : nullptr, changes, run_fetch.table);
 	verify_.check([&] {
 		return run_fetch.table.missing_values() ==
-			find_missing_values(run_context, list_inputs_with_backfill(lane, hosted_shard_, log_backfill));
+			find_missing_values(run_context, list_inputs_with_backfill(run, hosted_shard_, log_backfill));
 	}, "the run's missing values in the table differ from those computed from scratch");
 }
 
@@ -387,7 +388,7 @@ void Fetcher::put_value(LocalPlace local_place, const ValueName &name, std::vect
 		request_headers_.put_value(name, std::move(bytes));
 		break;
 	case LocalPlace::run:
-		lane_.put_value(name, std::move(bytes));
+		lane_.run()->put_value(name, std::move(bytes));
 		break;
 	}
 }

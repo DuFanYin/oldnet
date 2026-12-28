@@ -286,9 +286,9 @@ TEST(storage_drops_a_requests_log_once_all_its_tokens_are_written)
 				protocol_node->lane().record().first_missing_token_step));
 		node_count++;
 		CHECK(protocol_node->lane().run_number() &&
-				protocol_node->lane().log_progress().shared_through >= step - 2,
+				protocol_node->lane().record().log_progress.shared_through >= step - 2,
 			std::format("node {}: put through {}", node.device.id,
-				protocol_node->lane().log_progress().shared_through));
+				protocol_node->lane().record().log_progress.shared_through));
 		CHECK_EQ(node.storage.stored_logs().size(), 2);
 	}
 	CHECK_EQ(node_count, (int)sim->nodes.size());  // an extra node has a home shard too

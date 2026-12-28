@@ -90,9 +90,9 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 }
 
 std::vector<RunInput> list_inputs_with_backfill(
-	const Lane &lane, const HostedShard &hosted_shard, const std::vector<ValueName> &log_backfill)
+	const RequestRun &run, const HostedShard &hosted_shard, const std::vector<ValueName> &log_backfill)
 {
-	std::vector<RunInput> out = list_run_inputs(lane, hosted_shard);
+	std::vector<RunInput> out = list_run_inputs(run, hosted_shard);
 	for (const ValueName &name : log_backfill)
 		out.push_back(RunInput{
 			.kind = RunInput::Kind::log, .name = name, .blocked_since = BlockedSince::not_blocking });
@@ -101,7 +101,7 @@ std::vector<RunInput> list_inputs_with_backfill(
 
 MissingValuesKey make_missing_values_key(const RunContext &run_context, const std::vector<ValueName> &log_backfill)
 {
-	const RunInputsKey inputs_key = make_run_inputs_key(run_context.lane, run_context.hosted_shard);
+	const RunInputsKey inputs_key = make_run_inputs_key(run_context.run, run_context.hosted_shard);
 	return MissingValuesKey{ .inputs_key = inputs_key,
 		.request_holder = inputs_key.has_request ? no_node : run_context.request_holder,
 		.on_demand_version = run_context.on_demand_values.version(),
@@ -117,7 +117,7 @@ void add_missing(const RunContext &run_context, std::vector<MissingValue> &out, 
 {
 	const bool is_in_own_tables =
 		name.kind == ValueKind::table_rows && run_context.hosted_shard.stored_tables().contains(name.stage());
-	if (!run_context.lane.has_locally(name) && !is_in_own_tables)
+	if (!run_context.run.has_locally(name) && !is_in_own_tables)
 		out.push_back(MissingValue{ .name = name,
 			.likely_holder = likely_holder,
 			.blocked_since = blocked_since,
@@ -140,7 +140,7 @@ std::vector<MissingValue> values_for_allreduce(const RunContext &run_context, co
 {
 	std::vector<MissingValue> out;
 	const AllreduceState state =
-		make_allreduce_state(run_context.lane, run_context.hosted_shard.current_shard(), run_input.allreduce);
+		make_allreduce_state(run_context.run, run_context.hosted_shard.current_shard(), run_input.allreduce);
 	for (size_t position = 0; position < state.size(); position++)
 		if (std::optional<MissingValue> missing_value =
 				find_missing_at(state, position, run_input.blocked_since))
@@ -173,7 +173,7 @@ std::vector<MissingValue> values_for_input(const RunContext &run_context, const 
 	std::vector<MissingValue> out;
 	switch (run_input.kind) {
 	case Kind::request:
-		add_missing(run_context, out, request_name(run_context.lane.request()), run_input.blocked_since,
+		add_missing(run_context, out, request_name(run_context.run.request()), run_input.blocked_since,
 			run_context.request_holder);
 		break;
 	case Kind::on_demand_inputs:
@@ -186,7 +186,8 @@ std::vector<MissingValue> values_for_input(const RunContext &run_context, const 
 		add_missing(run_context, out, run_input.name, run_input.blocked_since);
 		break;
 	case Kind::log:
-		// No check against the logs: Lane::log_values_to_fetch returns no value that a log has or is writing.
+		// No check against the logs: RequestRun::log_values_to_fetch returns no value that a log has or is
+		// writing.
 		out.push_back(MissingValue{ .name = run_input.name,
 			.blocked_since = run_input.blocked_since,
 			.is_for_log = true,
@@ -271,7 +272,7 @@ void RunInputTable::rebuild(const RunContext &run_context, std::vector<RunInput>
 		});
 		if (match == old_entries.end()) {
 			entry.allreduce = make_allreduce_state(
-				run_context.lane, run_context.hosted_shard.current_shard(), entry.input.allreduce);
+				run_context.run, run_context.hosted_shard.current_shard(), entry.input.allreduce);
 			entry.is_new = true;
 		} else {
 			entry.allreduce = std::move(match->allreduce);
@@ -293,7 +294,7 @@ void RunInputTable::update(const RunContext &run_context, std::vector<RunInput> 
 			continue;
 		}
 		const auto affects_input = [&](const ValueName &name) {
-			return depends_on_value(run_context.lane.env(), entry.input, name);
+			return depends_on_value(run_context.run.env(), entry.input, name);
 		};
 		const bool may_differ = new_inputs ||
 			std::any_of(changes.held_changed.begin(), changes.held_changed.end(), affects_input);
@@ -311,8 +312,8 @@ void RunInputTable::update_allreduce(
 	std::vector<size_t> positions;
 	if (!std::exchange(entry.is_new, false))
 		for (const ValueName &name : changes.held_changed)
-			if (depends_on_value(run_context.lane.env(), entry.input, name)) {
-				const AllreduceChange change = update_allreduce_state(run_context.lane,
+			if (depends_on_value(run_context.run.env(), entry.input, name)) {
+				const AllreduceChange change = update_allreduce_state(run_context.run,
 					run_context.hosted_shard.current_shard(), entry.input.allreduce, state, name);
 				is_all |= change.is_all;
 				positions.insert(positions.end(), change.positions.begin(), change.positions.end());

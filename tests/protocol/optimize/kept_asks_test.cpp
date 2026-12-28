@@ -221,7 +221,7 @@ TEST(kept_asks_a_value_produced_together_with_one_that_is_here_is_late)
 		}
 	CHECK(!partial_sums.empty() && nodes_asked_for(outgoing, stage_output).size() == 1);
 	CHECK(nodes_asked_for(advance(fixture.retry_interval), stage_output).empty());
-	fixture.lane.put_value(partial_sums[0], std::vector<char>(8, 'p'));
+	fixture.lane.run()->put_value(partial_sums[0], std::vector<char>(8, 'p'));
 	CHECK(nodes_asked_for(advance(1), stage_output).empty());
 	CHECK(nodes_asked_for(advance(fixture.retry_interval - 1), stage_output).empty());
 	for (int k = 0; k < 3; k++)
@@ -459,9 +459,9 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 		CHECK(fixture.receive_ask(30 + node, stored_rows).is_held);
 	CHECK(fixture.receive_ask(30, other_rows).bytes_ahead > 0 &&
 		fixture.count_kept_by_hook() == (size_t)max_run_asks &&
-		fixture.count_kept(stored_asks) == (size_t)max_stored_asks && fixture.on_demand_values.all().empty());
+		fixture.count_kept(stored_asks) == (size_t)max_stored_asks && fixture.on_demand_values->all().empty());
 	CHECK(!fixture.receive_ask(1, produced, Priority::step, true).is_ask_kept);
-	fixture.lane.put_value(produced, encode_stage_output({ 7 }, std::vector<char>(2 * piece_size, 'p')));
+	fixture.lane.run()->put_value(produced, encode_stage_output({ 7 }, std::vector<char>(2 * piece_size, 'p')));
 	fixture.local_values.start_reads(fixture.now);
 	CHECK(fixture.storage.rows.size() == 1 && fixture.storage.rows[0].first == stored_rows);
 	std::map<int32_t, std::set<ValueName>> received;
@@ -492,14 +492,14 @@ TEST(kept_ask_provider_not_attached_keeps_nothing)
 			head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
 	CHECK(fixture.receive_ask(1, produced) == Answer{ produced } &&
 		fixture.receive_ask(1, head_partial_sum) == Answer{ head_partial_sum } &&
-		fixture.on_demand_values.all().contains(head_partial_sum));
+		fixture.on_demand_values->all().contains(head_partial_sum));
 	CHECK(fixture.count_kept(fixture.provider.promised_asks(LocalPlace::run)) == 0 &&
 		fixture.count_kept_by_hook() == 0);
 	Datagram datagram;
 	datagram.sender = 1;
 	datagram.kept_ask_refresh = KeptAskRefresh{ 1, name_digest(produced) };
 	CHECK(!fixture.provider.answer_asks(datagram, fixture.node_record, fixture.now).refresh_answer);
-	fixture.lane.put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+	fixture.lane.run()->put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 	CHECK(fixture.answer_kept_asks().empty() && fixture.uplink.next_wakeup_at() == 0);
 }
 
@@ -547,7 +547,7 @@ TEST(kept_ask_provider_a_refresh_extends_all_asks_of_its_sender)
 			(KeptAskRefresh{ 2, name_digest(first) ^ name_digest(second) }) &&
 		fixture.kept_ask_provider.expected_refresh_from(2) == (KeptAskRefresh{ 1, name_digest(first) }) &&
 		fixture.kept_ask_provider.expected_refresh_from(3) == KeptAskRefresh{});
-	fixture.lane.put_value(first, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+	fixture.lane.run()->put_value(first, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 	fixture.answer_kept_asks();
 	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) == (KeptAskRefresh{ 1, name_digest(second) }) &&
 		fixture.kept_ask_provider.expected_refresh_from(2) == KeptAskRefresh{});
@@ -580,25 +580,25 @@ TEST(kept_ask_provider_a_refresh_keeps_an_on_demand_job_alive)
 	fixture.start_run();
 	const ValueName head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
 	CHECK(fixture.receive_ask(1, head_partial_sum).is_ask_kept &&
-		fixture.on_demand_values.all().contains(head_partial_sum));
+		fixture.on_demand_values->all().contains(head_partial_sum));
 	const auto advance = [&] {
 		fixture.answer_kept_asks();
-		fixture.on_demand_values.take_expired(fixture.now, fixture.timing.failure_timeout, fixture.verify);
+		fixture.on_demand_values->take_expired(fixture.now, fixture.timing.failure_timeout, fixture.verify);
 	};
 	for (const uint64_t until = fixture.now + 2 * fixture.timing.failure_timeout; fixture.now < until; advance()) {
 		fixture.now += fixture.timing.refresh_interval;
 		CHECK(is_refresh_confirmed(fixture, 1, fixture.kept_ask_provider.expected_refresh_from(1)));
 	}
-	CHECK(fixture.on_demand_values.all().contains(head_partial_sum) &&
+	CHECK(fixture.on_demand_values->all().contains(head_partial_sum) &&
 		fixture.kept_ask_provider.expected_refresh_from(1) ==
 			(KeptAskRefresh{ 1, name_digest(head_partial_sum) }));
 	fixture.now += fixture.timing.kept_ask_expires_after() + fixture.timing.tick_interval;
 	advance();
 	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{} &&
-		fixture.on_demand_values.all().contains(head_partial_sum));
+		fixture.on_demand_values->all().contains(head_partial_sum));
 	fixture.now += fixture.timing.failure_timeout;
 	advance();
-	CHECK(fixture.on_demand_values.all().empty());
+	CHECK(fixture.on_demand_values->all().empty());
 }
 
 // Nobody is told, and the refresh for the asks before does not match.
@@ -630,7 +630,7 @@ TEST(kept_ask_provider_a_stored_value_goes_only_to_an_asker_that_repeats_its_ask
 		CHECK(received.empty() && fixture.storage.log_reads.size() == 1);
 		fixture.now += fixture.timing.ask_expires_after(fixture.link) + is_late;
 		CHECK(fixture.timing.ask_expires_after(fixture.link) + 1 < fixture.timing.kept_ask_expires_after());
-		fixture.lane.put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+		fixture.lane.run()->put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 		for (int k = 0; k < 10; k++) {
 			fixture.run_tick(received);
 			fixture.now += fixture.timing.tick_interval;

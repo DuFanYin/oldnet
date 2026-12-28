@@ -457,7 +457,7 @@ TEST(node_produces_a_head_partial_sum_even_if_its_kv_cache_is_lost)
 	fixture.receive_value(stage_output_name(request_a, 1, 0), stage_output_bytes(11, 'h'));
 	CHECK(fixture.compute.head_steps == std::vector<int32_t>{ 0 });
 	// The KV cache is lost. What was asked of the head is not, and the answer is taken.
-	fixture.node.input(fixture.now, ComputeAnswer::kv_cache_lost(fixture.ticket()));
+	fixture.node.input(fixture.now, KvCacheLost(fixture.ticket()));
 	CHECK(fixture.compute.dropped_kv_caches == std::vector<uint32_t>{ 1 } && fixture.compute.ended_runs.empty() &&
 		fixture.compute.head_steps.size() == 1);
 	fixture.finish_on_demand_head(0);

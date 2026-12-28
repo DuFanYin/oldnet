@@ -4,16 +4,16 @@
 
 namespace protocol {
 
-// Everything read here must be in RunInputsKey, apart from what Lane::step_inputs_outputs depends on besides: what is
-// cached from this list is computed again only when the key changes.
-std::vector<RunInput> list_run_inputs(const Lane &lane, const HostedShard &hosted_shard)
+// Everything read here must be in RunInputsKey, apart from what RequestRun::step_inputs_outputs depends on besides:
+// what is cached from this list is computed again only when the key changes.
+std::vector<RunInput> list_run_inputs(const RequestRun &run, const HostedShard &hosted_shard)
 {
 	using Kind = RunInput::Kind;
-	const RequestHeaders::LoadedRequest *request = lane.loaded_request();
+	const RequestHeaders::LoadedRequest *request = run.loaded_request();
 	if (!request)
 		return { RunInput{ .kind = Kind::request } };
 	std::vector<RunInput> inputs{ RunInput{ .kind = Kind::on_demand_inputs } };
-	const KvCacheState &kv_cache = lane.run()->kv_cache;
+	const KvCacheState &kv_cache = run.kv_cache();
 	if (!hosted_shard.is_loaded() || kv_cache.last_step == no_step)
 		return inputs;
 	// All of the current step's all-reduces, not only the one it waits at: other nodes may be ahead of this one and
@@ -33,13 +33,13 @@ std::vector<RunInput> list_run_inputs(const Lane &lane, const HostedShard &hoste
 	int32_t early_step = no_step;
 	if (!kv_cache.step)
 		early_step = kv_cache.last_step + 1;
-	else if (has_all_stage_sums(lane))
+	else if (has_all_stage_sums(run))
 		early_step = kv_cache.step->step + 1;
 	for (int32_t step = kv_cache.last_step + 1;
 		step <= kv_cache.last_step + fetch_ahead_steps && step < request->steps.step_count(); step++) {
 		if (kv_cache.step && kv_cache.step->step >= step)
 			continue;
-		const StepInputsOutputs &inputs_outputs = lane.step_inputs_outputs(step);
+		const StepInputsOutputs &inputs_outputs = run.step_inputs_outputs(step);
 		const bool is_stopped_for = !kv_cache.step && step == kv_cache.last_step + 1;
 		const BlockedSince blocked_since =
 			is_stopped_for ? BlockedSince::compute_stopped : BlockedSince::not_blocking;
@@ -48,7 +48,7 @@ std::vector<RunInput> list_run_inputs(const Lane &lane, const HostedShard &hoste
 				.kind = Kind::value, .name = *inputs_outputs.input, .blocked_since = blocked_since });
 		for (const Allreduce &allreduce : inputs_outputs.allreduces) {
 			const bool is_asked_early = step == early_step && allreduce.number != head_allreduce;
-			if (allreduce.partial_sum_stage != lane.stage() || is_asked_early)
+			if (allreduce.partial_sum_stage != run.stage() || is_asked_early)
 				inputs.push_back(RunInput{ .kind = Kind::allreduce,
 					.step = step,
 					.allreduce = allreduce,
@@ -62,33 +62,33 @@ std::vector<RunInput> list_run_inputs(const Lane &lane, const HostedShard &hoste
 	return inputs;
 }
 
-RunInputsKey make_run_inputs_key(const Lane &lane, const HostedShard &hosted_shard)
+RunInputsKey make_run_inputs_key(const RequestRun &run, const HostedShard &hosted_shard)
 {
-	const KvCacheState &kv_cache = lane.run()->kv_cache;
+	const KvCacheState &kv_cache = run.kv_cache();
 	RunInputsKey key;
-	key.has_request = lane.loaded_request() != nullptr;
+	key.has_request = run.loaded_request() != nullptr;
 	key.shard = hosted_shard.current_shard();
 	key.loaded_shard = hosted_shard.loaded_shard();
-	key.request_id = lane.request();
+	key.request_id = run.request();
 	key.kv_cache_step = kv_cache.last_step;
 	if (kv_cache.step) {
 		key.computing_step = kv_cache.step->step;
 		key.waiting_allreduce = kv_cache.step->waiting_allreduce;
 	}
-	key.has_all_stage_sums = has_all_stage_sums(lane);
+	key.has_all_stage_sums = has_all_stage_sums(run);
 	return key;
 }
 
-bool has_all_stage_sums(const Lane &lane)
+bool has_all_stage_sums(const RequestRun &run)
 {
-	const KvCacheState &kv_cache = lane.run()->kv_cache;
+	const KvCacheState &kv_cache = run.kv_cache();
 	if (!kv_cache.step)
 		return false;
 	const std::vector<Allreduce> &allreduces = kv_cache.step->inputs_outputs.allreduces;
 	return std::all_of(allreduces.begin(), allreduces.end(), [&](const Allreduce &allreduce) {
 		const bool is_of_own_stage =
-			allreduce.partial_sum_stage == lane.stage() && allreduce.number != head_allreduce;
-		return !is_of_own_stage || lane.find_value(allreduce.sum);
+			allreduce.partial_sum_stage == run.stage() && allreduce.number != head_allreduce;
+		return !is_of_own_stage || run.find_value(allreduce.sum);
 	});
 }
 
@@ -103,15 +103,15 @@ ValueName partial_sum_of(const Allreduce &allreduce, int32_t shard)
 
 }  // namespace
 
-AllreduceState make_allreduce_state(const Lane &lane, int32_t shard, const Allreduce &allreduce)
+AllreduceState make_allreduce_state(const RequestRun &run, int32_t shard, const Allreduce &allreduce)
 {
-	const Layout &layout = lane.env().layout;
+	const Layout &layout = run.env().layout;
 	AllreduceState state;
-	state.is_done = lane.has_locally(allreduce.sum);
+	state.is_done = run.has_locally(allreduce.sum);
 	if (state.is_done)
 		return state;
 	const auto look_up = [&](const ValueName &name) {
-		return AllreduceState::AllreduceValue{ .name = name, .is_held = lane.has_locally(name) };
+		return AllreduceState::AllreduceValue{ .name = name, .is_held = run.has_locally(name) };
 	};
 	const int rank = layout.rank(shard);
 	const auto look_up_own_slice = [&](const ValueName &whole) {
@@ -122,7 +122,7 @@ AllreduceState make_allreduce_state(const Lane &lane, int32_t shard, const Allre
 	for (const ValueName &partial_sum : allreduce.gathered_partial_sums)
 		state.partial_sums.push_back(look_up_own_slice(partial_sum));
 	state.gathered_count = (uint32_t)state.partial_sums.size();
-	state.has_own_partial_sum = state.gathered_count > 0 && lane.has_locally(partial_sum_of(allreduce, shard));
+	state.has_own_partial_sum = state.gathered_count > 0 && run.has_locally(partial_sum_of(allreduce, shard));
 	for (const ValueName &partial_sum : allreduce.partial_sums)
 		if (partial_sum.shard() != shard)
 			state.partial_sums.push_back(look_up_own_slice(partial_sum));
@@ -137,17 +137,17 @@ AllreduceState make_allreduce_state(const Lane &lane, int32_t shard, const Allre
 }
 
 AllreduceChange update_allreduce_state(
-	const Lane &lane, int32_t shard, const Allreduce &allreduce, AllreduceState &state, const ValueName &name)
+	const RequestRun &run, int32_t shard, const Allreduce &allreduce, AllreduceState &state, const ValueName &name)
 {
 	const AllreduceChange all_positions{ .is_all = true, .positions = {} };
 	if (name.kind == ValueKind::sum) {
-		const bool is_done = lane.has_locally(allreduce.sum);
+		const bool is_done = run.has_locally(allreduce.sum);
 		if (is_done && !state.is_done) {
 			state.is_done = true;
 			return all_positions;
 		}
 		if (!is_done && state.is_done) {
-			state = make_allreduce_state(lane, shard, allreduce);
+			state = make_allreduce_state(run, shard, allreduce);
 			return all_positions;
 		}
 	}
@@ -155,7 +155,7 @@ AllreduceChange update_allreduce_state(
 	if (state.is_done)
 		return change;
 	const auto update_value = [&](AllreduceState::AllreduceValue &value, size_t position) {
-		const bool is_held = lane.has_locally(value.name);
+		const bool is_held = run.has_locally(value.name);
 		if (is_held != value.is_held)
 			change.positions.push_back(position);
 		value.is_held = is_held;
@@ -167,16 +167,16 @@ AllreduceChange update_allreduce_state(
 				update_value(state.slices[index], state.slice_position(index));
 		return change;
 	}
-	if (state.gathered_count > 0 && name.stage_or_shard == shard) {
-		const bool has_own_partial_sum = lane.has_locally(partial_sum_of(allreduce, shard));
+	if (state.gathered_count > 0 && name.shard() == shard) {
+		const bool has_own_partial_sum = run.has_locally(partial_sum_of(allreduce, shard));
 		if (has_own_partial_sum != state.has_own_partial_sum)
 			for (size_t position = 0; position < state.gathered_count; position++)
 				change.positions.push_back(position);
 		state.has_own_partial_sum = has_own_partial_sum;
 	}
 	auto it = std::lower_bound(
-		state.positions_by_shard.begin(), state.positions_by_shard.end(), std::pair{ name.stage_or_shard, 0u });
-	for (; it != state.positions_by_shard.end() && it->first == name.stage_or_shard; ++it)
+		state.positions_by_shard.begin(), state.positions_by_shard.end(), std::pair{ name.shard(), 0u });
+	for (; it != state.positions_by_shard.end() && it->first == name.shard(); ++it)
 		update_value(state.partial_sums[it->second], it->second);
 	return change;
 }

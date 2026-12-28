@@ -16,14 +16,18 @@ ValueName of_step_0(ValueName name)
 	return name;
 }
 
-// Of each step's names, those for which is_wanted(name) is true. log_names must outlive the result.
-template <class IsWanted> LoggedNamesByStep pick(const LoggedNamesByStep &log_names, IsWanted is_wanted)
+// Of each step's names, those for which is_wanted(name) is true. names_of(step) refers to a step's names, and must
+// outlive the result. Only the names wanted are copied.
+template <class NamesOf, class IsWanted>
+LoggedNamesByStep pick(const LoggedNamesByStep::Key &key, const NamesOf &names_of, IsWanted is_wanted)
 {
-	return LoggedNamesByStep{ log_names.key, [&log_names, is_wanted](int32_t step) {
-		LoggedNamesByStep::Names names = log_names.names(step);
-		if (names)
-			std::erase_if(*names, std::not_fn(is_wanted));
-		return names;
+	return LoggedNamesByStep{ key, [&names_of, is_wanted](int32_t step) -> LoggedNamesByStep::Names {
+		const LoggedNamesByStep::Names &names = names_of(step);
+		if (!names)
+			return std::nullopt;
+		std::vector<ValueName> picked;
+		std::copy_if(names->begin(), names->end(), std::back_inserter(picked), is_wanted);
+		return picked;
 	} };
 }
 
@@ -173,22 +177,22 @@ LogProgress Log::update_progress(int32_t shard, const LoggedNamesByStep &log_nam
 	// Asked twice in a row for the same step, it computes the names once.
 	std::optional<int32_t> last_step;
 	LoggedNamesByStep::Names last_names;
-	const LoggedNamesByStep names{ log_names.key, [&](int32_t step) {
+	const auto names_of = [&](int32_t step) -> const LoggedNamesByStep::Names & {
 		if (last_step != step) {
 			last_names = log_names.names(step);
 			last_step = step;
 		}
 		return last_names;
-	} };
+	};
 
-	const LoggedNamesByStep shared_names = pick(names, [](const ValueName &name) {
+	const LoggedNamesByStep shared_names = pick(log_names.key, names_of, [](const ValueName &name) {
 		return name.kind != ValueKind::partial_sum && name.kind != ValueKind::table_rows;
 	});
-	const LoggedNamesByStep partial_sum_names = pick(names, [shard](const ValueName &name) {
+	const LoggedNamesByStep partial_sum_names = pick(log_names.key, names_of, [shard](const ValueName &name) {
 		return name.kind == ValueKind::partial_sum && name.shard() == shard;
 	});
 	const LoggedNamesByStep table_rows_names =
-		pick(names, [](const ValueName &name) { return name.kind == ValueKind::table_rows; });
+		pick(log_names.key, names_of, [](const ValueName &name) { return name.kind == ValueKind::table_rows; });
 
 	LogProgress progress;
 	progress.shared_through = shared_steps_.advance(shared_names, verify);
@@ -259,7 +263,11 @@ const Log *Logs::find(const LogId &id) const
 	return found == logs_.end() ? nullptr : &found->second;
 }
 
-Log *Logs::find(const LogId &id) { return const_cast<Log *>(std::as_const(*this).find(id)); }
+Log *Logs::find(const LogId &id)
+{
+	const auto found = logs_.find(id);
+	return found == logs_.end() ? nullptr : &found->second;
+}
 
 const Log *Logs::find_log_with(const ValueName &name) const
 {

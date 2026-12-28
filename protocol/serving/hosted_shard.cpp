@@ -19,7 +19,8 @@ void HostedShard::start_load(ComputeSide &compute)
 {
 	loading_shard_ = current_shard_;
 	loaded_shard_ = no_shard;
-	had_tables_at_load_ = stored_tables_.count(env_.layout.stage(current_shard_)) > 0;
+	const int stage = env_.layout.stage(current_shard_);
+	tables_stage_at_load_ = stored_tables_.count(stage) > 0 ? stage : no_stage;
 	compute.load_shard(current_shard_, ++load_epoch_);
 }
 
@@ -45,15 +46,16 @@ void HostedShard::restore(const std::set<int32_t> &shards, const std::set<int32_
 
 bool HostedShard::stores_object(const ValueName &range) const
 {
-	const std::set<int32_t> &stored = range.kind == ValueKind::weights ? stored_shards_ : stored_tables_;
-	return stored.count(range.stage_or_shard) > 0;
+	if (range.kind == ValueKind::weights)
+		return stored_shards_.count(range.shard()) > 0;
+	return range.kind == ValueKind::tables && stored_tables_.count(range.stage()) > 0;
 }
 
 StorageDiff HostedShard::storage_diff_for_steps() const
 {
 	const int stage = env_.layout.stage(current_shard_);
 	std::set<int32_t> tables = stored_tables_;
-	if (had_tables_at_load_)
+	if (tables_stage_at_load_ == stage)
 		tables.insert(stage);
 	else
 		tables.erase(stage);
@@ -138,8 +140,9 @@ void HostedShard::record_range_written(const ValueName &range, NodeStorage &stor
 	if (pull_progress_->written_count < pull_progress_->range_count)
 		return;
 	storage.record_object_stored(pull_progress_->object);
-	std::set<int32_t> &stored = range.kind == ValueKind::weights ? stored_shards_ : stored_tables_;
-	if (stored.insert(range.stage_or_shard).second)
+	const bool is_new = range.kind == ValueKind::weights ? stored_shards_.insert(range.shard()).second
+							     : stored_tables_.insert(range.stage()).second;
+	if (is_new)
 		storage_version_++;
 	pull_progress_.reset();
 }

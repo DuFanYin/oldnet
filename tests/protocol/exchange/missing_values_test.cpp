@@ -126,51 +126,54 @@ TEST(missing_values_follow_from_the_run_inputs)
 {
 	OneLane node(1);
 	node.begin_request();
-	OnDemandValues on_demand_values(node.lane, node.hosted_shard, node.compute);
-	std::vector<RunInput> inputs = list_inputs_with_backfill(node.lane, node.hosted_shard, {});
+	OnDemandValues on_demand_values(*node.lane.run(), node.hosted_shard, node.compute);
+	std::vector<RunInput> inputs = list_inputs_with_backfill(*node.lane.run(), node.hosted_shard, {});
 	CHECK(inputs.size() == 1 && inputs[0].kind == RunInput::Kind::request);
 	const std::vector<MissingValue> request =
-		values_for_input(RunContext{ node.lane, node.hosted_shard, on_demand_values, 3 }, inputs[0]);
+		values_for_input(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, 3 }, inputs[0]);
 	CHECK(request.size() == 1 && request[0].name == request_name(node.request) && request[0].likely_holder == 3 &&
 		request[0].priority == Priority::step && !request[0].is_for_log);
-	CHECK(find_missing_values(RunContext{ node.lane, node.hosted_shard, on_demand_values, 3 }, inputs) == request);
+	CHECK(find_missing_values(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, 3 }, inputs) ==
+		request);
 	node.put_request();
 	// its header has it
-	CHECK(values_for_input(RunContext{ node.lane, node.hosted_shard, on_demand_values, 3 }, inputs[0]).empty());
+	CHECK(values_for_input(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, 3 }, inputs[0])
+			.empty());
 	RunInput value;
 	value.name = stage_output_name(node.request, 0, 1);
 	value.blocked_since = BlockedSince::compute_stopped;
 	const std::vector<MissingValue> missing_values =
-		values_for_input(RunContext{ node.lane, node.hosted_shard, on_demand_values, -1 }, value);
+		values_for_input(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, -1 }, value);
 	CHECK(missing_values.size() == 1 && missing_values[0].name == value.name &&
 		missing_values[0].blocked_since == BlockedSince::compute_stopped &&
 		missing_values[0].likely_holder == -1);
-	node.lane.put_value(value.name, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
-	CHECK(values_for_input(RunContext{ node.lane, node.hosted_shard, on_demand_values, -1 }, value).empty());
+	node.lane.run()->put_value(value.name, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
+	CHECK(values_for_input(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, -1 }, value).empty());
 	// the log backfill comes after what the run needs to go on
-	const std::vector<ValueName> log_backfill = find_log_backfill(node.env, node.lane, 2, 0);
-	inputs = list_inputs_with_backfill(node.lane, node.hosted_shard, log_backfill);
-	const std::vector<RunInput> run_inputs = list_run_inputs(node.lane, node.hosted_shard);
+	const std::vector<ValueName> log_backfill = find_log_backfill(node.env, *node.lane.run(), 2, 0);
+	inputs = list_inputs_with_backfill(*node.lane.run(), node.hosted_shard, log_backfill);
+	const std::vector<RunInput> run_inputs = list_run_inputs(*node.lane.run(), node.hosted_shard);
 	CHECK(!log_backfill.empty() && inputs.size() == run_inputs.size() + log_backfill.size() &&
 		run_inputs.size() == 1);
 	for (size_t index = 0; index < log_backfill.size(); index++) {
 		const RunInput &input = inputs[run_inputs.size() + index];
 		CHECK(input.kind == RunInput::Kind::log && input.name == log_backfill[index] &&
 			input.blocked_since == BlockedSince::not_blocking);
-		const std::vector<MissingValue> log_values =
-			values_for_input(RunContext{ node.lane, node.hosted_shard, on_demand_values, -1 }, input);
+		const std::vector<MissingValue> log_values = values_for_input(
+			RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, -1 }, input);
 		CHECK(log_values.size() == 1 && log_values[0].is_for_log &&
 			log_values[0].priority == Priority::background &&
 			log_values[0].blocked_since == BlockedSince::not_blocking);
 	}
-	node.lane.put_value(log_backfill[0], encode_stage_output({ 7 }, std::vector<char>{ 'h' }));  // being written
-	const std::vector<ValueName> remaining = find_log_backfill(node.env, node.lane, 2, 0);
+	node.lane.run()->put_value(
+		log_backfill[0], encode_stage_output({ 7 }, std::vector<char>{ 'h' }));  // being written
+	const std::vector<ValueName> remaining = find_log_backfill(node.env, *node.lane.run(), 2, 0);
 	CHECK(log_backfill[0].kind == ValueKind::stage_output &&
 			std::find(remaining.begin(), remaining.end(), log_backfill[0]) == remaining.end(),
 		log_backfill[0].str());
 	// the slots the weights take are not available to the backfill
-	CHECK(find_log_backfill(node.env, node.lane, 2, node.env.config.link.max_providers()).empty() &&
-		find_log_backfill(node.env, node.lane, no_step, 0).empty());
+	CHECK(find_log_backfill(node.env, *node.lane.run(), 2, node.env.config.link.max_providers()).empty() &&
+		find_log_backfill(node.env, *node.lane.run(), no_step, 0).empty());
 }
 
 // Values are stored and dropped at random for three all-reduces of one step: two of the node's own stage, in slices or
@@ -188,7 +191,7 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 		const Layout layout = make_block_layout(2, 4, 16, 1);
 		OneLane node(1, OneLane::make_group_config(layout), layout);
 		node.begin_request();
-		OnDemandValues on_demand_values(node.lane, node.hosted_shard, node.compute);
+		OnDemandValues on_demand_values(*node.lane.run(), node.hosted_shard, node.compute);
 		const RequestId request = node.request;
 		const auto make_input = [&](uint8_t allreduce, bool is_head) {
 			RunInput input;
@@ -221,16 +224,16 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 				is_sliced && changed_allreduce.number != head_allreduce && random_below(3)
 				? slice_name(name, (int)random_below(4))
 				: name;
-			if (node.lane.find_value(changed_name))
-				node.lane.drop_on_demand_values({ changed_name });
+			if (node.lane.run()->find_value(changed_name))
+				node.lane.run()->drop_on_demand_values({ changed_name });
 			else
-				node.lane.put_on_demand_value(changed_name, { 'v' });
+				node.lane.run()->put_on_demand_value(changed_name, { 'v' });
 			for (RunInput &entry : inputs)
 				entry.blocked_since = is_laid_out_again && random_below(2)
 					? BlockedSince::compute_stopped
 					: entry.blocked_since;
 			std::vector<RunInput> new_inputs = inputs;
-			const RunContext run_context{ node.lane, node.hosted_shard, on_demand_values, -1 };
+			const RunContext run_context{ *node.lane.run(), node.hosted_shard, on_demand_values, -1 };
 			ChangeList changes;
 			changes.held_changed = { changed_name };
 			missing_value_table.update(
@@ -246,8 +249,9 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 			for (const MissingValue &missing_value : fetch_table.missing_values())
 				missing_sum_count += missing_value.can_be_summed_here;
 			for (const MissingValue &missing_value : fetch_table.missing_values())
-				CHECK(!node.lane.has_locally(missing_value.name) &&
-					!(node.lane.has_locally(partial_sum_name(request, 1, head_allreduce, 3)) &&
+				CHECK(!node.lane.run()->has_locally(missing_value.name) &&
+					!(node.lane.run()->has_locally(
+						  partial_sum_name(request, 1, head_allreduce, 3)) &&
 						missing_value.name.kind == ValueKind::partial_sum &&
 						(missing_value.name.shard() == 5 || missing_value.name.shard() == 6)));
 		}

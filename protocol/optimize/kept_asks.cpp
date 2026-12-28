@@ -188,7 +188,7 @@ void KeptAskFetcher::record_produced(int32_t shard, int32_t step)
 
 void KeptAskFetcher::on_nodes_changed(const std::vector<int32_t> &nodes)
 {
-	record_produced(hosted_shard_.current_shard(), lane_.run()->kv_cache.last_step);
+	record_produced(hosted_shard_.current_shard(), lane_.run()->kv_cache().last_step);
 	for (int32_t node : nodes)
 		if (const PeerRecord *peer = fetcher_.holders().find_record_of_request(node))
 			record_produced(peer->node_record.shard, peer->lane.record.kv_cache_step);
@@ -251,7 +251,7 @@ FetchHook::ExtraSearch KeptAskFetcher::choose_extra_search(
 	// Since when the value blocks the step.
 	uint64_t since = fetch.missing_since();
 	if (missing_value.blocked_since == BlockedSince::compute_stopped && lane_.run())
-		since = std::max(since, lane_.run()->kv_cache.idle_since.value_or(since));
+		since = std::max(since, lane_.run()->kv_cache().idle_since.value_or(since));
 	uint64_t wait = refresh_interval;
 	if (is_behind)
 		wait = has_fresh_record ? 0 : retry_interval;

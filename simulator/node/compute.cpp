@@ -1,4 +1,5 @@
 #include "simulator/node/compute.h"
+#include "protocol/base/overloaded.h"
 #include "simulator/model/fake_model.h"
 #include "simulator/model/fake_values.h"
 
@@ -7,6 +8,7 @@
 #include <expected>
 #include <format>
 #include <string>
+#include <variant>
 
 using namespace protocol;
 
@@ -165,20 +167,19 @@ void FakeCompute::give_allreduce_input(
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	FakeStep *waiting = find_waiting(run_number, kv_cache_version, step, allreduce);
-	switch (input.kind) {
-	case AllreduceInput::Kind::partial_sums:
-		add(waiting, step, allreduce, input.partial_sums);
-		return;
-	case AllreduceInput::Kind::slice:
-		// Only the step says how many bytes of a slice are own.
+	std::visit(Overloaded{
+			   [&](PartialSums &given) { add(waiting, step, allreduce, given.partial_sums); },
+			   // Only the step says how many bytes of a slice are own.
+			   [&](PartialSumSlices &given) {
 		if (waiting)
-			add_slice(*waiting, input.slice, input.partial_sums);
-		return;
-	case AllreduceInput::Kind::sum:
+			add_slice(*waiting, given.slice, given.slices);
+	},
+			   [&](WholeSum &given) {
 		if (waiting)
-			take_sum(*waiting, input.sum);
-		return;
-	}
+			take_sum(*waiting, given.sum);
+	},
+		   },
+		input);
 }
 
 // The run's head rows use no KV cache and stay.
@@ -236,7 +237,7 @@ void FakeCompute::on_load_end(uint64_t number, int loaded_shard, uint32_t epoch)
 		schedule();
 	}
 	device_.give_compute_answer_later([this, epoch, has_weights](Node &node) {
-		node.input(device_.local_time(), ComputeAnswer::loaded(epoch, has_weights));
+		node.input(device_.local_time(), ShardLoaded(epoch, has_weights));
 	});
 }
 
@@ -410,7 +411,7 @@ void FakeCompute::wait_for_handoff(FakeStep &step)
 	step.allreduce = handoff_allreduce;
 	step.own_bytes = 0;
 	device_.give_compute_answer_later([this, ticket = ticket_of(step.job)](Node &node) {
-		node.input(device_.local_time(), ComputeAnswer::partial_sum(ticket, handoff_allreduce, {}));
+		node.input(device_.local_time(), PartialSumComputed(ticket, handoff_allreduce, {}));
 	});
 }
 
@@ -450,7 +451,7 @@ void FakeCompute::give_head_input(FakeStep &step)
 		make_value(head_input_hash(step.hash), env_.config.model.head_input_bytes_per_token);
 	device_.give_compute_answer_later(
 		[this, ticket = ticket_of(step.job), head_input = std::move(head_input)](Node &node) mutable {
-		node.input(device_.local_time(), ComputeAnswer::stage_output(ticket, std::move(head_input)));
+		node.input(device_.local_time(), StageOutputComputed(ticket, std::move(head_input)));
 	});
 }
 
@@ -463,7 +464,7 @@ void FakeCompute::give_output(FakeStep &step)
 		make_value(hidden_state_hash(step.hash), env_.model.output_bytes_per_token() * step.job.token_count);
 	device_.give_compute_answer_later(
 		[this, ticket = ticket_of(step.job), output = std::move(output)](Node &node) mutable {
-		node.input(device_.local_time(), ComputeAnswer::stage_output(ticket, std::move(output)));
+		node.input(device_.local_time(), StageOutputComputed(ticket, std::move(output)));
 	});
 }
 
@@ -489,7 +490,7 @@ void FakeCompute::wait_at_allreduce(FakeStep &step)
 	step.waiting_since = env_.queue.now;
 	device_.give_compute_answer_later([this, ticket = ticket_of(step.job), allreduce = step.allreduce,
 						  partial_sum = std::move(partial_sum)](Node &node) mutable {
-		node.input(device_.local_time(), ComputeAnswer::partial_sum(ticket, allreduce, std::move(partial_sum)));
+		node.input(device_.local_time(), PartialSumComputed(ticket, allreduce, std::move(partial_sum)));
 	});
 }
 
@@ -524,11 +525,11 @@ void FakeCompute::finish(uint32_t run_number)
 	device_.give_compute_answer_later([this, ticket = ticket_of(step.job), result, output = std::move(output),
 						  handoff = std::move(handoff)](Node &node) mutable {
 		if (!output.empty())
-			node.input(device_.local_time(), ComputeAnswer::stage_output(ticket, std::move(output)));
+			node.input(device_.local_time(), StageOutputComputed(ticket, std::move(output)));
 		if (!handoff.empty())
 			node.input(device_.local_time(),
-				ComputeAnswer::partial_sum(ticket, handoff_allreduce, std::move(handoff)));
-		node.input(device_.local_time(), ComputeAnswer::done(ticket, std::move(result)));
+				PartialSumComputed(ticket, handoff_allreduce, std::move(handoff)));
+		node.input(device_.local_time(), StepDone(ticket, std::move(result)));
 	});
 }
 
@@ -567,7 +568,7 @@ void FakeCompute::finish_head(uint32_t run_number)
 		.load_epoch = load_epoch, .run_number = run_number, .kv_cache_version = 0, .step = rows.job.step
 	};
 	device_.give_compute_answer_later([this, ticket, best = std::move(best)](Node &node) mutable {
-		node.input(device_.local_time(), ComputeAnswer::head_partial_sum(ticket, std::move(best)));
+		node.input(device_.local_time(), HeadPartialSumComputed(ticket, std::move(best)));
 	});
 }
 
@@ -705,7 +706,7 @@ Ticket FakeCompute::ticket_of(const StepJob &job) const
 void FakeCompute::give_sum(const Ticket &ticket, uint32_t allreduce, std::vector<char> &&sum)
 {
 	device_.give_answer([this, ticket, allreduce, sum = std::move(sum)]() mutable {
-		device_.node->input(device_.local_time(), ComputeAnswer::sum(ticket, allreduce, std::move(sum)));
+		device_.node->input(device_.local_time(), SumComputed(ticket, allreduce, std::move(sum)));
 	});
 }
 
@@ -738,18 +739,18 @@ void FakeCompute::answer_dropped_step(
 			env_.model.shape.stages[(size_t)stage].allreduces[(size_t)allreduce];
 		const size_t size = (bytes_per_token.own + bytes_per_token.added) * token_count;
 		node.input(device_.local_time(),
-			ComputeAnswer::partial_sum(ticket, (uint32_t)allreduce, make_value(running_hash, size)));
+			PartialSumComputed(ticket, (uint32_t)allreduce, make_value(running_hash, size)));
 	}
 	StepResult result;
 	if (!env_.layout.is_last_stage(shard)) {
 		const size_t size = env_.model.output_bytes_per_token() * token_count;
 		node.input(device_.local_time(),
-			ComputeAnswer::stage_output(ticket, make_value(hidden_state_hash(running_hash), size)));
+			StageOutputComputed(ticket, make_value(hidden_state_hash(running_hash), size)));
 	} else if (yields_token) {
 		result.has_token = true;
 		result.token = (int32_t)(running_hash % (uint64_t)env_.config.model.vocab_size);
 	}
-	node.input(device_.local_time(), ComputeAnswer::done(ticket, std::move(result)));
+	node.input(device_.local_time(), StepDone(ticket, std::move(result)));
 }
 
 // ---- broken on purpose

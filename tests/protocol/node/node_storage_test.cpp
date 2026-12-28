@@ -80,7 +80,7 @@ TEST(node_pulls_its_weights_and_then_its_tables_when_its_storage_is_empty)
 	CHECK(fixture.storage.stored_objects == (std::vector<ValueName>{ weights, tables }) &&
 		!storage_diff().missing_tables);
 	CHECK(fixture.storage.row_reads == std::vector<ValueName>{ rows } && fixture.compute.jobs.empty());
-	fixture.node.input(fixture.now, StorageAnswer::rows_read(rows, true, Bytes(6, 'r')));
+	fixture.node.input(fixture.now, RowsRead(rows, true, Bytes(6, 'r')));
 	CHECK(fixture.compute.jobs.size() == 1 && fixture.compute.jobs[0].table_rows == Bytes(6, 'r') &&
 		fixture.compute.epoch == 1);
 	// The log needs no rows: it includes the step without them.
@@ -145,7 +145,7 @@ TEST(node_pulls_everything_its_storage_is_to_hold)
 	const auto receive_range = [&](const ValueName &range, int sender) {
 		hear(sender);
 		fixture.receive_piece(sender, make_piece(range, Bytes(1, 'w'), 0));
-		fixture.node.input(fixture.now, StorageAnswer::range_written(range));
+		fixture.node.input(fixture.now, RangeWritten(range));
 	};
 	const ValueName weights_0 = weights_name(0, 0), weights_1 = weights_name(1, 0);
 	const ValueName tables_0 = tables_name(0, 0), tables_1 = tables_name(1, 0);
@@ -413,7 +413,7 @@ TEST(node_begins_no_range_of_an_extra_copy_while_other_background_values_are_mis
 	};
 	const auto receive_range = [&](int32_t range) {
 		fixture.receive_value(weights_name(other, range), Bytes(4, 'w'));
-		fixture.node.input(fixture.now, StorageAnswer::range_written(weights_name(other, range)));
+		fixture.node.input(fixture.now, RangeWritten(weights_name(other, range)));
 	};
 	// Node 6 is on shard 2 too, and its storage holds the same. Its log goes through that step.
 	const auto hear_stage_peer = [&](int32_t step) {
@@ -511,8 +511,7 @@ TEST(node_backfills_its_log_before_it_pulls_an_extra_copy)
 					}
 				}
 			for (; written < fixture.storage.range_writes.size(); written++)
-				fixture.node.input(fixture.now,
-					StorageAnswer::range_written(fixture.storage.range_writes[written]));
+				fixture.node.input(fixture.now, RangeWritten(fixture.storage.range_writes[written]));
 			holders.hear_from_all(answers);
 			if (began_at)
 				hear_stage_peer();
@@ -652,7 +651,7 @@ TEST(node_sends_weights_first_to_the_nodes_on_that_shard)
 	fixture.hear_asks_from(5, { weights });
 	CHECK(fixture.ranges_read == std::vector<ValueName>{ weights });
 	fixture.network.sent.clear();
-	fixture.node.input(fixture.now, StorageAnswer::range_read(weights, true, Bytes(1, 'w')));
+	fixture.node.input(fixture.now, RangeRead(weights, true, Bytes(1, 'w')));
 	for (int k = 0; k < 10; k++)
 		fixture.tick();
 	CHECK(fixture.network.count_pieces(0, weights) > 0 && fixture.network.count_pieces(5, weights) > 0);
@@ -667,12 +666,12 @@ TEST(node_wipes_its_storage_and_restarts_when_a_read_fails)
 	const ValueName weights = weights_name(2, 0);
 	fixture.hear_asks_from(0, { weights });
 	CHECK(fixture.ranges_read == std::vector<ValueName>{ weights } && fixture.storage.restarts == 0);
-	fixture.node.input(fixture.now, StorageAnswer::range_read(weights, false, {}));
+	fixture.node.input(fixture.now, RangeRead(weights, false, {}));
 	CHECK(fixture.storage.restarts == 1);
 
 	OneNode reads_rows({ .id = 0 });
 	const ValueName rows_of_no_run = table_rows_name(RequestId{ 9, 1 }, 0, 0);  // it computes no request
-	reads_rows.node.input(reads_rows.now, StorageAnswer::rows_read(rows_of_no_run, false, {}));
+	reads_rows.node.input(reads_rows.now, RowsRead(rows_of_no_run, false, {}));
 	CHECK(reads_rows.storage.restarts == 1);
 }
 
@@ -693,8 +692,7 @@ TEST(node_reads_for_extra_copies_leave_room_for_other_reads)
 		std::format("{} reads", fixture.ranges_read.size()));
 	fixture.hear_asks_from(0, { weights[0] });
 	CHECK(fixture.ranges_read.size() == 6);
-	fixture.node.input(
-		fixture.now, StorageAnswer::range_read(weights[0], true, Bytes(GroupConfig{}.range_bytes, 'r')));
+	fixture.node.input(fixture.now, RangeRead(weights[0], true, Bytes(GroupConfig{}.range_bytes, 'r')));
 	fixture.advance(ms_to_ns(2 * fixture.settings.retry_interval_ms));
 	CHECK(fixture.ranges_read.size() == 6);
 	fixture.hear_asks_from(5, weights);

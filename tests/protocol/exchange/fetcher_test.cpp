@@ -81,7 +81,7 @@ TEST(fetcher_gives_a_piece_to_the_local_places_that_are_missing_it)
 	CHECK(accepting_local_places(token_name(other, 1)) == std::vector<LocalPlace>{ LocalPlace::logs });
 	node.put_request();
 	CHECK(accepting_local_places(request_name(node.request)).empty());  // its header has it
-	node.lane.put_value(output, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
+	node.lane.run()->put_value(output, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
 	CHECK(accepting_local_places(output).empty());
 }
 
@@ -243,10 +243,10 @@ TEST(fetcher_sends_an_ask_at_a_new_priority_at_once)
 		listed_priority() == Priority::background);
 	asker.receive_answer(3, name, false);
 	hook.choice = { .node = 0, .is_soon = true, .is_ask_kept = true };
-	asker.lane.put_value(
+	asker.lane.run()->put_value(
 		stage_output_name(asker.request, 0, 0), encode_stage_output({ 11 }, std::vector<char>(8, 'h')));
 	asker.advance();
-	asker.lane.on_step_done(0, StepResult{ true, 33 });
+	asker.lane.run()->on_step_done(0, StepResult{ true, 33 });
 	asker.advance();
 	asker.now += asker.retry_interval;
 	CHECK(nodes_asked_for(asker.make_asks(), name) == std::vector<int32_t>{ 0 } &&
@@ -290,7 +290,7 @@ TEST(fetcher_tells_the_hook_which_fetches_ended)
 	hook.choice = { .node = 0, .is_soon = true };
 	CHECK(nodes_asked_for(asker.make_asks(), name).size() == 1);
 	hook.ended_values.clear();
-	asker.lane.put_value(name, encode_stage_output({ 11 }, std::vector<char>(8, 'h')));
+	asker.lane.run()->put_value(name, encode_stage_output({ 11 }, std::vector<char>(8, 'h')));
 	asker.make_asks();
 	CHECK(hook.ended_values == std::set<ValueName>{ name });
 }

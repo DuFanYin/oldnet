@@ -68,51 +68,12 @@ struct KvCacheState {
 };
 
 // ---- a request's run
-// From when the lane is given the request until it is given another one, or none.
-struct RequestRun {
-	RunId id;
-	RunValues values;  // the step values, and those produced for other nodes
-	// What decides which values can be dropped (Lane::can_drop_step_value). While it is the same,
-	// drop_unneeded_values does not look again.
-	struct RetainKey {
-		int32_t shard, kv_cache_step;
-		uint64_t values_version;     // RunValues::version
-		uint64_t on_demand_version;  // OnDemandValues::version
-		bool operator==(const RetainKey &) const = default;
-	};
-	CacheKey<RetainKey> retain_key;
-	KvCacheState kv_cache;
-	RequestRun(const RunId &id, uint32_t version, ChangeList &changes)
-		: id(id),
-		  values(changes.held_changed),
-		  kv_cache(version)
-	{
-	}
-
-private:
-	friend class Lane;  // only Lane reads and writes what follows
-	// Where Lane::first_incomplete_step begins at this stage: the logs hold, written, all it looks for in the steps
-	// before first_step. This stays true, because nothing is ever taken out of a log.
-	struct BackfillStart {
-		int stage = no_stage;
-		int32_t first_step = 0;
-	} backfill_start_;
-	// The cache of Lane::step_inputs_outputs. An entry depends on this key and its step alone. A step takes its
-	// entry with it when it starts.
-	struct StepCacheKey {
-		int32_t shard;
-		uint32_t load_epoch;       // HostedShard::load_epoch
-		uint64_t storage_version;  // HostedShard::storage_version
-		bool operator==(const StepCacheKey &) const = default;
-	};
-	mutable CacheKey<StepCacheKey> step_cache_key_;
-	mutable std::map<int32_t, StepInputsOutputs> step_cache_;  // by step
-};
-
-// ---- the lane
-// Computes the current request from the values it is given (put_value). It does not know which node provides a value or
-// asks for one: what it lacks is listed by name (list_run_inputs, log_values_to_fetch).
-class Lane {
+// From when the lane is given the request until it is given another one, or none. Lane::switch_request alone makes one,
+// and Lane::run gives it only while there is one: whatever needs a request that is being computed is a method here.
+//
+// It computes the request from the values it is given (put_value). It does not know which node provides a value or asks
+// for one: what it lacks is listed by name (list_run_inputs, log_values_to_fetch).
+class RequestRun {
 public:
 	// What a step's table rows are made from: the tokens that are here, in order, and the steps whose tokens are
 	// missing.
@@ -121,33 +82,24 @@ public:
 		std::vector<int32_t> missing_steps;
 	};
 
-	Lane(const Env &env, const Verifier &verify, const HostedShard &hosted_shard, ComputeSide &compute,
-		NodeStorage &storage, Logs &logs, RequestHeaders &headers, ChangeList &changes);
+	// kv_cache_version: of its first KV cache. storage_blocked_count: the lane's, over all runs.
+	RequestRun(const RunId &id, uint32_t kv_cache_version, const Env &env, const Verifier &verify,
+		const HostedShard &hosted_shard, ComputeSide &compute, NodeStorage &storage, Logs &logs,
+		RequestHeaders &headers, ChangeList &changes, uint64_t &storage_blocked_count);
+
+	const RunId &id() const { return id_; }
+	const RequestId &request() const { return id_.request; }
+	const RunValues &values() const { return values_; }  // the step values, and those produced for other nodes
+	const KvCacheState &kv_cache() const { return kv_cache_; }
 	const Env &env() const { return env_; }
 	bool is_on_shard() const { return hosted_shard_.current_shard() != no_shard; }
 	// Requires is_on_shard().
 	int stage() const { return env_.layout.stage(hosted_shard_.current_shard()); }
-
-	// Every method below requires a run, except:
-	// - switch_request, update_record, storage_blocked_count, and put_logged_value, which then does nothing;
-	// - request, run, run_number, loaded_request, record, find_value, is_in_memory and is_blocked_by_storage, which
-	//   then answer as for no request.
-
-	// ---- the request
-	// Sets the request to compute from now on (nullopt: none). If it is not the current one, the run ends and a new
-	// one begins: this is the only place where either happens. Returns whether it did.
-	bool switch_request(const std::optional<RequestId> &request);
-	const RequestId &request() const { return request_id_; }            // RequestId{}: none
-	const RequestRun *run() const { return run_ ? &*run_ : nullptr; }   // nullptr: none
-	uint32_t run_number() const { return run_ ? run_->id.number : 0; }  // 0: none
 	// The request itself and its tokens (nullptr: the request itself is not in memory yet).
 	const RequestHeaders::LoadedRequest *loaded_request() const
 	{
-		return run_ ? request_headers_.loaded_request(run_->id.request) : nullptr;
+		return request_headers_.loaded_request(id_.request);
 	}
-	// What the node tells others of the lane, as of the last update_record.
-	const LaneRecord &record() const { return record_; }
-	void update_record() { record_ = make_record(); }
 	std::string describe_waiting() const;  // one line: the request, the KV cache, the current step
 
 	// ---- its steps
@@ -158,20 +110,14 @@ public:
 	// step takes them only if the storage lacked the tables when the weights were loaded
 	// (HostedShard::storage_diff_for_steps).
 	std::optional<ValueName> find_missing_rows() const;
-	// Must come before the node leaves the shard or loads weights. advance() then starts an empty KV cache, and the
-	// steps that the stage's log has are replayed.
-	void drop_kv_cache();
 	// Keeps KvCacheState::idle_since up to date. Called at each reconcile, which follows every answer of the
 	// compute side, so that no stop is missed.
 	void record_idle_since(uint64_t now);
-	bool is_blocked_by_storage() const { return run_ && run_->kv_cache.is_blocked_by_storage; }
-	// How often a step began to wait for the storage, over all runs (KvCacheState::is_blocked_by_storage).
-	uint64_t storage_blocked_count() const { return storage_blocked_count_; }
 	// What a step of the request takes and gives on the current shard. Requires the request itself and a current
 	// shard. The result is valid until the next call.
 	const StepInputsOutputs &step_inputs_outputs(int32_t step) const;
 	RowTokens find_row_tokens(int tables_stage, int32_t step) const;  // requires loaded_request()
-	// The compute side's answers. The caller first checks that an answer still belongs to the current run and KV
+	// The compute side's answers. The caller first checks that an answer still belongs to this run and its KV
 	// cache; for on_partial_sum and on_step_done, also to the current step.
 	void on_partial_sum(int32_t step, uint32_t allreduce, std::vector<char> &&partial_sum);
 	void on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum);
@@ -179,9 +125,9 @@ public:
 	void on_step_done(int32_t step, StepResult &&result);
 
 	// ---- its values
-	const std::vector<char> *find_value(const ValueName &name) const;  // nullptr: the run does not hold it
-	// Unlike find_value, also answers for the request itself and its tokens.
-	bool is_in_memory(const ValueName &name) const;
+	// nullptr: the run does not hold it. The request itself and its tokens are not the run's: RequestHeaders has
+	// them.
+	const std::vector<char> *find_value(const ValueName &name) const { return values_.find_bytes(name); }
 	// Whether the value need not be asked of another node: it is in memory, a next step reads it from a log
 	// (can_replay), or it is in the request's header.
 	bool has_locally(const ValueName &name) const
@@ -190,7 +136,7 @@ public:
 	}
 	// A slice: a held one, or one cut from the held whole (nullopt: neither is held).
 	std::optional<std::vector<char>> find_slice(const ValueName &name) const;
-	// Stores a value of the lane's request, produced here, received or read from a log. If the stage's log records
+	// Stores a value of the run's request, produced here, received or read from a log. If the stage's log records
 	// it, also puts it there. A malformed stage output is dropped: whoever reads a stored one relies on its form.
 	void put_value(const ValueName &name, std::vector<char> &&bytes);
 	// Takes the table rows of the next step (find_missing_rows), read from the tables in this node's storage. They
@@ -213,7 +159,7 @@ public:
 	// rows, or the sum of an all-reduce. And a log of the request holds it, at the current stage or at one the node
 	// served before.
 	bool can_replay(const ValueName &name) const;
-	// A value was read from a log, for the lane or for another node. Stores it if a next step takes it from the log
+	// A value was read from a log, for the run or for another node. Stores it if a next step takes it from the log
 	// (can_replay) and it is not in memory yet.
 	void put_logged_value(const ValueName &name, const std::vector<char> &bytes);
 	// Backfill (spec/decisions/log-replay: BackfillLog): the values that the stage's log lacks and that the node
@@ -231,13 +177,16 @@ public:
 	void record_backfill_start(int32_t peers_logged_through);
 
 private:
+	friend class Lane;  // replaces the KV cache (Lane::drop_kv_cache) and reads the record (Lane::update_record)
+
+	// What the node tells others of the lane while it computes this request.
 	LaneRecord make_record() const;
 	// Whether it is one of the next fetch_ahead_steps steps after the KV cache's last one (false without a KV
 	// cache).
 	bool is_within_fetch_ahead(int32_t step) const;
 
 	// ---- its steps (lane_steps.cpp)
-	void start_empty_kv_cache() { run_->kv_cache.last_step = before_first_step; }
+	void start_empty_kv_cache() { kv_cache_.last_step = before_first_step; }
 	bool start_step();
 	// The step after the KV cache's last one. nullopt: a step is being computed, the weights are not loaded, there
 	// is no KV cache, or the last step is done.
@@ -261,7 +210,7 @@ private:
 		const RunValues::HeldValue &value) const;
 
 	// ---- its logs (lane_replay.cpp)
-	LogId own_log_id() const { return LogId{ request_id_, stage() }; }  // of the current request and stage
+	LogId own_log_id() const { return LogId{ id_.request, stage() }; }  // of its request and the current stage
 	bool start_log_reads();                                             // returns whether it started a read
 	// What start_log_reads should read now: values in a log that are neither in memory nor being read.
 	std::vector<ValueName> values_to_read() const;
@@ -287,7 +236,77 @@ private:
 	NodeStorage &storage_;
 	Logs &logs_;
 	RequestHeaders &request_headers_;
-	ChangeList &changes_;  // gets the values the run comes to hold, stores and drops
+	ChangeList &changes_;              // gets the values the run comes to hold, stores and drops
+	uint64_t &storage_blocked_count_;  // Lane::storage_blocked_count
+
+	RunId id_;
+	RunValues values_;
+	// What decides which values can be dropped (can_drop_step_value). While it is the same, drop_unneeded_values
+	// does not look again.
+	struct RetainKey {
+		int32_t shard, kv_cache_step;
+		uint64_t values_version;     // RunValues::version
+		uint64_t on_demand_version;  // OnDemandValues::version
+		bool operator==(const RetainKey &) const = default;
+	};
+	CacheKey<RetainKey> retain_key_;
+	KvCacheState kv_cache_;
+	// Where first_incomplete_step begins at this stage: the logs hold, written, all it looks for in the steps
+	// before first_step. This stays true, because nothing is ever taken out of a log.
+	struct BackfillStart {
+		int stage = no_stage;
+		int32_t first_step = 0;
+	} backfill_start_;
+	// The cache of step_inputs_outputs. An entry depends on this key and its step alone. A step takes its entry
+	// with it when it starts.
+	struct StepCacheKey {
+		int32_t shard;
+		uint32_t load_epoch;       // HostedShard::load_epoch
+		uint64_t storage_version;  // HostedShard::storage_version
+		bool operator==(const StepCacheKey &) const = default;
+	};
+	mutable CacheKey<StepCacheKey> step_cache_key_;
+	mutable std::map<int32_t, StepInputsOutputs> step_cache_;  // by step
+};
+
+// ---- the lane
+// Which request the node computes, and the run of it. What a run does is in RequestRun; here is what holds without one.
+class Lane {
+public:
+	Lane(const Env &env, const Verifier &verify, const HostedShard &hosted_shard, ComputeSide &compute,
+		NodeStorage &storage, Logs &logs, RequestHeaders &headers, ChangeList &changes);
+
+	// Sets the request to compute from now on (nullopt: none). If it is not the current one, the run ends and a new
+	// one begins: this is the only place where either happens. Returns whether it did.
+	bool switch_request(const std::optional<RequestId> &request);
+	const RequestId &request() const { return request_id_; }  // RequestId{}: none
+	RequestRun *run() { return run_ ? &*run_ : nullptr; }     // nullptr: none
+	const RequestRun *run() const { return run_ ? &*run_ : nullptr; }
+	uint32_t run_number() const { return run_ ? run_->id().number : 0; }  // 0: none
+	// The request itself and its tokens (nullptr: there is no run, or the request itself is not in memory yet).
+	const RequestHeaders::LoadedRequest *loaded_request() const { return run_ ? run_->loaded_request() : nullptr; }
+	// What the node tells others of the lane, as of the last update_record.
+	const LaneRecord &record() const { return record_; }
+	void update_record() { record_ = run_ ? run_->make_record() : LaneRecord{}; }
+	// Must come before the node leaves the shard or loads weights. The run, if there is one, then starts an empty
+	// KV cache (RequestRun::advance), and the steps that the stage's log has are replayed.
+	void drop_kv_cache();
+	bool is_blocked_by_storage() const { return run_ && run_->kv_cache().is_blocked_by_storage; }
+	// How often a step began to wait for the storage, over all runs (KvCacheState::is_blocked_by_storage).
+	uint64_t storage_blocked_count() const { return storage_blocked_count_; }
+	// Whether the run holds the value in memory: one of its own, or the request itself or a token of it. False
+	// without a run.
+	bool is_in_memory(const ValueName &name) const;
+
+private:
+	const Env &env_;
+	const Verifier &verify_;
+	const HostedShard &hosted_shard_;
+	ComputeSide &compute_;
+	NodeStorage &storage_;
+	Logs &logs_;
+	RequestHeaders &request_headers_;
+	ChangeList &changes_;
 
 	// The last RunId::number and KvCacheState::version given out.
 	uint32_t run_counter_ = 0;
@@ -318,7 +337,7 @@ RunValuesBudget step_values_budget(const Layout &layout, int tokens, const Bytes
 // The most steps whose values a node holds whole:
 // - the steps that its KV cache passes next, the current one included (Graph::belongs_in_memory);
 // - the computed steps that are not yet written (max_unwritten_steps);
-// - the steps being backfilled, with those of other logs that wait to be written (Lane::log_values_to_fetch).
+// - the steps being backfilled, with those of other logs that wait to be written (RequestRun::log_values_to_fetch).
 inline int max_steps_in_memory(const Link &link)
 {
 	const int max_backfill_steps = link.max_providers();  // as find_log_backfill has it

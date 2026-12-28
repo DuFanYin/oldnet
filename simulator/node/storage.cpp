@@ -131,7 +131,7 @@ void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
 	if (log->second.empty())
 		unwritten_logs.erase(log);
 	device_.give_noted_answer(
-		[this, id, name] { device_.node->input(device_.local_time(), StorageAnswer::log_written(id, name)); });
+		[this, id, name] { device_.node->input(device_.local_time(), LogWritten(id, name)); });
 }
 
 // A value that is not written yet is read from memory.
@@ -161,7 +161,7 @@ void FakeStorage::give_log_value(const LogId &id, const ValueName &name, const B
 	const bool is_read = bytes != nullptr;
 	std::vector<char> data = is_read ? *bytes : std::vector<char>();
 	device_.give_answer([this, id, name, is_read, data = std::move(data)]() mutable {
-		device_.node->input(device_.local_time(), StorageAnswer::log_read(id, name, is_read, std::move(data)));
+		device_.node->input(device_.local_time(), LogRead(id, name, is_read, std::move(data)));
 	});
 }
 
@@ -208,7 +208,7 @@ void FakeStorage::write_mark(const RequestMark &mark)
 	device_.add_storage_job(StorageTier::log, write_ns, [this, mark] {
 		marks.put(mark);
 		device_.give_noted_answer(
-			[this, mark] { device_.node->input(device_.local_time(), StorageAnswer::mark_written(mark)); });
+			[this, mark] { device_.node->input(device_.local_time(), MarkWritten(mark)); });
 	});
 }
 
@@ -224,8 +224,7 @@ void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 	device_.add_storage_job(StorageTier::step, read_ns, [this, rows, bytes] {
 		std::vector<char> data(bytes, (char)(rows.stage_or_shard * 7 + rows.step));
 		device_.give_answer([this, rows, data = std::move(data)]() mutable {
-			device_.node->input(
-				device_.local_time(), StorageAnswer::rows_read(rows, true, std::move(data)));
+			device_.node->input(device_.local_time(), RowsRead(rows, true, std::move(data)));
 		});
 	});
 }
@@ -238,8 +237,7 @@ void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 		std::vector<char> data(
 			is_held ? bytes : 0, (char)(range.stage_or_shard * 31 + range.step + (int)range.kind));
 		device_.give_answer([this, range, is_held, data = std::move(data)]() mutable {
-			device_.node->input(
-				device_.local_time(), StorageAnswer::range_read(range, is_held, std::move(data)));
+			device_.node->input(device_.local_time(), RangeRead(range, is_held, std::move(data)));
 		});
 	});
 }
@@ -248,9 +246,7 @@ void FakeStorage::write_range(const ValueName &range, uint64_t, std::vector<char
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	add_access_job(StorageTier::write, data.size(), [this, range] {
-		device_.give_answer([this, range] {
-			device_.node->input(device_.local_time(), StorageAnswer::range_written(range));
-		});
+		device_.give_answer([this, range] { device_.node->input(device_.local_time(), RangeWritten(range)); });
 	});
 }
 

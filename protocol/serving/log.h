@@ -20,7 +20,8 @@
 namespace protocol {
 
 // With this many earlier steps not yet written whole, a node starts no step and waits for its storage. So the memory
-// they take is bounded however slow the storage is (max_run_values).
+// they take is bounded however slow the storage is (max_run_values). Two: one step is being written while the next is
+// computed, and a second one unwritten means that the storage is a whole step behind.
 constexpr int max_unwritten_steps = 2;
 
 // The names of the values that each step puts in a log (logged_values).

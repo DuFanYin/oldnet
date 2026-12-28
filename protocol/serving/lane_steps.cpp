@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include "protocol/base/expect.h"
 #include "protocol/base/formats.h"
 #include "protocol/base/reduce.h"
 
@@ -11,10 +12,10 @@ namespace protocol {
 
 // ---- starting a step
 
-std::vector<int32_t> Lane::step_tokens(int32_t step) const
+std::vector<int32_t> RequestRun::step_tokens(int32_t step) const
 {
 	if (stage() > 0) {
-		const std::vector<char> *output = find_value(stage_output_name(request_id_, stage() - 1, step));
+		const std::vector<char> *output = find_value(stage_output_name(id_.request, stage() - 1, step));
 		if (!output)
 			return {};
 		// put_value keeps only well-formed outputs
@@ -36,12 +37,12 @@ std::vector<int32_t> Lane::step_tokens(int32_t step) const
 	return { token->second };
 }
 
-std::optional<StepJob> Lane::make_step_job(int32_t step, const StepInputsOutputs &inputs_outputs) const
+std::optional<StepJob> RequestRun::make_step_job(int32_t step, const StepInputsOutputs &inputs_outputs) const
 {
 	const RequestSteps &steps = loaded_request()->steps;
 	StepJob job;
-	job.run = run_->id;
-	job.kv_cache_version = run_->kv_cache.version;
+	job.run = id_;
+	job.kv_cache_version = kv_cache_.version;
 	job.step = step;
 	job.first_position = steps.first_position(step);
 	job.token_count = steps.token_count(step);
@@ -73,16 +74,16 @@ std::optional<StepJob> Lane::make_step_job(int32_t step, const StepInputsOutputs
 	return job;
 }
 
-std::optional<int32_t> Lane::next_step_to_start() const
+std::optional<int32_t> RequestRun::next_step_to_start() const
 {
-	const KvCacheState &kv_cache = run_->kv_cache;
+	const KvCacheState &kv_cache = kv_cache_;
 	if (kv_cache.step || kv_cache.last_step == no_step || !hosted_shard_.is_loaded())
 		return std::nullopt;
 	const int32_t step = kv_cache.last_step + 1;
 	return step < loaded_request()->steps.step_count() ? std::optional(step) : std::nullopt;
 }
 
-std::optional<ValueName> Lane::find_missing_rows() const
+std::optional<ValueName> RequestRun::find_missing_rows() const
 {
 	const std::optional<int32_t> step = next_step_to_start();
 	if (!step)
@@ -91,9 +92,9 @@ std::optional<ValueName> Lane::find_missing_rows() const
 	return rows && !find_value(*rows) ? rows : std::nullopt;
 }
 
-bool Lane::start_step()
+bool RequestRun::start_step()
 {
-	KvCacheState &kv_cache = run_->kv_cache;
+	KvCacheState &kv_cache = kv_cache_;
 	const std::optional<int32_t> next_step = next_step_to_start();
 	if (!next_step)
 		return false;
@@ -111,18 +112,18 @@ bool Lane::start_step()
 	kv_cache.step.emplace();
 	kv_cache.step->step = step;
 	// the entry is there: step_inputs_outputs(step) above made it
-	kv_cache.step->inputs_outputs = std::move(run_->step_cache_.extract(step).mapped());
+	kv_cache.step->inputs_outputs = std::move(step_cache_.extract(step).mapped());
 	compute_.compute_step(std::move(*job));
 	return true;
 }
 
 // ---- going on from an all-reduce
 
-bool Lane::resume_step()
+bool RequestRun::resume_step()
 {
-	if (!run_->kv_cache.step || run_->kv_cache.step->is_computing())
+	if (!kv_cache_.step || kv_cache_.step->is_computing())
 		return false;
-	CurrentStep &step = *run_->kv_cache.step;
+	CurrentStep &step = *kv_cache_.step;
 	const std::vector<Allreduce> &allreduces = step.inputs_outputs.allreduces;
 	const auto found = std::find_if(allreduces.begin(), allreduces.end(),
 		[&](const Allreduce &allreduce) { return allreduce.number == step.waiting_allreduce; });
@@ -130,7 +131,7 @@ bool Lane::resume_step()
 		return false;
 	const Allreduce &allreduce = *found;
 	if (const std::vector<char> *sum = find_value(allreduce.sum)) {
-		resume_with(AllreduceInput::from_sum(std::vector<char>(*sum)));
+		resume_with(WholeSum(std::vector<char>(*sum)));
 		return true;
 	}
 	if (allreduce.is_sliced)
@@ -143,15 +144,15 @@ bool Lane::resume_step()
 	std::vector<std::vector<char>> partial_sums;
 	for (const ValueName &partial_sum : allreduce.partial_sums)
 		partial_sums.push_back(*find_value(partial_sum));
-	resume_with(AllreduceInput::from_partial_sums(std::move(partial_sums)));
+	resume_with(PartialSums(std::move(partial_sums)));
 	return true;
 }
 
-bool Lane::produce_own_head_partial_sum(const Allreduce &head)
+bool RequestRun::produce_own_head_partial_sum(const Allreduce &head)
 {
-	CurrentStep &step = *run_->kv_cache.step;
+	CurrentStep &step = *kv_cache_.step;
 	const ValueName own_partial_sum =
-		partial_sum_name(request_id_, hosted_shard_.current_shard(), head.number, step.step);
+		partial_sum_name(id_.request, hosted_shard_.current_shard(), head.number, step.step);
 	if (find_value(own_partial_sum))
 		return true;
 	for (; step.arrived_gathered_count < head.gathered_partial_sums.size(); step.arrived_gathered_count++)
@@ -160,24 +161,24 @@ bool Lane::produce_own_head_partial_sum(const Allreduce &head)
 	std::vector<char> argmaxes = step.own_argmax;
 	for (const ValueName &gathered : head.gathered_partial_sums)
 		argmaxes.insert(argmaxes.end(), find_value(gathered)->begin(), find_value(gathered)->end());
-	run_->values.put(own_partial_sum, std::move(argmaxes), RunValues::RetainReason::step);
+	values_.put(own_partial_sum, std::move(argmaxes), RunValues::RetainReason::step);
 	return true;
 }
 
-void Lane::resume_with(AllreduceInput &&input)
+void RequestRun::resume_with(AllreduceInput &&input)
 {
-	CurrentStep &step = *run_->kv_cache.step;
+	CurrentStep &step = *kv_cache_.step;
 	const uint32_t allreduce = *step.waiting_allreduce;
 	step.waiting_allreduce.reset();
-	compute_.give_allreduce_input(run_->id.number, run_->kv_cache.version, step.step, allreduce, std::move(input));
+	compute_.give_allreduce_input(id_.number, kv_cache_.version, step.step, allreduce, std::move(input));
 }
 
 // In slices (Allreduce::is_sliced), the node of rank r gives the compute side slice r of every partial sum, once they
 // are here, and on_sum takes slice r of the sum. Once every slice of the sum is here, they are joined into the sum, and
 // the next call of resume_step goes on with that.
-bool Lane::resume_sliced_step(const Allreduce &allreduce)
+bool RequestRun::resume_sliced_step(const Allreduce &allreduce)
 {
-	CurrentStep &current_step = *run_->kv_cache.step;
+	CurrentStep &current_step = *kv_cache_.step;
 	while ((int)current_step.arrived_slice_count < env_.layout.P &&
 		find_value(slice_name(allreduce.sum, (int)current_step.arrived_slice_count)))
 		current_step.arrived_slice_count++;
@@ -202,12 +203,12 @@ bool Lane::resume_sliced_step(const Allreduce &allreduce)
 	for (const ValueName &partial_sum : allreduce.partial_sums)
 		partial_sums.push_back(*find_slice(slice_name(partial_sum, rank)));
 	current_step.slicing_allreduce = allreduce.number;
-	compute_.give_allreduce_input(run_->id.number, run_->kv_cache.version, current_step.step, allreduce.number,
-		AllreduceInput::from_slice((uint32_t)rank, std::move(partial_sums)));
+	compute_.give_allreduce_input(id_.number, kv_cache_.version, current_step.step, allreduce.number,
+		PartialSumSlices((uint32_t)rank, std::move(partial_sums)));
 	return true;
 }
 
-std::optional<std::vector<char>> Lane::find_slice(const ValueName &name) const
+std::optional<std::vector<char>> RequestRun::find_slice(const ValueName &name) const
 {
 	if (const std::vector<char> *slice = find_value(name))
 		return *slice;
@@ -217,27 +218,28 @@ std::optional<std::vector<char>> Lane::find_slice(const ValueName &name) const
 
 // ---- the compute side's answers
 
-void Lane::on_partial_sum(int32_t step, uint32_t allreduce, std::vector<char> &&partial_sum)
+void RequestRun::on_partial_sum(int32_t step, uint32_t allreduce, std::vector<char> &&partial_sum)
 {
-	CurrentStep &current_step = *run_->kv_cache.step;
+	PROTOCOL_EXPECT(kv_cache_.step.has_value());
+	CurrentStep &current_step = *kv_cache_.step;
 	// No bytes: the step waits for the sum of the previous stage's handoff, to which this shard adds nothing.
 	const bool is_previous_handoff = allreduce == handoff_allreduce && stage() > 0 && partial_sum.empty();
 	const bool is_own_handoff = allreduce == handoff_allreduce && !is_previous_handoff;
 	if (allreduce == head_allreduce)
 		current_step.own_argmax = std::move(partial_sum);
 	else if (!is_previous_handoff)
-		put_value(partial_sum_name(request_id_, hosted_shard_.current_shard(), (uint8_t)allreduce, step),
+		put_value(partial_sum_name(id_.request, hosted_shard_.current_shard(), (uint8_t)allreduce, step),
 			std::move(partial_sum));
 	// The next stage sums the handoff of this one, so the step does not wait for it.
 	if (!is_own_handoff)
 		current_step.wait_at((uint8_t)allreduce);
 }
 
-void Lane::on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum)
+void RequestRun::on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum)
 {
 	const uint8_t number = (uint8_t)allreduce;
-	const ValueName name = sum_name(request_id_, env_.graph.partial_sum_stage(stage(), number), number, step);
-	std::optional<CurrentStep> &current_step = run_->kv_cache.step;
+	const ValueName name = sum_name(id_.request, env_.graph.partial_sum_stage(stage(), number), number, step);
+	std::optional<CurrentStep> &current_step = kv_cache_.step;
 	const bool is_slice = current_step && current_step->step == step && current_step->slicing_allreduce == number;
 	if (is_slice) {
 		current_step->slicing_allreduce.reset();
@@ -247,17 +249,17 @@ void Lane::on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum)
 	}
 }
 
-void Lane::on_stage_output(int32_t step, std::vector<char> &&hidden_state)
+void RequestRun::on_stage_output(int32_t step, std::vector<char> &&hidden_state)
 {
-	put_value(stage_output_name(request_id_, stage(), step), encode_stage_output(step_tokens(step), hidden_state));
+	put_value(stage_output_name(id_.request, stage(), step), encode_stage_output(step_tokens(step), hidden_state));
 }
 
-void Lane::on_step_done(int32_t step, StepResult &&result)
+void RequestRun::on_step_done(int32_t step, StepResult &&result)
 {
-	run_->kv_cache.last_step = step;
-	run_->kv_cache.step.reset();
+	kv_cache_.last_step = step;
+	kv_cache_.step.reset();
 	if (result.has_token && result.token != no_token)
-		put_value(token_name(request_id_, step), encode_token(result.token));
+		put_value(token_name(id_.request, step), encode_token(result.token));
 }
 
 }  // namespace protocol

@@ -125,19 +125,13 @@ struct ToldAnswers {
 	{
 		return { .answer = [this](StorageAnswer &&answer) {
 			const std::lock_guard<std::mutex> lock(mutex);
-			switch (answer.kind) {
-			case StorageAnswer::Kind::log_written:
-				written.push_back(answer.value);
-				break;
-			case StorageAnswer::Kind::mark_written:
-				marks.push_back(answer.mark);
-				break;
-			case StorageAnswer::Kind::log_read:
-				last_read = answer.ok ? std::optional(std::move(answer.data)) : std::nullopt;
+			if (const LogWritten *log_written = std::get_if<LogWritten>(&answer)) {
+				written.push_back(log_written->value);
+			} else if (const MarkWritten *mark_written = std::get_if<MarkWritten>(&answer)) {
+				marks.push_back(mark_written->mark);
+			} else if (LogRead *log_read = std::get_if<LogRead>(&answer)) {
+				last_read = log_read->ok ? std::optional(std::move(log_read->data)) : std::nullopt;
 				reads++;
-				break;
-			default:
-				break;
 			}
 			changed.notify_all();
 		} };
@@ -499,7 +493,7 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 		CHECK(storage.stored_marks().empty());
 		DiskStorage::Hooks hooks = told.hooks();
 		hooks.answer = [&, tell = hooks.answer](StorageAnswer &&answer) {
-			if (answer.kind == StorageAnswer::Kind::log_written)
+			if (std::holds_alternative<LogWritten>(answer))
 				as_written.emplace_back(size(), told.marks.size());
 			tell(std::move(answer));
 		};
@@ -580,8 +574,9 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 		};
 		hooks.answer = [&](StorageAnswer &&answer) {
 			const std::lock_guard<std::mutex> lock(mutex);
-			CHECK(answer.kind == StorageAnswer::Kind::rows_read);
-			read.emplace_back(answer.value, answer.ok, std::move(answer.data));
+			CHECK(std::holds_alternative<RowsRead>(answer));
+			RowsRead &rows = std::get<RowsRead>(answer);
+			read.emplace_back(rows.rows, rows.ok, std::move(rows.data));
 			changed.notify_all();
 		};
 		storage.start(std::move(hooks));
@@ -622,10 +617,10 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 		DiskStorage::Hooks hooks;
 		hooks.answer = [&](StorageAnswer &&answer) {
 			const std::lock_guard<std::mutex> lock(mutex);
-			if (answer.kind == StorageAnswer::Kind::range_read)
-				read.emplace_back(answer.range, answer.ok, std::move(answer.data));
+			if (RangeRead *range_read = std::get_if<RangeRead>(&answer))
+				read.emplace_back(range_read->range, range_read->ok, std::move(range_read->data));
 			else
-				written.push_back(answer.range);
+				written.push_back(std::get<RangeWritten>(answer).range);
 			changed.notify_all();
 		};
 		storage.start(std::move(hooks));

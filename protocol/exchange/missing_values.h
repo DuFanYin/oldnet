@@ -96,7 +96,7 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 // ---- what the lane's run needs
 // What the run's missing values are derived from.
 struct RunContext {
-	const Lane &lane;
+	const RequestRun &run;
 	const HostedShard &hosted_shard;
 	const OnDemandValues &on_demand_values;
 	int32_t request_holder;  // Holders::request_holder
@@ -115,15 +115,15 @@ struct MissingValuesKey {
 // The values to fetch for this stage's log (spec: BackfillLog), of as many steps at once as there are provider slots
 // left by the weights. max_log_step: Holders::max_stage_log_step. weights_slot_count: WeightsToFetch::slot_count.
 inline std::vector<ValueName> find_log_backfill(
-	const Env &env, const Lane &lane, int32_t max_log_step, int weights_slot_count)
+	const Env &env, const RequestRun &run, int32_t max_log_step, int weights_slot_count)
 {
-	return lane.log_values_to_fetch(max_log_step, env.max_providers() - weights_slot_count);
+	return run.log_values_to_fetch(max_log_step, env.max_providers() - weights_slot_count);
 }
 MissingValuesKey make_missing_values_key(const RunContext &run_context, const std::vector<ValueName> &log_backfill);
 // The run's missing inputs in the order they are fetched: what it needs to go on (list_run_inputs), then the log
 // backfill, which blocks nothing.
 std::vector<RunInput> list_inputs_with_backfill(
-	const Lane &lane, const HostedShard &hosted_shard, const std::vector<ValueName> &log_backfill);
+	const RequestRun &run, const HostedShard &hosted_shard, const std::vector<ValueName> &log_backfill);
 // The run's missing values, computed from scratch. Each value once, at the first input that needs it.
 std::vector<MissingValue> find_missing_values(const RunContext &run_context, const std::vector<RunInput> &inputs);
 // values_for_input: the values to ask for one missing input. It is empty for an all-reduce; find_missing_at has those.

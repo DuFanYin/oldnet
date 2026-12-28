@@ -3,6 +3,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <variant>
 #include <vector>
 
 #include "protocol/base/names.h"
@@ -42,37 +43,25 @@ struct StepResult {
 	int32_t token = no_token;
 };
 
-// What the protocol gives a step that waits at an all-reduce.
-struct AllreduceInput {
-	enum class Kind : uint8_t {
-		// The whole sum. The step continues with it.
-		sum,
-		// The stage's partial sums in rank order, this node's own among them. They are equal in size, except
-		// the head's, which are argmax entries. The compute side sums them (protocol/base/reduce.h), continues
-		// with the sum and answers it (ComputeAnswer::sum).
-		partial_sums,
-		// Slice `slice` of each of the stage's partial sums, in rank order and equal in size, except that the
-		// one of rank `slice` has its own bytes first. The compute side sums them and answers the summed slice
-		// (ComputeAnswer::sum). The step keeps waiting for the whole sum.
-		slice,
-	} kind = Kind::sum;
-	uint32_t slice = 0;                           // for Kind::slice
-	std::vector<char> sum;                        // for Kind::sum
-	std::vector<std::vector<char>> partial_sums;  // for Kind::partial_sums and Kind::slice
-
-	static AllreduceInput from_sum(std::vector<char> &&sum)
-	{
-		return { .kind = Kind::sum, .slice = 0, .sum = std::move(sum), .partial_sums = {} };
-	}
-	static AllreduceInput from_partial_sums(std::vector<std::vector<char>> &&partial_sums)
-	{
-		return { .kind = Kind::partial_sums, .slice = 0, .sum = {}, .partial_sums = std::move(partial_sums) };
-	}
-	static AllreduceInput from_slice(uint32_t slice, std::vector<std::vector<char>> &&slices)
-	{
-		return { .kind = Kind::slice, .slice = slice, .sum = {}, .partial_sums = std::move(slices) };
-	}
+// What the protocol gives a step that waits at an all-reduce: one of these.
+// The whole sum. The step continues with it.
+struct WholeSum {
+	std::vector<char> sum;
 };
+// The stage's partial sums in rank order, this node's own among them. They are equal in size, except the head's, which
+// are argmax entries. The compute side sums them (protocol/base/reduce.h), continues with the sum and answers it
+// (SumComputed).
+struct PartialSums {
+	std::vector<std::vector<char>> partial_sums;
+};
+// Slice `slice` of each of the stage's partial sums, in rank order and equal in size, except that the one of rank
+// `slice` has its own bytes first. The compute side sums them and answers the summed slice (SumComputed). The step
+// keeps waiting for the whole sum.
+struct PartialSumSlices {
+	uint32_t slice = 0;
+	std::vector<std::vector<char>> slices;
+};
+using AllreduceInput = std::variant<WholeSum, PartialSums, PartialSumSlices>;
 
 // The compute side works on one run at a time: its steps, and the head for other nodes' steps. While a step waits at an
 // all-reduce, the head must still be computed, because another stage waits for it.
@@ -129,72 +118,43 @@ struct Ticket {
 	int32_t step = no_step;
 };
 
-// An answer of the compute side: one of a node's inputs.
-struct ComputeAnswer {
-	enum class Kind : uint8_t {
-		partial_sum,
-		sum,
-		stage_output,
-		done,
-		head_partial_sum,
-		kv_cache_lost,
-		loaded
-	} kind = Kind::done;
+// An answer of the compute side: one of a node's inputs. It is one of these.
+// A step's partial sum of an all-reduce. The step waits there.
+struct PartialSumComputed {
 	Ticket ticket;
-	uint32_t allreduce = 0;   // partial_sum, sum: which all-reduce
-	std::vector<char> bytes;  // the partial sum, sum, stage output or head entry
-	StepResult result;        // done
-	bool ok = true;           // loaded
-
-	static ComputeAnswer partial_sum(const Ticket &ticket, uint32_t allreduce, std::vector<char> &&bytes)
-	{
-		ComputeAnswer answer{ Kind::partial_sum, ticket };
-		answer.allreduce = allreduce;
-		answer.bytes = std::move(bytes);
-		return answer;
-	}
-	static ComputeAnswer sum(const Ticket &ticket, uint32_t allreduce, std::vector<char> &&bytes)
-	{
-		ComputeAnswer answer{ Kind::sum, ticket };
-		answer.allreduce = allreduce;
-		answer.bytes = std::move(bytes);
-		return answer;
-	}
-	static ComputeAnswer stage_output(const Ticket &ticket, std::vector<char> &&bytes)
-	{
-		ComputeAnswer answer{ Kind::stage_output, ticket };
-		answer.bytes = std::move(bytes);
-		return answer;
-	}
-	static ComputeAnswer done(const Ticket &ticket, StepResult &&result)
-	{
-		ComputeAnswer answer{ Kind::done, ticket };
-		answer.result = std::move(result);
-		return answer;
-	}
-	static ComputeAnswer head_partial_sum(const Ticket &ticket, std::vector<char> &&entry)
-	{
-		ComputeAnswer answer{ Kind::head_partial_sum, ticket };
-		answer.bytes = std::move(entry);
-		return answer;
-	}
-	static ComputeAnswer kv_cache_lost(const Ticket &ticket)
-	{
-		return ComputeAnswer{ Kind::kv_cache_lost, ticket };
-	}
-	static ComputeAnswer loaded(uint32_t load_epoch, bool ok)
-	{
-		ComputeAnswer answer{ Kind::loaded, Ticket{ load_epoch } };
-		answer.ok = ok;
-		return answer;
-	}
-
-private:
-	ComputeAnswer(Kind kind, const Ticket &ticket)
-		: kind(kind),
-		  ticket(ticket)
-	{
-	}
+	uint32_t allreduce = 0;
+	std::vector<char> bytes;
 };
+// The sum of an all-reduce, or the summed slice, added up from what the step was given.
+struct SumComputed {
+	Ticket ticket;
+	uint32_t allreduce = 0;
+	std::vector<char> bytes;
+};
+struct StageOutputComputed {
+	Ticket ticket;
+	std::vector<char> hidden_state;
+};
+// The step has ended.
+struct StepDone {
+	Ticket ticket;
+	StepResult result;
+};
+// The head's entry computed for other nodes (ComputeSide::compute_head).
+struct HeadPartialSumComputed {
+	Ticket ticket;
+	std::vector<char> entry;
+};
+// The compute side lost the KV cache.
+struct KvCacheLost {
+	Ticket ticket;
+};
+// A load has ended. ok: the weights are loaded.
+struct ShardLoaded {
+	uint32_t load_epoch = 0;
+	bool ok = true;
+};
+using ComputeAnswer = std::variant<PartialSumComputed, SumComputed, StageOutputComputed, StepDone,
+	HeadPartialSumComputed, KvCacheLost, ShardLoaded>;
 
 }  // namespace protocol

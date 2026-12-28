@@ -18,6 +18,7 @@
 #include "protocol/serving/request_headers.h"
 #include "protocol/serving/request_reporter.h"
 #include "tests/check.h"
+#include "tests/protocol/null_storage.h"
 
 using namespace protocol;
 
@@ -26,7 +27,7 @@ namespace {
 using Bytes = SharedBytes;
 
 // A storage that does one write at a time, in the order asked, when the test says so.
-struct Storage : NodeStorage {
+struct Storage : tests::NullStorage {
 	struct Ask {
 		enum class What { value, drop, mark } what;
 		LogId log;

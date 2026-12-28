@@ -151,7 +151,7 @@ private:
 	uint64_t head_input_digest(const FakeStep &step) const;            // for a step of the last stage
 	FakeStep *find_step(uint32_t run_number, uint64_t step_number);    // nullptr: it is dropped
 
-	// ---- what a step waiting at an all-reduce is given (AllreduceInput::Kind)
+	// ---- what a step waiting at an all-reduce is given (AllreduceInput)
 
 	// nullptr: no step waits there with this KV cache.
 	FakeStep *find_waiting(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce);

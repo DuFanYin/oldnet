@@ -53,7 +53,7 @@ enum class WakeupInput : uint8_t { tick, link };
 // - the KV cache, and the step computed from it.
 //
 // The compute side's answers carry the load epoch, the run, the KV cache version and the step they were asked in
-// (Ticket). The node ignores an answer whose ticket has lapsed (is_current), so it may drop a KV cache at any time,
+// (Ticket). The node ignores an answer whose ticket has lapsed (current_run), so it may drop a KV cache at any time,
 // even in the middle of a step.
 //
 // No node decides for another: each chooses its shard and its request from what it heard itself. Whether it moves to
@@ -147,12 +147,12 @@ private:
 	void reconcile();
 	// Takes one action, if there is one to take: the process's first, then the lane's. true: it took one.
 	bool take_next_action();
-	bool take_own_rows();  // the table rows of its next step, from its own storage; whether they were there
+	// The table rows of the run's next step, from the node's own storage; whether they were there.
+	bool take_own_rows(RequestRun &run);
 	// Sets the request its lane computes. true: a run ended or began.
 	bool update_request();
 	void tick();
-	void drop_kv_cache();
-	void drop_unneeded_values();
+	void drop_unneeded_values(RequestRun &run);
 	// Leaves for a vacant shard, if this node is the one to go. Called once per gossip interval, and when the word
 	// it waits for is heard.
 	void move_if_needed();
@@ -162,11 +162,11 @@ private:
 	{
 		return env.layout.is_node(node) && !membership_.liveness().is_failed(node, now_);
 	}
-	// Whether an answer of the compute side, by its ticket, still belongs to the node's state. run: the same
-	// weights are loaded and the run is not over. kv_cache: and the run still has that KV cache. step: and it still
-	// computes that step.
+	// The run that an answer of the compute side belongs to, by its ticket (nullptr: the answer has lapsed). run:
+	// the same weights are loaded and the run is not over. kv_cache: and the run still has that KV cache. step: and
+	// it still computes that step.
 	enum class AnswerScope : uint8_t { run, kv_cache, step };
-	bool is_current(const Ticket &ticket, AnswerScope scope) const;
+	RequestRun *current_run(const Ticket &ticket, AnswerScope scope);
 
 	// ---- what it hears (messages.cpp)
 	void receive_datagram(int sender, std::vector<char> &&bytes);

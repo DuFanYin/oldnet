@@ -12,17 +12,11 @@
 
 using namespace runtime;
 using protocol::AllreduceInput;
+using protocol::PartialSums;
+using protocol::PartialSumSlices;
+using protocol::WholeSum;
 
 namespace {
-
-AllreduceInput input(AllreduceInput::Kind kind, uint32_t slice = 0)
-{
-	AllreduceInput in;
-	in.kind = kind;
-	in.slice = slice;
-	in.partial_sums = { std::vector<char>(4, (char)slice) };
-	return in;
-}
 
 struct Request {  // whose step waits
 	std::mutex mutex;
@@ -38,22 +32,21 @@ struct Request {  // whose step waits
 // second sum, is not taken either.
 TEST(allreduce_wait_takes_only_what_it_waits_for)
 {
-	using Kind = AllreduceInput::Kind;
 	Request request;
 	AllreduceWait &wait = request.wait;
 	const AllreduceWait::WaitedValue value{ 3, 1, 7 }, other_step{ 3, 1, 8 }, other_kv_cache{ 4, 1, 7 },
 		other_allreduce{ 3, 2, 7 };
-	CHECK(!wait.give(value, input(Kind::sum)));
+	CHECK(!wait.give(value, WholeSum{}));
 	CHECK(wait.begin(5, value));
 	for (const AllreduceWait::WaitedValue &other : { other_step, other_kv_cache, other_allreduce })
-		CHECK(!wait.give(other, input(Kind::sum)));
-	CHECK(wait.give(value, input(Kind::slice, 2)) && !wait.give(value, input(Kind::slice, 3)));
+		CHECK(!wait.give(other, WholeSum{}));
+	CHECK(wait.give(value, PartialSumSlices{ 2, {} }) && !wait.give(value, PartialSumSlices{ 3, {} }));
 	std::optional<AllreduceInput> came = wait.wait();
-	CHECK(came && AllreduceWait::is_slice(*came) && came->slice == 2);
-	CHECK(wait.give(value, input(Kind::sum)) && !wait.give(value, input(Kind::sum)));
+	CHECK(came && AllreduceWait::is_slice(*came) && std::get<PartialSumSlices>(*came).slice == 2);
+	CHECK(wait.give(value, WholeSum{}) && !wait.give(value, WholeSum{}));
 	came = wait.wait();
-	CHECK(came && came->kind == Kind::sum);
-	CHECK(!wait.give(value, input(Kind::sum)) && !wait.give(value, input(Kind::slice, 1)));
+	CHECK(came && std::holds_alternative<WholeSum>(*came));
+	CHECK(!wait.give(value, WholeSum{}) && !wait.give(value, PartialSumSlices{ 1, {} }));
 }
 
 // An op asked for later that leaves the step (cut) ends its wait with nothing, from another thread, and the wait of an
@@ -63,7 +56,7 @@ TEST(allreduce_wait_ends_with_nothing_if_its_step_is_left)
 	Request request;
 	AllreduceWait &wait = request.wait;
 	CHECK(wait.begin(5, { 1, 0, 2 }));
-	std::optional<AllreduceInput> came = input(AllreduceInput::Kind::sum);
+	std::optional<AllreduceInput> came = WholeSum{};
 	tests::WaitingThread waits([&] { came = wait.wait(); });
 	CHECK(waits.comes_to_wait());
 	{
@@ -74,6 +67,5 @@ TEST(allreduce_wait_ends_with_nothing_if_its_step_is_left)
 	waits.join();
 	CHECK(!came);
 	CHECK(!wait.begin(5, { 1, 0, 2 }) && wait.begin(6, { 1, 0, 3 }));
-	CHECK(!wait.give({ 1, 0, 2 }, input(AllreduceInput::Kind::sum)) &&
-		wait.give({ 1, 0, 3 }, input(AllreduceInput::Kind::partial_sums)));
+	CHECK(!wait.give({ 1, 0, 2 }, WholeSum{}) && wait.give({ 1, 0, 3 }, PartialSums{}));
 }

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <variant>
 
 #include "protocol/io/compute.h"
 
@@ -73,7 +74,7 @@ public:
 
 	static bool is_slice(const protocol::AllreduceInput &input)
 	{
-		return input.kind == protocol::AllreduceInput::Kind::slice;
+		return std::holds_alternative<protocol::PartialSumSlices>(input);
 	}
 
 private:

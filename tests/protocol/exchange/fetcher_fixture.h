@@ -24,7 +24,7 @@ struct OneFetcher : lane_fixture::OneLane {
 	const uint64_t retry_interval = timing.retry_interval(env.config.link);
 	std::vector<int32_t> changed_nodes;
 	Membership membership;
-	OnDemandValues on_demand_values;
+	std::optional<OnDemandValues> on_demand_values;
 	Fetcher fetcher;
 	KeptAskFetcher kept_ask_fetcher;
 	uint64_t now = s_to_ns(1);
@@ -35,7 +35,6 @@ struct OneFetcher : lane_fixture::OneLane {
 	OneFetcher(int id, const Layout &block_layout, const GroupConfig &group_config)
 		: OneLane(id, group_config, block_layout),
 		  membership(env, changed_nodes),
-		  on_demand_values(lane, hosted_shard, compute),
 		  fetcher(env, verify, membership.peer_records(), membership.placement(), hosted_shard, storage,
 			  headers, lane),
 		  kept_ask_fetcher(env, membership.peer_records(), lane, hosted_shard, headers, fetcher)
@@ -53,13 +52,14 @@ struct OneFetcher : lane_fixture::OneLane {
 	{
 		begin_request(request);
 		put_request(request);
-		fetcher.on_run_changed(&on_demand_values);
+		on_demand_values.emplace(*lane.run(), hosted_shard, compute);
+		fetcher.on_run_changed(&*on_demand_values);
 		advance();
 	}
 	// The lane does all it can.
 	void advance()
 	{
-		while (lane.advance()) {
+		while (lane.run()->advance()) {
 		}
 	}
 	// The node says how far it is in the lane's request: its KV cache is after step `kv_cache_step`, and its log is
@@ -98,7 +98,7 @@ struct OneFetcher : lane_fixture::OneLane {
 	OutgoingAsks make_asks()
 	{
 		if (lane.run())
-			lane.record_idle_since(now);
+			lane.run()->record_idle_since(now);
 		ChangeList since_last = std::exchange(changes, {});
 		since_last.held_changed.insert(since_last.held_changed.end(), since_last.new_header_values.begin(),
 			since_last.new_header_values.end());

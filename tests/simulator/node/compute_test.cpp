@@ -110,7 +110,7 @@ TEST(compute_reports_nothing_for_a_correct_step)
 {
 	DrivenCompute driven;
 	driven.wait_at_first_allreduce();
-	driven.give(AllreduceInput::from_partial_sums(driven.first_partial_sums()));
+	driven.give(PartialSums(driven.first_partial_sums()));
 	driven.run_until([&] { return driven.node(0).compute.steps.empty(); });
 	CHECK_EQ(driven.node(0).compute.kv_caches.at(DrivenCompute::run_number).position_count, 8);
 	CHECK(driven.reported().empty());
@@ -122,7 +122,7 @@ TEST(compute_reports_a_kv_cache_that_is_not_the_references)
 	driven.wait_at_first_allreduce();
 	std::vector<std::vector<char>> partial_sums = driven.first_partial_sums();
 	partial_sums[1][0] ^= 1;
-	driven.give(AllreduceInput::from_partial_sums(std::move(partial_sums)));
+	driven.give(PartialSums(std::move(partial_sums)));
 	driven.run_until([&] { return driven.node(0).compute.steps.empty(); });
 	driven.check_reported("node 0: WRONG: request 1 step 0 on shard 0: the KV cache is not the reference's");
 }
@@ -224,7 +224,7 @@ TEST(compute_reports_partial_sums_of_two_sizes)
 {
 	DrivenCompute driven;
 	driven.wait_at_first_allreduce();
-	driven.give(AllreduceInput::from_partial_sums({ std::vector<char>(64), std::vector<char>(72) }));
+	driven.give(PartialSums({ std::vector<char>(64), std::vector<char>(72) }));
 	driven.check_reported(
 		"node 0: WRONG: request 1 step 0 all-reduce 0: the partial sums given cannot be added, their sizes are "
 		"64, 72");
@@ -234,7 +234,7 @@ TEST(compute_reports_slices_of_two_sizes)
 {
 	DrivenCompute driven;
 	driven.wait_at_first_allreduce();
-	driven.give(AllreduceInput::from_slice(0, { std::vector<char>(64), std::vector<char>(72) }));
+	driven.give(PartialSumSlices(0, { std::vector<char>(64), std::vector<char>(72) }));
 	driven.check_reported(
 		"node 0: WRONG: request 1 step 0 all-reduce 0: the slices given cannot be slice 0 of one sum, their sizes are "
 		"64, 72 and 0 bytes of it are the rank's own");

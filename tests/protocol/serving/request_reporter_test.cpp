@@ -7,12 +7,13 @@
 #include "protocol/serving/request_headers.h"
 #include "protocol/serving/request_reporter.h"
 #include "tests/check.h"
+#include "tests/protocol/null_storage.h"
 
 using namespace protocol;
 
 namespace {
 
-struct Storage : NodeStorage {  // a storage that ignores everything
+struct Storage : tests::NullStorage {  // a storage that ignores everything
 	void append_log(const LogId &, const ValueName &, std::shared_ptr<const std::vector<char>>) override {}
 	void drop_log(const LogId &) override {}
 	void write_mark(const RequestMark &) override {}

@@ -53,9 +53,9 @@ TEST(local_values_the_run_shares_the_bytes_in_its_memory)
 	fixture.put_request();
 	CHECK(!fixture.local_values.find_bytes(LocalPlace::run, stage_output, Priority::step) &&
 		fixture.local_values.find_bytes(LocalPlace::run, request_name(fixture.request), Priority::step));
-	fixture.lane.put_value(stage_output, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
+	fixture.lane.run()->put_value(stage_output, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
 	const SharedBytes bytes = fixture.local_values.find_bytes(LocalPlace::run, stage_output, Priority::step);
-	CHECK(bytes && bytes == fixture.lane.run()->values.share_bytes(stage_output) &&
+	CHECK(bytes && bytes == fixture.lane.run()->values().share_bytes(stage_output) &&
 		!fixture.local_values.find_bytes(
 			LocalPlace::run, stage_output_name(fixture.request, 0, 2), Priority::step));
 }
@@ -130,7 +130,8 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 TEST(local_values_table_rows_are_read_once_and_held_like_a_logged_value)
 {
 	LocalValuesNode fixture;
-	OnDemandValues on_demand_values(fixture.lane, fixture.hosted_shard, fixture.compute);
+	fixture.begin_request();
+	OnDemandValues on_demand_values(*fixture.lane.run(), fixture.hosted_shard, fixture.compute);
 	LocalValues &local_values = fixture.local_values;
 	const ValueName rows = table_rows_name(fixture.request, 0, 0),
 			next_rows = table_rows_name(fixture.request, 0, 1);
@@ -140,7 +141,6 @@ TEST(local_values_table_rows_are_read_once_and_held_like_a_logged_value)
 	const auto find_bytes = [&](const ValueName &name) {
 		return local_values.find_bytes(LocalPlace::run, name, Priority::step);
 	};
-	fixture.begin_request();
 	fixture.put_request();
 	local_values.on_run_changed(&on_demand_values);
 	NodeRecord node_record;
@@ -219,6 +219,6 @@ TEST(local_values_each_name_is_asked_of_one_local_place)
 	// Its log has it, its run's memory does not.
 	fixture.logs.put(LogId{ fixture.request, 0 }, own_value, make_bytes(8), fixture.storage);
 	CHECK(find_local_place(own_value) == LocalPlace::logs);
-	fixture.lane.put_value(own_value, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
+	fixture.lane.run()->put_value(own_value, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
 	CHECK(find_local_place(own_value) == LocalPlace::run);
 }

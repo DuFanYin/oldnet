@@ -388,13 +388,13 @@ TEST(node_asks_for_its_stages_partial_sums_one_step_ahead)
 	fixture.begin_request(
 		Request{ .id = request_a, .n_gen = 4, .chunk_len = 2, .prompt = std::vector<int32_t>(10, 11) });
 	CHECK(fixture.compute.jobs.size() == 1 && fixture.compute.jobs[0].step == 0);
-	fixture.node.input(fixture.now, ComputeAnswer::partial_sum(fixture.ticket(), 0, Bytes(8, 'm')));
+	fixture.node.input(fixture.now, PartialSumComputed(fixture.ticket(), 0, Bytes(8, 'm')));
 	CHECK(fixture.lane.record().computing_step == 0);
 	hear_shard_1();
 	fixture.sent_after(fixture.retry_interval());
 	CHECK(asked_of_shard_1(partial_sum) && !asked_of_shard_1(next_partial_sum));
 	fixture.receive_value(partial_sum, Bytes(8, 'x'));
-	fixture.node.input(fixture.now, ComputeAnswer::sum(fixture.ticket(), 0, Bytes(8, 's')));
+	fixture.node.input(fixture.now, SumComputed(fixture.ticket(), 0, Bytes(8, 's')));
 	CHECK(fixture.lane.record().computing_step == 0);
 	hear_shard_1();
 	fixture.sent_after(fixture.retry_interval());

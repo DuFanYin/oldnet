@@ -1,10 +1,12 @@
 // A node's loop: where each input goes, what the node does then (reconcile), where a run in its lane begins and ends,
 // and how the node moves to another shard. What it hears and says is in messages.cpp.
 #include "protocol/node/node.h"
+#include "protocol/base/overloaded.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <format>
+#include <variant>
 
 namespace protocol {
 
@@ -62,7 +64,8 @@ void Node::start(
 	request_headers_.restore(storage_.stored_marks(), stored_logs);
 	hosted_shard_.move_to_shard(env.layout.home_shard(env.id));
 	refresh_at_ = gossip_at_ = now;
-	reconcile();  // it goes on from what its storage holds
+	// It goes on from what its storage holds.
+	reconcile();
 }
 
 // ---- what comes in
@@ -86,46 +89,53 @@ void Node::input(uint64_t now, ComputeAnswer &&answer)
 {
 	now_ = std::max(now_, now);
 	// A sum or a stage output is stored by its name, whatever step is current. A partial sum stops the current step
-	// and `done` ends it, so these two must be of that step.
-	switch (answer.kind) {
-	case ComputeAnswer::Kind::partial_sum:
-		if (!is_current(answer.ticket, AnswerScope::step))
-			return;
-		lane_.on_partial_sum(answer.ticket.step, answer.allreduce, std::move(answer.bytes));
-		break;
-	case ComputeAnswer::Kind::sum:
-		if (!is_current(answer.ticket, AnswerScope::kv_cache))
-			return;
-		lane_.on_sum(answer.ticket.step, answer.allreduce, std::move(answer.bytes));
-		break;
-	case ComputeAnswer::Kind::stage_output:
-		if (!is_current(answer.ticket, AnswerScope::kv_cache))
-			return;
-		lane_.on_stage_output(answer.ticket.step, std::move(answer.bytes));
-		break;
-	case ComputeAnswer::Kind::done:
-		if (!is_current(answer.ticket, AnswerScope::step))
-			return;
-		lane_.on_step_done(answer.ticket.step, std::move(answer.result));
-		break;
-	case ComputeAnswer::Kind::head_partial_sum:
+	// and StepDone ends it, so these two must be of that step. Each returns whether the answer was taken.
+	const bool is_taken = std::visit(
+		Overloaded{
+			[&](PartialSumComputed &partial_sum) {
+		RequestRun *run = current_run(partial_sum.ticket, AnswerScope::step);
+		if (run)
+			run->on_partial_sum(
+				partial_sum.ticket.step, partial_sum.allreduce, std::move(partial_sum.bytes));
+		return run != nullptr;
+	},
+			[&](SumComputed &sum) {
+		RequestRun *run = current_run(sum.ticket, AnswerScope::kv_cache);
+		if (run)
+			run->on_sum(sum.ticket.step, sum.allreduce, std::move(sum.bytes));
+		return run != nullptr;
+	},
+			[&](StageOutputComputed &output) {
+		RequestRun *run = current_run(output.ticket, AnswerScope::kv_cache);
+		if (run)
+			run->on_stage_output(output.ticket.step, std::move(output.hidden_state));
+		return run != nullptr;
+	},
+			[&](StepDone &done) {
+		RequestRun *run = current_run(done.ticket, AnswerScope::step);
+		if (run)
+			run->on_step_done(done.ticket.step, std::move(done.result));
+		return run != nullptr;
+	},
+			[&](HeadPartialSumComputed &head) {
 		// The value is of the shard whose weights produced it, so those must still be loaded.
-		if (!is_current(answer.ticket, AnswerScope::run) || hosted_shard_.loaded_shard() == no_shard)
-			return;
-		lane_.put_on_demand_value(
-			on_demand_values_->finish_head(answer.ticket.step, now_), std::move(answer.bytes));
-		break;
-	case ComputeAnswer::Kind::kv_cache_lost:
-		if (!is_current(answer.ticket, AnswerScope::kv_cache))
-			return;
+		RequestRun *run = current_run(head.ticket, AnswerScope::run);
+		if (!run || hosted_shard_.loaded_shard() == no_shard)
+			return false;
+		run->put_on_demand_value(on_demand_values_->finish_head(head.ticket.step, now_), std::move(head.entry));
+		return true;
+	},
+			[&](KvCacheLost &lost) {
+		if (!current_run(lost.ticket, AnswerScope::kv_cache))
+			return false;
 		lane_.drop_kv_cache();
-		break;
-	case ComputeAnswer::Kind::loaded:
-		if (!hosted_shard_.finish_load(answer.ticket.load_epoch, answer.ok))
-			return;
-		break;
-	}
-	reconcile();
+		return true;
+	},
+			[&](ShardLoaded &loaded) { return hosted_shard_.finish_load(loaded.load_epoch, loaded.ok); },
+		},
+		answer);
+	if (is_taken)
+		reconcile();
 }
 
 // If the storage cannot read a value it holds, the node cannot provide what it said it holds, and a log with a step
@@ -134,54 +144,56 @@ void Node::input(uint64_t now, ComputeAnswer &&answer)
 void Node::input(uint64_t now, StorageAnswer &&answer)
 {
 	now_ = std::max(now_, now);
-	switch (answer.kind) {
-	case StorageAnswer::Kind::range_read:
-		if (!answer.ok && hosted_shard_.stores_object(answer.range)) {
+	std::visit(Overloaded{
+			   [&](RangeRead &read) {
+		if (!read.ok && hosted_shard_.stores_object(read.range)) {
 			storage_.wipe_and_restart();
-			break;
+			return;
 		}
-		local_values_.finish_weights_read(answer.range, answer.ok, std::move(answer.data), now_);
+		local_values_.finish_weights_read(read.range, read.ok, std::move(read.data), now_);
 		reconcile();
-		break;
-	case StorageAnswer::Kind::range_written:
-		hosted_shard_.record_range_written(answer.range, storage_);
+	},
+			   [&](RangeWritten &written) {
+		hosted_shard_.record_range_written(written.range, storage_);
 		reconcile();
-		break;
-	case StorageAnswer::Kind::rows_read:
-		if (!answer.ok) {
+	},
+			   [&](RowsRead &read) {
+		if (!read.ok) {
 			storage_.wipe_and_restart();
-			break;
+			return;
 		}
-		local_values_.finish_rows_read(answer.value, std::move(answer.data), now_);
+		local_values_.finish_rows_read(read.rows, std::move(read.data), now_);
 		reconcile();
-		break;
-	// The node does not reconcile for a written value. What it decides by them (Lane::log_values_to_fetch,
-	// Lane::start_step) is looked at in its next reconcile, a tick later at most.
-	case StorageAnswer::Kind::log_written:
-		if (is_header_log(answer.log)) {
+	},
+			   // The node does not reconcile for a written value. What it decides by them
+			   // (RequestRun::log_values_to_fetch, RequestRun::start_step) is looked at in its next
+			   // reconcile, a tick later at most.
+			   [&](LogWritten &written) {
+		if (is_header_log(written.log)) {
 			// That was the request's last token: the lane may be done with the request.
-			if (request_headers_.record_token_written(answer.log, answer.value))
+			if (request_headers_.record_token_written(written.log, written.value))
 				reconcile();
-		} else if (Log *log = logs_.find(answer.log)) {
-			log->record_written(answer.value);
+		} else if (Log *log = logs_.find(written.log)) {
+			log->record_written(written.value);
 		}
-		break;
-	case StorageAnswer::Kind::mark_written:
-		if (request_headers_.record_mark_written(answer.mark))
-			request_reporter_.add_news(answer.mark.request.requester);
-		break;
-	// read for another node or for the lane's own step
-	case StorageAnswer::Kind::log_read:
-		if (is_header_log(answer.log) ? !request_headers_.finish_read(answer.value, answer.ok, answer.data)
-					      : !logs_.finish_read(answer.log, answer.value, answer.ok))
+	},
+			   [&](MarkWritten &written) {
+		if (request_headers_.record_mark_written(written.mark))
+			request_reporter_.add_news(written.mark.request.requester);
+	},
+			   // read for another node or for the run's own step
+			   [&](LogRead &read) {
+		if (is_header_log(read.log) ? !request_headers_.finish_read(read.value, read.ok, read.data)
+					    : !logs_.finish_read(read.log, read.value, read.ok))
 			storage_.wipe_and_restart();
-		// The lane may need the value too, whoever it was read for.
-		if (answer.ok)
-			lane_.put_logged_value(answer.value, answer.data);
-		local_values_.finish_log_read(answer.value, answer.ok, std::move(answer.data), now_);
+		// The run may need the value too, whoever it was read for.
+		if (RequestRun *run = lane_.run(); run && read.ok)
+			run->put_logged_value(read.value, read.data);
+		local_values_.finish_log_read(read.value, read.ok, std::move(read.data), now_);
 		reconcile();
-		break;
-	}
+	},
+		   },
+		answer);
 }
 
 void Node::tick()
@@ -212,10 +224,10 @@ void Node::reconcile()
 {
 	while (take_next_action()) {
 	}
-	if (lane_.run()) {
-		lane_.record_idle_since(now_);
-		lane_.record_backfill_start(fetcher_.holders().max_stage_log_step());
-		drop_unneeded_values();
+	if (RequestRun *run = lane_.run()) {
+		run->record_idle_since(now_);
+		run->record_backfill_start(fetcher_.holders().max_stage_log_step());
+		drop_unneeded_values(*run);
 		on_demand_values_->start_ready_jobs();
 	}
 	update_own_entry();
@@ -258,7 +270,7 @@ bool Node::take_next_action()
 	if (update_request())
 		return true;
 	if (hosted_shard_.should_load()) {
-		drop_kv_cache();
+		lane_.drop_kv_cache();
 		hosted_shard_.start_load(compute_);
 		return true;
 	}
@@ -267,22 +279,23 @@ bool Node::take_next_action()
 	// A step needs the weights of the shard the node is on.
 	if (hosted_shard_.loaded_shard() != hosted_shard_.current_shard())
 		return false;
-	if (!lane_.loaded_request())
+	RequestRun *run = lane_.run();
+	if (!run || !run->loaded_request())
 		return false;
-	if (lane_.advance())
+	if (run->advance())
 		return true;
-	return take_own_rows();
+	return take_own_rows(*run);
 }
 
 // The next step lacks its table rows, and the storage may have them: its tables came after the weights were loaded.
 // They are read as for another node that asks.
-bool Node::take_own_rows()
+bool Node::take_own_rows(RequestRun &run)
 {
-	const std::optional<ValueName> rows = lane_.find_missing_rows();
+	const std::optional<ValueName> rows = run.find_missing_rows();
 	if (!rows)
 		return false;
 	if (const SharedBytes bytes = local_values_.find_bytes(LocalPlace::run, *rows, Priority::step)) {
-		lane_.take_own_rows(*rows, *bytes);
+		run.take_own_rows(*rows, *bytes);
 		return true;
 	}
 	local_values_.record_ask(LocalPlace::run, *rows, env.id, Priority::step, now_);
@@ -296,7 +309,7 @@ bool Node::update_request()
 {
 	// the request whose KV cache has steps in it (an empty one costs nothing to drop)
 	std::optional<RequestId> request_with_kv_cache;
-	if (lane_.run() && lane_.run()->kv_cache.last_step >= 0)
+	if (lane_.run() && lane_.run()->kv_cache().last_step >= 0)
 		request_with_kv_cache = lane_.request();
 	const auto is_there = [this](int32_t node) { return this->is_alive(node); };
 	std::optional<RequestId> request =
@@ -307,8 +320,8 @@ bool Node::update_request()
 		return false;
 	changes_.clear_run();
 	// What belongs to a run is made and dropped with it, in this one place.
-	if (lane_.run())
-		on_demand_values_.emplace(lane_, hosted_shard_, compute_);
+	if (const RequestRun *run = lane_.run())
+		on_demand_values_.emplace(*run, hosted_shard_, compute_);
 	else
 		on_demand_values_.reset();
 	local_values_.on_run_changed(on_demand_values_ ? &*on_demand_values_ : nullptr);
@@ -317,31 +330,28 @@ bool Node::update_request()
 	return true;
 }
 
-void Node::drop_kv_cache()
+// Drops what the run need not keep (RequestRun::drop_unneeded_values), and what it produced for others once no one has
+// asked for it for a failure timeout.
+void Node::drop_unneeded_values(RequestRun &run)
 {
-	if (lane_.run())
-		lane_.drop_kv_cache();
+	run.drop_unneeded_values(on_demand_values_->asked_head_steps(), on_demand_values_->version());
+	run.drop_on_demand_values(on_demand_values_->take_expired(now_, env.timing.failure_timeout, verifier_));
 }
 
-// Drops what the run need not keep (Lane::drop_unneeded_values), and what it produced for others once no one has asked
-// for it for a failure timeout.
-void Node::drop_unneeded_values()
+RequestRun *Node::current_run(const Ticket &ticket, AnswerScope scope)
 {
-	lane_.drop_unneeded_values(on_demand_values_->asked_head_steps(), on_demand_values_->version());
-	lane_.drop_on_demand_values(on_demand_values_->take_expired(now_, env.timing.failure_timeout, verifier_));
-}
-
-bool Node::is_current(const Ticket &ticket, AnswerScope scope) const
-{
-	const bool is_run_over = !lane_.run() || lane_.run()->id.number != ticket.run_number;
+	RequestRun *run = lane_.run();
+	const bool is_run_over = !run || run->id().number != ticket.run_number;
 	if (ticket.load_epoch != hosted_shard_.load_epoch() || is_run_over)
-		return false;
+		return nullptr;
 	if (scope == AnswerScope::run)
-		return true;
-	const KvCacheState &kv_cache = lane_.run()->kv_cache;
+		return run;
+	const KvCacheState &kv_cache = run->kv_cache();
 	if (ticket.kv_cache_version != kv_cache.version)
-		return false;
-	return scope == AnswerScope::kv_cache || (kv_cache.step && kv_cache.step->step == ticket.step);
+		return nullptr;
+	const bool is_of_scope =
+		scope == AnswerScope::kv_cache || (kv_cache.step && kv_cache.step->step == ticket.step);
+	return is_of_scope ? run : nullptr;
 }
 
 // ---- what moves it
@@ -365,7 +375,7 @@ void Node::move_if_needed()
 
 void Node::move_to_shard(int32_t shard)
 {
-	drop_kv_cache();
+	lane_.drop_kv_cache();
 	hosted_shard_.move_to_shard(shard);
 	move_confirmed_by_ = shard_peers_.lowest_confirmed_below_self;
 	shard_peers_ = {};
@@ -386,7 +396,7 @@ NodeState Node::state() const
 			.written_count = pulled->written_count,
 			.range_count = pulled->range_count };
 	state.request = lane_.request();
-	state.kv_cache_version = lane_.run() ? lane_.run()->kv_cache.version : 0;
+	state.kv_cache_version = lane_.run() ? lane_.run()->kv_cache().version : 0;
 	state.lane_record = lane_.record();
 	return state;
 }
@@ -409,8 +419,8 @@ std::string Node::describe_waiting() const
 	std::string line = std::format(
 		"node {}: shard {}{}", env.id, hosted_shard_.current_shard(), is_loaded ? "" : " (not loaded)");
 	line += fetcher_.describe_waiting(LocalPlace::weights, now_);
-	if (lane_.run())
-		line += lane_.describe_waiting() + fetcher_.describe_waiting(LocalPlace::run, now_);
+	if (const RequestRun *run = lane_.run())
+		line += run->describe_waiting() + fetcher_.describe_waiting(LocalPlace::run, now_);
 	return line;
 }
 
@@ -418,11 +428,11 @@ uint64_t Node::memory_bytes() const
 {
 	uint64_t total = request_headers_.memory_bytes() + local_values_.memory_bytes() + fetcher_.memory_bytes();
 	if (lane_.run())
-		total += lane_.run()->values.total_bytes();
+		total += lane_.run()->values().total_bytes();
 	// What the storage has not written yet, unless the run's memory shares its bytes.
 	for (const auto &[id, log] : logs_.all())
 		for (const auto &[name, bytes] : log.unwritten_values())
-			if (!lane_.run() || !lane_.run()->values.find(name))
+			if (!lane_.run() || !lane_.run()->values().find(name))
 				total += bytes;
 	return total;
 }

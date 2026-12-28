@@ -354,7 +354,7 @@ TEST(oracle_reports_an_idle_node)
 	});
 	watched.oracle.on_second();
 	CHECK_EQ(watched.oracle.idle_count, 0);
-	lane_of(node).put_value(input(), std::vector<char>(4));
+	lane_of(node).run()->put_value(input(), std::vector<char>(4));
 	watched.oracle.on_second();
 	watched.oracle.on_second();
 	CHECK_EQ(watched.oracle.idle_count, 2);

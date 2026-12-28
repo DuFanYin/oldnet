@@ -389,7 +389,7 @@ void DiskStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 		const bool ok = range.kind == ValueKind::weights ? holds(range.stage_or_shard)
 								 : holds_tables(range.stage_or_shard);
 		const char filler = (char)(range.stage_or_shard * 31 + range.step + (int)range.kind);
-		hooks_.answer(StorageAnswer::range_read(range, ok, std::vector<char>(ok ? bytes : 0, filler)));
+		hooks_.answer(RangeRead(range, ok, std::vector<char>(ok ? bytes : 0, filler)));
 	});
 }
 
@@ -397,7 +397,7 @@ void DiskStorage::write_range(const ValueName &range, uint64_t, std::vector<char
 {
 	const uint64_t bytes = data.size();
 	add_job(StorageTier::write, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
-		[this, range] { hooks_.answer(StorageAnswer::range_written(range)); });
+		[this, range] { hooks_.answer(RangeWritten(range)); });
 }
 
 // The object is held from now on. The file that says so is written in its turn, with all that is held then.
@@ -431,8 +431,7 @@ void DiskStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 			: StorageWork{};
 	}, [this, read, rows] {
 		const bool is_read = read->stored.has_value();
-		hooks_.answer(StorageAnswer::rows_read(
-			rows, is_read, is_read ? std::move(read->stored->bytes) : std::vector<char>{}));
+		hooks_.answer(RowsRead(rows, is_read, is_read ? std::move(read->stored->bytes) : std::vector<char>{}));
 	});
 }
 
@@ -457,7 +456,7 @@ void DiskStorage::append_log(const LogId &log, const ValueName &name, std::share
 	const uint64_t job = add_job(StorageTier::log,
 		[this, log, name, bytes] { return write_log_value(log, name, *bytes); }, [this, log, name, bytes] {
 		if (take_unwritten(log, name, bytes))
-			hooks_.answer(StorageAnswer::log_written(log, name));
+			hooks_.answer(LogWritten(log, name));
 	});
 	unwritten_[log][name] = { std::move(bytes), job };
 }
@@ -503,7 +502,7 @@ void DiskStorage::read_log(const LogId &log, const ValueName &name, bool step)
 				in_memory = value->second.bytes;
 	}
 	if (in_memory) {
-		hooks_.answer(StorageAnswer::log_read(log, name, true, std::vector<char>(*in_memory)));
+		hooks_.answer(LogRead(log, name, true, std::vector<char>(*in_memory)));
 		return;
 	}
 	const auto read = std::make_shared<std::optional<std::vector<char>>>();
@@ -512,7 +511,7 @@ void DiskStorage::read_log(const LogId &log, const ValueName &name, bool step)
 		return *read ? StorageWork{ .accesses = 1, .bytes = (*read)->size() } : StorageWork{};
 	}, [this, log, name, read] {
 		const bool ok = read->has_value();
-		hooks_.answer(StorageAnswer::log_read(log, name, ok, ok ? std::move(**read) : std::vector<char>()));
+		hooks_.answer(LogRead(log, name, ok, ok ? std::move(**read) : std::vector<char>()));
 	});
 }
 
@@ -572,7 +571,7 @@ void DiskStorage::write_mark(const RequestMark &mark)
 		if (!(is_compacting ? replace_file(path, lines) : append_to_file(path, { lines }).has_value()))
 			on_write_failed(path);
 		return StorageWork{ .accesses = 1, .bytes = lines.size() };
-	}, [this, mark] { hooks_.answer(StorageAnswer::mark_written(mark)); });
+	}, [this, mark] { hooks_.answer(MarkWritten(mark)); });
 }
 
 }  // namespace runtime

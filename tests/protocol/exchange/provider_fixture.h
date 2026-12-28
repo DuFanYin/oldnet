@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -37,7 +38,7 @@ struct OneProvider : lane_fixture::OneLane {
 	const Timing &timing = env.timing;
 	const Link &link = env.config.link;
 	Uplink uplink;
-	OnDemandValues on_demand_values;
+	std::optional<OnDemandValues> on_demand_values;
 	LocalValues local_values;
 	Provider provider;
 	KeptAskProvider kept_ask_provider;
@@ -47,7 +48,6 @@ struct OneProvider : lane_fixture::OneLane {
 		uint64_t max_value_bytes = 100 * piece_size, Layout layout = make_block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(group_config), std::move(layout)),
 		  uplink(env.timing, env.config.link, 0, max_value_bytes),
-		  on_demand_values(lane, hosted_shard, compute),
 		  local_values(env, lane, headers, logs, hosted_shard, storage, changes),
 		  provider(env, verify, uplink, local_values),
 		  kept_ask_provider(env, verify, local_values)
@@ -72,7 +72,8 @@ struct OneProvider : lane_fixture::OneLane {
 	{
 		begin_request(request);
 		put_request(request);
-		local_values.on_run_changed(&on_demand_values);
+		on_demand_values.emplace(*lane.run(), hosted_shard, compute);
+		local_values.on_run_changed(&*on_demand_values);
 		provider.on_run_changed();
 	}
 	std::set<std::pair<int32_t, ValueName>> recorded_asks;  // who asked for what, so far
@@ -148,7 +149,7 @@ struct OneProvider : lane_fixture::OneLane {
 		for (const auto &[name, tokens] : std::exchange(storage.rows, {}))
 			local_values.finish_rows_read(name, std::vector<char>(piece_size, 'r'), now);
 		if (lane.run())
-			on_demand_values.start_ready_jobs();
+			on_demand_values->start_ready_jobs();
 		answer_kept_asks();
 		// As often as the uplink asks to be called, until the next tick.
 		for (uint64_t send_at = now; send_at != 0 && send_at < now + timing.tick_interval;

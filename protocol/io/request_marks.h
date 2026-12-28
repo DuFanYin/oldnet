@@ -20,6 +20,7 @@ struct RequestMark {
 	bool operator==(const RequestMark &) const = default;
 };
 
+// A mark in the file: four numbers of four bytes, and four bytes of digest.
 inline constexpr size_t request_mark_bytes = 20;
 
 // The marks in a storage's file, one per line. Only the last mark of each requester counts. The file is compacted,
@@ -27,6 +28,7 @@ inline constexpr size_t request_mark_bytes = 20;
 // follows the number of requesters, not of requests.
 class RequestMarks {
 public:
+	// Chosen: below it the file is at most 1280 bytes, and rewriting it is not worth a write.
 	static constexpr size_t min_lines = 64;
 	// Whether the next put compacts the file.
 	bool should_compact() const { return lines_ >= std::max(min_lines, 2 * latest_.size()); }

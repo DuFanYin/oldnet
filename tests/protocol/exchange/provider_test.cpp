@@ -67,7 +67,7 @@ TEST(provider_answers_reading_until_what_leaves_next_is_read)
 	// `one` has a hundred pieces and `two` has one. `in_memory` is in memory.
 	const ValueName one = weights_name(0, 0), two = weights_name(0, 1),
 			in_memory = stage_output_name(fixture.request, 0, 5);
-	fixture.lane.put_on_demand_value(in_memory, std::vector<char>(100 * piece_size, 'h'));
+	fixture.lane.run()->put_on_demand_value(in_memory, std::vector<char>(100 * piece_size, 'h'));
 	std::map<int32_t, std::set<ValueName>> received;
 	CHECK(fixture.receive_ask(1, one, Priority::background).is_preparing &&
 		fixture.receive_ask(2, two, Priority::background).is_preparing);
@@ -94,15 +94,15 @@ TEST(provider_answers_that_the_head_partial_sum_is_held_and_being_produced)
 	CHECK(!fixture.receive_ask(3, head_partial_sum).is_held);  // the weights are not loaded
 	fixture.load_weights();
 	// The job of that ask expires.
-	fixture.on_demand_values.take_expired(
+	fixture.on_demand_values->take_expired(
 		fixture.now + 2 * fixture.timing.failure_timeout, fixture.timing.failure_timeout, fixture.verify);
 	CHECK(!fixture.receive_ask(3, head_partial_sum, Priority::step, true).is_held &&
-		!fixture.on_demand_values.all().contains(head_partial_sum));
+		!fixture.on_demand_values->all().contains(head_partial_sum));
 	const Answer answer = fixture.receive_ask(4, head_partial_sum);
-	CHECK(answer.is_held && answer.is_preparing && fixture.on_demand_values.all().contains(head_partial_sum) &&
-			fixture.on_demand_values.all().at(head_partial_sum).last_asker == 4,
+	CHECK(answer.is_held && answer.is_preparing && fixture.on_demand_values->all().contains(head_partial_sum) &&
+			fixture.on_demand_values->all().at(head_partial_sum).last_asker == 4,
 		std::format("{} {} {}", answer.is_held, answer.is_preparing,
-			fixture.on_demand_values.all().contains(head_partial_sum)));
+			fixture.on_demand_values->all().contains(head_partial_sum)));
 }
 
 // Table rows whose tokens are missing are "not held" either, though a job starts for them.
@@ -118,12 +118,12 @@ TEST(provider_produces_the_head_partial_sum_only_for_its_shard_and_request)
 	const ValueName own_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1),
 			next_partial_sum = partial_sum_name(next_request, 0, head_allreduce, 1);
 	for (const ValueName &name : { partial_sum_name(fixture.request, 1, head_allreduce, 1), next_partial_sum })
-		CHECK(!fixture.receive_ask(3, name).is_held && fixture.on_demand_values.all().empty(), name.str());
+		CHECK(!fixture.receive_ask(3, name).is_held && fixture.on_demand_values->all().empty(), name.str());
 	CHECK(fixture.receive_ask(3, own_partial_sum).is_held &&
-		fixture.on_demand_values.all().contains(own_partial_sum));
+		fixture.on_demand_values->all().contains(own_partial_sum));
 	fixture.hosted_shard.restore({}, { 0 });
 	const ValueName rows = table_rows_name(fixture.request, 0, 2);
-	CHECK(!fixture.receive_ask(3, rows).is_held && fixture.on_demand_values.all().contains(rows));
+	CHECK(!fixture.receive_ask(3, rows).is_held && fixture.on_demand_values->all().contains(rows));
 	fixture.switch_request(next_request);
 	CHECK(!fixture.receive_ask(3, own_partial_sum).is_held && fixture.receive_ask(3, next_partial_sum).is_held);
 }
@@ -145,14 +145,14 @@ TEST(provider_sends_the_head_partial_sum_to_every_asker_once_it_is_produced)
 		CHECK(table.find(head_partial_sum, 3) && table.find(head_partial_sum, 4) &&
 			fixture.count_kept(table) == 2 && fixture.count_kept_by_hook() == 0);
 		std::map<int32_t, std::set<ValueName>> received;
-		fixture.lane.put_value(
+		fixture.lane.run()->put_value(
 			stage_output_name(fixture.request, 1, 1), encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
 		fixture.run_tick(received);
 		CHECK(fixture.compute.heads == std::vector<int32_t>{ 1 } && received.empty() &&
 			fixture.count_kept(table) == 2);
 		fixture.now += fixture.timing.tick_interval;
-		CHECK(fixture.on_demand_values.finish_head(1, fixture.now) == head_partial_sum);
-		fixture.lane.put_on_demand_value(head_partial_sum, std::vector<char>(8, 'm'));
+		CHECK(fixture.on_demand_values->finish_head(1, fixture.now) == head_partial_sum);
+		fixture.lane.run()->put_on_demand_value(head_partial_sum, std::vector<char>(8, 'm'));
 		for (int k = 0; k < 3; k++) {
 			fixture.run_tick(received);
 			fixture.now += fixture.timing.tick_interval;

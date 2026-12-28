@@ -11,15 +11,15 @@ namespace protocol {
 
 bool OnDemandValues::can_produce(const ValueName &name) const
 {
-	const RequestHeaders::LoadedRequest *request = lane_.loaded_request();
-	return request && name.request == lane_.request() && name.step < request->steps.step_count() &&
-		lane_.env().graph.is_on_demand(name) && name.shard() == hosted_shard_.current_shard();
+	const RequestHeaders::LoadedRequest *request = run_.loaded_request();
+	return request && name.request == run_.request() && name.step < request->steps.step_count() &&
+		run_.env().graph.is_on_demand(name) && name.shard() == hosted_shard_.current_shard();
 }
 
 bool OnDemandValues::stores_tables_of(const ValueName &rows) const
 {
-	const RequestHeaders::LoadedRequest *request = lane_.loaded_request();
-	return request && rows.request == lane_.request() && rows.step < request->steps.step_count() &&
+	const RequestHeaders::LoadedRequest *request = run_.loaded_request();
+	return request && rows.request == run_.request() && rows.step < request->steps.step_count() &&
 		hosted_shard_.stored_tables().contains(rows.stage());
 }
 
@@ -35,12 +35,12 @@ bool OnDemandValues::is_missing_row_tokens(const ValueName &name) const
 
 std::vector<ValueName> OnDemandValues::inputs_of(const ValueName &name) const
 {
-	const RequestId &request = lane_.request();
+	const RequestId &request = run_.request();
 	std::vector<ValueName> names;
 	if (name.kind == ValueKind::partial_sum) {
-		names.push_back(stage_output_name(request, lane_.env().graph.last_stage(), name.step));
+		names.push_back(stage_output_name(request, run_.env().graph.last_stage(), name.step));
 	} else if (name.kind == ValueKind::table_rows) {
-		const Lane::RowTokens rows = lane_.find_row_tokens(name.stage(), name.step);
+		const RequestRun::RowTokens rows = run_.find_row_tokens(name.stage(), name.step);
 		for (int32_t step : rows.missing_steps)
 			names.push_back(token_name(request, step));
 	}
@@ -60,7 +60,7 @@ std::vector<int32_t> OnDemandValues::asked_head_steps() const
 
 void OnDemandValues::record_ask(const ValueName &name, int32_t asker, uint64_t now)
 {
-	if (lane_.find_value(name)) {
+	if (run_.find_value(name)) {
 		if (const auto value = produced_.find(name); value != produced_.end())
 			value->second = now;
 		return;
@@ -96,9 +96,9 @@ bool OnDemandValues::start_rows_read(const ValueName &rows, NodeStorage &storage
 {
 	if (!can_read_rows(rows))
 		return false;
-	Lane::RowTokens row_tokens = lane_.find_row_tokens(rows.stage(), rows.step);
+	RequestRun::RowTokens row_tokens = run_.find_row_tokens(rows.stage(), rows.step);
 	storage.read_table_rows(
-		rows, lane_.loaded_request()->steps.token_count(rows.step), std::move(row_tokens.tokens));
+		rows, run_.loaded_request()->steps.token_count(rows.step), std::move(row_tokens.tokens));
 	return true;
 }
 
@@ -122,13 +122,13 @@ void OnDemandValues::start_head(const ValueName &partial_sum)
 	if (is_busy || !hosted_shard_.is_loaded())
 		return;
 	const std::vector<char> *output =
-		lane_.find_value(stage_output_name(lane_.request(), lane_.env().graph.last_stage(), partial_sum.step));
+		run_.find_value(stage_output_name(run_.request(), run_.env().graph.last_stage(), partial_sum.step));
 	if (!output)
 		return;
-	// Lane::put_value keeps only well-formed outputs.
+	// RequestRun::put_value keeps only well-formed outputs.
 	const StageOutput input = *decode_stage_output(*output);
-	compute_.compute_head(lane_.run()->id, partial_sum.step,
-		std::vector<char>(input.hidden_state.begin(), input.hidden_state.end()));
+	compute_.compute_head(
+		run_.id(), partial_sum.step, std::vector<char>(input.hidden_state.begin(), input.hidden_state.end()));
 	head_in_progress_ = OnDemandHead{ .load_epoch = hosted_shard_.load_epoch(), .step = partial_sum.step };
 }
 
@@ -137,7 +137,7 @@ ValueName OnDemandValues::finish_head(int32_t step, uint64_t now)
 	if (head_in_progress_.step == step)
 		head_in_progress_ = OnDemandHead{};
 	const ValueName partial_sum =
-		partial_sum_name(lane_.request(), hosted_shard_.loaded_shard(), head_allreduce, step);
+		partial_sum_name(run_.request(), hosted_shard_.loaded_shard(), head_allreduce, step);
 	if (jobs_.erase(partial_sum))
 		version_++;
 	produced_[partial_sum] = now;

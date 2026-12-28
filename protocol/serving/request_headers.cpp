@@ -66,6 +66,12 @@ const RequestHeaders::RequesterEntry *RequestHeaders::find_latest(const RequestI
 	return found != entries_.end() && found->second.request == request ? &found->second : nullptr;
 }
 
+RequestHeaders::RequesterEntry *RequestHeaders::find_latest(const RequestId &request)
+{
+	const auto found = entries_.find(request.requester);
+	return found != entries_.end() && found->second.request == request ? &found->second : nullptr;
+}
+
 // ---- what the node hears and receives
 
 void RequestHeaders::merge_reports(

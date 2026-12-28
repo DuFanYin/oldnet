@@ -25,7 +25,7 @@ enum class BlockedSince : uint8_t { first_asked, compute_stopped, not_blocking }
 // steps its input, its all-reduces that are asked for ahead, and its table rows.
 //
 // Kind::log is a value that the stage's log lacks and another node's log holds. list_run_inputs gives none: the caller,
-// who knows the other nodes' logs, adds them (Lane::log_values_to_fetch).
+// who knows the other nodes' logs, adds them (RequestRun::log_values_to_fetch).
 struct RunInput {
 	enum class Kind : uint8_t { request, on_demand_inputs, allreduce, value, log } kind = Kind::value;
 	int32_t step = no_step;    // Kind::allreduce
@@ -34,12 +34,13 @@ struct RunInput {
 	BlockedSince blocked_since = BlockedSince::first_asked;
 };
 
-std::vector<RunInput> list_run_inputs(const Lane &lane, const HostedShard &hosted_shard);
+std::vector<RunInput> list_run_inputs(const RequestRun &run, const HostedShard &hosted_shard);
 // Whether the current step has the sum of every all-reduce of its own stage, the head's apart (false: there is no
 // current step).
-bool has_all_stage_sums(const Lane &lane);
-// What list_run_inputs depends on, except what Lane::step_inputs_outputs depends on besides (RequestRun::StepCacheKey).
-// Cached results use it as a key.
+bool has_all_stage_sums(const RequestRun &run);
+// What list_run_inputs depends on, except what RequestRun::step_inputs_outputs depends on besides
+// (RequestRun::StepCacheKey). Cached results use it as a key. The load epoch is not in it: it changes only as a load
+// begins, and from then until loaded_shard is set again the list does not read a step's inputs and outputs.
 struct RunInputsKey {
 	bool has_request = false;  // the request itself is in memory
 	int32_t shard = no_shard;
@@ -51,7 +52,7 @@ struct RunInputsKey {
 	bool has_all_stage_sums = false;
 	bool operator==(const RunInputsKey &) const = default;
 };
-RunInputsKey make_run_inputs_key(const Lane &lane, const HostedShard &hosted_shard);
+RunInputsKey make_run_inputs_key(const RequestRun &run, const HostedShard &hosted_shard);
 
 // Which values of an all-reduce the run holds. It needs the sum, or every partial sum. Each value has a position, so
 // that one that arrives is looked up alone.
@@ -61,7 +62,7 @@ RunInputsKey make_run_inputs_key(const Lane &lane, const HostedShard &hosted_sha
 struct AllreduceState {
 	struct AllreduceValue {
 		ValueName name;
-		// As Lane::has_locally says.
+		// As RequestRun::has_locally says.
 		bool is_held = false;
 		bool operator==(const AllreduceValue &) const = default;
 	};
@@ -87,7 +88,7 @@ struct AllreduceState {
 	bool operator==(const AllreduceState &) const = default;
 };
 // shard: the shard this node is on.
-AllreduceState make_allreduce_state(const Lane &lane, int32_t shard, const Allreduce &allreduce);
+AllreduceState make_allreduce_state(const RequestRun &run, int32_t shard, const Allreduce &allreduce);
 // The positions of an all-reduce at which a value may have become missing or stopped being missing.
 struct AllreduceChange {
 	bool is_all = false;  // every position: is_done has changed
@@ -95,6 +96,6 @@ struct AllreduceChange {
 };
 // Updates the state after `name`, a value of this all-reduce, came to be held or was dropped.
 AllreduceChange update_allreduce_state(
-	const Lane &lane, int32_t shard, const Allreduce &allreduce, AllreduceState &state, const ValueName &name);
+	const RequestRun &run, int32_t shard, const Allreduce &allreduce, AllreduceState &state, const ValueName &name);
 
 }  // namespace protocol

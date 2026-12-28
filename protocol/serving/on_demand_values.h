@@ -26,15 +26,15 @@ struct OnDemandJob {
 
 class OnDemandValues {
 public:
-	OnDemandValues(const Lane &lane, const HostedShard &hosted_shard, ComputeSide &compute)
-		: lane_(lane),
+	OnDemandValues(const RequestRun &run, const HostedShard &hosted_shard, ComputeSide &compute)
+		: run_(run),
 		  hosted_shard_(hosted_shard),
 		  compute_(compute)
 	{
 	}
 
 	// Whether the run produces this value on demand: the current shard's partial sum for the head's all-reduce, at
-	// a stage before the last. False until the request itself is here. Requires a name of the run's request.
+	// a stage before the last. False until the request itself is here, and for a name of another request.
 	bool can_produce(const ValueName &name) const;
 	// Whether these are table rows of the run's request, from tables that the storage holds, whose tokens are all
 	// here (can_read_rows) or not yet (is_missing_row_tokens). Both are false until the request itself is here, and
@@ -63,11 +63,11 @@ public:
 	// Has the storage read these table rows. false: they cannot be read now (can_read_rows).
 	bool start_rows_read(const ValueName &rows, NodeStorage &storage) const;
 	// The compute side has produced a step's partial sum for the head. The job ends, and the value is kept while
-	// nodes ask for it, counted from now. Returns its name, for Lane::put_on_demand_value. It is of the shard whose
-	// weights are loaded, even if the node has moved to another one since. Requires loaded weights.
+	// nodes ask for it, counted from now. Returns its name, for RequestRun::put_on_demand_value. It is of the shard
+	// whose weights are loaded, even if the node has moved to another one since. Requires loaded weights.
 	ValueName finish_head(int32_t step, uint64_t now);
 	// Removes the jobs that no node has asked for within the timeout. Returns the names, sorted, of the produced
-	// values of which the same is true: the caller drops them (Lane::drop_on_demand_values).
+	// values of which the same is true: the caller drops them (RequestRun::drop_on_demand_values).
 	std::vector<ValueName> take_expired(uint64_t now, uint64_t timeout, const Verifier &verify);
 
 	// Memory budget: for each step a partial sum of the head, and for each stage with tables a job of the step's
@@ -89,7 +89,7 @@ private:
 	void drop_expired_jobs(uint64_t now, uint64_t timeout, const Verifier &verify);
 	std::vector<ValueName> take_expired_values(uint64_t now, uint64_t timeout, const Verifier &verify);
 
-	const Lane &lane_;
+	const RequestRun &run_;
 	const HostedShard &hosted_shard_;
 	ComputeSide &compute_;
 	std::map<ValueName, OnDemandJob> jobs_;

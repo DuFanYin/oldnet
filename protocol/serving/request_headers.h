@@ -178,10 +178,7 @@ private:
 
 	// The requester's entry, if this is its latest request (nullptr: it is not).
 	const RequesterEntry *find_latest(const RequestId &request) const;
-	RequesterEntry *find_latest(const RequestId &request)
-	{
-		return const_cast<RequesterEntry *>(std::as_const(*this).find_latest(request));
-	}
+	RequesterEntry *find_latest(const RequestId &request);
 	// The node has heard of the request. If its number is the highest of its requester, the earlier requests have
 	// ended, and their header and logs are dropped.
 	void switch_to_latest_number(const RequestId &request);

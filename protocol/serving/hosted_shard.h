@@ -82,7 +82,8 @@ public:
 		return env_.layout.make_storage_diff(env_.id, stored_shards_, stored_tables_);
 	}
 	// The same, but the tables of the current shard's stage count as stored only if they were when the last load
-	// began: only then does the compute side read the steps' table rows itself. Requires a current shard.
+	// began, and that load was of this stage: only then does the compute side read the steps' table rows itself.
+	// Requires a current shard.
 	StorageDiff storage_diff_for_steps() const;
 
 	// ---- pulling into the storage
@@ -122,9 +123,9 @@ private:
 	std::set<int32_t> stored_shards_;
 	std::set<int32_t> stored_tables_;
 	uint64_t storage_version_ = 0;
-	// Whether the storage held the tables of the loading shard's stage when the last load began
-	// (storage_diff_for_steps).
-	bool had_tables_at_load_ = false;
+	// The stage whose table rows the compute side reads itself: the loading shard's stage, if the storage held its
+	// tables when the last load began (no_stage: it did not, or nothing was loaded yet).
+	int tables_stage_at_load_ = no_stage;
 	std::optional<PullProgress> pull_progress_;
 };
 

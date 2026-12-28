@@ -53,21 +53,21 @@ TEST(node_logs_each_value_of_a_step_once)
 			{ fixture.log, fixture.output } }));
 	CHECK(fixture.node.logs().find(fixture.log) &&
 		fixture.node.logs().find(fixture.log)->unwritten_values().size() == 3);
-	CHECK(fixture.lane.log_progress().shared_through == 0 &&
-		fixture.lane.record().log_progress == fixture.lane.log_progress());
+	CHECK(fixture.lane.run()->log_progress().shared_through == 0 &&
+		fixture.lane.record().log_progress == fixture.lane.run()->log_progress());
 	fixture.finish_log_writes(3);
 	CHECK(fixture.node.logs().find(fixture.log)->contains(fixture.output) &&
 		fixture.node.logs().find(fixture.log)->unwritten_values().empty());
-	CHECK(fixture.lane.log_progress().shared_through == 0);
+	CHECK(fixture.lane.run()->log_progress().shared_through == 0);
 	// b goes before a, which has not ended: a's log stays, and comes back with a
 	fixture.switch_to_request(short_request(request_b, 22));
 	CHECK(fixture.storage.logs_dropped.empty() && fixture.node.logs().find(fixture.log) &&
 		fixture.node.logs().find(fixture.log)->contains(fixture.input));
-	CHECK(fixture.lane.log_progress().shared_through == before_first_step);
+	CHECK(fixture.lane.run()->log_progress().shared_through == before_first_step);
 	set_computed_request(fixture.last_node_message, fixture.request_a);
 	fixture.last_node_message.request_reports.push_back(ended_report(request_b));
 	fixture.hear_last_node();
-	CHECK(fixture.lane.run_number() == 3 && fixture.lane.log_progress().shared_through == 0);
+	CHECK(fixture.lane.run_number() == 3 && fixture.lane.run()->log_progress().shared_through == 0);
 	CHECK(fixture.storage.logs_dropped.empty() && fixture.storage.log_writes.size() == 3);
 	// a ended: its log is dropped
 	fixture.last_node_message.request_reports = { ended_report(fixture.request_a) };
@@ -129,7 +129,7 @@ TEST(node_has_a_finished_steps_values_only_in_its_log)
 	CHECK(!fixture.lane.is_in_memory(input) && !fixture.lane.is_in_memory(output) &&
 		fixture.storage.log_reads.empty());
 	CHECK(fixture.storage.log_writes == (LogValues{ { log, input }, { log, output } }));
-	fixture.node.input(fixture.now, ComputeAnswer::kv_cache_lost(fixture.ticket()));
+	fixture.node.input(fixture.now, KvCacheLost(fixture.ticket()));
 	CHECK(fixture.storage.log_reads == (LogValues{ { log, input } }));
 	fixture.finish_log_read(log, input, stage_output_bytes(11, 'a'));
 	CHECK(fixture.lane.is_in_memory(input) && !fixture.lane.is_in_memory(output));
@@ -263,7 +263,7 @@ TEST(node_backfills_no_more_steps_than_its_storage_can_take)
 	};
 	const auto finish_step_writes = [&](int32_t step) {
 		for (const ValueName &name : shared_inputs(request_a, step))
-			fixture.node.input(fixture.now, StorageAnswer::log_written(LogId{ request_a, 1 }, name));
+			fixture.node.input(fixture.now, LogWritten(LogId{ request_a, 1 }, name));
 		fixture.tick();
 	};
 	begin(request_a);
@@ -335,7 +335,7 @@ TEST(node_backfills_its_log_with_the_provider_slots_its_weights_leave)
 	check_asked(own, 1, 4);
 	for (int32_t range = 0; range < 4; range++) {
 		receive_range(range);
-		fixture.node.input(fixture.now, StorageAnswer::range_written(weights_name(own, range)));
+		fixture.node.input(fixture.now, RangeWritten(weights_name(own, range)));
 	}
 	fixture.finish_load();
 	CHECK(fixture.node.node_record().is_loaded);

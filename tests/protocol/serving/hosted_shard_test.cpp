@@ -4,12 +4,13 @@
 
 #include "protocol/serving/hosted_shard.h"
 #include "tests/check.h"
+#include "tests/protocol/null_storage.h"
 
 using namespace protocol;
 
 namespace {
 
-struct Storage : NodeStorage {
+struct Storage : tests::NullStorage {
 	std::vector<ValueName> stored_objects;
 	void record_object_stored(const ValueName &object) override { stored_objects.push_back(object); }
 };

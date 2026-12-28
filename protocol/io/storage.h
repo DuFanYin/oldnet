@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "protocol/base/names.h"
@@ -43,115 +44,78 @@ inline constexpr bool takes_turns(StorageTier tier) { return tier == StorageTier
 
 // A node's storage: weights and tables, and the requests' logs and marks. What is written outlives the process. Reads
 // and writes happen off the node's loop. Their results come later as StorageAnswer inputs, never from within the call.
-// The default implementation keeps nothing and answers nothing.
 struct NodeStorage {
 	virtual ~NodeStorage() = default;
 
 	// ---- what the process finds as it starts
-	virtual std::vector<StoredLog> stored_logs() const { return {}; }
-	virtual std::vector<RequestMark> stored_marks() const { return {}; }  // each requester's last
+	virtual std::vector<StoredLog> stored_logs() const = 0;
+	virtual std::vector<RequestMark> stored_marks() const = 0;  // each requester's last
 	// The node learnt from other nodes that it has lived a later incarnation than its storage records: the storage
 	// was wiped. The storage keeps this number, and the next start takes the one after it.
-	virtual void raise_incarnation(uint32_t) {}
+	virtual void raise_incarnation(uint32_t incarnation) = 0;
 
 	// ---- weights and tables
 	// All in ranges. offset: where the range begins in the whole object. read_range reads a range for another node
-	// and answers `range_read`. write_range writes a fetched range and answers `range_written`.
+	// and answers RangeRead. write_range writes a fetched range and answers RangeWritten.
 	// record_object_stored is called once every range of an object is written (whole: its range 0). Once that is
 	// written too, the storage holds the object across restarts.
-	virtual void read_range(const ValueName & /*range*/, uint64_t /*offset*/, size_t /*bytes*/) {}
-	virtual void write_range(const ValueName & /*range*/, uint64_t /*offset*/, std::vector<char> &&) {}
-	virtual void record_object_stored(const ValueName & /*object*/) {}
+	virtual void read_range(const ValueName &range, uint64_t offset, size_t bytes) = 0;
+	virtual void write_range(const ValueName &range, uint64_t offset, std::vector<char> &&bytes) = 0;
+	virtual void record_object_stored(const ValueName &object) = 0;
 	// Reads the table rows of the last token_count of `tokens`. rows: their name. The tokens before them are their
-	// history (ModelShape::StageShape::row_history_tokens). Answers `rows_read`, not ok if the storage does not
+	// history (ModelShape::StageShape::row_history_tokens). Answers RowsRead, not ok if the storage does not
 	// hold the stage's tables.
-	virtual void read_table_rows(
-		const ValueName & /*rows*/, int /*token_count*/, std::vector<int32_t> && /*tokens*/)
-	{
-	}
+	virtual void read_table_rows(const ValueName &rows, int token_count, std::vector<int32_t> &&tokens) = 0;
 
 	// ---- the requests' logs and marks
 	// Appends a value to a log. Values are written in the order they were appended. A name appended again is not
 	// written again. The bytes are shared, not copied: they stay alive until written, whatever the node drops
-	// meanwhile. Answers `log_written` for each value written; there is none if the log is dropped first.
-	virtual void append_log(const LogId &, const ValueName &, std::shared_ptr<const std::vector<char>>) {}
-	// Reads a value of a log and answers `log_read`. A value not yet written is served from memory. is_for_step: a
+	// meanwhile. Answers LogWritten for each value written; there is none if the log is dropped first.
+	virtual void append_log(
+		const LogId &log, const ValueName &value, std::shared_ptr<const std::vector<char>> bytes) = 0;
+	// Reads a value of a log and answers LogRead. A value not yet written is served from memory. is_for_step: a
 	// step of this node waits for it (false: another node does).
-	virtual void read_log(const LogId &, const ValueName &, bool /*is_for_step*/) {}
+	virtual void read_log(const LogId &log, const ValueName &value, bool is_for_step) = 0;
 	// Drops the whole log, written or not. What is appended to it afterwards begins an empty one.
-	virtual void drop_log(const LogId &) {}
+	virtual void drop_log(const LogId &log) = 0;
 	// Writes a mark. It is written after every value and mark put before it, and before a log dropped after it is
-	// gone. Answers `mark_written` for each, in order.
-	virtual void write_mark(const RequestMark &) {}
+	// gone. Answers MarkWritten for each, in order.
+	virtual void write_mark(const RequestMark &mark) = 0;
 
 	// ---- what cannot be read
 	// A value that a log holds could not be read: the storage is corrupt, and nothing in it is trusted. The host
 	// must wipe it and restart the process. This may happen at once, without the call returning, or later: nothing
 	// the process does from here on counts. A storage that cannot write what it is given does the same by itself.
-	virtual void wipe_and_restart() {}
+	virtual void wipe_and_restart() = 0;
 };
 
-// An answer of the storage: one of a node's inputs.
-struct StorageAnswer {
-	enum class Kind : uint8_t { range_read, range_written, rows_read, log_read, log_written, mark_written };
-	Kind kind = Kind::range_read;
-	ValueName range;         // range_read, range_written
-	LogId log;               // log_read, log_written
-	ValueName value;         // log_read, log_written, rows_read
-	RequestMark mark;        // mark_written
-	bool ok = true;          // the reads: whether it could be read
-	std::vector<char> data;  // the reads: the bytes
-
-	static StorageAnswer range_read(const ValueName &range, bool ok, std::vector<char> &&data)
-	{
-		StorageAnswer answer{ Kind::range_read };
-		answer.range = range;
-		answer.ok = ok;
-		answer.data = std::move(data);
-		return answer;
-	}
-	static StorageAnswer range_written(const ValueName &range)
-	{
-		StorageAnswer answer{ Kind::range_written };
-		answer.range = range;
-		return answer;
-	}
-	static StorageAnswer rows_read(const ValueName &rows, bool ok, std::vector<char> &&data)
-	{
-		StorageAnswer answer{ Kind::rows_read };
-		answer.value = rows;
-		answer.ok = ok;
-		answer.data = std::move(data);
-		return answer;
-	}
-	static StorageAnswer log_read(const LogId &log, const ValueName &value, bool ok, std::vector<char> &&data)
-	{
-		StorageAnswer answer{ Kind::log_read };
-		answer.log = log;
-		answer.value = value;
-		answer.ok = ok;
-		answer.data = std::move(data);
-		return answer;
-	}
-	static StorageAnswer log_written(const LogId &log, const ValueName &value)
-	{
-		StorageAnswer answer{ Kind::log_written };
-		answer.log = log;
-		answer.value = value;
-		return answer;
-	}
-	static StorageAnswer mark_written(const RequestMark &mark)
-	{
-		StorageAnswer answer{ Kind::mark_written };
-		answer.mark = mark;
-		return answer;
-	}
-
-private:
-	explicit StorageAnswer(Kind what)
-		: kind(what)
-	{
-	}
+// An answer of the storage: one of a node's inputs. It is one of these. ok: whether it could be read.
+struct RangeRead {
+	ValueName range;
+	bool ok = true;
+	std::vector<char> data;
 };
+struct RangeWritten {
+	ValueName range;
+};
+struct RowsRead {
+	ValueName rows;
+	bool ok = true;
+	std::vector<char> data;
+};
+struct LogRead {
+	LogId log;
+	ValueName value;
+	bool ok = true;
+	std::vector<char> data;
+};
+struct LogWritten {
+	LogId log;
+	ValueName value;
+};
+struct MarkWritten {
+	RequestMark mark;
+};
+using StorageAnswer = std::variant<RangeRead, RangeWritten, RowsRead, LogRead, LogWritten, MarkWritten>;
 
 }  // namespace protocol

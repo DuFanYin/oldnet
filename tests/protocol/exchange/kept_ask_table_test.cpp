@@ -70,7 +70,7 @@ TEST(kept_ask_table_an_ask_ends_as_available_expired_or_unavailable)
 		     std::tuple(two, 1, start + 1), std::tuple(one, 1, start), std::tuple(two, 4, start) })
 		table.add(Ask{ name, 0, 8 }, asker, asked_at);
 	CHECK(table.take_ended(fixture.take_held_changes(), fixture.node_record, start + expires_after).empty());
-	fixture.lane.put_value(two, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+	fixture.lane.run()->put_value(two, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 	const std::vector<KeptAskTable::EndedAsk> available =
 		table.take_ended(fixture.take_held_changes(), fixture.node_record, start + expires_after);
 	CHECK(outcomes(available) ==

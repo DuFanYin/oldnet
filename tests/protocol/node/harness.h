@@ -18,6 +18,7 @@
 #include "protocol/node/node.h"
 #include "protocol/transport/pieces.h"
 #include "tests/check.h"
+#include "tests/protocol/null_storage.h"
 
 namespace node_tests {
 
@@ -123,7 +124,7 @@ struct LogValue {
 };
 using LogValues = std::vector<LogValue>;
 
-struct Storage : NodeStorage {
+struct Storage : tests::NullStorage {
 	// what it held when the process started
 	std::vector<StoredLog> found_logs;
 	std::vector<RequestMark> found_marks;
@@ -451,20 +452,16 @@ struct OneNode {
 			.kv_cache_version = job.kv_cache_version,
 			.step = job.step };
 	}
-	void finish_load() { node.input(now, ComputeAnswer::loaded(compute.epoch, true)); }
+	void finish_load() { node.input(now, ShardLoaded(compute.epoch, true)); }
 	void finish_stage_output(Bytes &&hidden_state = Bytes(4, 'h'))
 	{
-		node.input(now, ComputeAnswer::stage_output(ticket(), std::move(hidden_state)));
+		node.input(now, StageOutputComputed(ticket(), std::move(hidden_state)));
 	}
 	// its best of the head's rows
-	void finish_head_partial_sum()
-	{
-		node.input(now, ComputeAnswer::partial_sum(ticket(), head_allreduce, Bytes(8, 'm')));
-	}
+	void finish_head_partial_sum() { node.input(now, PartialSumComputed(ticket(), head_allreduce, Bytes(8, 'm'))); }
 	void finish_step(std::optional<int32_t> token = {})
 	{
-		node.input(
-			now, ComputeAnswer::done(ticket(), StepResult{ token.has_value(), token.value_or(no_token) }));
+		node.input(now, StepDone(ticket(), StepResult{ token.has_value(), token.value_or(no_token) }));
 	}
 	void compute_step(std::optional<int32_t> token = {})  // its stage output is produced, and the step is done
 	{
@@ -475,7 +472,7 @@ struct OneNode {
 	void finish_on_demand_head(int32_t step, char fill = 'm')
 	{
 		node.input(now,
-			ComputeAnswer::head_partial_sum(
+			HeadPartialSumComputed(
 				Ticket{ .load_epoch = compute.epoch, .run_number = 1, .step = step }, Bytes(8, fill)));
 	}
 
@@ -485,17 +482,17 @@ struct OneNode {
 	{
 		for (; headers_written < storage.header_writes.size(); headers_written++) {
 			const ValueName name = storage.header_writes[headers_written];
-			node.input(now, StorageAnswer::log_written(header_log_id(name.request), name));
+			node.input(now, LogWritten(header_log_id(name.request), name));
 		}
 		for (; marks_written < storage.mark_writes.size(); marks_written++)
-			node.input(now, StorageAnswer::mark_written(storage.mark_writes[marks_written]));
+			node.input(now, MarkWritten(storage.mark_writes[marks_written]));
 		finish_log_writes(storage.log_writes.size());
 	}
 	void finish_log_writes(size_t until)  // of the logs alone: the first `until` values
 	{
 		for (; logs_written < until; logs_written++) {
 			const LogValue value = storage.log_writes[logs_written];
-			node.input(now, StorageAnswer::log_written(value.log, value.name));
+			node.input(now, LogWritten(value.log, value.name));
 		}
 	}
 	// Answers the reads of headers that it holds.
@@ -509,17 +506,14 @@ struct OneNode {
 	}
 	void finish_log_read(const LogId &log, const ValueName &name, const Bytes &bytes)
 	{
-		node.input(now, StorageAnswer::log_read(log, name, true, Bytes(bytes)));
+		node.input(now, LogRead(log, name, true, Bytes(bytes)));
 	}
-	void fail_log_read(const LogId &log, const ValueName &name)
-	{
-		node.input(now, StorageAnswer::log_read(log, name, false, {}));
-	}
+	void fail_log_read(const LogId &log, const ValueName &name) { node.input(now, LogRead(log, name, false, {})); }
 	// A range of weights or tables, one byte, comes and is written to its storage.
 	void receive_range(const ValueName &range)
 	{
 		receive_value(range, Bytes(1, 'w'));
-		node.input(now, StorageAnswer::range_written(range));
+		node.input(now, RangeWritten(range));
 	}
 
 	uint64_t unused_pieces() const { return node.counts().pieces_unused; }

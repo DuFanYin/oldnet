@@ -5,9 +5,10 @@
 #include <algorithm>
 #include <format>
 
+#include "protocol/base/allreduce_load.h"
+#include "protocol/base/expect.h"
 #include "protocol/base/formats.h"
 #include "protocol/base/reduce.h"
-#include "protocol/transport/datagram.h"
 
 namespace protocol {
 
@@ -24,6 +25,24 @@ Lane::Lane(const Env &env, const Verifier &verify, const HostedShard &hosted_sha
 {
 }
 
+RequestRun::RequestRun(const RunId &id, uint32_t kv_cache_version, const Env &env, const Verifier &verify,
+	const HostedShard &hosted_shard, ComputeSide &compute, NodeStorage &storage, Logs &logs,
+	RequestHeaders &headers, ChangeList &changes, uint64_t &storage_blocked_count)
+	: env_(env),
+	  verify_(verify),
+	  hosted_shard_(hosted_shard),
+	  compute_(compute),
+	  storage_(storage),
+	  logs_(logs),
+	  request_headers_(headers),
+	  changes_(changes),
+	  storage_blocked_count_(storage_blocked_count),
+	  id_(id),
+	  values_(changes.held_changed),
+	  kv_cache_(kv_cache_version)
+{
+}
+
 // ---- the request and its run
 
 bool Lane::switch_request(const std::optional<RequestId> &request)
@@ -33,62 +52,65 @@ bool Lane::switch_request(const std::optional<RequestId> &request)
 		return false;
 	if (run_) {
 		drop_kv_cache();
-		compute_.end_run(run_->id.number);
+		compute_.end_run(run_->id().number);
 		run_.reset();
 	}
 	record_ = LaneRecord{};
 	request_id_ = next;
 	if (request)
-		run_.emplace(RunId{ ++run_counter_, request_id_ }, ++version_counter_, changes_);
+		run_.emplace(RunId{ ++run_counter_, request_id_ }, ++version_counter_, env_, verify_, hosted_shard_,
+			compute_, storage_, logs_, request_headers_, changes_, storage_blocked_count_);
 	request_headers_.load_request(request);
 	return true;
 }
 
-bool Lane::advance()
+bool RequestRun::advance()
 {
-	if (run_->kv_cache.last_step == no_step) {
+	if (kv_cache_.last_step == no_step) {
 		start_empty_kv_cache();
 		return true;
 	}
-	if (start_log_reads())  // spec/decisions/log-replay: Replay
+	// spec/decisions/log-replay: Replay
+	if (start_log_reads())
 		return true;
 	if (resume_step())
 		return true;
-	return start_step();  // spec/decisions/log-replay: TakeInput
+	// spec/decisions/log-replay: TakeInput
+	return start_step();
 }
 
 void Lane::drop_kv_cache()
 {
-	compute_.drop_kv_cache(run_->id.number);
-	run_->kv_cache = KvCacheState(++version_counter_);
+	if (!run_)
+		return;
+	compute_.drop_kv_cache(run_->id().number);
+	run_->kv_cache_ = KvCacheState(++version_counter_);
 }
 
-void Lane::record_idle_since(uint64_t now)
+void RequestRun::record_idle_since(uint64_t now)
 {
-	KvCacheState &kv_cache = run_->kv_cache;
+	KvCacheState &kv_cache = kv_cache_;
 	if (kv_cache.step && kv_cache.step->is_computing())
 		kv_cache.idle_since.reset();
 	else if (!kv_cache.idle_since)  // a KV cache just made counts like one whose computing has just stopped
 		kv_cache.idle_since = now;
 }
 
-bool Lane::is_within_fetch_ahead(int32_t step) const
+bool RequestRun::is_within_fetch_ahead(int32_t step) const
 {
-	const int32_t last = run_->kv_cache.last_step;
+	const int32_t last = kv_cache_.last_step;
 	return last != no_step && step > last && step <= last + fetch_ahead_steps;
 }
 
 // ---- what the node tells others of the lane
 
-LaneRecord Lane::make_record() const
+LaneRecord RequestRun::make_record() const
 {
 	LaneRecord lane_record;
-	if (!run_)
-		return lane_record;
-	const KvCacheState &kv_cache = run_->kv_cache;
+	const KvCacheState &kv_cache = kv_cache_;
 	// 0 also if the request itself is not here: has_request tells the two apart
-	lane_record.first_missing_token_step = request_headers_.first_missing_token_step(request_id_).value_or(0);
-	lane_record.has_request = request_headers_.is_in_storage(request_name(request_id_));
+	lane_record.first_missing_token_step = request_headers_.first_missing_token_step(id_.request).value_or(0);
+	lane_record.has_request = request_headers_.is_in_storage(request_name(id_.request));
 	lane_record.kv_cache_step = kv_cache.last_step;
 	lane_record.log_progress = log_progress();
 	if (kv_cache.step)
@@ -96,10 +118,10 @@ LaneRecord Lane::make_record() const
 	return lane_record;
 }
 
-std::string Lane::describe_waiting() const
+std::string RequestRun::describe_waiting() const
 {
-	const KvCacheState &kv_cache = run_->kv_cache;
-	std::string line = std::format("; request {}: cache {}", request_id_.str(), kv_cache.last_step);
+	const KvCacheState &kv_cache = kv_cache_;
+	std::string line = std::format("; request {}: cache {}", id_.request.str(), kv_cache.last_step);
 	const RequestHeaders::LoadedRequest *request = loaded_request();
 	if (request && !request->tokens.empty()) {
 		const auto &tokens = request->tokens;
@@ -117,14 +139,15 @@ std::string Lane::describe_waiting() const
 
 // ---- what a step takes and gives
 
-const StepInputsOutputs &Lane::step_inputs_outputs(int32_t step) const
+const StepInputsOutputs &RequestRun::step_inputs_outputs(int32_t step) const
 {
-	std::map<int32_t, StepInputsOutputs> &cached_steps = run_->step_cache_;
-	if (run_->step_cache_key_.update(
+	PROTOCOL_EXPECT(loaded_request() != nullptr);
+	std::map<int32_t, StepInputsOutputs> &cached_steps = step_cache_;
+	if (step_cache_key_.update(
 		    { hosted_shard_.current_shard(), hosted_shard_.load_epoch(), hosted_shard_.storage_version() }))
 		cached_steps.clear();
 	const auto compute = [&] {
-		return env_.graph.step_inputs_outputs(request_id_, loaded_request()->steps,
+		return env_.graph.step_inputs_outputs(id_.request, loaded_request()->steps,
 			hosted_shard_.current_shard(), env_.id, hosted_shard_.storage_diff_for_steps(), step);
 	};
 	if (const auto found = cached_steps.find(step); found != cached_steps.end()) {
@@ -144,8 +167,9 @@ const StepInputsOutputs &Lane::step_inputs_outputs(int32_t step) const
 	return cached_steps.emplace(step, compute()).first->second;
 }
 
-Lane::RowTokens Lane::find_row_tokens(int tables_stage, int32_t step) const
+RequestRun::RowTokens RequestRun::find_row_tokens(int tables_stage, int32_t step) const
 {
+	PROTOCOL_EXPECT(loaded_request() != nullptr);
 	const std::vector<int32_t> &prompt = loaded_request()->request.prompt;
 	const std::map<int32_t, int32_t> &tokens = loaded_request()->tokens;
 	const RequestSteps &steps = loaded_request()->steps;
@@ -171,19 +195,14 @@ Lane::RowTokens Lane::find_row_tokens(int tables_stage, int32_t step) const
 
 // ---- its values
 
-const std::vector<char> *Lane::find_value(const ValueName &name) const
-{
-	return run_ ? run_->values.find_bytes(name) : nullptr;
-}
-
 bool Lane::is_in_memory(const ValueName &name) const
 {
-	if (is_request_or_token(name))
-		return run_ && request_headers_.is_in_memory(name);
-	return find_value(name) != nullptr;
+	if (!run_)
+		return false;
+	return is_request_or_token(name) ? request_headers_.is_in_memory(name) : run_->find_value(name) != nullptr;
 }
 
-void Lane::put_value(const ValueName &name, std::vector<char> &&bytes)
+void RequestRun::put_value(const ValueName &name, std::vector<char> &&bytes)
 {
 	if (is_request_or_token(name)) {
 		request_headers_.put_value(name, std::move(bytes));
@@ -191,43 +210,43 @@ void Lane::put_value(const ValueName &name, std::vector<char> &&bytes)
 	}
 	if (name.kind == ValueKind::stage_output && !decode_stage_output(bytes))
 		return;
-	run_->values.put(name, std::move(bytes), RunValues::RetainReason::step);
+	values_.put(name, std::move(bytes), RunValues::RetainReason::step);
 	changes_.run_value_puts.push_back(name);
 	if (is_on_shard() && is_logged(env_.layout, hosted_shard_.current_shard(), name))
-		logs_.put(own_log_id(), name, run_->values.share_bytes(name), storage_);
+		logs_.put(own_log_id(), name, values_.share_bytes(name), storage_);
 }
 
-void Lane::take_own_rows(const ValueName &rows, const std::vector<char> &bytes)
+void RequestRun::take_own_rows(const ValueName &rows, const std::vector<char> &bytes)
 {
-	run_->values.put(rows, std::vector<char>(bytes), RunValues::RetainReason::step);
+	values_.put(rows, std::vector<char>(bytes), RunValues::RetainReason::step);
 }
 
-void Lane::put_on_demand_value(const ValueName &name, std::vector<char> &&bytes)
+void RequestRun::put_on_demand_value(const ValueName &name, std::vector<char> &&bytes)
 {
-	run_->values.put(name, std::move(bytes), RunValues::RetainReason::on_demand);
+	values_.put(name, std::move(bytes), RunValues::RetainReason::on_demand);
 }
 
-void Lane::drop_on_demand_values(const std::vector<ValueName> &names)
+void RequestRun::drop_on_demand_values(const std::vector<ValueName> &names)
 {
 	if (names.empty())
 		return;
-	run_->values.drop_if([&](const ValueName &name, const RunValues::HeldValue &value) {
+	values_.drop_if([&](const ValueName &name, const RunValues::HeldValue &value) {
 		return value.reason == RunValues::RetainReason::on_demand &&
 			std::binary_search(names.begin(), names.end(), name);
 	});
 }
 
-void Lane::drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, uint64_t on_demand_version)
+void RequestRun::drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, uint64_t on_demand_version)
 {
-	RunValues &values = run_->values;
+	RunValues &values = values_;
 	const auto key = [&] {
-		return RequestRun::RetainKey{ hosted_shard_.current_shard(), run_->kv_cache.last_step, values.version(),
+		return RetainKey{ hosted_shard_.current_shard(), kv_cache_.last_step, values.version(),
 			on_demand_version };
 	};
 	const auto can_drop = [&](const ValueName &name, const RunValues::HeldValue &value) {
 		return can_drop_step_value(asked_head_steps, name, value);
 	};
-	if (run_->retain_key.matches(key())) {
+	if (retain_key_.matches(key())) {
 		verify_.check([&] {
 			return std::none_of(values.all().begin(), values.all().end(),
 				[&](const auto &entry) { return can_drop(entry.first, entry.second); });
@@ -236,10 +255,10 @@ void Lane::drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, ui
 	}
 	values.drop_if(can_drop);
 	// The key is taken after the drop, because the drop changes RunValues::version.
-	run_->retain_key.set(key());
+	retain_key_.set(key());
 }
 
-bool Lane::can_drop_step_value(
+bool RequestRun::can_drop_step_value(
 	const std::vector<int32_t> &asked_head_steps, const ValueName &name, const RunValues::HeldValue &value) const
 {
 	if (value.reason != RunValues::RetainReason::step)
@@ -249,12 +268,12 @@ bool Lane::can_drop_step_value(
 	if (env_.graph.is_head_input(name) && is_head_asked)
 		return false;
 	const auto is_held = [&](const ValueName &other) { return find_value(other) != nullptr; };
-	return !env_.graph.belongs_in_memory(name, hosted_shard_.current_shard(), run_->kv_cache.last_step, is_held);
+	return !env_.graph.belongs_in_memory(name, hosted_shard_.current_shard(), kv_cache_.last_step, is_held);
 }
 
 // ---- its stage's log
 
-LogProgress Lane::log_progress() const
+LogProgress RequestRun::log_progress() const
 {
 	const RequestHeaders::LoadedRequest *request = loaded_request();
 	if (!is_on_shard() || !request)
@@ -269,7 +288,7 @@ LogProgress Lane::log_progress() const
 		if (step >= request->steps.step_count())
 			return std::nullopt;
 		const StepInputsOutputs inputs_outputs = env_.graph.step_inputs_outputs(
-			request_id_, request->steps, shard, env_.id, hosted_shard_.storage_diff(), step);
+			id_.request, request->steps, shard, env_.id, hosted_shard_.storage_diff(), step);
 		return logged_values(env_.layout, shard, inputs_outputs);
 	};
 	return log->update_progress(shard,

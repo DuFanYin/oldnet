@@ -30,7 +30,7 @@ bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, co
 		return is_request_or_token(name) && !headers.is_in_storage(name);
 	case LocalPlace::run: {
 		const bool is_lane_request = name.request && lane.run() && lane.request() == name.request;
-		return is_lane_request && !lane.find_value(name) && !headers.is_in_storage(name);
+		return is_lane_request && !lane.run()->find_value(name) && !headers.is_in_storage(name);
 	}
 	}
 	return false;
@@ -72,9 +72,9 @@ SharedBytes LocalValues::find_run_bytes(const ValueName &name) const
 		return nullptr;
 	if (SharedBytes bytes = request_headers_.find_value(name))
 		return bytes;
-	if (SharedBytes bytes = lane_.run()->values.share_bytes(name))
+	if (SharedBytes bytes = lane_.run()->values().share_bytes(name))
 		return bytes;
-	if (std::optional<std::vector<char>> slice = lane_.find_slice(name))
+	if (std::optional<std::vector<char>> slice = lane_.run()->find_slice(name))
 		return std::make_shared<const std::vector<char>>(std::move(*slice));
 	return nullptr;
 }

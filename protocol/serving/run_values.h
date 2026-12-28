@@ -36,7 +36,7 @@ public:
 	// Why a value is held, and so how long. Its name does not tell: a partial sum of the head may be an input of
 	// the node's own step, or produced for another node.
 	enum class RetainReason : uint8_t {
-		step,       // for this node's own steps (Lane::drop_unneeded_values)
+		step,       // for this node's own steps (RequestRun::drop_unneeded_values)
 		on_demand,  // for other nodes, while they ask for it (OnDemandValues)
 	};
 	struct HeldValue {
