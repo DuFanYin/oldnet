@@ -13,13 +13,13 @@
 
 namespace protocol {
 
-// All of it is as of the node's last Node::reconcile. Every input that changes any of it reconciles.
+// Every input that changes any of this ends in Node::reconcile, so what is read after an input agrees with itself.
 struct NodeState {
-	int32_t shard = -1;                  // the shard it is on (-1: no process has started)
+	int32_t shard = no_shard;            // the shard it is on (no_shard: no process has started)
 	bool is_loaded = false;              // that shard's weights are loaded, so it can compute
 	std::vector<int32_t> stored_shards;  // the shards whose weights its storage holds, ascending
 	struct PullState {                   // the pull of a shard's weights into its storage
-		int32_t shard = -1;
+		int32_t shard = no_shard;
 		int32_t written_count = 0, range_count = 0;  // how many ranges are written, and of how many
 		bool operator==(const PullState &) const = default;
 	};

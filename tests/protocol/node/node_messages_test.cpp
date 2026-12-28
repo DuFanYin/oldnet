@@ -1,6 +1,4 @@
-// Tests of one node (protocol/node/node.h): what it hears and says besides values. It ignores a datagram that names
-// what the layout does not have. It takes requests in from requesters, and reports requests to requesters and nodes. It
-// keeps its entry in the roster and gossips.
+// Tests of one node (protocol/node/node.h): what it hears and says besides values.
 #include <algorithm>
 #include <cstdint>
 #include <format>
@@ -17,9 +15,8 @@
 
 using namespace node_tests;
 
-// A datagram that gives the node's own number as its sender, or a number that no endpoint has, is ignored. It is
-// ignored even if it echoes a later incarnation of this node, which would mean that the node's storage was wiped. The
-// same word from another node does mean that, and the node takes the incarnation after it.
+// The datagram echoes a later incarnation of this node. From another node that means that this node's storage was
+// wiped, and the node takes the incarnation after it.
 TEST(node_ignores_datagrams_from_itself_and_from_unknown_senders)
 {
 	OneNode fixture;
@@ -37,7 +34,7 @@ TEST(node_ignores_datagrams_from_itself_and_from_unknown_senders)
 	CHECK(fixture.node.counts().datagrams_in == before + 1);
 }
 
-// A datagram that names a value the layout does not have comes from no node of the group. It is ignored as a whole.
+// No node of the group sends such a datagram, so it is ignored as a whole.
 TEST(node_ignores_datagrams_that_name_what_the_layout_does_not_have)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 0 });
@@ -45,7 +42,7 @@ TEST(node_ignores_datagrams_that_name_what_the_layout_does_not_have)
 	const uint64_t before = fixture.node.counts().datagrams_in;
 	const auto is_heard = [&] {
 		return fixture.node.counts().datagrams_in != before ||
-			fixture.node.request_headers().has_ended({ request_a.requester, 0 });
+			fixture.node.request_headers().is_behind({ request_a, 0 });
 	};
 	const ValueName past_the_slices = slice_name(sum_name(request_a, 0, 0, 0), 2);
 	set_computed_request(fixture.last_node_message, request_a);
@@ -87,21 +84,18 @@ TEST(node_ignores_datagrams_that_name_what_the_layout_does_not_have)
 	CHECK(!is_entry_heard(1, {}, { 0, 4 }));
 	CHECK(is_entry_heard(1, 3, { 0, 3 }));
 	CHECK(fixture.node.counts().datagrams_in != before &&
-		fixture.node.request_headers().has_ended({ request_a.requester, 0 }));
+		fixture.node.request_headers().is_behind({ request_a, 0 }));
 }
 
 // ---- a requester and its request
 
-// A requester may go to any node. The node asks the requester for the request itself, and computes it. It tells the
-// requester what it has of the request only once its storage has written it, and the same for the request's end. Once
-// it has heard another node, it also says which number comes after all it knows of.
+// The node tells the requester what it has of a request, and that the request ended, only once its storage has written
+// it. Once it has heard another node, it also says which number comes after all it knows of.
 TEST(node_fetches_a_request_and_reports_to_its_requester_what_is_written)
 {
 	OneNode fixture;
 	const Request full_request_a = short_request({ 5, 1 }), full_request_b = short_request({ 6, 1 }, 22);
 	const RequestId request_a = full_request_a.id, request_b = full_request_b.id;
-	// The requester says that it wants a request computed, or that it has all of it, or it sends the request
-	// itself.
 	const auto hear_requester = [&](const RequestReport &report, const RequestId &id) {
 		Datagram datagram = fixture.make_datagram({ .node = id.requester,
 			.is_loaded = false,
@@ -139,7 +133,7 @@ TEST(node_fetches_a_request_and_reports_to_its_requester_what_is_written)
 		uint32_t next;  // the number after those there are
 		bool operator==(const ReportToRequester &) const = default;
 	};
-	const auto last_report_to = [&](int requester) {  // what it was told last
+	const auto last_report_to = [&](int requester) {
 		std::optional<ReportToRequester> last;
 		for (const Sent &datagram : fixture.net.sent)
 			if (datagram.to == requester && !datagram.request_reports.empty())
@@ -165,17 +159,18 @@ TEST(node_fetches_a_request_and_reports_to_its_requester_what_is_written)
 	CHECK(fixture.node.request_headers().queued().size() == 2 && fixture.lane.request() == request_a);
 	// the requester has every token
 	hear_has_all(request_a);
-	CHECK(fixture.node.request_headers().has_ended(request_a) && fixture.lane.request() == request_b);
+	CHECK(!fixture.node.request_headers().is_in_storage(request_name(request_a)) &&
+		fixture.lane.request() == request_b);
 	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = { request_a }, .next = 7 }));
 	fixture.finish_writes();
 	hear_has_all(request_a);
 	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = ended_report(request_a), .next = 7 }));
 	hear_node_3({ { request_a, 0 } }, 2);
-	CHECK(fixture.node.request_headers().has_ended(request_a) && fixture.lane.request() == request_b);
+	CHECK(!fixture.node.request_headers().is_behind({ request_a, 0 }) && fixture.lane.request() == request_b);
 }
 
-// A requester's next request says that those before it ended. So does its word that it has every token. The lane is
-// done with such a request at once, and nothing of it is kept.
+// A requester's next request says that those before it ended, and so does its word that it has every token. Nothing of
+// an ended request is kept.
 TEST(node_ends_a_request_when_its_requester_says_so)
 {
 	const RequestId request_a{ 5, 1 }, next_request{ 5, 2 };
@@ -192,14 +187,15 @@ TEST(node_ends_a_request_when_its_requester_says_so)
 			{ .node = 5, .is_loaded = false, .request_reports = { report }, .echo = Stamp{} });
 		datagram.lane.request = has_every_token ? request_a : next_request;
 		fixture.receive(datagram);
-		CHECK(!fixture.lane.request() && fixture.node.request_headers().has_ended(request_a) &&
+		CHECK(!fixture.lane.request() &&
+			!fixture.node.request_headers().is_in_storage(request_name(request_a)) &&
 			fixture.lane.run_number() == 0 && fixture.node.memory_bytes() == 0);
 		CHECK(fixture.storage.headers_dropped == std::vector<RequestId>{ request_a });
 		const LogId log{ request_a, 1 };
 		CHECK(fixture.storage.logs_dropped == std::vector<LogId>{ log } && !fixture.node.logs().find(log));
 		// reported again by a node that has not heard: it stays ended
 		fixture.hear_last_node();
-		CHECK(fixture.node.request_headers().has_ended(request_a) && fixture.lane.run_number() == 0);
+		CHECK(!fixture.node.request_headers().is_behind({ request_a, 0 }) && fixture.lane.run_number() == 0);
 	}
 }
 
@@ -223,9 +219,8 @@ private:
 
 }  // namespace
 
-// A node reports its other requests to each node in turn, and keeps the turn with its record of that node. While it has
-// neither heard nor asked that node it has no such record. So its first two datagrams to a node report the first
-// request in turn, and from then on each reports the next. There are three requests, and the node computes b: the turn
+// The node keeps the turn with its record of the other node. While it has neither heard nor asked that node it has no
+// such record, so its first two datagrams to it both report the first request in turn. The node computes b, so the turn
 // goes between a and c.
 TEST(node_reports_its_other_requests_to_each_node_in_turn)
 {
@@ -249,9 +244,8 @@ TEST(node_reports_its_other_requests_to_each_node_in_turn)
 	CHECK(reported_thrice >= 1);
 }
 
-// A node reports three requests at most, each once: always the one it computes, one of the others in turn, and what
-// became of the one that the receiver computes or reported last. What is new comes first. A piece carries no report,
-// and a requester is told only of its own request.
+// They are the request it computes, one of the others in turn, and what became of the one that the receiver computes or
+// reported last. A requester is told only of its own request.
 TEST(node_reports_at_most_three_requests_and_news_first)
 {
 	ThreeRequests fixture;
@@ -330,11 +324,9 @@ TEST(node_reports_at_most_three_requests_and_news_first)
 
 // ---- its entry in the roster, and gossip
 
-// A node has no entry in the roster while it is as the layout has it. After it moved it has one, and tells it to those
-// who answer it. It gossips with every other node in turn, one each gossip interval, even with those of the other
-// stage, which it has no other reason to ask. If another node has an entry of this node with an incarnation not earlier
-// than its own, its storage was wiped, and it takes the incarnation after that. Node 3 of five is on shard 1 with node
-// 1, which says so before node 3 moves.
+// The node gossips even with the nodes of the other stage, which it has no other reason to ask. If another node has an
+// entry of this node with an incarnation number not below its own, its storage was wiped, and it takes the number after
+// that. Node 3 of five is on shard 1 with node 1.
 TEST(node_gossips_with_every_node_and_tells_its_roster_entry_after_a_move)
 {
 	OneNode fixture({ .id = 3 });

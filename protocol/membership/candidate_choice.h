@@ -1,4 +1,4 @@
-// Picks one node among candidates, by a preference the caller gives each (CandidateChoice).
+// Picks one node among candidates, by a preference that the caller gives each.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -11,14 +11,14 @@ namespace protocol {
 
 struct ChosenCandidate {
 	int32_t node = no_node;  // no_node: there was no candidate
-	int preference = 0;      // the preference it was added with
+	int preference = 0;
 };
 
 // Add the candidates one at a time, each with a preference (0: not a candidate). Only those with the highest preference
 // seen are kept. choose() takes one of them, in this order:
 // - the node asked last, so that a value keeps coming from one node;
-// - the asker's counterpart, so that the askers of one value each ask a different node;
-// - the one at index `rotation_offset` modulo their number, which spreads the other askers over the rest.
+// - the asker's counterpart, which spreads the askers of a value over the nodes that make it;
+// - the one at index `rotation_offset` modulo their number, which spreads the askers without a counterpart here.
 class CandidateChoice {
 public:
 	// no_node for either: there is none.

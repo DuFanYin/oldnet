@@ -1,8 +1,8 @@
-// Kept asks (OptimizationSwitches::kept_asks). A value that no node holds yet is asked of the node that will produce
-// it. That node keeps the ask and sends the value the moment it has it.
+// Kept asks (OptimizationSwitches::kept_asks). A value that no node is known to hold is asked of the node that will
+// produce it. That node keeps the ask and sends the value the moment it has it.
 //
-// That a node will produce a value is a forecast, so it decides only where an ask waits. A node that holds the value is
-// always asked first, and while an ask waits, the asker goes on looking for other holders.
+// That a node will produce a value is a forecast, so it decides only where an ask waits. A node that is known to hold
+// the value is always asked first, and while an ask waits, the asker goes on looking for other holders.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -31,15 +31,15 @@
 namespace protocol {
 
 // The fetching side: which node each ask is left with, and what that node said about it. A kept ask is repeated only if
-// it says something new, or after a refresh interval. The asks kept by one node are repeated together, and then one
-// message may replace them (KeptAskRefresh).
+// there is something new to tell the node, or after a refresh interval. The asks kept by one node are repeated
+// together, and then one message may replace them (KeptAskRefresh).
 class KeptAskFetcher : public FetchHook {
 public:
 	// fetcher: the one whose asks these are.
 	KeptAskFetcher(const Env &env, const PeerRecords &peer_records, const Lane &lane,
 		const HostedShard &hosted_shard, const RequestHeaders &headers, const Fetcher &fetcher);
-	// Memory budget (max_memory_bytes), for so many names asked for (Fetcher::max_asked_names). Per name: 120 bytes
-	// for its state with the map entry, and 56 for an entry in unconfirmed_digests_. Per stage: one step.
+	// Memory budget (max_memory_bytes), for so many names asked for (Fetcher::max_asked_names). Per name: its
+	// KeptAskState with the map entry, and an entry in unconfirmed_digests_. Per stage: one step.
 	static constexpr uint64_t bytes_per_name = 176;
 	static uint64_t max_memory_bytes(const Layout &layout, uint64_t names)
 	{
@@ -78,9 +78,9 @@ private:
 		// late.
 		uint64_t suspended_until(uint64_t answer_lifetime) const;
 	};
-	// What a node is to a value it does not hold. not_producer: it will not produce it. unconfirmed: it stands in
-	// for a failed counterpart and has not answered yet (Holders::is_stand_in). later, soon: it will produce it.
-	// The order matters: a greater rank is preferred.
+	// What a node is to a value it does not hold. not_producer: it is not expected to produce it. unconfirmed: it
+	// stands in for a failed counterpart, and nothing fresh is known of it (Holders::is_stand_in). later, soon: it
+	// is expected to produce it. The order matters: a greater rank is preferred.
 	enum class ProducerRank : uint8_t { not_producer, unconfirmed, later, soon };
 	struct RankedProducer {
 		int32_t node = no_node;
@@ -89,7 +89,7 @@ private:
 
 	// By the node's record (Graph::will_produce).
 	ProducerRank rank_by_record(int32_t node, const ValueName &name, uint64_t now) const;
-	// The rank of a node that has not answered this node.
+	// The rank of a node of which nothing fresh is known, or which is unresponsive.
 	ProducerRank rank_of_silent_node(
 		int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
 	ProducerRank rank_to_leave_ask_with(
@@ -116,8 +116,8 @@ private:
 	// By LocalStore, then by name asked for.
 	std::array<std::map<ValueName, KeptAskState>, local_store_count> states_;
 	// By stage: the farthest step known to be computed there, over all that nodes said during the run. A node whose
-	// KV cache includes a step proves the step for its own stage and for every earlier one. This never goes back: a
-	// step once computed stays so, whatever becomes of the node. An earlier stage is never behind a later one.
+	// KV cache includes a step proves the step for its own stage and for every earlier one, so an earlier stage is
+	// never behind a later one. This never goes back: a step once computed stays so, whatever becomes of the node.
 	std::vector<int32_t> produced_through_;
 	// The nodes that were sent a refresh and have not confirmed it, each with the digest sent.
 	std::map<int32_t, uint32_t> unconfirmed_digests_;
@@ -127,9 +127,9 @@ private:
 	std::set<int32_t> nodes_told_something_new_;
 };
 
-// The providing side: the asks others left here for what the lane's run will produce. They have a quota of their own.
-// Such asks come step after step without end, and in a shared quota they would keep out the asks for what the node has.
-// An ask beyond the quota is not kept, and the answer does not say that it is.
+// The providing side: the asks others left here for what the lane's run will produce. They have a quota of their own,
+// so that they do not keep out the asks for what the node has. An ask beyond the quota is not kept, and the answer does
+// not say that it is.
 class KeptAskProvider : public ProvideHook {
 public:
 	KeptAskProvider(const Env &env, const Verifier &verify, const LocalValues &local_values);
@@ -141,15 +141,13 @@ public:
 	void drop_step_asks(int32_t asker, const RequestId &request) override;
 	void on_run_changed() override;
 
-	const KeptAskTable &kept_asks() const { return asks_; }
 	// The asks `asker` left here, as one refresh.
 	KeptAskRefresh expected_refresh_from(int32_t asker) const;
 
-	// As many asks as this node gets if it is the only one left on its shard. Then every node of a shard that takes
-	// its values has it as counterpart: as many as a shard has nodes, at least two. The other shards of its stage
-	// ask for its partial sum and its slice of the sum, for each all-reduce of two steps. The next stage's shards
-	// ask for its stage output and its partial sum of the handoff, for the step they compute and the
-	// fetch_ahead_steps after it.
+	// As many asks as this node gets if it is the only one left on its shard, so that every node of a shard that
+	// takes its values has it as counterpart. The other shards of its stage ask for its partial sum and its slice
+	// of the sum, for each all-reduce of two steps. The next stage's shards ask for its stage output and its
+	// partial sum of the handoff, for the step they compute and the fetch_ahead_steps after it.
 	static size_t max_count(const Layout &layout, const GroupConfig &group_config);
 	// Memory budget (max_memory_bytes): each ask, and its name once more in names_by_asker_.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
@@ -169,7 +167,7 @@ private:
 };
 
 // For a requester, which asks for its tokens (Requester::set_producer_forecast): whether the node will produce this
-// token, by its record `peer`, so that the ask can be left with it.
+// token, by its record.
 bool will_produce_token(const Graph &graph, int32_t node, const PeerRecord &peer, const ValueName &token);
 
 }  // namespace protocol

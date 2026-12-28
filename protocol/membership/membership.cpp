@@ -7,10 +7,8 @@
 
 namespace protocol {
 
-// The distance from one gossip partner to the next. It is coprime to the number of other nodes, so that as many gossip
-// intervals visit each of them once. It differs from node to node, which makes the pairs as good as random: news
-// reaches all N nodes within a few times log N intervals. With one stride for all it would take about the square root
-// of N.
+// From one gossip partner to the next. It is coprime to the number of other nodes, so that as many picks in a row visit
+// each of them once. It follows from the node's id, so that the nodes do not all go round in step.
 static uint32_t gossip_stride(int32_t id, int32_t nodes)
 {
 	if (nodes < 3)
@@ -54,12 +52,11 @@ bool Membership::record_datagram(const Datagram &datagram, uint64_t now)
 	const RecordChange change = peer_records.record_datagram(datagram, now);
 	liveness.record_datagram(datagram, now);
 	const bool owes_datagram = roster.record_datagram(datagram, peer_records.incarnation, now);
-	if (is_node &&
-		(change.node_changed || change.lane_changed || change.responsiveness_changed || change.has_restarted))
+	const bool has_changed =
+		change.node_changed || change.lane_changed || change.responsiveness_changed || change.has_restarted;
+	if (is_node && has_changed)
 		changed_nodes_.push_back(sender);
-	// A node that had timed out answers in the same incarnation, so the network was cut. Other nodes that timed out
-	// meanwhile may be present too: they are treated as never asked. A node that had timed out before the cut stays
-	// so.
+	// The network was cut, so the other nodes that timed out meanwhile may be present too.
 	if (connected_until)
 		for (int32_t node : peer_records.void_timeouts(now, *connected_until))
 			changed_nodes_.push_back(node);
@@ -75,9 +72,7 @@ bool Membership::may_keep_record_of(int32_t endpoint) const
 	return std::distance(first_requester, peer_records.records_by_node.end()) < env_.config.max_requesters;
 }
 
-// A requester is forgotten two failure timeouts after its last word at the earliest: it stops being fresh after one,
-// and has one more to speak again (PeerRecords::start_timeout). Its record is erased, so PeerRecords::take_time_changes
-// no longer reports it: it is noted as changed here.
+// A forgotten requester has no record left for PeerRecords::take_time_changes to report, so it is noted here.
 void Membership::forget_timed_out_requesters(uint64_t now)
 {
 	for (int32_t requester : peer_records.forget_timed_out_requesters(now))
@@ -113,6 +108,7 @@ int32_t Membership::take_gossip_partner(uint64_t now, bool starts_interval)
 		return no_node;
 	const uint64_t others = (uint64_t)env_.layout.N - 1;
 	const uint64_t steps = (uint64_t)gossip_count_++ * gossip_stride_ % others;
+	// `steps` is less than N - 1, so this is never the node itself.
 	gossip_partner_ = (int32_t)(((uint64_t)env_.id + 1 + steps) % (uint64_t)env_.layout.N);
 	partner_asked_at_ = now;
 	return gossip_partner_;

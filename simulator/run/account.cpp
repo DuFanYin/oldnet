@@ -96,7 +96,7 @@ static PieceClass class_of(const ValueName &name, bool is_from_counterpart)
 		return is_from_counterpart ? PieceClass::partial_sum_from_counterpart
 					   : PieceClass::partial_sum_from_another;
 	case ValueKind::sum:
-		if (name.slice < 0)
+		if (!name.is_slice())
 			return PieceClass::whole_sum;
 		return is_from_counterpart ? PieceClass::slice_from_counterpart : PieceClass::slice_from_another;
 	case ValueKind::stage_output:

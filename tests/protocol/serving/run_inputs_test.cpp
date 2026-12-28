@@ -1,4 +1,4 @@
-// Tests of what a lane's run is missing: list_run_inputs, its key, and AllreduceState.
+// Tests of what a lane's run takes from outside: list_run_inputs, its key, and AllreduceState.
 #include <algorithm>
 
 #include "protocol/serving/run_inputs.h"
@@ -21,9 +21,8 @@ std::vector<Kind> kinds(const std::vector<RunInput> &inputs)
 
 }  // namespace
 
-// Until the request itself is here, it is the only input the run lacks. After that, the inputs of the on-demand values
-// come first. Nothing is missing for a step while the node is on no shard, its weights are not loaded, or it has no KV
-// cache.
+// Until the request itself is here, it is the only input. After that, the inputs of the on-demand values are, while the
+// node is on no shard, its weights are not loaded, or it has no KV cache.
 TEST(run_inputs_without_a_kv_cache_are_of_no_step)
 {
 	OneLane fixture(1);
@@ -42,8 +41,8 @@ TEST(run_inputs_without_a_kv_cache_are_of_no_step)
 		std::vector<Kind>{ Kind::on_demand_inputs });
 }
 
-// With a KV cache and no current step, the inputs of the next steps are missing. The first one has blocked the run
-// since the compute side stopped; the others do not block it yet. Nothing of the log is listed here.
+// There is a KV cache and no current step. The first input has blocked the run since the compute side stopped. Nothing
+// of the log is listed here.
 TEST(run_inputs_of_the_next_steps_block_only_at_the_first)
 {
 	OneLane fixture(1);  // on the last stage, where a step's input is stage 0's output
@@ -74,8 +73,6 @@ TEST(run_inputs_of_the_next_steps_block_only_at_the_first)
 		[](const RunInput &run_input) { return run_input.kind == Kind::log; }));
 }
 
-// The key is the same while nothing changes. It changes when the request itself arrives, when the weights are loaded,
-// and when the KV cache changes.
 TEST(run_inputs_key_changes_with_the_request_the_weights_and_the_kv_cache)
 {
 	OneLane fixture(1);
@@ -97,10 +94,9 @@ TEST(run_inputs_key_changes_with_the_request_the_weights_and_the_kv_cache)
 			make_run_inputs_key(fixture.lane, fixture.hosted_shard));
 }
 
-// The state of an all-reduce: every other shard's partial sum and the sum, each held or not. Once the whole sum is
-// held, nothing is missing. In slices: this rank's slice of each, and the other slices of the sum. At the head's: first
-// the partial sums that the shard gathers, which are not missing once it has its own. A value that arrives changes its
-// own position alone; the whole sum changes them all.
+// In slices: this rank's slice of each value, and the other slices of the sum. At the head's: first the partial sums
+// that the shard gathers, which are not missing once it has its own. A value that arrives changes its own position
+// alone; the whole sum changes them all.
 TEST(run_inputs_allreduce_state_follows_what_the_lane_holds)
 {
 	const Layout layout = make_block_layout(2, 4, 16, 1);  // two stages of four shards; node 1 has rank 1

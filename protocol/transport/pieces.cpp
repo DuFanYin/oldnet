@@ -134,7 +134,6 @@ void PieceAssembly::store_piece(uint32_t index, const std::vector<char> &piece)
 	missing_count--;
 }
 
-// Rebuilds a piece from the kept parity once it is the only one of the group that is missing.
 void PieceAssembly::apply_kept_parity()
 {
 	if (!kept_parity)
@@ -162,35 +161,35 @@ PieceAssembly::MissingInGroup PieceAssembly::missing_in_group(const Piece &parit
 
 // ---- what is still to be asked for
 
-// Adds one more missing piece, past those in the gaps so far: it extends the last gap or begins a new one.
-static void append_missing_piece(std::vector<PieceAssembly::Gap> &gaps, size_t index)
+// Adds one more missing piece, past those in the ranges so far: it extends the last range or begins a new one.
+static void append_missing_piece(std::vector<ByteRange> &ranges, size_t index)
 {
-	const uint32_t offset = (uint32_t)index * piece_bytes;
-	if (!gaps.empty() && gaps.back().offset + gaps.back().length == offset)
-		gaps.back().length += piece_bytes;
+	const size_t offset = index * piece_bytes;
+	if (!ranges.empty() && ranges.back().offset + ranges.back().size == offset)
+		ranges.back().size += piece_bytes;
 	else
-		gaps.push_back({ .offset = offset, .length = piece_bytes });
+		ranges.push_back({ .offset = offset, .size = piece_bytes });
 }
 
 PieceAssembly::MissingPieces PieceAssembly::find_missing(uint32_t window) const
 {
-	constexpr size_t max_gaps = 16;
+	constexpr size_t max_ranges = 16;
 	const size_t first = (size_t)(std::find(arrived.begin(), arrived.end(), false) - arrived.begin());
-	MissingPieces found{ .first_offset = (uint32_t)first * piece_bytes, .gaps = {} };
+	MissingPieces found{ .first_offset = (uint32_t)first * piece_bytes, .ranges = {} };
 	const size_t end =
 		std::min(arrived.size(), ((size_t)found.first_offset + window + piece_bytes - 1) / piece_bytes);
 	for (size_t index = first; index < end; index++) {
 		if (!arrived[index])
-			append_missing_piece(found.gaps, index);
-		else if (found.gaps.size() == max_gaps)
-			break;  // the last gap allowed has ended
+			append_missing_piece(found.ranges, index);
+		else if (found.ranges.size() == max_ranges)
+			break;  // the last range allowed has ended
 	}
 	return found;
 }
 
-std::vector<PieceAssembly::Gap> PieceAssembly::find_missing_in_parity_group() const
+std::vector<ByteRange> PieceAssembly::find_missing_in_parity_group() const
 {
-	std::vector<Gap> missing_pieces;
+	std::vector<ByteRange> missing_pieces;
 	if (!kept_parity)
 		return missing_pieces;
 	const size_t first = kept_parity->offset / piece_bytes;

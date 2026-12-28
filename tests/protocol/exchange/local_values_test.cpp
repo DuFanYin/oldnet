@@ -44,8 +44,6 @@ struct LocalValuesNode : OneLane {
 
 }  // namespace
 
-// Without a run nothing is found. With one, the request itself and a value in the run's memory are, and the bytes are
-// shared, not copied. A value the run does not hold is not found.
 TEST(local_values_the_run_shares_the_bytes_in_its_memory)
 {
 	LocalValuesNode fixture;
@@ -63,7 +61,6 @@ TEST(local_values_the_run_shares_the_bytes_in_its_memory)
 			LocalStore::run, stage_output_name(fixture.request, 0, 2), Priority::step));
 }
 
-// A value in a log or a header is in storage. Once read, it is given to askers of the priority it was read for.
 TEST(local_values_a_logged_value_is_given_to_the_priority_it_was_read_for)
 {
 	LocalValuesNode fixture;
@@ -80,10 +77,8 @@ TEST(local_values_a_logged_value_is_given_to_the_priority_it_was_read_for)
 		fixture.find_read(name) == fixture.find_read(name) && !fixture.find_read(name, Priority::background));
 }
 
-// A slice of a value that a log holds whole is in storage too. The whole is read once and each slice is cut from it
-// (Graph::cut_slice); together the slices give the whole. The whole is held while a slice cut from it is in use, and
-// for a while after. If the whole cannot be read, there is no slice. Stage 0 has three shards and an all-reduce of 8
-// bytes a token.
+// The whole is held while a slice cut from it is in use, and for a while after. If the whole cannot be read, there is
+// no slice. Stage 0 has three shards and an all-reduce of 8 bytes a token.
 TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 {
 	const Layout layout = make_block_layout(3, 3, 22, 3);
@@ -93,12 +88,11 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 	group_config.model.stages[1].allreduces.resize(1);
 	LocalValuesNode fixture(group_config, layout);
 	const Graph &graph = fixture.env.graph;
-	const ReadsForPeers &log_reads = fixture.local_values.log_reads();
 	const ValueName whole = sum_name(other_request, 0, 0, 1);
 	const std::vector<char> sum{ 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h' };
 	fixture.logs.put(
 		LogId{ other_request, 0 }, whole, std::make_shared<const std::vector<char>>(sum), fixture.store);
-	CHECK(fixture.stores(slice_name(whole, 1)) && fixture.stores(whole) && !log_reads.has_bytes(whole));
+	CHECK(fixture.stores(slice_name(whole, 1)) && fixture.stores(whole) && !fixture.find_read(whole));
 	CHECK(!fixture.stores(slice_name(sum_name(other_request, 0, 0, 2), 1)) &&
 		!fixture.stores(slice_name(sum_name(other_request, 0, 1, 1), 1)));
 	fixture.local_values.request_value(LocalStore::logs, slice_name(whole, 1), 3, Priority::step, 0);
@@ -119,12 +113,12 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 		CHECK(join_slices({ slices[0].get(), slices[1].get(), slices[2].get() }, 0) == sum);
 		slices.resize(1);
 		fixture.local_values.start_reads(s_to_ns(1));
-		CHECK(log_reads.has_bytes(whole) && log_reads.memory_bytes() == sum.size());
+		CHECK(fixture.find_read(whole) && fixture.local_values.memory_bytes() == sum.size());
 	}
 	fixture.local_values.start_reads(s_to_ns(1) + fixture.env.timing.peer_read_retention(group_config.link));
-	CHECK(log_reads.has_bytes(whole));
+	CHECK(fixture.find_read(whole));
 	fixture.local_values.start_reads(s_to_ns(2));
-	CHECK(!log_reads.has_bytes(whole) && log_reads.memory_bytes() == 0);
+	CHECK(!fixture.find_read(whole) && fixture.local_values.memory_bytes() == 0);
 	fixture.local_values.request_value(LocalStore::logs, whole, 3, Priority::step, s_to_ns(2));
 	fixture.local_values.start_reads(s_to_ns(2));
 	CHECK(fixture.store.log_reads.size() == 2 &&
@@ -133,9 +127,7 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 	CHECK(!fixture.find_read(slice_name(whole, 2)) && !fixture.find_read(whole));
 }
 
-// Table rows belong to the run, and are read from the tables like a logged value: once for all that ask while they are
-// held, for the priority they are asked at, and held for a while after a piece of them was given. Rows that lack a
-// token are noted, and read as soon as it is here. Without the tables, or for another request, the run has none.
+// Without the tables, or for another request, the run has no table rows.
 TEST(local_values_table_rows_are_read_once_and_held_like_a_logged_value)
 {
 	LocalValuesNode fixture;
@@ -186,20 +178,19 @@ TEST(local_values_table_rows_are_read_once_and_held_like_a_logged_value)
 	CHECK(find_bytes(rows));
 	now += 2 * fixture.env.timing.tick_interval;
 	local_values.start_reads(now);
-	CHECK(!find_bytes(rows) && local_values.log_reads().memory_bytes() == 0 && is_in_storage(rows));
+	CHECK(!find_bytes(rows) && local_values.memory_bytes() == 0 && is_in_storage(rows));
 
 	// the next step's rows lack a token: noted, and read when it is here
 	local_values.request_value(LocalStore::run, next_rows, 3, Priority::step, now);
 	local_values.start_reads(now);
-	CHECK(on_demand_values.has_job(next_rows) && fixture.store.rows.size() == 1);
+	CHECK(on_demand_values.all().contains(next_rows) && fixture.store.rows.size() == 1);
 	fixture.headers.store_value(token_name(fixture.request, 0), encode_token(5));
 	now += s_to_ns(3);  // long after the ask: the node that left it does not repeat it
 	local_values.start_reads(now);
-	CHECK(!on_demand_values.has_job(next_rows) && fixture.store.rows.size() == 2 &&
+	CHECK(!on_demand_values.all().contains(next_rows) && fixture.store.rows.size() == 2 &&
 		fixture.store.rows[1].first == next_rows && fixture.store.rows[1].second.back() == 5);
 }
 
-// Which store a name is asked of, in the order LocalValues::find_store gives.
 TEST(local_values_each_name_is_asked_of_one_store)
 {
 	LocalValuesNode fixture;

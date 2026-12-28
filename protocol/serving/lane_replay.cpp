@@ -1,5 +1,5 @@
-// Replay: what a lane's run takes from its own logs instead of from other nodes. Backfill: which values the stage's log
-// lacks, and from which step on, to be taken from the stage's other nodes.
+// Replay: what a lane's run takes from the node's own logs instead of from other nodes. Backfill: what the stage's log
+// lacks and other nodes' logs have.
 #include "protocol/serving/lane.h"
 
 #include <algorithm>
@@ -20,7 +20,8 @@ bool Lane::can_replay(const ValueName &name) const
 
 void Lane::store_logged_value(const ValueName &name, const std::vector<char> &bytes)
 {
-	if (loaded_request() && request_id_ == name.request && can_replay(name) && !find_value(name))
+	const bool is_of_run = loaded_request() && request_id_ == name.request;
+	if (is_of_run && can_replay(name) && !find_value(name))
 		store_value(name, std::vector<char>(bytes));
 }
 
@@ -37,8 +38,6 @@ int Lane::count_unwritten_steps(int32_t own_log_before) const
 
 // ---- backfill
 
-// Table rows are left out, because no record says that a log holds them (Graph::holds): each step asks a node that
-// stores the tables. Tokens are left out, because no stage's log records them.
 std::vector<ValueName> Lane::shared_log_values(const StepInputsOutputs &inputs_outputs) const
 {
 	std::vector<ValueName> names;
@@ -84,7 +83,6 @@ void Lane::record_backfill_start(int32_t peers_logged_through)
 		run_->backfill_start_ = RequestRun::BackfillStart{ stage(), first_incomplete_step() };
 }
 
-// Returns nothing while the other nodes' logs go no further than the steps this node asks for anyway.
 std::vector<ValueName> Lane::log_values_to_fetch(int32_t peers_logged_through, int max_steps) const
 {
 	std::vector<ValueName> names;
@@ -121,9 +119,9 @@ std::vector<ValueName> Lane::values_to_read() const
 	return names;
 }
 
-// Scans only when the KV cache is a new one or has moved on. Only then can a log hold a value that is missing in
-// memory: store_value puts a value in both, the values of the next steps are not dropped (Graph::belongs_in_memory),
-// and a value read for another node is stored here as well (store_logged_value).
+// Looks only when the KV cache is a new one or has moved on. Only then can a log hold a value that a next step takes
+// and that is not in memory: store_value puts a value in both, the values of the next steps are not dropped
+// (Graph::belongs_in_memory), and a value read for another node is stored here as well (store_logged_value).
 bool Lane::start_log_reads()
 {
 	KvCacheState &kv_cache = run_->kv_cache;

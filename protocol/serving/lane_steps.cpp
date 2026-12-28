@@ -62,11 +62,9 @@ std::optional<StepJob> Lane::make_step_job(int32_t step, const StepInputsOutputs
 			return std::nullopt;
 		job.table_rows = *rows;
 	}
-	// Hints for the compute side about the next step. next_has_same_size: what it builds for this step serves the
-	// next one too. next_tokens: the tokens of the prompt's next chunk, if they are here, so that it can read their
-	// table rows ahead.
 	const int32_t next_step = step + 1;
 	job.next_has_same_size = next_step < steps.step_count() && steps.token_count(next_step) == job.token_count;
+	// Only a compute side that reads the table rows itself can read the next chunk's ahead.
 	if (next_step < steps.prompt_step_count() && env_.layout.reads_tables(stage()) && !inputs_outputs.table_rows) {
 		std::vector<int32_t> next_tokens = step_tokens(next_step);
 		if ((int)next_tokens.size() == steps.token_count(next_step))
@@ -93,7 +91,6 @@ std::optional<ValueName> Lane::find_missing_rows() const
 	return rows && !find_value(*rows) ? rows : std::nullopt;
 }
 
-// Starts the next step once its inputs are here (spec: LogReplay, TakeInput).
 bool Lane::start_step()
 {
 	KvCacheState &kv_cache = run_->kv_cache;
@@ -104,8 +101,6 @@ bool Lane::start_step()
 	std::optional<StepJob> job = make_step_job(step, step_inputs_outputs(step));
 	if (!job)
 		return false;
-	// The storage is behind: the step waits until fewer than max_unwritten_steps of the steps before it are
-	// unwritten.
 	if (count_unwritten_steps(step) >= max_unwritten_steps) {
 		if (!kv_cache.is_blocked_by_storage)
 			storage_blocked_count_++;
@@ -115,6 +110,7 @@ bool Lane::start_step()
 	kv_cache.is_blocked_by_storage = false;
 	kv_cache.step.emplace();
 	kv_cache.step->step = step;
+	// the entry is there: step_inputs_outputs(step) above made it
 	kv_cache.step->inputs_outputs = std::move(run_->step_cache_.extract(step).mapped());
 	compute_.compute_step(std::move(*job));
 	return true;
@@ -122,11 +118,6 @@ bool Lane::start_step()
 
 // ---- going on from an all-reduce
 
-// Goes on with the sum if it is here, else with every shard's partial sum.
-//
-// The search for a missing value starts where the last one stopped (CurrentStep::arrived_partial_sum_count), so a call
-// costs only what has arrived since. This is sound because nothing the step takes is dropped while the step needs it
-// (Graph::belongs_in_memory).
 bool Lane::resume_step()
 {
 	if (!run_->kv_cache.step || run_->kv_cache.step->is_computing())
@@ -156,8 +147,6 @@ bool Lane::resume_step()
 	return true;
 }
 
-// Makes this shard's partial sum of the head's all-reduce, once all it takes is here: its own argmax, then those of the
-// shards it gathers for. Returns whether it is made.
 bool Lane::make_own_head_partial_sum(const Allreduce &head)
 {
 	CurrentStep &step = *run_->kv_cache.step;
@@ -178,16 +167,14 @@ bool Lane::make_own_head_partial_sum(const Allreduce &head)
 void Lane::resume_with(AllreduceInput &&input)
 {
 	CurrentStep &step = *run_->kv_cache.step;
-	const uint32_t allreduce = (uint32_t)step.waiting_allreduce;
-	step.waiting_allreduce = -1;
+	const uint32_t allreduce = *step.waiting_allreduce;
+	step.waiting_allreduce.reset();
 	compute_.give_allreduce_input(run_->id.number, run_->kv_cache.version, step.step, allreduce, std::move(input));
 }
 
-// An all-reduce in slices (Allreduce::is_sliced): the node of rank r takes slice r of every shard's partial sum and
-// makes slice r of the sum. The sum is the same as without slices (reduce.h).
-//
-// Once every slice of the sum is here, joins them into the sum. Until then, once slice r of every partial sum is here,
-// gives them to the compute side, which answers with slice r of the sum (on_sum).
+// In slices (Allreduce::is_sliced), the node of rank r gives the compute side slice r of every partial sum, once they
+// are here, and on_sum takes slice r of the sum. Once every slice of the sum is here, they are joined into the sum, and
+// the next call of resume_step goes on with that.
 bool Lane::resume_sliced_step(const Allreduce &allreduce)
 {
 	CurrentStep &current_step = *run_->kv_cache.step;
@@ -205,7 +192,7 @@ bool Lane::resume_sliced_step(const Allreduce &allreduce)
 		return true;
 	}
 	const int rank = env_.layout.rank(hosted_shard_.current_shard());
-	if (current_step.slicing_allreduce >= 0 || find_value(slice_name(allreduce.sum, rank)))
+	if (current_step.slicing_allreduce || find_value(slice_name(allreduce.sum, rank)))
 		return false;
 	for (; current_step.arrived_partial_sum_count < allreduce.partial_sums.size();
 		current_step.arrived_partial_sum_count++)
@@ -224,7 +211,7 @@ std::optional<std::vector<char>> Lane::find_slice(const ValueName &name) const
 {
 	if (const std::vector<char> *slice = find_value(name))
 		return *slice;
-	const std::vector<char> *whole = name.slice >= 0 ? find_value(whole_name(name)) : nullptr;
+	const std::vector<char> *whole = find_value(whole_name(name));
 	return whole ? env_.graph.cut_slice(name, *whole) : std::nullopt;
 }
 
@@ -243,7 +230,7 @@ void Lane::on_partial_sum(int32_t step, uint32_t allreduce, std::vector<char> &&
 			std::move(partial_sum));
 	// The next stage sums the handoff of this one, so the step does not wait for it.
 	if (!is_own_handoff)
-		current_step.wait_at((int)allreduce);
+		current_step.wait_at((uint8_t)allreduce);
 }
 
 void Lane::on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum)
@@ -251,10 +238,9 @@ void Lane::on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum)
 	const uint8_t number = (uint8_t)allreduce;
 	const ValueName name = sum_name(request_id_, env_.graph.partial_sum_stage(stage(), number), number, step);
 	std::optional<CurrentStep> &current_step = run_->kv_cache.step;
-	const bool is_slice =
-		current_step && current_step->step == step && current_step->slicing_allreduce == (int)allreduce;
+	const bool is_slice = current_step && current_step->step == step && current_step->slicing_allreduce == number;
 	if (is_slice) {
-		current_step->slicing_allreduce = -1;
+		current_step->slicing_allreduce.reset();
 		store_value(slice_name(name, env_.layout.rank(hosted_shard_.current_shard())), std::move(sum));
 	} else {
 		store_value(name, std::move(sum));

@@ -44,7 +44,6 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	  fetcher_(env, verifier_, membership_.peer_records, membership_.placement, hosted_shard_, storage_,
 		  request_headers_, lane_, changes_)
 {
-	// the optimizations that are switched on
 	if (make_switches(settings).kept_asks) {
 		provider_.attach(&kept_ask_provider_.emplace(env, verifier_, local_values_));
 		fetcher_.attach(&kept_ask_fetcher_.emplace(
@@ -86,8 +85,6 @@ void Node::input(uint64_t now, WakeupInput wakeup)
 void Node::input(uint64_t now, ComputeAnswer &&answer)
 {
 	now_ = std::max(now_, now);
-	// An answer is taken only if what it was asked in still stands (is_current). Then the node reconciles.
-	//
 	// A sum or a stage output is stored by its name, whatever step is current. A partial sum stops the current step
 	// and `done` ends it, so these two must be of that step.
 	switch (answer.kind) {
@@ -131,13 +128,16 @@ void Node::input(uint64_t now, ComputeAnswer &&answer)
 	reconcile();
 }
 
+// If the storage cannot read a value it holds, the node cannot give what it said it holds, and a log with a step
+// missing cannot rebuild a KV cache past that step. So the whole storage counts as lost, and the process comes back as
+// a wiped node does (spec/decisions/log-replay-partial-view: AfterUnreadableStep).
 void Node::input(uint64_t now, StorageAnswer &&answer)
 {
 	now_ = std::max(now_, now);
 	switch (answer.kind) {
 	case StorageAnswer::Kind::range_read:
 		if (!answer.ok && hosted_shard_.stores_object(answer.range)) {
-			restart_with_empty_storage();
+			storage_.wipe_and_restart();
 			break;
 		}
 		local_values_.finish_weights_read(answer.range, answer.ok, std::move(answer.data), now_);
@@ -149,7 +149,7 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 		break;
 	case StorageAnswer::Kind::rows_read:
 		if (!answer.ok) {
-			restart_with_empty_storage();
+			storage_.wipe_and_restart();
 			break;
 		}
 		local_values_.finish_rows_read(answer.value, std::move(answer.data), now_);
@@ -159,7 +159,7 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 	// Lane::start_step) is looked at in its next reconcile, a tick later at most.
 	case StorageAnswer::Kind::log_written:
 		if (is_header_log(answer.log)) {
-			// If it was the request's last token, the request is no longer one to compute.
+			// That was the request's last token: the lane may be done with the request.
 			if (request_headers_.record_token_written(answer.log, answer.value))
 				reconcile();
 		} else if (Log *log = logs_.find(answer.log)) {
@@ -174,7 +174,7 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 	case StorageAnswer::Kind::log_read:
 		if (is_header_log(answer.log) ? !request_headers_.finish_read(answer.value, answer.ok, answer.data)
 					      : !logs_.finish_read(answer.log, answer.value, answer.ok))
-			restart_with_empty_storage();
+			storage_.wipe_and_restart();
 		// The lane may need the value too, whoever it was read for.
 		if (answer.ok)
 			lane_.store_logged_value(answer.value, answer.data);
@@ -183,11 +183,6 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 		break;
 	}
 }
-
-// The storage could not read a value it holds. The node cannot give what it said it holds, and a log with a step
-// missing cannot rebuild a KV cache past that step. So the whole storage counts as lost, and the process comes back as
-// a wiped node does (spec/decisions/log-replay-partial-view: AfterUnreadableStep).
-void Node::restart_with_empty_storage() { storage_.wipe_and_restart(); }
 
 void Node::tick()
 {
@@ -228,9 +223,9 @@ void Node::reconcile()
 		.is_loaded = hosted_shard_.is_loaded(),
 		.storage_diff = membership_.roster.own_entry().storage_diff };
 	lane_.update_record();
-	// The change list is taken here and nowhere else, each list once, in this order. held_changed has two readers,
-	// answer_kept_asks and make_asks, and both read this one copy. changed_nodes is taken after the kept asks are
-	// looked at: taking it writes into the placement which nodes are failed, and the kept asks read the placement.
+	// The change list is taken here and nowhere else, each list once. held_changed has two readers,
+	// answer_kept_asks and make_asks, and both read this one copy. changed_nodes is taken before make_asks, which
+	// reads the placement: taking it writes there which nodes have failed.
 	ChangeList taken_changes;
 	if (lane_.run()) {
 		// the run's values, then those that came into its header's memory, then the table rows that were read:
@@ -248,7 +243,7 @@ void Node::reconcile()
 		LocalStore::weights, ChangeList::take(changes_.weights_read_for_peers), node_record_, now_));
 	tell_value_will_not_come(provider_.answer_kept_asks(
 		LocalStore::logs, ChangeList::take(changes_.logs_read_for_peers), node_record_, now_));
-	taken_changes.changed_nodes = membership_.take_changed_nodes(now_);  // by what they said, or by time alone
+	taken_changes.changed_nodes = membership_.take_changed_nodes(now_);
 	verifier_.check([&] { return membership_.find_liveness_mismatch(now_) == no_node; }, [&] {
 		return std::format("node {} has failed by the placement but not by the liveness, or the reverse",
 			membership_.find_liveness_mismatch(now_));
@@ -263,13 +258,11 @@ bool Node::take_next_action()
 {
 	if (update_request())
 		return true;
-	// its shard's weights, which its storage holds
 	if (hosted_shard_.should_load()) {
 		drop_kv_cache();
 		hosted_shard_.start_load(compute_);
 		return true;
 	}
-	// The storage pulls what it should hold, whatever the node computes.
 	if (hosted_shard_.start_pull())
 		return true;
 	// A step needs the weights of the shard the node is on.
@@ -297,10 +290,9 @@ bool Node::take_own_rows()
 	return false;
 }
 
-// The lane computes the first request in the queue (RequestHeaders::choose_request), whatever step it is at. Switching
-// drops the KV cache. So if that has steps in it, the lane switches only after no live node has said for a failure
-// timeout that it has every token of the other request. With none to compute, the lane keeps its request until that is
-// over: it lacks tokens that another node has.
+// Switching drops the KV cache. So RequestHeaders::choose_request is told which request has steps in its KV cache, and
+// may then wait up to a failure timeout before it returns another. With none to compute, the lane keeps its request
+// until that is over: it lacks tokens that another node has.
 bool Node::update_request()
 {
 	// the request whose KV cache has steps in it (an empty one costs nothing to drop)
@@ -342,7 +334,8 @@ void Node::drop_unneeded_values()
 
 bool Node::is_current(const Ticket &ticket, AnswerScope scope) const
 {
-	if (ticket.load_epoch != hosted_shard_.load_epoch() || !is_current_run(ticket.run_number))
+	const bool is_run_over = !lane_.run() || lane_.run()->id.number != ticket.run_number;
+	if (ticket.load_epoch != hosted_shard_.load_epoch() || is_run_over)
 		return false;
 	if (scope == AnswerScope::run)
 		return true;
@@ -354,10 +347,9 @@ bool Node::is_current(const Ticket &ticket, AnswerScope scope) const
 
 // ---- what moves it
 
-// The nodes fill a vacant shard by themselves: each works out who goes where and whether it is the one to go
-// (decide_move). It leaves on the word of a node that stays on its shard, said since it was matched. While it waits for
-// that word it asks for it once per gossip interval, and it judges again as soon as the word is heard
-// (handle_datagram). What it has computed is in its logs. Its KV cache is dropped, even in the middle of a step.
+// While the node waits for a lower node's word, it asks for it once per gossip interval, and it decides again as soon
+// as the word is heard (handle_datagram). What it has computed is in its logs, so its KV cache is dropped at once, even
+// in the middle of a step.
 void Node::move_if_needed()
 {
 	const MoveDecision decision =
@@ -389,7 +381,8 @@ NodeState Node::state() const
 	state.shard = node_record_.shard;
 	state.is_loaded = node_record_.is_loaded;
 	state.stored_shards.assign(hosted_shard_.stored_shards().begin(), hosted_shard_.stored_shards().end());
-	if (const auto &pulled = hosted_shard_.pull_progress(); pulled && pulled->object.kind == ValueKind::weights)
+	const auto &pulled = hosted_shard_.pull_progress();
+	if (pulled && pulled->object.kind == ValueKind::weights)
 		state.pull = NodeState::PullState{ .shard = pulled->object.shard(),
 			.written_count = pulled->written_count,
 			.range_count = pulled->range_count };

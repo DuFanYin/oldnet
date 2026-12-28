@@ -55,9 +55,6 @@ struct Attached : FetchHook {
 
 }  // namespace
 
-// Which local store takes a piece depends on its name. Weights and tables, which belong to no request, go to the
-// weights. A request or a token that the headers lack goes to the headers. A value of the lane's request that neither
-// the run nor its header has goes to the run. A token the run waits for goes to both.
 TEST(fetcher_gives_a_piece_to_the_local_stores_that_lack_it)
 {
 	OneLane node;
@@ -88,10 +85,6 @@ TEST(fetcher_gives_a_piece_to_the_local_stores_that_lack_it)
 	CHECK(accepting_stores(output).empty());
 }
 
-// Asks are packed into datagrams for each node (pack_asks). A full datagram is sent at once and another is begun; the
-// last one for each node is sent at the end, by ascending node id. Each has the node's header and wants an answer, also
-// one without asks. A refresh goes into the last datagram for its node and replaces the asks it names there, except
-// those with only_if_held or is_for_lost_bytes. Asks in a datagram already sent are not affected.
 TEST(fetcher_packs_asks_into_datagrams)
 {
 	const RequestId request{ 9, 1 };
@@ -112,7 +105,6 @@ TEST(fetcher_packs_asks_into_datagrams)
 		return Ask{ stage_output_name(request, 0, step), 0, 100, only_if_held, Priority::step,
 			is_for_lost_bytes };
 	};
-	// how many asks fit one datagram
 	const size_t asks_per_datagram = (max_datagram_bytes - datagram_bytes(Datagram{})) / ask_bytes;
 	const auto steps = [](const Datagram &datagram) {
 		std::vector<int32_t> out;
@@ -177,8 +169,7 @@ TEST(fetcher_packs_asks_into_datagrams)
 	}
 }
 
-// The weights of the node's shard are pulled from as many nodes at once as say they store them, two ranges from each:
-// from at least one node, even before any says so, and from at most Link::max_providers.
+// At least one node is asked, even before any says it stores the weights, and at most Link::max_providers are.
 TEST(fetcher_pulls_from_as_many_nodes_as_store_the_weights)
 {
 	const Layout layout = make_block_layout(2, 1, 40, 1);
@@ -206,8 +197,7 @@ TEST(fetcher_pulls_from_as_many_nodes_as_store_the_weights)
 	CHECK(storing_count > max_providers, std::format("{} store it, {} at most", storing_count, max_providers));
 }
 
-// An ask left with a node is not looked at before the time the hook says, but after one refresh interval at the latest,
-// whatever the hook says. So a failed node is noticed. The ask is sent to that node again only when the hook says so.
+// The hook asks for ten refresh intervals, and the fetcher allows one, so that a failed node is noticed.
 TEST(fetcher_looks_at_a_kept_ask_once_per_refresh_interval)
 {
 	OneFetcher asker;
@@ -234,9 +224,8 @@ TEST(fetcher_looks_at_a_kept_ask_once_per_refresh_interval)
 	CHECK(nodes_asked_for(asker.make_asks(), name) == std::vector<int32_t>{ 0 } && hook.choice_counts[name] == 2);
 }
 
-// An ask that says something new is sent, even if the hook says that its node has it already. Here the priority is new.
-// Stage 0's output of step 2 is first asked from node 3 for the log, and node 3 does not hold it. Once step 0 is
-// computed, a coming step needs it.
+// The priority is what the node has not been told. Stage 0's output of step 2 is first asked from node 3 for the log,
+// and node 3 does not hold it. Once step 0 is computed, a coming step needs it.
 TEST(fetcher_sends_an_ask_at_a_new_priority_at_once)
 {
 	OneFetcher asker;
@@ -266,8 +255,8 @@ TEST(fetcher_sends_an_ask_at_a_new_priority_at_once)
 	CHECK(nodes_asked_for(asker.make_asks(), name).empty());  // nothing new to say
 }
 
-// A request arriving in pieces takes memory from its first piece on, although the node computes nothing yet. The budget
-// has room for one request from every requester at once.
+// The request takes memory from its first piece on, although the node computes nothing yet. The budget has room for one
+// request from every requester at once.
 TEST(fetcher_counts_the_memory_of_an_arriving_request)
 {
 	OneFetcher asker;
@@ -290,8 +279,7 @@ TEST(fetcher_counts_the_memory_of_an_arriving_request)
 	CHECK(budget(two_requesters) - budget(one_requester) >= request_bytes + piece_bytes);
 }
 
-// At the next asks the hook is told which values are no longer fetched, and of no others, so that it can drop what it
-// keeps about them.
+// It is told at the next asks, and of no other value.
 TEST(fetcher_tells_the_hook_which_fetches_ended)
 {
 	OneFetcher asker;

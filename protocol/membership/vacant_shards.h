@@ -1,6 +1,6 @@
-// Which node goes to a shard that has no node on it. No message is sent for it: every node computes the same matching
-// from where the nodes are (Roster) and which have failed (Liveness::is_failed). A node goes if it is matched and a
-// node that stays on its shard has confirmed that since. All it keeps for this is its VacancyMatch.
+// Which node goes to a shard that has no node on it. Every node computes the matching for itself, from where the nodes
+// are (Roster) and which have failed (Liveness::is_failed), so nodes that agree on these agree on it. A matched node
+// goes once a lower node on its shard has said, since the match, that it is there (decide_move).
 #pragma once
 #include <cstdint>
 #include <vector>
@@ -20,13 +20,14 @@ struct NodePlace {
 // By shard, the node that goes to it (no_node: none, as a node is on it or no spare node is left). placed: by node.
 //
 // A shard is vacant when no present node is on it. A node is spare when a present node with a lower id is on its shard.
-// So with as many present nodes as shards, there are at least as many spare nodes as vacant shards.
+// So if at least as many nodes are present as there are shards, each on some shard, there are at least as many spare
+// nodes as vacant shards.
 //
-// All pairs of a spare node and a vacant shard are ranked in one order, the same on every node. The first pair is
-// matched, then the first whose node and shard are both still free, and so on. The order:
+// All pairs of a spare node and a vacant shard are ranked in one order, by the same rule on every node. The first pair
+// is matched, then the first whose node and shard are both still free, and so on. The order:
 // - first the nodes whose storage holds the vacant shard's weights;
 // - then those that leave behind, on their own shard, a node whose storage holds that shard's weights;
-// - then by a hash of the pair, so that two nodes with slightly different views still agree on nearly all pairs.
+// - then by a hash of the pair, which depends on nothing else that a node knows.
 //
 // Nothing in the order may change as a request goes on, such as how far a node has computed: two nodes could then each
 // take the other to be the one to go.
@@ -36,9 +37,9 @@ std::vector<int32_t> match_spare_nodes(const Layout &layout, const std::vector<N
 // The other present nodes on a shard. Where they are comes from the roster, and whether they are present from
 // Liveness::is_failed.
 //
-// A node leaves only on the word of a lower node on its shard, that it is on the shard. The lowest node stays, and a
-// lower node that leaves had the word of a still lower one. So no move empties a shard, unless one of those nodes fails
-// after its word.
+// A node leaves only on the word of a lower node on its shard, that it is on the shard. The lowest node never leaves,
+// and a lower node that leaves had the word of a still lower one. So no move empties a shard, unless one of those nodes
+// fails after its word.
 //
 // The word must be later than the match. A node of this shard that failed together with those of the vacant shard may
 // not count as failed yet. On what it said before, this node would leave a shard where it is the only one left.
@@ -61,9 +62,8 @@ struct VacancyMatch {
 	int32_t matched_shard = no_shard;
 	uint64_t matched_at_stamp = 0;
 };
-// Whether a node leaves its shard now for a vacant one. It does when it is not the lowest present node there, it is
-// matched to a vacant shard, and a lower node has said since then that it is on the shard. Without that word it stays,
-// and asks the lowest node for it.
+// Whether a node leaves its shard now for a vacant one: it is matched to one, and a lower node has said since the match
+// that it is on the shard. Without that word it stays, and asks the lowest node for it.
 struct MoveDecision {
 	ShardPeers shard_peers;               // what this was decided by
 	VacancyMatch match;                   // the match as of now: pass it as `last_match` next time

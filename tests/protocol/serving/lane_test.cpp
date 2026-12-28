@@ -12,9 +12,8 @@
 using namespace protocol;
 using lane_fixture::OneLane;
 
-// A value made for other nodes stays in memory for a timeout after it was made or last asked for; at exactly the
-// timeout it is still there. A step's own value does not expire. Neither does a value made for others that the node's
-// own step has taken since.
+// At exactly the timeout the value is still there. A step's own value does not expire. Neither does a value made for
+// others that the node's own step has stored since.
 TEST(lane_keeps_a_value_made_for_others_for_a_timeout_after_the_last_ask)
 {
 	OneLane fixture;
@@ -59,9 +58,8 @@ TEST(lane_keeps_a_value_made_for_others_for_a_timeout_after_the_last_ask)
 	CHECK(fixture.lane.find_value(other));
 }
 
-// A value read from a log is stored in memory only if a next step takes it from the log: it is of the lane's request,
-// and of one of the next fetch_ahead_steps steps. A step that has all its inputs still waits while the storage is
-// behind, and only then is the lane blocked by the storage.
+// It is of the lane's request, and of one of the next fetch_ahead_steps steps. A step that has all its inputs still
+// waits while the storage is behind, and only then is the lane blocked by the storage.
 TEST(lane_stores_a_value_read_from_a_log_only_if_a_next_step_takes_it)
 {
 	OneLane fixture(1);  // on the last stage, which takes stage 0's output
@@ -95,8 +93,6 @@ TEST(lane_stores_a_value_read_from_a_log_only_if_a_next_step_takes_it)
 	CHECK(fixture.lane.advance() && fixture.lane.run()->kv_cache.step && !fixture.lane.is_blocked_by_storage());
 }
 
-// On a node without the tables, a backfilled step counts in the log's progress as soon as its shared values are here,
-// though the log lacks the step's table rows.
 TEST(lane_log_progress_counts_a_backfilled_step_without_its_table_rows)
 {
 	OneLane fixture;
@@ -109,8 +105,7 @@ TEST(lane_log_progress_counts_a_backfilled_step_without_its_table_rows)
 	CHECK(fixture.lane.log_progress().shared_through == 0);
 }
 
-// If the storage held no tables when the weights were loaded, the next step's table rows are missing until they are
-// stored in memory. None are missing before there is a KV cache, or if the tables were there at the load.
+// None are missing before there is a KV cache, or if the storage held the tables when the weights were loaded.
 TEST(lane_reports_missing_table_rows_until_they_are_stored)
 {
 	OneLane fixture;

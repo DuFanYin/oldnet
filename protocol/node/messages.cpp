@@ -11,7 +11,6 @@ namespace protocol {
 
 void Node::receive_datagram(int sender, std::vector<char> &&bytes)
 {
-	// Only another endpoint of the group is listened to.
 	if (sender == env.id || !(env.layout.is_node(sender) || env.layout.is_requester(sender)))
 		return;
 	// A piece comes from a node, or from a requester (the request itself, a token). It says nothing about its
@@ -40,9 +39,7 @@ void Node::receive_datagram(int sender, std::vector<char> &&bytes)
 		return;
 	datagram.sender = sender;
 	counts_.datagrams_in++;
-	// The echo may be of another process with this incarnation number or a later one. Then this node's storage was
-	// wiped and gave out the number again. The node takes the number after that one, and the storage keeps it for
-	// the next start.
+	// In this order: clear_foreign_echo() clears the very echo that shows the storage was wiped.
 	if (membership_.move_past_echoed_incarnation(datagram))
 		storage_.raise_incarnation(membership_.peer_records.incarnation.number);
 	membership_.peer_records.clear_foreign_echo(datagram);
@@ -75,8 +72,6 @@ bool Node::handle_datagram(Datagram &&datagram)
 	update_request();
 	for (const RequestReport &report : datagram.request_reports)
 		fetcher_.record_report(datagram.sender, report);
-	// Another node keeps a roster entry of this node with an incarnation number not below its own: its storage was
-	// wiped, as with the echo in receive_datagram.
 	if (membership_.move_past_roster_incarnation())
 		storage_.raise_incarnation(membership_.peer_records.incarnation.number);
 	fetcher_.record_answers(datagram);
@@ -84,8 +79,8 @@ bool Node::handle_datagram(Datagram &&datagram)
 		answer_asks(datagram);
 	if (is_node && membership_.finish_gossip(datagram))
 		send_liveness_ages(datagram.sender);
-	// The node judges now, not at its next gossip interval. It does so for no other datagram, because the matching
-	// looks at every node.
+	// The node decides at once whether to move, not at its next gossip interval. It does so for no other datagram,
+	// because the matching looks at every node.
 	if (is_awaited_word(datagram))
 		move_if_needed();
 	return owes_datagram;

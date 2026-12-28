@@ -8,7 +8,7 @@ std::string RequestId::str() const { return *this ? std::format("{}/{}", request
 
 std::string ValueName::str() const
 {
-	const std::string slice_suffix = slice >= 0 ? std::format("/{}", slice) : "";
+	const std::string slice_suffix = is_slice() ? std::format("/{}", slice) : "";
 	switch (kind) {
 	case ValueKind::request:
 		return "request";

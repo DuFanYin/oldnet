@@ -8,12 +8,11 @@
 namespace protocol {
 
 // ---- the wire format
-// Each part of a datagram has a function of Writer that writes it and one of Reader that reads it, one after the other
-// below.
+// Each part of a datagram has a function of Writer that writes it, and below it the one of Reader that reads it.
 
 namespace {
 
-constexpr uint32_t wire_format_version = 35;  // the wire format's version; part of the group's identity
+constexpr uint32_t wire_format_version = 35;  // goes up when the format changes; part of the group's identity
 
 struct Writer {
 	std::vector<char> bytes;
@@ -39,7 +38,17 @@ struct Writer {
 	void put_refresh_answer(const KeptAskRefresh::Answer &answer);
 };
 
-// Bytes that end too soon, or that no Writer writes, set `ok` to false, and it stays false.
+struct RequestReports {
+	uint32_t lowest_free_request_number = 0;
+	std::vector<RequestReport> reports;
+};
+
+struct LivenessAges {
+	uint16_t first_node = 0;
+	std::vector<uint8_t> ages;
+};
+
+// `ok` turns false, and stays so, once the bytes end too soon or a field that is checked is not valid.
 struct Reader {
 	const std::vector<char> &bytes;
 	size_t at = 0;
@@ -64,8 +73,8 @@ struct Reader {
 	RosterEntry roster_entry();
 	std::vector<int32_t> shards(int count);
 	std::vector<RosterEntry> roster_entries();
-	void request_reports(uint32_t &lowest_free_request_number, std::vector<RequestReport> &reports);
-	void liveness_ages(uint16_t &first_node, std::vector<uint8_t> &ages);
+	RequestReports request_reports();
+	LivenessAges liveness_ages();
 	std::vector<Ask> asks();
 	std::vector<Answer> answers();
 	KeptAskRefresh refresh();
@@ -196,8 +205,8 @@ NamedLaneRecord Reader::lane_record()
 constexpr uint8_t missing_weights_flag = 1 << 0;
 constexpr uint8_t missing_tables_flag = 1 << 1;
 
-// The extra shards are written as numbers. A node record writes them as bits, so that a header's size has a bound
-// (max_fixed_header_bytes). An entry needs none, because it goes into a datagram only if it fits.
+// The extra shards are written as numbers and not as bits as in a node record: an entry goes into a datagram only if it
+// fits, so its size needs no bound.
 void Writer::put_roster_entry(const RosterEntry &entry)
 {
 	const StorageDiff &storage_diff = entry.storage_diff;
@@ -295,18 +304,20 @@ void Writer::put_request_reports(uint32_t lowest_free_request_number, const std:
 	}
 }
 
-void Reader::request_reports(uint32_t &lowest_free_request_number, std::vector<RequestReport> &reports)
+RequestReports Reader::request_reports()
 {
+	RequestReports received;
 	const int count = get<uint8_t>();
-	lowest_free_request_number = get<uint32_t>();
-	if ((count == 0 && !lowest_free_request_number) || count > (int)max_request_reports)
+	received.lowest_free_request_number = get<uint32_t>();
+	if ((count == 0 && !received.lowest_free_request_number) || count > (int)max_request_reports)
 		ok = false;
 	for (int remaining = count; remaining > 0 && ok; remaining--) {
 		RequestReport report;
 		report.request = request();
 		report.held_token_count = get<int32_t>();
-		reports.push_back(report);
+		received.reports.push_back(report);
 	}
+	return received;
 }
 
 void Writer::put_liveness_ages(uint16_t first_node, const std::vector<uint8_t> &ages)
@@ -317,14 +328,16 @@ void Writer::put_liveness_ages(uint16_t first_node, const std::vector<uint8_t> &
 		put(age);
 }
 
-void Reader::liveness_ages(uint16_t &first_node, std::vector<uint8_t> &ages)
+LivenessAges Reader::liveness_ages()
 {
-	first_node = get<uint16_t>();
+	LivenessAges received;
+	received.first_node = get<uint16_t>();
 	const size_t count = get<uint16_t>();
 	if (count == 0 || count > max_age_nodes)
 		ok = false;
 	for (size_t remaining = count; remaining > 0 && ok; remaining--)
-		ages.push_back(get<uint8_t>());
+		received.ages.push_back(get<uint8_t>());
+	return received;
 }
 
 // The top bits of an ask's length carry its other fields.
@@ -361,7 +374,7 @@ std::vector<Ask> Reader::asks()
 }
 
 // Codes in an answer's bytes_ahead for the cases that have no number: not held; not held, but the ask is kept; held,
-// but still being read from storage.
+// but still being read or made.
 constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_reading = UINT32_MAX - 2;
 
 uint32_t encode_answer_state(const Answer &answer)
@@ -453,7 +466,7 @@ uint8_t present_parts(const Datagram &datagram)
 	return (uint8_t)parts;
 }
 
-// What a piece datagram begins with, where a general one has the group's identity.
+// What a piece datagram begins with, where a general one has the group's identity. The constant is arbitrary.
 uint32_t piece_group_id(uint32_t group_id) { return group_id ^ 0x6b6c7562; }
 
 }  // namespace
@@ -503,10 +516,16 @@ std::optional<Datagram> decode(const std::vector<char> &bytes, uint32_t group_id
 	datagram.starts_gossip = parts & part::starts_gossip;
 	if (parts & part::roster_entries)
 		datagram.roster_entries = in.roster_entries();
-	if (parts & part::request_reports)
-		in.request_reports(datagram.lowest_free_request_number, datagram.request_reports);
-	if (parts & part::liveness_ages)
-		in.liveness_ages(datagram.first_age_node, datagram.liveness_ages);
+	if (parts & part::request_reports) {
+		RequestReports received = in.request_reports();
+		datagram.lowest_free_request_number = received.lowest_free_request_number;
+		datagram.request_reports = std::move(received.reports);
+	}
+	if (parts & part::liveness_ages) {
+		LivenessAges received = in.liveness_ages();
+		datagram.first_age_node = received.first_node;
+		datagram.liveness_ages = std::move(received.ages);
+	}
 	datagram.asks = in.asks();
 	if (parts & part::answers)
 		datagram.answers = in.answers();
@@ -659,7 +678,7 @@ uint64_t roster_entry_digest(const RosterEntry &entry)
 	out.put_roster_entry(entry);
 	Fnv1a digest;
 	digest.add_bytes(out.bytes);
-	// A finalizer mixes the bits, so that the xor of many digests is as good as each digest.
+	// SplitMix64's finalizer. A roster's digest is the xor of these digests, so each must be well mixed.
 	uint64_t hash = digest.value;
 	hash ^= hash >> 30;
 	hash *= 0xbf58476d1ce4e5b9ull;

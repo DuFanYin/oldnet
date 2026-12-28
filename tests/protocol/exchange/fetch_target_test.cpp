@@ -1,5 +1,4 @@
-// Tests of which node is asked for a missing value (protocol/exchange/fetch_target.h): a known holder first, the next
-// one when a node is skipped, and never more nodes at once than there are provider slots.
+// Tests of which node is asked for a missing value (protocol/exchange/fetch_target.h).
 #include <algorithm>
 #include <cstdint>
 #include <map>
@@ -16,9 +15,8 @@ using namespace protocol;
 using namespace peers_fixture;
 using namespace fetch_table_fixture;
 
-// Node 5 sent a piece of a shard's weights, so the rest is asked from it, although node 3 stores them too. This lasts
-// only while node 5 is in the same incarnation: after a restart with empty storage it is not asked, however soon it is
-// back.
+// Node 5 sent a piece of a shard's weights, so the rest is asked from it, although node 3 stores them too. When it is
+// back with empty storage it is not asked, although it has just been heard from.
 TEST(fetch_target_is_not_a_sender_that_restarted)
 {
 	World world(6);
@@ -44,9 +42,8 @@ TEST(fetch_target_is_not_a_sender_that_restarted)
 	CHECK(world.membership.peer_records.find_fresh_and_responsive(5, 240) && choose_node(240) == 3);
 }
 
-// A node skipped in this round is not asked again in it. The next holder by record is asked, then one that only said it
-// holds the value, then the next candidate, then nobody. Nodes 0, 2 and 4 on shard 0 computed step 3. Node 1 needs
-// their stage output of it, and node 0 is its counterpart. Node 5 says it holds the value, but its record does not.
+// Nodes 0, 2 and 4 on shard 0 computed step 3. Node 1 needs their stage output of it, and node 0 is its counterpart.
+// Node 5 says it holds the value, but its record does not.
 TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 {
 	World world(6);
@@ -75,7 +72,7 @@ TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 		table.record_answer(Answer{ name, is_held }, node, Stamp{ Incarnation{ 1, (uint32_t)node + 5 }, time },
 			{ 1, 1, 1 });
 	};
-	const auto ask_and_answer = [&](int32_t node, bool is_held) {  // the node is asked as a holder, and answers
+	const auto ask_and_answer = [&](int32_t node, bool is_held) {
 		ask_node(table, fetch, node, ++time);
 		answers(node, is_held);
 	};
@@ -86,7 +83,7 @@ TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 	const FetchTarget next = choose_target();
 	CHECK(next.is_holder && (next.node == 2 || next.node == 4));
 	ask_node(table, fetch, next.node, ++time);
-	CHECK(choose_target() == next);  // it stays with the provider
+	CHECK(choose_target() == next);
 	answers(next.node, false);
 	CHECK(choose_target() == (FetchTarget{ 6 - next.node, true }));
 	answers(5, true);
@@ -110,11 +107,9 @@ TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 	CHECK(choose_target() == (FetchTarget{ 5, true }));
 }
 
-// A node whose record says it holds the value is found, whatever else its record says and wherever its log is
-// (Holders::choose_holder); with Settings::verify, missing one aborts. Node 1, on stage 1, lacks stage 0's output of
-// step 3. Node 2 has no weights loaded but says its log of stage 0, its home stage, has the step, so it is asked. To
-// fill its log, node 1 prefers node 3 of its own stage, whose log has the value as an input. Node 2 is asked instead if
-// node 3 is skipped, or if node 3 is already asked for another log value and more providers are allowed.
+// Node 1, on stage 1, lacks stage 0's output of step 3. Node 2 has no weights loaded but says its log of stage 0, its
+// home stage, has the step, so it is asked. To fill its log, node 1 prefers node 3 of its own stage, whose log has the
+// value as an input. Node 2 is asked instead if node 3 is skipped or is already asked for another log value.
 TEST(fetch_target_is_found_wherever_the_holders_log_is)
 {
 	World world(8);  // shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
@@ -159,9 +154,8 @@ TEST(fetch_target_is_found_wherever_the_holders_log_is)
 	CHECK(choose_target(for_log) == (FetchTarget{ 3, true }));
 }
 
-// The ranges pulled at once are spread over the nodes that hold them. The layout assigns the shard's weights to 25
-// nodes, of which four answer and say they store them, so eight ranges make two for each. The others were never heard
-// from, or say they store none of it.
+// The layout assigns the shard's weights to 25 nodes, of which four answer and say they store them, so eight ranges
+// make two for each. The others were never heard from, or say they store none of it.
 TEST(fetch_target_spreads_ranges_over_their_holders)
 {
 	World world(50);  // shard 1: the odd nodes
@@ -188,9 +182,7 @@ TEST(fetch_target_spreads_ranges_over_their_holders)
 	CHECK(counts == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));
 }
 
-// The number of provider slots is a hard limit (ProviderSlots). While other nodes have all the slots, a range is asked
-// from nobody, even though some nodes say they hold it. A holder that has a slot is asked for every range. Once the
-// slots expire, another holder can be asked. A value that a step waits for needs no slot.
+// A value that a step waits for needs no slot.
 TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 {
 	World world(50);  // shard 1: the odd nodes
@@ -223,7 +215,6 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 	one.slots.take_slot(25, 205, 500);
 	for (int32_t index = 3; index < 8; index++)
 		CHECK(choose_target(one, range(index)) == (FetchTarget{ 25, true }));
-	// slots expire by time, and no sooner
 	for (int32_t node : holders)
 		world.receive_record(node, 1, 2, 450, 495);
 	AskerAt sooner(world, 499), later(world, 500);
@@ -251,14 +242,13 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 	CHECK(!choose_target(one, range(3)).waits_for_slot && !choose_target(later, range(9)).waits_for_slot);
 	// A value that fills a log needs a slot like a range does.
 	MissingValue for_log{ stage_output_name(world.request, 0, 3) };
-	for_log.priority = Priority::background, for_log.is_for_log = true;
+	for_log.priority = Priority::background;
+	for_log.is_for_log = true;
 	CHECK(needs_slot(for_log) && full.choose_target(for_log, last_fetch).node == -1);
 }
 
-// A new value that no step waits for is asked from the holder that is asked for the fewest such values, over all local
-// stores. Node 1 pulls five ranges from four nodes, two of them from one node. The first node to complete its range
-// gets the next one, whatever its id, and so does a node that is asked for nothing while the others are asked for log
-// values. A value that is already being fetched stays with its provider.
+// The values that no step waits for are counted over all local stores. A value that is already being fetched stays with
+// its provider.
 TEST(fetch_target_is_the_holder_asked_for_the_least)
 {
 	World world(50);  // shard 1: the odd nodes
@@ -312,9 +302,9 @@ TEST(fetch_target_is_the_holder_asked_for_the_least)
 	CHECK(next == (std::vector<int32_t>{ first[0], first[1], first[2] }));
 }
 
-// No more nodes are asked at once than the downlink takes uplinks. Of nine holders of a shard five are asked, each for
-// two ranges, and a node that completed a range is asked for the next one, not a sixth node. Five other nodes that are
-// asked for log values and do not hold the range do not keep it from those that do.
+// Of nine holders of a shard five are asked, each for two ranges, and a node that completed a range is asked for the
+// next one, not a sixth node. Five other nodes that are asked for log values and do not hold the range do not keep it
+// from those that do.
 TEST(fetch_target_is_one_of_as_many_nodes_as_the_downlink_takes)
 {
 	World world(50);

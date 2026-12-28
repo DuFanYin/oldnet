@@ -14,8 +14,6 @@ std::vector<char> bytes(size_t count, char fill) { return std::vector<char>(coun
 
 }  // namespace
 
-// store holds a value for the reason the caller gives, and replaces a held value of the same name. Only a new name is
-// listed as a change.
 TEST(run_values_store_replaces_a_value_and_lists_only_new_names)
 {
 	std::vector<ValueName> changed;
@@ -41,7 +39,6 @@ TEST(run_values_store_replaces_a_value_and_lists_only_new_names)
 	CHECK(values.total_bytes() == 10);
 }
 
-// drop_if asks for each value in name order, and lists the dropped ones as changes.
 TEST(run_values_drop_if_lists_the_dropped_names_in_order)
 {
 	std::vector<ValueName> changed;

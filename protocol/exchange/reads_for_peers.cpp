@@ -82,7 +82,6 @@ void ReadsForPeers::drop_unused(uint64_t now, uint64_t retention, uint64_t inter
 		auto &[key, read] = entry;
 		if (!read.bytes)
 			return false;
-		// Somebody else shares the bytes: a piece waits on the uplink.
 		const bool is_being_sent = read.bytes.use_count() > 1;
 		if (is_being_sent) {
 			read.last_used_at = now;

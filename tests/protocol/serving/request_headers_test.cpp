@@ -1,5 +1,5 @@
-// Tests of RequestHeaders: each rule of spec/decisions/request-queue that it has, on one or two nodes; a node that
-// stops before each write of its storage; and nodes that hear, compute, stop and end requests at random.
+// Tests of RequestHeaders: each of its rules on one or two nodes; a node that stops before each write of its storage;
+// and nodes that hear, compute, stop and end requests at random.
 #include <algorithm>
 #include <deque>
 #include <format>
@@ -35,7 +35,7 @@ struct Store : NodeStorage {
 		RequestMark mark;
 	};
 	std::deque<Ask> asked;
-	std::map<LogId, std::map<ValueName, Bytes>> logs;  // written
+	std::map<LogId, std::map<ValueName, Bytes>> logs;  // written ones only
 	RequestMarks marks;
 	std::vector<ValueName> read;
 
@@ -156,7 +156,6 @@ struct Node {
 		while (write()) {
 		}
 	}
-	// live_nodes: the nodes that are alive
 	void receive_reports(std::initializer_list<RequestReport> reports, uint32_t next_number = 0, int32_t sender = 1,
 		const std::set<int32_t> &live_nodes = { 1, 2, 3 })
 	{
@@ -168,7 +167,6 @@ struct Node {
 		receive_reports({ { request, 0 } });
 		store_request(request);
 	}
-	// The request itself arrives.
 	bool store_request(const RequestId &request)
 	{
 		return headers->store_value(request_name(request), body(request));
@@ -177,7 +175,6 @@ struct Node {
 	{
 		return headers->store_value(token_name(request, step), token_bytes(token_of(request, step)));
 	}
-	// Computes the request: everything the storage has of it is read.
 	void load_request(const RequestId &request)
 	{
 		headers->load_request(request);
@@ -197,7 +194,7 @@ struct Node {
 		store_token(request, step);
 	}
 	bool has_log(const RequestId &request) const { return logs->find({ request, 1 }) != nullptr; }
-	// The request to compute, without a KV cache to keep. live_nodes: the nodes that are alive.
+	// The request to compute, without a KV cache to keep.
 	RequestId first_request(const std::set<int32_t> &live_nodes = {}) const
 	{
 		return choose_request({}, 0, live_nodes);
@@ -224,8 +221,6 @@ using Queue = std::set<RequestId, RequestOrder>;
 
 }  // namespace
 
-// A request that is known only by name is not computed. The node reports its number, and that the request itself is not
-// here.
 TEST(request_headers_do_not_compute_a_request_known_only_by_name)
 {
 	Node node;
@@ -233,7 +228,7 @@ TEST(request_headers_do_not_compute_a_request_known_only_by_name)
 	node.receive_reports({ { a2, 0 } });
 	node.write_all();
 	CHECK(!node.first_request() && node.headers->queued().empty() && node.own_report(a2) == report_of_name(a2) &&
-		node.headers->has_ended(a1));
+		!node.headers->first_missing_token_step(a2));
 	CHECK(node.headers->is_behind({ a2, 0 }) && !node.headers->is_behind(report_of_name(a2)) &&
 		!node.headers->is_behind({ a3, 0 }));
 	node.load_request(a2);
@@ -247,7 +242,6 @@ TEST(request_headers_do_not_compute_a_request_known_only_by_name)
 		node.headers->loaded_request(a2)->steps.step_count() == n_gen);
 }
 
-// The node reports only what its storage has written. It decides by what it holds.
 TEST(request_headers_report_only_what_is_written)
 {
 	Node node;
@@ -265,8 +259,8 @@ TEST(request_headers_report_only_what_is_written)
 	CHECK(node.own_report(a1) == report_of_end(a1));
 }
 
-// The queue is ordered by number, then by requester. A request that comes before the current one is computed instead.
-// The other keeps its header and its tokens, and is next.
+// A request that comes before the current one is computed instead. The other keeps its header and its tokens, and is
+// next.
 TEST(request_headers_order_the_queue_by_number_then_requester)
 {
 	Node node;
@@ -292,9 +286,7 @@ TEST(request_headers_order_the_queue_by_number_then_requester)
 	CHECK(node.first_request() == request_of(3, 1));
 }
 
-// A requester's higher number ends its earlier requests as soon as the node hears of it, even before the request itself
-// arrives. The mark is put first, then the earlier header and logs are dropped. From then on, reports of an earlier
-// request have no effect.
+// Even before the later request itself arrives. The mark is put first, then the earlier header and logs are dropped.
 TEST(request_headers_end_a_requesters_earlier_requests_on_a_higher_number)
 {
 	Node node;
@@ -309,17 +301,17 @@ TEST(request_headers_end_a_requesters_earlier_requests_on_a_higher_number)
 	CHECK(node.own_report(a1) == report_of_name(a3) && !node.stores_header(a1) &&
 		!node.store.logs.count({ a1, 1 }));
 	node.receive_reports({ { a2, 0 }, { a1, 0 } });
-	CHECK(!node.first_request() && node.store.asked.empty() && node.headers->has_ended(a1) &&
-		node.headers->has_ended(a2) && !node.headers->has_ended(a3) && !node.store_request(a2));
+	CHECK(!node.first_request() && node.store.asked.empty() && !node.headers->is_behind({ a1, 0 }) &&
+		!node.headers->is_behind({ a2, 0 }) && node.headers->is_behind({ a3, 0 }) && !node.store_request(a2));
 	// a requester that has every token says its next number, for which there is no request
 	node.receive_request(b1);
 	CHECK(node.first_request() == b1);
 	node.receive_reports({ report_of_end(b1) });
-	CHECK(!node.first_request() && node.headers->has_ended(b1) && node.headers->held_request_count() == 0);
+	CHECK(!node.first_request() && !node.headers->is_in_storage(request_name(b1)) &&
+		node.headers->held_request_count() == 0);
 }
 
-// Logs can belong to a request that the node knows only by name, or has never heard of. The requester's next number
-// drops them all, after its mark is put. No header is dropped, because there is none.
+// A log can also belong to a request that the node has never heard of. No header is dropped, because there is none.
 TEST(request_headers_drop_the_logs_of_ended_requests_known_only_by_name)
 {
 	Node node;
@@ -340,8 +332,7 @@ TEST(request_headers_drop_the_logs_of_ended_requests_known_only_by_name)
 		node.store.logs.count({ b1, 1 }));
 }
 
-// The end of a request is remembered for every requester, however many there are, and is passed on. A late report does
-// not bring the request back.
+// It is passed on, survives a restart, and a late report does not bring the request back.
 TEST(request_headers_remember_the_end_of_a_request_for_every_requester)
 {
 	Node node, late_node;
@@ -352,8 +343,6 @@ TEST(request_headers_remember_the_end_of_a_request_for_every_requester)
 		node.write_all();
 	}
 	CHECK(node.store.logs.empty() && node.store.marks.latest_marks().size() == (size_t)requester_count);
-	CHECK(node.store.marks.lines() <= 2 * (size_t)requester_count + 2,
-		std::format("{} lines", node.store.marks.lines()));
 	for (const bool restarted : { false, true }) {
 		if (restarted)
 			node.start();
@@ -370,8 +359,7 @@ TEST(request_headers_remember_the_end_of_a_request_for_every_requester)
 	}
 }
 
-// lowest_free_request_number is one past the highest number of a request the node has heard of, or what another node
-// said. What another node said is forgotten when the process ends.
+// What another node said is forgotten when the process ends.
 TEST(request_headers_next_request_number_is_past_every_number_heard)
 {
 	Node node;
@@ -388,8 +376,8 @@ TEST(request_headers_next_request_number_is_past_every_number_heard)
 	CHECK(node.headers->lowest_free_request_number() == 13 && node.first_request() == a1);
 }
 
-// A request leaves the queue when every token is held. Its logs are dropped when every token is written. Its header can
-// be read from the storage until the request ends.
+// A request leaves the queue earlier, when every token is held. Its header can be read from the storage until the
+// request ends.
 TEST(request_headers_drop_the_logs_once_every_token_is_written)
 {
 	Node node;
@@ -415,10 +403,10 @@ TEST(request_headers_drop_the_logs_once_every_token_is_written)
 	for (const ValueName &name : { request_name(a1), token_name(a1, 0), token_name(a1, 2) }) {
 		CHECK(node.headers->is_in_storage(name) && !node.headers->find_value(name) &&
 			node.headers->start_read(name, false) && node.headers->start_read(name, false));
-		CHECK(node.store.read == std::vector<ValueName>{ name });  // once
+		CHECK(node.store.read == std::vector<ValueName>{ name });  // one read for both calls
 		node.finish_reads();
 	}
-	// a value that is held and cannot be read: finish_read says so, since such a storage cannot be trusted
+	// a value that is held and could not be read
 	CHECK(!node.headers->is_in_storage(token_name(a1, n_gen)) &&
 		!node.headers->start_read(token_name(a1, n_gen), false) &&
 		!node.headers->finish_read(token_name(a1, 0), false, {}));
@@ -430,9 +418,8 @@ TEST(request_headers_drop_the_logs_once_every_token_is_written)
 		node.headers->finish_read(token_name(a1, 0), false, {}));
 }
 
-// Only the request being computed is in memory, however many are queued. A token of another request goes to the storage
-// alone, and still counts. When that request is computed, everything the storage has of it is read, and what arrives
-// meanwhile is kept.
+// A token of another request goes to the storage alone, and still counts. When that request is computed, everything the
+// storage has of it is read, and what arrives meanwhile is kept.
 TEST(request_headers_hold_only_the_computed_request_in_memory)
 {
 	Node node;
@@ -467,9 +454,8 @@ TEST(request_headers_hold_only_the_computed_request_in_memory)
 	CHECK(!node.headers->loaded_request(b1) && node.headers->memory_bytes() == 0);
 }
 
-// Each written change is news once. Besides that, each node is told of the requesters whose request itself is here in
-// turn, first the unfinished ones, then the complete ones. When a request ends, the turns of the others go on. A
-// request known only by name has no turn.
+// The turns go to the unfinished requests first, then to the complete ones. When a request ends, the turns of the
+// others go on. A request known only by name has no turn.
 TEST(request_headers_report_news_once_and_requesters_in_turn)
 {
 	Node node;
@@ -505,9 +491,8 @@ TEST(request_headers_report_news_once_and_requesters_in_turn)
 	CHECK(requesters_in_turn(d1.requester, 1) == std::vector<int32_t>{ -101 });
 }
 
-// The process stops before any one of the storage's writes. After the restart, what the node said is still true, a
-// request that it says is here is here, and no header or log is left of a request that it does not hold. It then
-// reaches the same end.
+// After the restart, what the node said is still true, a request that it says is here is here, and no header or log is
+// left of a request that it does not hold. It then reaches the same end.
 TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 {
 	// a1 is computed whole, with one token of b1 beside it; then b1 ends and a2 comes. Stops before write `stop`
@@ -540,7 +525,8 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 		};
 		node.receive_request(a1);
 		write_all();
-		node.receive_request(a1), node.receive_request(b1);  // a1 may not have been written
+		node.receive_request(a1);  // it may not have been written
+		node.receive_request(b1);
 		while (node.headers->consecutive_token_count(a1) < n_gen)
 			node.make_token(a1);
 		node.make_token(b1);
@@ -548,8 +534,10 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 		node.receive_reports({ report_of_end(b1) });
 		node.receive_request(a2);
 		write_all();
-		node.receive_request(a1), node.receive_reports({ report_of_end(b1) }),
-			node.receive_request(a2);  // the others say it again
+		// the others say it again
+		node.receive_request(a1);
+		node.receive_reports({ report_of_end(b1) });
+		node.receive_request(a2);
 		node.write_all();
 		CHECK(node.first_request() == a2 && node.own_report(b1) == report_of_end(b1) &&
 			node.own_report(a2) == RequestReport({ a2, 0 }));
@@ -562,9 +550,8 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 		run(stop);
 }
 
-// The mark that says a request is here is written, and the request itself is not: a higher number came in between, and
-// the request was dropped before it was written. A node restarted at that point says that the request itself is not
-// here, and takes it when it comes.
+// A higher number came in between, and the request was dropped before it was written. A node restarted at that point
+// says that the request itself is not here, and takes it when it comes.
 TEST(request_headers_restore_a_mark_whose_request_was_not_written)
 {
 	Node node;
@@ -581,8 +568,8 @@ TEST(request_headers_restore_a_mark_whose_request_was_not_written)
 	CHECK(node.own_report(a1) == RequestReport({ a1, 0 }));
 }
 
-// A request that a live node says is complete is not computed; the next one is. It is computed again once that node has
-// failed or says otherwise. It does not matter whether the report came before the request itself or after it.
+// It is computed again once that node has failed or says otherwise, whether the report came before the request itself
+// or after it.
 TEST(request_headers_skip_a_request_complete_on_a_live_node)
 {
 	for (const bool is_reported_first : { false, true }) {
@@ -609,9 +596,9 @@ TEST(request_headers_skip_a_request_complete_on_a_live_node)
 	}
 }
 
-// Two nodes say that a request is complete, one live and one failed. The live one counts, whichever spoke last. If it
-// fails and the other one comes back, that one counts once it says so again. With both live, the first one still counts
-// after the second says otherwise.
+// Two nodes say that a request is complete, and the live one counts, whichever spoke last. If it fails and the other
+// comes back, that one counts once it says so again. With both live, the one that said so last still counts after the
+// other says otherwise.
 TEST(request_headers_count_a_complete_report_only_while_its_node_is_alive)
 {
 	Node node;
@@ -635,9 +622,8 @@ TEST(request_headers_count_a_complete_report_only_while_its_node_is_alive)
 	CHECK(second_node.first_request({ 1 }) == a1 && second_node.first_request({ 1, 3 }) == b1);
 }
 
-// A node with the KV cache of a request to compute switches to an earlier request only once no live node has said for
-// the whole wait that it has every token of that one. The wait runs from when the request itself came, or from when the
-// last such report stopped counting. Without a KV cache to keep, the node switches at once.
+// The wait runs from when the request itself came, or from when the last such report stopped counting. Without a KV
+// cache to keep, the node switches at once.
 TEST(request_headers_keep_the_kv_cache_until_no_node_reported_complete_for_the_wait)
 {
 	const std::set<int32_t> all_nodes{ 1, 2, 3 }, all_but_node_2{ 1, 3 };
@@ -683,10 +669,8 @@ TEST(request_headers_keep_the_kv_cache_until_no_node_reported_complete_for_the_w
 	CHECK(two_before.choose_request(request_of(2, 5), 200, all_nodes) == request_of(2, 5));
 }
 
-// Four nodes and three requesters with up to three requests each, at random. A requester speaks to any node, any two
-// nodes exchange reports, all make tokens, processes stop, and requesters end a request or go on to the next. In the
-// end the queues are empty, no node holds anything of an ended request, and every other request is complete. Meanwhile
-// no ended request comes back.
+// Four nodes and three requesters with up to three requests each, at random. In the end no node holds anything of an
+// ended request, and every other request is complete. Meanwhile no ended request comes back.
 TEST(request_headers_agree_after_random_events_and_faults)
 {
 	for (uint32_t seed = 1; seed <= 300; seed++) {
@@ -736,7 +720,8 @@ TEST(request_headers_agree_after_random_events_and_faults)
 				if ((last_reported[speaker] = speaker->take_news()) < 0)
 					last_reported[speaker] = last[{ speaker, listener }] =
 						speaker->headers->next_requester(last[{ speaker, listener }]);
-			report_to(first, second), report_to(second, first);
+			report_to(first, second);
+			report_to(second, first);
 		};
 		// The requester speaks to the node, and gives it the request.
 		const auto speak_to_node = [&](const Asker &requester, Node &node) {

@@ -56,8 +56,8 @@ std::vector<int32_t> Holders::update_nodes(const std::vector<int32_t> &changed_n
 	return nodes;
 }
 
-// This must read the same record, and the log of the same stage, as holds() does (Graph::log_stage): the two must agree
-// on which nodes hold a step's values.
+// This must read the same record, and the log of the same stage, as holds() does: the two must agree on which nodes
+// hold a step's values (verify_none_provides).
 void Holders::update_progress_of(PeerLogProgress &log_progress, int32_t node, uint64_t now) const
 {
 	if (!is_other_node(node))
@@ -97,7 +97,7 @@ bool Holders::holds(int32_t endpoint, const ValueName &name, uint64_t now) const
 	return peer && holds(endpoint, *peer, name, now);
 }
 
-// A value of no request (weights, tables) is judged by what the node says of itself alone.
+// A value of no request (weights, tables) does not depend on the lane record.
 bool Holders::holds(int32_t endpoint, const PeerRecord &peer, const ValueName &name, uint64_t now) const
 {
 	if (env_.layout.is_requester(endpoint)) {
@@ -154,9 +154,9 @@ int Holders::own_stage() const
 	return hosted_shard_.current_shard() != no_shard ? env_.layout.stage(hosted_shard_.current_shard()) : no_stage;
 }
 
-// The nodes of the stage are counted shard by shard, on each shard its home nodes before its guests. This node counts
-// at its home shard if that is in this stage, else at the shard it is on. On no shard, its id is used. Ids would not
-// spread the askers of a shard: they are all equal modulo the number of shards.
+// The nodes of the stage are counted shard by shard, each shard's in the order of Placement::listed_nodes. This node
+// counts at its home shard if that is in this stage, else at the shard it is on. Its id would not spread the askers of
+// a shard: the ids of a shard's home nodes are all equal modulo the number of shards.
 uint32_t Holders::position_in_stage() const
 {
 	const int stage = own_stage();
@@ -285,9 +285,9 @@ int32_t Holders::choose_unlogged_holder(
 	return choice.choose(rotation_offset(missing_value), asked_count).node;
 }
 
-// For a value that every node of a stage logs. The search starts at this node's own offset and takes the logs that just
-// reached the step first. The farthest nodes are left for askers that are behind and can ask nobody else. The log
-// backfill tries the own stage first. Values that no step waits for are spread as in choose_unlogged_holder.
+// For a value that every node of a stage logs. Logs that just reached the step are taken first: the farthest nodes are
+// left for askers that are behind and can ask nobody else. Values that no step waits for are spread as in
+// choose_unlogged_holder.
 //
 // If any node can provide the value by its record, this finds one: only the producing and the consuming stage log it.
 int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const Graph::SharedLogStages &stages,
@@ -366,7 +366,6 @@ Holders::NextCandidate Holders::next_in_round(const MissingValue &missing_value,
 {
 	const Candidates candidates = candidates_of(missing_value);
 	const uint64_t begin = placement_.start_key_for(candidates, rotation_offset(missing_value));
-	// Takes the node and moves the cursor past it. If it has no slot, the cursor stays before it.
 	const auto take_or_wait = [&](int32_t node, const Placement::CandidateCursor &before,
 					  const Placement::CandidateCursor &past) {
 		if (has_slot_for(node, missing_value, slots, now))
@@ -375,8 +374,6 @@ Holders::NextCandidate Holders::next_in_round(const MissingValue &missing_value,
 	};
 
 	Placement::CandidateCursor cursor = fetch.cursor();
-	// One of these is asked before the round starts, the first that may be: the likely holder, or for the request
-	// itself its requester. The round passes over both.
 	const std::array<int32_t, 2> asked_first{ missing_value.likely_holder,
 		missing_value.name.kind == ValueKind::request ? candidates.requester : no_node };
 	if (!cursor.is_started) {

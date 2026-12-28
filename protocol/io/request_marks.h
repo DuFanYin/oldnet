@@ -1,6 +1,5 @@
-// Request marks: what a node's storage keeps of the requests besides their logs. The node writes a mark each time what
-// it says of a requester changes. Marks outlive the logs, so the node remembers for good that a request ended (spec:
-// RequestQueue).
+// Request marks: what a node's storage keeps of the requests besides their logs. Marks outlive the logs, so a node
+// remembers that a request ended.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -57,7 +56,6 @@ public:
 			marks.push_back(mark);
 		return marks;
 	}
-	size_t lines() const { return lines_; }
 
 private:
 	std::map<int32_t, RequestMark> latest_;  // by requester

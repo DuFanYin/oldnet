@@ -1,6 +1,6 @@
 // How a request's values depend on each other: what a step takes and gives, who produces a value, who may hold it, and
-// what a node holds or will produce by the record it sent. The graph keeps no state and reads no clock: every answer
-// follows from the layout, the group's configuration and the arguments.
+// what a node holds or will produce by the record it sent. The graph keeps no state: every answer follows from the
+// layout, the group's configuration and the arguments.
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -29,8 +29,7 @@ struct Allreduce {
 	bool operator==(const Allreduce &) const = default;
 };
 
-// What one step of a request takes and gives on a shard. This is the only definition of it. A step also takes the KV
-// cache after the step before.
+// What one step of a request takes and gives on a shard, besides the KV cache after the step before.
 //
 // At each all-reduce the node makes its own partial sum, then takes the sum or every other shard's partial sum. In
 // slices, a node of rank r makes slice r of the sum from slice r of every partial sum, and takes each other slice of
@@ -48,16 +47,17 @@ struct StepInputsOutputs {
 	bool operator==(const StepInputsOutputs &) const = default;
 };
 
+constexpr int any_rank = -1;
+
 // Where a value is made: by every node of a stage alike (a stage output, a token, a sum), by the nodes of one shard (a
 // partial sum), or by the nodes of the stage's shard of one rank (a slice of a sum). no_stage: no step makes it.
 struct ProducerLocation {
 	int stage = no_stage;
 	int32_t shard = no_shard;  // no_shard: any shard of the stage
-	int rank = -1;             // -1: any rank
+	int rank = any_rank;       // any_rank: a shard of any rank
 };
 
-// The groups of nodes that may hold a value, by the layout alone. Placement says which nodes are in these groups now,
-// and in what order they are tried.
+// The groups of nodes that may hold a value, by the layout alone. Placement says which nodes are in them.
 struct Candidates {
 	// The nodes on shards [first, end). includes_former_nodes: also the nodes that left one of them and still hold
 	// values made there.
@@ -93,7 +93,6 @@ std::vector<ValueName> logged_values(const Layout &layout, int32_t shard, const 
 
 class Graph {
 public:
-	// The stages where every node logs a value alike once it is past the value's step.
 	struct SharedLogStages {
 		int producer_stage = no_stage, consumer_stage = no_stage;
 	};
@@ -119,12 +118,11 @@ public:
 	{
 		return allreduce == handoff_allreduce ? stage - 1 : stage;
 	}
-	// The size of a partial sum, per token. Zero for the head, and for a number the model does not have at this
-	// stage.
+	// Zero for the head, and for a number the model does not have at this stage.
 	AllreduceBytes partial_sum_bytes_per_token(int stage, uint8_t allreduce) const;
 	// Whether an all-reduce is exchanged in slices: when that ends it sooner on this link. whole: the bytes of a
-	// partial sum; own: those of them that are not summed. Every node must pass the same link.
-	// Otherwise two nodes ask each other for values that the other does not make.
+	// partial sum; own: those of them that are not summed. Every node must pass the same link: otherwise two nodes
+	// ask each other for values that the other does not make.
 	bool should_slice(const Link &link, uint8_t allreduce, size_t whole, size_t own) const;
 
 	// ---- a step: what it takes and what it gives
@@ -138,22 +136,24 @@ public:
 	}
 	// Whether the value belongs to the steps on `shard`: what they take, the partial sums and sums of their
 	// all-reduces, what they give. The sum of the shard's own handoff belongs to the next stage's steps. False if
-	// `shard` is no shard.
+	// `shard` is no shard, and for the request, tokens and stored objects.
 	bool is_step_value(const ValueName &name, int32_t shard) const;
 	// Whether a node on `shard` keeps a value it holds in memory. kv_cache_step: the last step in its KV cache.
-	// holds(name): whether the node holds that value. Always true for what is not a step value.
+	// holds(name): whether the node holds that value. Always true for the request, its tokens and stored objects.
 	//
-	// Only the next fetch_ahead_steps steps stay in memory. Whoever needs a value later reads it from the log. Once
-	// the node holds a sum, it drops the sum's slices and the other shards' partial sums.
+	// Of its steps' values, only those of the next fetch_ahead_steps steps stay in memory. Whoever needs one later
+	// reads it from the log. Once the node holds a sum, it drops the sum's slices and the other shards' partial
+	// sums; what it gathered of the head from earlier stages stays until the step is past.
 	template <class Holds>
 	bool belongs_in_memory(const ValueName &name, int32_t shard, int32_t kv_cache_step, Holds &&holds) const
 	{
 		if (is_request_or_token(name) || is_stored_object(name))
 			return true;
-		if (kv_cache_step == no_step || name.step <= kv_cache_step ||
-			name.step > kv_cache_step + fetch_ahead_steps || !is_step_value(name, shard))
+		const bool is_of_next_steps = kv_cache_step != no_step && name.step > kv_cache_step &&
+			name.step <= kv_cache_step + fetch_ahead_steps;
+		if (!is_of_next_steps || !is_step_value(name, shard))
 			return false;
-		if (name.kind == ValueKind::sum && name.slice >= 0)
+		if (name.kind == ValueKind::sum && name.is_slice())
 			return !holds(sum_name(name.request, name.stage(), name.allreduce_number, name.step));
 		if (name.kind == ValueKind::partial_sum && name.shard() != shard)
 			return !holds(
@@ -175,18 +175,17 @@ public:
 	{
 		return name.kind == ValueKind::stage_output && name.stage() == last_stage();
 	}
-	// Whether the two are made at the same point of a step. If so, once one of them has arrived, the other has been
-	// made too. True for:
+	// Whether the two are made at the same point of a step. If so, once one of them has arrived, the other is due.
+	// True for:
 	// - partial sums of one all-reduce, or their slices;
 	// - a stage's output and its partial sums of the handoff;
 	// - slices of one sum;
-	// - partial sums of the head for one step, whatever their stages: each is made on demand from the same input.
+	// - partial sums of the head for one step, whatever their stages: all are made from the head's input.
 	bool are_produced_at_same_point(const ValueName &first, const ValueName &second) const;
 	// Whether a node that makes both makes `earlier` before `later`. False unless both are made within steps of one
 	// request at one stage. The order within a step: the sum of the previous stage's handoff; each all-reduce's
 	// partial sum, then its sum; the stage output together with the partial sum of the handoff; at the last stage
-	// then the head's partial sum, its sum, the token. A node sends one asker the values of one priority in this
-	// order (Uplink). So once `later` has arrived, `earlier` left before it.
+	// then the head's partial sum, its sum, the token.
 	bool is_produced_before(const ValueName &earlier, const ValueName &later) const;
 
 	// ---- who may hold a value, by the layout
@@ -219,11 +218,12 @@ public:
 	// - what its stage's log has up to LaneRecord::log_progress, slices included;
 	// - the request and the tokens that its lane record names;
 	// - the weights and tables in its storage (NodeRecord::storage_diff);
-	// - rows of those tables, for each step whose tokens it has. Rows in a log do not count: they are there for the
-	//   node's own replay, and no record says so.
+	// - rows of those tables, for each step whose tokens it has. Rows in a log do not count, because no record says
+	//   that a log has them.
 	//
-	// The answer never says more than the node holds. It says less for what no record shows: values of the step
-	// being computed, partial sums taken from others, logs of stages the node left (stage_log_candidates).
+	// lane_record: what the node last said of the value's own request. A node may hold more than its records show:
+	// values of the step being computed, partial sums taken from others, logs of stages it left
+	// (stage_log_candidates).
 	bool holds(int32_t node, const NodeRecord &node_record, const LaneRecord &lane_record,
 		const ValueName &name) const;
 	// Whether the node will produce the value, by its records. A node that can compute will produce what its shard

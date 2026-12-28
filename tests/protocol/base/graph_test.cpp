@@ -1,6 +1,5 @@
-// Tests of the graph (protocol/base/graph.h): a value's candidates, who produces it, what a step takes and gives, what
-// a node holds by its record. The layout has two stages of two shards on nine nodes (node n's home is n mod 4, so shard
-// 0 has three), or three stages of three shards.
+// Tests of the graph (protocol/base/graph.h). Most use two stages of two shards on nine nodes (node n's home is n mod
+// 4, so shard 0 has three), or three stages of three shards.
 #include <algorithm>
 #include <format>
 #include <map>
@@ -65,8 +64,6 @@ std::vector<ValueName> partial_sums_of_stage(int32_t first, uint8_t allreduce, i
 
 }  // namespace
 
-// A value's candidates by the layout: the shards that make it, with the nodes that left them; the shards that take it;
-// for a stored value, its shard or stage; the requester.
 TEST(graph_candidates_follow_from_the_layout)
 {
 	const Graph graph(layout, make_config(layout));
@@ -97,8 +94,6 @@ TEST(graph_candidates_follow_from_the_layout)
 	CHECK(graph.stage_log_candidates(2) == Candidates{} && graph.stage_log_candidates(no_stage) == Candidates{});
 }
 
-// The shard that produces a value for an asker. A partial sum: its own shard. A stage output: the shard of the asker's
-// rank. A slice of a sum: the shard of the slice's rank. A stored value or a whole sum: none.
 TEST(graph_names_the_shard_that_produces_for_an_asker)
 {
 	const Graph graph(layout, make_config(layout));
@@ -118,8 +113,6 @@ TEST(graph_every_stage_but_the_last_hands_off)
 	CHECK(!Graph(one_shard_stages, make_config(one_shard_stages)).has_handoff(0));
 }
 
-// The bytes per token of a stage's all-reduces, by number, and of its handoff. Zero for the head, and for a number the
-// model does not have there.
 TEST(graph_gives_the_bytes_per_token_of_an_allreduce)
 {
 	GroupConfig group_config = make_config(layout, { 2, 0 });
@@ -134,7 +127,6 @@ TEST(graph_gives_the_bytes_per_token_of_an_allreduce)
 	CHECK(graph.partial_sum_bytes_per_token(1, head_allreduce) == AllreduceBytes{});
 }
 
-// What a step takes and gives: its input, the all-reduces in the order it waits at them, its outputs.
 TEST(graph_says_what_a_step_takes_and_gives)
 {
 	// stage 0 has two all-reduces, stage 1 has one
@@ -182,8 +174,6 @@ TEST(graph_says_what_a_step_takes_and_gives)
 		(std::vector<ValueName>{ partial_sum_name(r1, 0, head_allreduce, 2) }));
 }
 
-// producer_location agrees with step_inputs_outputs. Every output and sum of a step is made on that step's stage and
-// shard, and every partial sum on its own shard. The handoff's sum is made by the stage that takes it.
 TEST(graph_producers_agree_with_what_steps_give)
 {
 	const Graph graph(three_stages, make_config(three_stages, { 2, 1, 0 }));
@@ -225,8 +215,7 @@ TEST(graph_producers_agree_with_what_steps_give)
 		graph.producer_location(table_rows_name(r1, 0, 1)).stage == no_stage);
 }
 
-// A step's all-reduces say whether they are sliced, as Graph::should_slice decides for the bytes of the step's tokens.
-// One may be sliced and another whole. The head's never is. None is when the group's configuration has no slices.
+// One all-reduce of a step may be sliced and another whole, by the bytes of the step's tokens.
 TEST(graph_slices_an_allreduce_where_the_rule_says)
 {
 	GroupConfig group_config = make_config(three_stages, { 2, 1, 0 });
@@ -264,8 +253,6 @@ TEST(graph_slices_an_allreduce_where_the_rule_says)
 	CHECK(count(group_config, false).sliced == 0);
 }
 
-// What is produced together: the partial sums of one all-reduce of a step, sliced or whole; a stage output and the
-// stage's partial sums of the handoff; the slices of one sum.
 TEST(graph_says_what_is_produced_together)
 {
 	const Graph graph(three_stages, make_config(three_stages));
@@ -292,8 +279,7 @@ TEST(graph_says_what_is_produced_together)
 			.are_produced_at_same_point(stage_output_name(r1, 0, 3), stage_output_name(r1, 0, 3)));
 }
 
-// What is produced on demand: the head's partial sum of a shard before the last stage. Table rows are not produced by
-// any node: the storage reads them.
+// Table rows are not produced by any node: the storage reads them.
 TEST(graph_says_what_is_produced_on_demand)
 {
 	const Graph graph(three_stages, make_config(three_stages));
@@ -305,10 +291,6 @@ TEST(graph_says_what_is_produced_on_demand)
 	CHECK(!graph.is_on_demand(weights_name(1, 0)));
 }
 
-// What a node produces before what: all of an earlier step first. Within a step: the sum of the previous stage's
-// handoff; each all-reduce's partial sum, then its sum; the output with the partial sum of the handoff. On the last
-// stage the output is followed by the head's partial sum, its sum and the token. There is no order between values
-// produced together or on demand, or between two stages or two requests.
 TEST(graph_orders_what_a_node_produces)
 {
 	const Graph graph(three_stages, make_config(three_stages));
@@ -355,8 +337,6 @@ TEST(graph_orders_what_a_node_produces)
 	CHECK(neither_before(stage_output_name(r1, 1, 3), stage_output_name(r2, 1, 4)));
 }
 
-// A node produces a value soon if the value's step is at most fetch_ahead_steps past the one the node continues from,
-// or if it is made on demand.
 TEST(graph_says_what_a_node_will_produce_soon)
 {
 	const Graph graph(layout, make_config(layout));
@@ -376,8 +356,7 @@ TEST(graph_says_what_a_node_will_produce_soon)
 	CHECK(will_produce_soon(far, partial_sum_name(r1, 0, head_allreduce, 9)));
 }
 
-// What a node holds by its record when it reports no log: the tokens and the weights it says it has. Nothing of the
-// step it computes, and nothing of the steps in its KV cache.
+// It holds nothing of the step it computes or of the steps in its KV cache.
 TEST(graph_a_node_without_a_log_holds_no_step_values)
 {
 	const Graph graph(layout, make_config(layout));
@@ -396,7 +375,7 @@ TEST(graph_a_node_without_a_log_holds_no_step_values)
 	with_tokens.lane_record.first_missing_token_step = 2;
 	CHECK(holds(with_tokens, token_name(r1, 1)));
 	CHECK(!holds(with_tokens, token_name(r1, 2)) && !holds(with_tokens, token_name(r1, 4)));
-	// the weights in its storage (graph_a_node_holds_what_its_storage_has)
+	// the weights in its storage
 	const Records stores = records_on(0, 4);
 	CHECK(holds(stores, weights_name(0, 7)) && !holds(stores, weights_name(1, 7)));
 	// a node on no shard holds no step values
@@ -404,9 +383,6 @@ TEST(graph_a_node_without_a_log_holds_no_step_values)
 	CHECK(!holds(nowhere, stage_output_name(r1, 1, 4)) && !holds(nowhere, partial_sum_name(r1, 3, 0, 5)));
 }
 
-// What a node will produce by its record. A node on a shard with its weights loaded produces the values of its shard
-// and stage at the steps after its KV cache, however far behind it is. Of a sum's slices it produces only the one of
-// its rank. On demand it produces the head's partial sum before the last stage.
 TEST(graph_says_what_a_node_will_produce)
 {
 	const Graph graph(layout, make_config(layout));
@@ -426,8 +402,7 @@ TEST(graph_says_what_a_node_will_produce)
 		!will_produce(1, first, stage_output_name(r1, 1, 5)));
 	CHECK(!will_produce(1, first, token_name(r1, 5)) && will_produce(3, last, token_name(r1, 5)));
 
-	// a node can compute once its weights are loaded, however far behind it is: the logs have what its next steps
-	// take
+	// a node can compute once its weights are loaded, however far behind it is
 	const Records behind = records_on(1, 1);
 	Records unloaded = first;
 	unloaded.node_record.is_loaded = false;
@@ -456,10 +431,8 @@ TEST(graph_says_what_a_node_will_produce)
 		will_produce(3, last, partial_sum_name(r1, 3, head_allreduce, 5)));
 }
 
-// A node holds the weights in its storage, as it reports them: the assigned ones less those it lacks, plus those it
-// fetched. No node produces weights. A node whose storage has a stage's tables produces that stage's rows on demand,
-// unless it reports the tables missing. (Each storage is assigned its node's home shard: node 5 shard 1, node 6 shard
-// 2, node 0 shard 0 and stage 0's tables.)
+// Each storage is assigned its node's home shard: node 5 shard 1, node 6 shard 2, node 0 shard 0 and with it stage 0's
+// tables.
 TEST(graph_a_node_holds_what_its_storage_has)
 {
 	const Graph graph(layout, make_config(layout));
@@ -518,7 +491,7 @@ TEST(graph_a_node_holds_what_its_storage_has)
 	CHECK(graph.needs_remote_rows(0, no_tables.node_record.storage_diff, 0));
 }
 
-// Which step values stay in memory, on a node on shard 1 with its KV cache at step 5.
+// A node on shard 1 with its KV cache at step 5.
 TEST(graph_keeps_values_of_the_next_steps_in_memory)
 {
 	const Graph graph(layout, make_config(layout));
@@ -554,12 +527,11 @@ TEST(graph_keeps_values_of_the_next_steps_in_memory)
 	held_values.insert(sum_name(r1, 0, handoff_allreduce, 6));
 	CHECK(stays(partial_sum_name(r1, 1, handoff_allreduce, 6)) &&
 		!stays(partial_sum_name(r1, 0, handoff_allreduce, 6)));
-	// the request and its tokens always stay: this rule does not decide about them
+	// the request and its tokens always stay
 	CHECK(stays(token_name(r1, 1)) && stays(request_name(r1)));
 }
 
-// Only values of the node's own stage belong to its steps. Four stages of one shard, a node on shard 2: its input, its
-// output and its sums stay, nothing of another stage does.
+// Four stages of one shard each, and a node on shard 2.
 TEST(graph_step_values_are_of_the_nodes_own_stage)
 {
 	const Layout four = make_block_layout(4, 1, 9, 1);
@@ -576,10 +548,7 @@ TEST(graph_step_values_are_of_the_nodes_own_stage)
 	CHECK(!graph.is_step_value(stage_output_name(r1, 3, 4), no_shard));
 }
 
-// What a node holds by its log, whatever its KV cache. It holds the values its stage logs alike through the first
-// number of log_progress, its own partial sums of the handoff through the second (a backfilled log has none), and every
-// slice of these. It does not hold later steps, another shard's partial sum, a partial sum of another all-reduce, or
-// table rows that only its log may have.
+// The node has no KV cache: its log alone says what it holds.
 TEST(graph_a_node_holds_what_its_log_has)
 {
 	const Graph graph(layout, make_config(layout, { 1, 1 }));
@@ -611,9 +580,7 @@ TEST(graph_a_node_holds_what_its_log_has)
 		!holds(partial_sum_name(r1, 1, handoff_allreduce, 2)));
 }
 
-// A slice is cut by the model's bytes per token. The slices of a sum, joined, are the sum. Of a partial sum, only the
-// slice of its shard's rank begins with the own bytes. Nothing is cut from a value that is not whole tokens, or by a
-// name that is not a slice.
+// Of a partial sum, only the slice of its shard's rank begins with the own bytes.
 TEST(graph_cuts_a_slice_from_the_whole)
 {
 	GroupConfig group_config = make_config(three_stages, { 1, 0, 0 });
@@ -652,8 +619,6 @@ TEST(graph_cuts_a_slice_from_the_whole)
 	CHECK(!graph.cut_slice(slice_name(stage_output_name(r1, 0, 4), 0), partial_sum));
 }
 
-// Every name the protocol makes for this layout is valid. A name is not valid if its stage, shard, slice, all-reduce or
-// range does not exist, if its step is negative, or if it sets a field that its kind does not use.
 TEST(graph_accepts_only_names_of_the_layout)
 {
 	// 2 x 2 shards, nine nodes; six all-reduces per step, 41 ranges per shard
@@ -714,9 +679,7 @@ TEST(graph_accepts_only_names_of_the_layout)
 		CHECK(!graph.is_valid_name(name), name.str());
 }
 
-// What a name says about its value: whether the headers, the storages or a step has it; whether it is cut into slices;
-// whether it is the head's input; and which stages log it alike. Checked on three stages of two shards, for every name
-// of a step and for stored ones.
+// Checked on three stages of two shards, for every name of a step and for stored ones.
 TEST(graph_says_where_a_value_is)
 {
 	const Layout layout = make_block_layout(3, 2, 12, 1);

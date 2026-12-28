@@ -1,5 +1,5 @@
-"""tests/units.py on a small protocol/ made here: the tree as the table has it passes, and each check fails where one
-thing is broken on purpose, by the one finding predicted and no other. Needs clang++ (skipped otherwise)."""
+"""Tests of tests/units.py on a small protocol/ made here. It passes as the table has it, and a change that breaks a
+check gives exactly the findings predicted. Skipped without clang++."""
 import shutil
 import subprocess
 import tempfile
@@ -14,7 +14,7 @@ namespace protocol {
 struct Name {
 	int step = 0;
 };
-struct Switches {
+struct OptimizationSwitches {
 	bool parity = true;
 };
 }
@@ -36,12 +36,12 @@ public:
 namespace protocol {
 class Run {
 public:
-	Run(Log &log, const Switches &switches) : log(log), switches(switches) {}
+	Run(Log &log, const OptimizationSwitches &switches) : log(log), switches(switches) {}
 	void step(const Name &n);
 	int at = 0;
 private:
 	Log &log;
-	const Switches &switches;
+	const OptimizationSwitches &switches;
 };
 }
 """,
@@ -76,7 +76,7 @@ public:
 	Node() : parity(switches.parity), run(log, switches) {}
 	void leave();
 private:
-	Switches switches;
+	OptimizationSwitches switches;
 	bool parity;
 	Log log;
 	Run run;
@@ -103,7 +103,7 @@ wiring	Node::Node
 optimize	on
 """,
 }
-# a bundle of references: every field const or a reference, one of them to another unit's state
+# a bundle of references: every field is const or a reference, and one is to another unit's state
 HOST = "struct Host {\n\tconst int id;\n\tLog &log;\n};\n"
 
 
@@ -132,12 +132,12 @@ class UnitsTest(unittest.TestCase):
         return rc, new, "\n".join(say)
 
     def breaks(self, path, old, new, *keys):
-        """that one change fails the check by these findings and no other; undone, the file is as it was: it passes"""
+        """This change makes the check fail with these findings and no others. Without it the check passes."""
         before = (self.root / path).read_bytes() if (self.root / path).exists() else None
         self.change(path, old, new)
         rc, found, said = self.check()
         self.assertEqual((rc, found), (1, sorted(keys)), said)
-        self.assertEqual(said.count("NEW, check "), len(keys), said)       # each said as new, with what to do about it
+        self.assertEqual(said.count("NEW, check "), len(keys), said)
         self.assertIn("The code does something the table forbids, and it is not owed. Change the code.", said)
         if before is None:
             (self.root / path).unlink()
@@ -164,8 +164,8 @@ class UnitsTest(unittest.TestCase):
                     (2, "serving/run", "step", "serving/log", "last"))
 
     def test_2_a_bundle_of_references_hides_nothing(self):
-        # the write is reached through a parameter's member that is a reference: seen where the field is named. (The
-        # bundle itself is check 4's, and the rule may not write the log at all)
+        # The write goes through a reference that the parameter holds. Check 4 finds the bundle, and that its reference
+        # to a log the unit only reads is not const.
         self.breaks("protocol/exchange/wants.cpp", "}\n}\n",
                     "}\nstruct Bag {\n\tLog &log;\n};\nvoid through(Bag &bag)\n{\n\tbag.log.last = 1;\n}\n}\n",
                     (2, "exchange/wants", "through", "serving/log", "last"), (4, "Bag", "-", "-", "bundle"),
@@ -263,7 +263,7 @@ class UnitsTest(unittest.TestCase):
         self.assertIn("NO MORE: units.tsv:10: Host is listed as leaving and is gone", said)
 
     def test_a_member_claimed_is_its_claimers(self):
-        # Run::at is the log's by the table: Run::step, the run's, writes a field of another unit
+        # The table gives Run::at to serving/log, so Run::step writes another unit's field.
         self.change("tests/units.tsv", "unit\tserving/log\tstate\t-\t", "unit\tserving/log\tstate\tRun::at\t")
         rc, found, said = self.check()
         self.assertEqual((rc, found), (1, [(2, "serving/run", "step", "serving/log", "at")]), said)
@@ -273,8 +273,8 @@ class UnitsTest(unittest.TestCase):
         self.assertIn("NO MORE: units.tsv:3: unit serving/log claims Run::gone, which is not there", said)
 
     def test_prune_takes_out_all_that_holds_no_more_and_adds_nothing(self):
-        # an owed line that holds no more, a claim of what is not there, a member listed and not touched, a leaving
-        # class gone, and one with fewer members than its line says
+        # an owed line that is not so, a claim of what is not there, a member listed and not touched, a leaving class
+        # that is gone, and one with fewer members than its line says
         self.change("protocol/serving/run.h", "class Run {", HOST + "class Run {")
         self.change("tests/units.tsv", "state\t-\tstate:log", "state\tRun::gone\tstate:log")
         self.change("tests/units.tsv", "serving/log(reach)", "serving/log(reach,last)")
@@ -287,7 +287,7 @@ class UnitsTest(unittest.TestCase):
         self.assertIn("pruned: 5 things that hold no more taken out of units.tsv, nothing added", said)
         self.assertEqual((self.root / "tests/units.tsv").read_text(),
                          TREE["tests/units.tsv"] + "leaving\tHost\t2\tthe run is made with its log\n")
-        # ... and what the code does anew it leaves for whoever runs it to decide
+        # What the code does against the table is not added to it.
         self.change("protocol/serving/run.cpp", "\tlog.put(n);\n", "\tlog.put(n);\n\tlog.last = 7;\n")
         before = (self.root / "tests/units.tsv").read_text()
         rc, found, said = self.check(prune=True)
@@ -295,7 +295,7 @@ class UnitsTest(unittest.TestCase):
         self.assertEqual((self.root / "tests/units.tsv").read_text(), before)
 
     def test_a_method_called_on_a_value_of_its_own_writes_no_one(self):
-        # the rule makes a log of its own and puts into it: the log's unit is read (its class used), not written
+        # The rule puts into a log that it made itself: it uses the log's unit, and writes nothing of it.
         self.change("protocol/exchange/wants.cpp", "}\n}\n",
                     "}\nint tried()\n{\n\tLog mine;\n\tmine.put(Name{});\n\treturn mine.reach();\n}\n}\n")
         self.change("tests/units.tsv", "serving/log(reach)", "serving/log(reach,put)")
@@ -320,8 +320,8 @@ class UnitsTest(unittest.TestCase):
                                                     "    added: owed\t3\texchange/wants\tof\tserving/run\tat"])
 
     def test_a_class_template_is_seen_through_its_instantiations(self):
-        # its constructor is found where it is written; a member's call of what its argument is has no target known
-        # until the template is instantiated, and then what the instantiation writes is the member's
+        # What a template writes through its argument's type is known only where it is instantiated. It counts for the
+        # template's member.
         keeper = ("template <class Of> class Keeper {\npublic:\n\texplicit Keeper(Of &of) : of(of) {}\n"
                   "\tvoid keep()\n\t{\n\t\tof.last = 7;\n\t}\nprivate:\n\tOf &of;\n};\n")
         self.change("protocol/serving/run.h", "class Run {", keeper + "class Run {")
@@ -334,11 +334,10 @@ class UnitsTest(unittest.TestCase):
         self.assertIn("Keeper::keep writes Log::last, a field of serving/log", said)
 
     def test_what_a_templates_arguments_bring_from_above_is_not_the_templates(self):
-        # a mechanism of base/ kept by the run with a value of the log's: its instantiation compares two logs, which
-        # the template could not name; were it counted, base/names would touch serving/log
-        self.change("protocol/base/names.h", "struct Switches {",
+        # OnChange<Log> compares two logs. If that counted for the template, base/names would touch serving/log.
+        self.change("protocol/base/names.h", "struct OptimizationSwitches {",
                     "template <class Key> class OnChange {\npublic:\n\tbool is(const Key &key) const\n\t{\n"
-                    "\t\treturn last == key;\n\t}\nprivate:\n\tKey last;\n};\nstruct Switches {")
+                    "\t\treturn last == key;\n\t}\nprivate:\n\tKey last;\n};\nstruct OptimizationSwitches {")
         self.change("protocol/serving/log.h", "\tint last = 0;\n",
                     "\tint last = 0;\n\tbool operator==(const Log &) const = default;\n")
         self.change("protocol/serving/run.cpp", "\tlog.put(n);\n", "\tlog.put(n);\n\tOnChange<Log>().is(log);\n")
@@ -353,7 +352,7 @@ class UnitsTest(unittest.TestCase):
         rc, found, said = self.check()
         self.assertEqual((rc, found), (0, []), said)
         self.assertIn("not seen: 2 calls of a target not known, in 1 functions' templates and generic lambdas", said)
-        # ... instantiated, what it touches is seen as the template's: the lambda's write of the log's field
+        # Once the template is instantiated, its call of the lambda is seen, and the lambda writes the log's field.
         self.change("protocol/serving/run.cpp", "\tlog.put(n);\n",
                     "\tlog.put(n);\n\teach(log, [](Log &l) { l.last = 7; });\n")
         self.change("protocol/serving/run.h", "\tgone.done(log);\n", "")

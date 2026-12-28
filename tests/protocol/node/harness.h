@@ -1,8 +1,7 @@
 // Shared by the node's tests. OneNode runs one node by hand: its network, compute side and storage only record what the
-// node asks of them. NodeMessage is what another node says to it.
+// node asks of them.
 //
-// Most datagrams it hears come from the last node of the layout, which keeps saying what `last_node_message` holds.
-// That node sends a value in one piece unless a test does otherwise (OneNode::receive_value).
+// Most datagrams the node hears come from the last node of the layout, which says what `last_node_message` holds.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -131,7 +130,7 @@ struct Storage : NodeStorage {
 	std::vector<StoredLog> stored_logs() const override { return found_logs; }
 	std::vector<RequestMark> stored_marks() const override { return found_marks; }
 
-	// Weights and tables: the ranges to read, the ranges to write, the objects it holds whole since the start. And
+	// Weights and tables: the ranges to read, the ranges to write, the objects stored whole since the start, and
 	// the table rows to read.
 	std::vector<ValueName> range_reads, range_writes, stored_objects;
 	std::vector<ValueName> row_reads;
@@ -143,7 +142,7 @@ struct Storage : NodeStorage {
 		row_reads.push_back(rows);
 	}
 
-	// Logs: the values written and read, the logs dropped. The same for the request headers, with the bytes
+	// Logs: the values written and read, and the logs dropped. The same for the request headers, with the bytes
 	// written. And the marks written.
 	LogValues log_writes, log_reads;
 	std::vector<LogId> logs_dropped;
@@ -217,8 +216,8 @@ inline Bytes shared_input_bytes(const ValueName &name)
 
 // ---- what another node says
 
-// Answers for a value it was asked for: it holds the value, with `ahead` bytes queued before it; or it does not, and
-// keeps the ask.
+// Answers for a value that a node was asked for: it holds the value, with `bytes_ahead` bytes queued before it; or it
+// does not, and keeps the ask.
 inline Answer held_answer(const ValueName &name, uint32_t bytes_ahead = 0)
 {
 	return { .name = name, .is_held = true, .bytes_ahead = bytes_ahead };

@@ -4,25 +4,23 @@
 
 namespace protocol {
 
-// Invariant: everything read here is in RunInputsKey, except what step_inputs_outputs depends on besides
-// (RequestRun::StepCacheKey).
+// Everything read here must be in RunInputsKey, apart from what Lane::step_inputs_outputs depends on besides: what is
+// cached from this list is computed again only when the key changes.
 std::vector<RunInput> list_run_inputs(const Lane &lane, const HostedShard &hosted_shard)
 {
 	using Kind = RunInput::Kind;
 	const RequestHeaders::LoadedRequest *request = lane.loaded_request();
 	if (!request)
 		return { RunInput{ .kind = Kind::request } };
-	// the inputs of the on-demand values
 	std::vector<RunInput> inputs{ RunInput{ .kind = Kind::on_demand_inputs } };
 	const KvCacheState &kv_cache = lane.run()->kv_cache;
 	if (!hosted_shard.is_loaded() || kv_cache.last_step == no_step)
 		return inputs;
-	// The current step's all-reduces, all of them at once: a node provides its partial sum as soon as it is made,
-	// and the handoff was on its way before the step began. Only the one the step waits at blocks it. They are
-	// asked for even if every other node is far past this step: then the values are in those nodes' logs.
+	// All of the current step's all-reduces, not only the one it waits at: other nodes may be ahead of this one and
+	// have their partial sums.
 	if (kv_cache.step)
 		for (const Allreduce &allreduce : kv_cache.step->inputs_outputs.allreduces) {
-			const bool is_waited_for = kv_cache.step->waiting_allreduce == (int)allreduce.number;
+			const bool is_waited_for = kv_cache.step->waiting_allreduce == allreduce.number;
 			const BlockedSince blocked_since =
 				is_waited_for ? BlockedSince::compute_stopped : BlockedSince::not_blocking;
 			inputs.push_back(RunInput{ .kind = Kind::allreduce,
@@ -30,17 +28,13 @@ std::vector<RunInput> list_run_inputs(const Lane &lane, const HostedShard &hoste
 				.allreduce = allreduce,
 				.blocked_since = blocked_since });
 		}
-	// The all-reduces of the node's own stage are asked for one step ahead: those of the next step, once the
-	// current step has all its sums or while there is no current step. If they were asked for only when the step
-	// begins, one lost ask would hold the step up. The head's all-reduce is not asked for ahead: its partial sums
-	// are made on demand, once the step has ended.
+	// The all-reduces of the node's own stage are asked for one step ahead, so that one lost ask does not hold a
+	// step up. The head's is not: its partial sums are made from the last stage's output of that step.
 	int32_t early_step = no_step;
 	if (!kv_cache.step)
 		early_step = kv_cache.last_step + 1;
 	else if (has_all_stage_sums(lane))
 		early_step = kv_cache.step->step + 1;
-	// What the next steps take from the stage before: the input and the handoff; and the table rows. While there is
-	// no current step, the run is stopped for the input and the table rows of the first of these steps.
 	for (int32_t step = kv_cache.last_step + 1;
 		step <= kv_cache.last_step + fetch_ahead_steps && step < request->steps.step_count(); step++) {
 		if (kv_cache.step && kv_cache.step->step >= step)
@@ -102,7 +96,6 @@ bool has_all_stage_sums(const Lane &lane)
 
 namespace {
 
-// the shard's own partial sum of the all-reduce
 ValueName partial_sum_of(const Allreduce &allreduce, int32_t shard)
 {
 	return partial_sum_name(allreduce.sum.request, shard, allreduce.number, allreduce.sum.step);
@@ -170,7 +163,7 @@ AllreduceChange update_allreduce_state(
 	if (name.kind == ValueKind::sum) {
 		update_value(state.sum, state.sum_position());
 		for (size_t index = 0; index < state.slices.size(); index++)
-			if (name.slice < 0 || state.slices[index].name.slice == name.slice)
+			if (name == allreduce.sum || name == state.slices[index].name)
 				update_value(state.slices[index], state.slice_position(index));
 		return change;
 	}

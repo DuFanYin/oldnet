@@ -41,9 +41,9 @@ bool Roster::set_own_entry(const Incarnation &incarnation, int32_t shard, const 
 		.storage_diff = storage_diff,
 		.former_shards = std::move(former_shards) };
 	const bool is_first = own_entry_.node != env_.id;
-	if (!is_first &&
-		(entry.shard != own_entry_.shard || entry.storage_diff != own_entry_.storage_diff ||
-			entry.former_shards != own_entry_.former_shards))
+	const bool is_different = entry.shard != own_entry_.shard || entry.storage_diff != own_entry_.storage_diff ||
+		entry.former_shards != own_entry_.former_shards;
+	if (!is_first && is_different)
 		entry.version++;
 	if (!is_first && entry == own_entry_)
 		return false;
@@ -72,8 +72,7 @@ void Roster::store_entry(const RosterEntry &entry)
 	stored.changed_in_version = ++version_;
 	digest_ ^= stored.digest;
 	by_last_change_.emplace(stored.changed_in_version, entry.node);
-	// In its own placement a node is always at its home. It asks nothing of itself, and its home gives it its
-	// position among the askers.
+	// In its own placement a node is always at its home, wherever it is. The placement serves to find other nodes.
 	const int32_t shard = entry.node == env_.id ? env_.layout.home_shard(env_.id) : entry.shard;
 	placement_.update_node(entry.node, shard, entry.former_shards, entry.storage_diff.extra_shards());
 }
@@ -89,7 +88,7 @@ bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_in
 	// From an earlier process: it says nothing of the roster its node has now.
 	if (sync_state.has_been_heard && incarnation < sync_state.incarnation)
 		return false;
-	// A new process starts with an empty roster.
+	// A later process of the node began with an empty roster.
 	if (sync_state.has_been_heard && incarnation != sync_state.incarnation)
 		sync_state = PeerSyncState{};
 	sync_state.incarnation = incarnation;
@@ -114,8 +113,8 @@ bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_in
 						       : has_unsent_entries(sync_state);
 	// If the peer sent entries and the rosters still differ, answering keeps the exchange going.
 	if (!has_more && datagram.roster_entries.empty()) {
-		// Nothing to send, and the peer sent nothing: it has what is missing here. It is sent the digest alone,
-		// at most once per retry interval, so that it sends that.
+		// This node has nothing to send, and the peer sent nothing: the peer has what is missing here. It gets
+		// the digest alone, at most once per retry interval, so that it sends that.
 		if (sync_state.is_unechoed() ||
 			(sync_state.digest_sent_at != 0 && now - sync_state.digest_sent_at < env_.retry_interval()))
 			return false;
@@ -141,9 +140,8 @@ void Roster::merge_entries(PeerSyncState &sync_state, const std::vector<RosterEn
 		sync_state.sent_last_version = version_;
 }
 
-// Handles entries for this node that another node keeps. From then on this node keeps its own entry in the roster, so
-// that an older one there is replaced. If one of this incarnation differs from its own and is not earlier, its own
-// takes a higher version. One of another incarnation is noted for the caller (conflicting_incarnation).
+// Handles entries for this node that another node keeps. From then on this node has its own entry in the roster, so
+// that the other one is replaced there.
 void Roster::reissue_own_entry(const std::vector<RosterEntry> &entries)
 {
 	bool sender_has_own_entry = false;

@@ -1,6 +1,4 @@
-// Tests of a value in pieces (protocol/transport/pieces.h): the pieces an ask covers, the parity of a group, and
-// PieceAssembly: pieces in any order and repeated, a parity before or after its pieces, what to ask for next, and a
-// value that changes its size. The value has five pieces, the last one short.
+// Tests of a value in pieces (protocol/transport/pieces.h). The value has five pieces, the last one short.
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -14,8 +12,7 @@ using namespace protocol;
 namespace {
 
 using Put = PieceAssembly::AddResult;
-using Gap = PieceAssembly::Gap;
-using Gaps = std::vector<Gap>;
+using ByteRanges = std::vector<ByteRange>;
 
 const RequestId r1{ 9, 1 };
 const ValueName name = token_name(r1, 3);
@@ -33,11 +30,10 @@ const std::vector<char> value = value_of(4 * piece_bytes + 100);
 Piece piece(uint32_t k) { return make_piece(name, value, k * piece_bytes); }
 Piece parity(uint32_t first, uint32_t count) { return make_parity(name, value, first * piece_bytes, count); }
 
-Gaps gaps(const PieceAssembly &assembly, uint32_t window) { return assembly.find_missing(window).gaps; }
+ByteRanges ranges(const PieceAssembly &assembly, uint32_t window) { return assembly.find_missing(window).ranges; }
 
 }  // namespace
 
-// An ask covers the pieces from its offset on, for its length or the window, up to the value's end
 TEST(pieces_covered_by_an_ask)
 {
 	CHECK(asked_piece_offsets(Ask{ request_name(r1), 0, 0 }, 3 * piece_bytes, 2 * piece_bytes) ==
@@ -59,8 +55,6 @@ TEST(pieces_covered_by_an_ask)
 	CHECK(pieces[0].name == token_name(r1, 3));
 }
 
-// A parity is the xor of its pieces, and any one of them is the parity xor the others, also the value's shorter last
-// piece
 TEST(pieces_a_parity_rebuilds_any_piece_of_its_group)
 {
 	const ValueName name = partial_sum_name(r1, 300, 41, 12);
@@ -110,7 +104,6 @@ TEST(pieces_a_parity_rebuilds_any_piece_of_its_group)
 	CHECK(!is_valid_parity(make_piece(name, bytes, 0)));
 }
 
-// The pieces make the value in any order, and a repeated piece changes nothing
 TEST(pieces_make_the_value_in_any_order)
 {
 	for (const std::vector<uint32_t> &order :
@@ -132,7 +125,6 @@ TEST(pieces_make_the_value_in_any_order)
 	CHECK(empty.bytes.empty());
 }
 
-// A parity that comes when one of its pieces is missing rebuilds that piece. When none is missing it does nothing
 TEST(pieces_a_parity_rebuilds_the_only_missing_piece)
 {
 	for (uint32_t lost : { 1u, 4u }) {  // 4: the value's last piece, shorter than the parity
@@ -149,8 +141,6 @@ TEST(pieces_a_parity_rebuilds_the_only_missing_piece)
 	}
 }
 
-// A parity that comes when more than one of its pieces is missing is kept. Once only one is missing, that one is
-// rebuilt
 TEST(pieces_a_parity_is_kept_until_one_piece_is_missing)
 {
 	PieceAssembly assembly;
@@ -158,11 +148,11 @@ TEST(pieces_a_parity_is_kept_until_one_piece_is_missing)
 	CHECK(assembly.find_missing_in_parity_group().empty());
 	CHECK(assembly.add_piece(parity(1, 3)) == Put::parity_kept);
 	CHECK(assembly.missing_count == 4);
-	CHECK(assembly.find_missing_in_parity_group() == (Gaps{ { piece_bytes, 3 * piece_bytes } }));
+	CHECK(assembly.find_missing_in_parity_group() == (ByteRanges{ { piece_bytes, 3 * piece_bytes } }));
 	CHECK(assembly.add_piece(piece(2)) == Put::stored);
 	CHECK(assembly.missing_count == 3);
 	CHECK(assembly.find_missing_in_parity_group() ==
-		(Gaps{ { piece_bytes, piece_bytes }, { 3 * piece_bytes, piece_bytes } }));
+		(ByteRanges{ { piece_bytes, piece_bytes }, { 3 * piece_bytes, piece_bytes } }));
 	CHECK(assembly.add_piece(piece(4)) == Put::stored);  // not of its group: the parity is still kept
 	CHECK(assembly.missing_count == 2);
 	CHECK(assembly.add_piece(piece(3)) == Put::stored);
@@ -172,7 +162,6 @@ TEST(pieces_a_parity_is_kept_until_one_piece_is_missing)
 	CHECK(assembly.find_missing_in_parity_group().empty());
 }
 
-// Of two parities that could not be used yet, the later one is kept
 TEST(pieces_the_later_parity_is_kept)
 {
 	PieceAssembly assembly;
@@ -183,13 +172,12 @@ TEST(pieces_the_later_parity_is_kept)
 	CHECK(assembly.add_piece(piece(2)) == Put::stored);
 	CHECK(assembly.add_piece(piece(3)) == Put::stored);  // and with it the last piece, from the kept parity
 	CHECK(assembly.missing_count == 1);
-	CHECK(gaps(assembly, 5 * piece_bytes) == (Gaps{ { piece_bytes, piece_bytes } }));
+	CHECK(ranges(assembly, 5 * piece_bytes) == (ByteRanges{ { piece_bytes, piece_bytes } }));
 	// a parity of one piece is that piece
 	CHECK(assembly.add_piece(parity(1, 1)) == Put::stored);
 	CHECK(assembly.bytes == value);
 }
 
-// A piece rebuilt from one parity may leave only one missing in the kept parity's group: that one is rebuilt too
 TEST(pieces_a_rebuilt_piece_completes_the_kept_parity)
 {
 	PieceAssembly assembly;
@@ -202,36 +190,35 @@ TEST(pieces_a_rebuilt_piece_completes_the_kept_parity)
 	CHECK(assembly.bytes == value);
 }
 
-// What to ask for next: the missing pieces within a window from the first missing one, in at most sixteen gaps
+// At most sixteen ranges are given.
 TEST(pieces_still_missing_are_found_within_a_window)
 {
 	PieceAssembly assembly;
-	CHECK(gaps(assembly, 2 * piece_bytes).empty());  // nothing has arrived: the whole window is asked for
+	CHECK(ranges(assembly, 2 * piece_bytes).empty());  // nothing has arrived: the whole window is asked for
 	CHECK(assembly.find_missing(2 * piece_bytes).first_offset == 0);
 	CHECK(assembly.add_piece(piece(0)) == Put::stored);
 	CHECK(assembly.add_piece(piece(3)) == Put::stored);
-	CHECK(gaps(assembly, 2 * piece_bytes) == (Gaps{ { piece_bytes, 2 * piece_bytes } }));
+	CHECK(ranges(assembly, 2 * piece_bytes) == (ByteRanges{ { piece_bytes, 2 * piece_bytes } }));
 	CHECK(assembly.find_missing(2 * piece_bytes).first_offset == piece_bytes);
-	CHECK(gaps(assembly, 1) == (Gaps{ { piece_bytes, piece_bytes } }));  // a window ends with the piece it ends in
-	CHECK(gaps(assembly, 4 * piece_bytes) ==
-		(Gaps{ { piece_bytes, 2 * piece_bytes }, { 4 * piece_bytes, piece_bytes } }));
-	CHECK(gaps(assembly, 100 * piece_bytes) == gaps(assembly, 4 * piece_bytes));
+	// a window ends with the piece it ends in
+	CHECK(ranges(assembly, 1) == (ByteRanges{ { piece_bytes, piece_bytes } }));
+	CHECK(ranges(assembly, 4 * piece_bytes) ==
+		(ByteRanges{ { piece_bytes, 2 * piece_bytes }, { 4 * piece_bytes, piece_bytes } }));
+	CHECK(ranges(assembly, 100 * piece_bytes) == ranges(assembly, 4 * piece_bytes));
 	for (uint32_t k : { 1u, 2u, 4u })
 		CHECK(assembly.add_piece(piece(k)) == Put::stored);
-	CHECK(gaps(assembly, 2 * piece_bytes).empty());  // none is missing
+	CHECK(ranges(assembly, 2 * piece_bytes).empty());  // none is missing
 
 	const std::vector<char> large_value = value_of(40 * piece_bytes);
 	PieceAssembly every_other;
 	for (uint32_t k = 1; k < 40; k += 2)
 		CHECK(every_other.add_piece(make_piece(name, large_value, k * piece_bytes)) == Put::stored);
-	const Gaps found = gaps(every_other, 40 * piece_bytes);
+	const ByteRanges found = ranges(every_other, 40 * piece_bytes);
 	CHECK(found.size() == 16);
-	CHECK(found.front() == (Gap{ 0, piece_bytes }));
-	CHECK(found.back() == (Gap{ 30 * piece_bytes, piece_bytes }));
+	CHECK(found.front() == (ByteRange{ 0, piece_bytes }));
+	CHECK(found.back() == (ByteRange{ 30 * piece_bytes, piece_bytes }));
 }
 
-// Whether the first half of a window has arrived, whatever arrived of the second. Never true of the value's last
-// window, because nothing follows it
 TEST(pieces_tell_when_half_a_window_has_arrived)
 {
 	const std::vector<char> large_value = value_of(20 * piece_bytes);
@@ -258,7 +245,7 @@ TEST(pieces_tell_when_half_a_window_has_arrived)
 	CHECK(!assembly.has_first_half_of_window(30 * piece_bytes, 4 * piece_bytes));  // past the end
 }
 
-// A piece of another total size starts the value over: the pieces before it are dropped, and the kept parity with them
+// The kept parity is dropped too.
 TEST(pieces_of_another_total_size_start_the_value_over)
 {
 	PieceAssembly assembly;
@@ -273,7 +260,6 @@ TEST(pieces_of_another_total_size_start_the_value_over)
 	CHECK(assembly.bytes == shorter);
 }
 
-// A piece is valid at a piece boundary, within the value, and as long as the piece there
 TEST(pieces_that_are_malformed_are_rejected)
 {
 	CHECK(PieceAssembly::is_valid(piece(0)));

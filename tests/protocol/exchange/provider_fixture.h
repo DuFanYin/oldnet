@@ -89,11 +89,22 @@ struct OneProvider : lane_fixture::OneLane {
 		recorded_asks.emplace(node, name);
 		return provider.answer_asks(datagram, node_record, now).answers.at(0);
 	}
-	// How many of those asks this table keeps.
+	// How many of recorded_asks this table keeps.
 	size_t count_kept(const KeptAskTable &table) const
 	{
 		return (size_t)std::count_if(recorded_asks.begin(), recorded_asks.end(),
 			[&](const auto &ask) { return table.find(ask.second, ask.first) != nullptr; });
+	}
+	// How many of them the hook keeps.
+	size_t count_kept_by_hook() const
+	{
+		std::set<int32_t> askers;
+		for (const auto &[asker, name] : recorded_asks)
+			askers.insert(asker);
+		size_t count = 0;
+		for (int32_t asker : askers)
+			count += kept_ask_provider.expected_refresh_from(asker).count;
+		return count;
 	}
 	// The names of the run that came to be held or were dropped since the last call, table rows read from its
 	// storage included.

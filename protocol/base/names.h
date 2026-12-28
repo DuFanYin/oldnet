@@ -20,14 +20,15 @@ constexpr int32_t no_node = -1;            // neither a node nor a requester
 constexpr int32_t no_shard = -1;
 constexpr int no_stage = -1;
 constexpr int32_t no_token = -1;
-// The handoff's all-reduce number. A stage before the last ends each step with it: this stage makes the partial sums,
-// the next stage sums them.
+constexpr int16_t no_slice = -1;
+// The number of the handoff, the all-reduce that a stage before the last ends each step with: this stage makes the
+// partial sums, the next stage sums them. A stage's own all-reduces are numbered from 0.
 constexpr uint8_t handoff_allreduce = 254;
 constexpr uint8_t head_allreduce = 255;   // the head's: an argmax over every shard's rows of the head
 constexpr int32_t fetch_ahead_steps = 2;  // a node asks for the inputs of this many steps past its KV cache
 
-// A request's id. The requester picks `number` above the highest number it has heard of and above every number it has
-// used. So ids are unique, and the later of a requester's requests has the higher number.
+// The requester takes a `number` above the highest it has heard of and above every one it has used. So its ids are
+// unique, and the later of its requests has the higher number.
 struct RequestId {
 	int32_t requester = no_node;  // its endpoint (no_node: no request)
 	uint32_t number = 0;
@@ -35,8 +36,8 @@ struct RequestId {
 	explicit operator bool() const { return requester >= 0; }
 	std::string str() const;
 };
-// The order in which every node computes requests: the lower number first, so a new request queues behind those already
-// known. Two requesters may pick the same number at the same time; then the lower requester goes first.
+// The order in which every node computes requests: the lower number first, so that a request queues behind those its
+// requester had heard of. Two requesters may take one number; then the lower requester goes first.
 struct RequestOrder {
 	bool operator()(const RequestId &a, const RequestId &b) const
 	{
@@ -46,11 +47,8 @@ struct RequestOrder {
 	}
 };
 
-// The kinds of values, with their notation: `g` is a stage, `q` a shard, `j` an all-reduce, `i` a step.
-//
-// An all-reduce may be exchanged in slices. A(q, j, i)/r is slice r of the added bytes of q's partial sum, preceded by
-// q's own bytes if q has rank r. S(g, j, i)/r is the same slice of the sum; the shard of rank r of the stage that sums
-// makes it (protocol/base/reduce.h).
+// The kinds of values, with their notation: `g` is a stage, `q` a shard, `j` an all-reduce, `i` a step. A partial sum
+// and a sum may be exchanged in slices, A(q, j, i)/r and S(g, j, i)/r. Graph::cut_slice says which bytes slice r has.
 enum class ValueKind : uint8_t {
 	request = 1,   // the request: its prompt and parameters
 	token,         // Y(i): the token that step i yields
@@ -62,18 +60,21 @@ enum class ValueKind : uint8_t {
 	tables,        // T(g, r): range r of stage g's tables; belongs to no request
 };
 
-// A value's name. The name determines every bit of the value, whichever node computes it or sends it. So a node stores
-// a value wherever it lacks it, no matter who sent it or when.
+// A value's name. It determines every bit of the value, whichever node computes or sends it. So a node may store a
+// value from anyone, whenever it arrives.
 //
-// Names are compared as 8-byte words and not field by field, because maps hold thousands of them. The request is
-// compared last: the names in one map mostly share it.
+// Names are ordered by stage or shard, then by slice, before anything else; KeptAskTable finds the slices of a value by
+// that. The order has no other meaning: names are compared as words and not field by field, because maps hold thousands
+// of them.
 struct ValueName {
 	ValueKind kind = ValueKind::request;
 	uint8_t allreduce_number = 0;  // partial_sum, sum: which all-reduce
-	int16_t slice = -1;            // partial_sum, sum: the slice's rank (-1: the whole value)
+	int16_t slice = no_slice;      // partial_sum, sum: the slice's rank (no_slice: the whole value)
 	int32_t stage_or_shard = 0;    // partial_sum, weights: the shard; other kinds: the stage
 	int32_t step = 0;              // weights, tables: the range; other kinds: the step
 	RequestId request;             // weights, tables: none
+
+	bool is_slice() const { return slice >= 0; }
 
 	// Each of these is valid only for the kinds named.
 	int stage() const { return stage_or_shard; }      // stage_output, sum, table_rows, tables
@@ -102,6 +103,8 @@ private:
 		return bytes;
 	}
 };
+// word() reads the fields where they lie, so there may be no padding. The wire format and the values' formats are
+// little-endian.
 static_assert(sizeof(ValueName) == 20 && sizeof(RequestId) == 8 && std::endian::native == std::endian::little);
 
 inline ValueName make_name(
@@ -138,7 +141,7 @@ inline ValueName slice_name(ValueName name, int rank)
 // The whole value that a slice belongs to. A name that is not a slice is returned unchanged.
 inline ValueName whole_name(ValueName name)
 {
-	name.slice = -1;
+	name.slice = no_slice;
 	return name;
 }
 inline ValueName weights_name(int32_t shard, int32_t range)
@@ -153,36 +156,36 @@ inline ValueName tables_name(int32_t stage, int32_t range)
 {
 	return make_name(RequestId{}, ValueKind::tables, 0, stage, range);
 }
-// Weights and tables. Storages hold them from the start. They belong to no request, and no step waits for them. A node
-// whose storage lacks them fetches them range by range. stored_object_name names the whole object that a range belongs
-// to, by its range 0.
+// Weights and tables. A storage holds them from the start of the run; a node whose storage lacks some fetches them
+// range by range. They belong to no request.
 inline bool is_stored_object(const ValueName &name)
 {
 	return name.kind == ValueKind::weights || name.kind == ValueKind::tables;
 }
+// The whole object that a range belongs to, named by its range 0.
 inline ValueName stored_object_name(ValueName range)
 {
 	range.step = 0;
 	return range;
 }
-// The request itself and its tokens. The request's headers hold them (RequestHeaders), not a step's memory or log.
+// The request itself and its tokens, which the request's headers hold (RequestHeaders).
 inline bool is_request_or_token(const ValueName &name)
 {
 	return name.kind == ValueKind::request || name.kind == ValueKind::token;
 }
-// A whole partial sum or sum. Its slices are cut from it.
+// A whole partial sum or sum: its slices are cut from it.
 inline bool can_be_sliced(const ValueName &name)
 {
-	return name.slice < 0 && (name.kind == ValueKind::partial_sum || name.kind == ValueKind::sum);
+	return !name.is_slice() && (name.kind == ValueKind::partial_sum || name.kind == ValueKind::sum);
 }
-// What an ask is for. An uplink sends a lower class only when nothing of a higher one is queued. The class depends on
-// who wants the value, not on its name: a step may wait for a sum that another node only backfills into its log. So
-// every ask carries its class (Ask::priority).
+// What an ask is for. An uplink sends a lower class only when nothing of a higher one is queued. The class goes with
+// the ask and not with the name, because one node's step may wait for a sum that another node only backfills into its
+// log.
 // - step: a step waits for the value. It is an input of the current step or of the next ones, an input of a value made
 //   for another node, or the request being computed.
-// - background: no step waits for the value yet: the weights of the shard the node is on, what its logs and headers
-//   lack.
-// - extra_copy: the value is only one more copy: the weights of a shard the node is not on, a stage's tables.
+// - background: no step waits for it yet: what the logs and headers lack, and the first copy of the weights of the
+//   shard the node is on.
+// - extra_copy: any other copy of weights, and tables.
 enum class Priority : uint8_t { step, background, extra_copy };
 constexpr size_t priority_count = 3;
 
@@ -195,16 +198,17 @@ struct Request {
 
 // RequestReport::held_token_count of a sender that does not hold the request itself.
 constexpr int32_t request_not_held = -1;
-// What a datagram says about one requester: its highest known request number, and how many of that request's tokens the
-// sender holds, consecutive from the first. The requester's earlier requests have ended. A requester that has every
-// token reports number + 1, which names no request.
+// What a datagram says about one requester: its highest request number that the sender knows, and how many of that
+// request's tokens the sender holds, consecutive from the first (a node counts those written in its storage). The
+// requester's earlier requests have ended. A requester that has every token reports the next number, which names no
+// request yet.
 struct RequestReport {
 	RequestId request;
 	int32_t held_token_count = request_not_held;
 	bool operator==(const RequestReport &) const = default;
 };
 
-// What a node says about itself in every datagram.
+// What a node says about itself in every datagram but a piece.
 struct NodeRecord {
 	int32_t shard = no_shard;  // no_shard: it is on none
 	bool is_loaded = false;    // the shard's weights are loaded: the node can compute
@@ -215,27 +219,26 @@ struct NodeRecord {
 // How far a node's log of a request is complete, at the stage of the shard it is on. Each number is the last step up to
 // which every step from 0 is logged (before_first_step: none is). `shared_through` counts the values that every node of
 // the stage logs alike. `partial_sums_through` counts the shard's own partial sums of the handoff, and stays
-// before_first_step at a stage without a handoff. Backfilling moves only the first: the partial sums come from
-// computing the steps.
+// before_first_step at a stage without a handoff. Backfilling moves only the first, because a node has these partial
+// sums only from computing the steps.
 struct LogProgress {
 	int32_t shared_through = before_first_step, partial_sums_through = before_first_step;
 	bool operator==(const LogProgress &) const = default;
 };
 
-// What a node says about its lane: its progress on the request named in the same datagram (NamedLaneRecord). A lane is
-// where a node computes requests, one at a time. A node has one.
+// What a node says about its lane: its progress on the request named with it (NamedLaneRecord). A lane is where a node
+// computes requests, one at a time. A node has one.
 struct LaneRecord {
 	int32_t kv_cache_step = no_step;  // the last step in its KV cache (no_step: it has no KV cache)
-	// The step it is computing (no_step: none). Progress within the step is not reported. Until its log has the
-	// step, the node counts as the producer of the step's values, not as their holder.
+	// The step it is computing (no_step: none). How far it is within the step is not said.
 	int32_t computing_step = no_step;
-	int32_t first_missing_token_step = 0;  // a step: it holds the tokens of all steps before this one
+	int32_t first_missing_token_step = 0;  // it holds the token of every step before this one
 	bool has_request = false;              // it holds the request itself
-	// The log at the stage of the shard the node is on. It may be ahead of the KV cache or behind it.
+	// the log at the stage of the shard the node is on
 	LogProgress log_progress = {};
 	bool operator==(const LaneRecord &) const = default;
 };
-inline const LaneRecord not_started_record;  // of a node that has not begun the request
+inline const LaneRecord not_started_record;  // of a node whose lane is not on the request
 
 // Names a request's log at one stage in a node's storage. The shard and the lane are not part of the name: a node that
 // left the stage, or whose lane went to another request and came back, finds the log again.

@@ -1,5 +1,5 @@
-// The endpoint outside the nodes that submits one request and collects its tokens. It decides nothing for the nodes.
-// Like the rest of the protocol it does no I/O and reads no clock.
+// The endpoint outside the nodes that submits one request and collects its tokens. Like the rest of the protocol it
+// does no I/O and reads no clock.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -17,18 +17,14 @@
 
 namespace protocol {
 
-// It picks its request's number itself: above the highest number a node reports (Datagram::lowest_free_request_number),
-// and above every number it used before. So the request queues behind the earlier ones. It repeats the request until
-// required_writers nodes have each said that they wrote it; a node speaks only for itself. From then on the request is
-// accepted: the nodes keep it, and nothing waits for the requester.
+// Its request's number is above the highest that a node reports (Datagram::lowest_free_request_number) and above every
+// one that any of its processes used, so the request queues behind the earlier ones. A number tells the nodes that this
+// requester's lower ones have ended. It repeats the request until required_writers nodes have each said that they wrote
+// it. From then on the request is accepted, and nothing waits for the requester. If the nodes lose the request all the
+// same, they learn of it again from what the requester keeps saying to one node, and fetch it from the requester.
 //
-// It fetches the tokens by name, one after the other, from nodes that hold them. Once it has them all, it announces its
-// next number, which names no request, until as many nodes wrote that. By it they know that this request ended. If
-// every node lost the request, they learn of it again from what the requester keeps saying, and fetch it from the
-// requester.
-//
-// Its numbers only grow, across all its processes, so a number tells the nodes that all lower ones ended. If a node
-// knows a higher number of this requester than the one it says, the request counts as ended (is_superseded).
+// It fetches the tokens one after the other. Once it has them all, it says its next number, which names no request,
+// until as many nodes have written that: so they know that the request has ended.
 class Requester {
 public:
 	// layout, model: the same as the nodes have. id: its endpoint (Layout::is_requester).
@@ -37,8 +33,9 @@ public:
 	Requester(const Requester &) = delete;
 	Requester &operator=(const Requester &) = delete;
 
-	// If attached, the ask for a token that no node is said to hold goes to a node for which this is true, if there
-	// is one, and is kept there. Otherwise the candidates are asked in rotation. peer: what the node says.
+	// With a forecast, the ask for a token that no node is said to hold goes to a node for which it is true, if
+	// there is one, each time to the same. Without one the candidates are asked in rotation. peer: what the node
+	// says.
 	using WillProduce = bool (*)(const Graph &graph, int32_t node, const PeerRecord &peer, const ValueName &token);
 	void set_producer_forecast(WillProduce will_produce) { will_produce_ = will_produce; }
 
@@ -66,12 +63,13 @@ public:
 	// false after start(): the request does not fit (request_fits)
 	bool has_started() const { return has_started_; }
 	bool has_all_tokens() const { return has_started_ && (int)tokens_.tokens.size() >= request_.n_gen; }
-	uint32_t highest_used_number() const { return highest_used_number_; }  // the highest number it has used
-	// enough nodes wrote the request: it is theirs to keep
+	uint32_t highest_used_number() const { return highest_used_number_; }
+	// Enough nodes have written the request. It may turn false again: a node that says later that it lost the
+	// request no longer counts. Only tests ask for it.
 	bool is_accepted() const { return writers_of_announced_.size() >= required_writers_ || has_all_tokens(); }
 	// It has every token, and enough nodes wrote its next number: it has nothing more to say.
 	bool is_finished() const { return has_all_tokens() && writers_of_announced_.size() >= required_writers_; }
-	bool is_superseded() const { return is_superseded_; }  // a node knows a higher number than the one it says
+	bool is_superseded() const { return is_superseded_; }  // a node knows a higher number: the request has ended
 	uint64_t started_at() const { return started_at_; }
 
 private:
@@ -100,7 +98,6 @@ private:
 	Datagram start_asking_datagram(int32_t to);
 	void send(int32_t to, Datagram &&datagram);
 
-	// the step that yields the first token
 	int32_t first_token_step() const { return steps_.prompt_step_count() - 1; }
 
 	NodeNetwork &network_;
@@ -118,9 +115,9 @@ private:
 	bool is_superseded_ = false;
 	uint64_t now_ = 0;
 	uint64_t started_at_ = 0;
-	uint32_t highest_used_number_ = 0;        // the highest number used: the one it says, once its request has one
+	uint32_t highest_used_number_ = 0;        // also the one it says now, once its request has one
 	const size_t required_writers_;           // how many nodes must write what it says
-	std::set<int32_t> writers_of_announced_;  // the nodes that last said they did
+	std::set<int32_t> writers_of_announced_;  // those whose last word is that they did
 	std::map<int32_t, uint64_t> told_at_;     // by node: when it was last told what the requester says now
 	WillProduce will_produce_ = nullptr;
 };

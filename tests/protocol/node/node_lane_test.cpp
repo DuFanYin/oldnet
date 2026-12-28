@@ -1,7 +1,5 @@
-// Tests of one node (protocol/node/node.h): its lane. The lane takes the values of the request it computes and of no
-// other, however late others come. After a switch nothing of the previous request is left, neither in the lane nor on
-// the compute side. Also: when the node goes to another request or to another shard, when a step begins, and what the
-// record says of it.
+// Tests of one node (protocol/node/node.h): which request its lane computes, when a step begins, when the node goes to
+// another shard, and the partial sums that it makes for the head.
 #include <cstdint>
 #include <set>
 #include <string>
@@ -13,8 +11,6 @@
 
 using namespace node_tests;
 
-// The node's state as one value (Node::state), and the events between two of them. A node that starts with an empty
-// storage pulls its shard's weights, stores them and loads them. Then it computes a request.
 TEST(node_state_and_its_events_follow_a_pull_a_load_and_a_request)
 {
 	OneNode fixture({ .is_storage_empty = true });
@@ -94,10 +90,8 @@ TEST(node_computes_the_first_request_in_order)
 		fixture.compute.ended_runs == std::vector<uint32_t>{ 1 });
 	CHECK(fixture.lane.record().first_missing_token_step == 0 &&
 		fixture.lane.record().log_progress == LogProgress{});
-	// Step 0's input is asked at once of node 0, its counterpart on stage 0. Node 0 has not answered yet, but by
-	// the layout it is about to make the value. It stays silent for a retry interval, so the next candidate, node
-	// 2, is asked. No other node is asked for the input. (Node 4 was asked for both requests and has not been heard
-	// since, so it is asked again only later.)
+	// Step 0's input is asked at once of node 0, the counterpart on stage 0. Node 0 stays silent for a retry
+	// interval, so the next candidate, node 2, is asked.
 	const ValueName input = stage_output_name(request_b, 0, 0);
 	CHECK(fixture.lane.record().kv_cache_step == before_first_step);
 	CHECK(fixture.net.asked(4, request_name(request_b)));
@@ -135,9 +129,9 @@ TEST(node_computes_the_first_request_in_order)
 
 // ---- when it goes from one request to another
 
-// A request comes that goes before the one whose KV cache the node has. The node computes on for a failure timeout, in
-// which it may hear that another node has every token of the new request, and only then switches. If a live node says
-// so in that time, it stays. If a failed node says so, whose word echoes nothing, it does not.
+// The node has a KV cache of the later request, so it computes on for a failure timeout. If a live node says in that
+// time that it has every token of the new request, the node stays. The word of a failed node, which echoes nothing,
+// does not count.
 TEST(node_switches_to_an_earlier_request_after_a_failure_timeout)
 {
 	const RequestId request_a{ 5, 2 }, request_b{ 6, 1 };
@@ -182,9 +176,8 @@ TEST(node_switches_to_an_earlier_request_after_a_failure_timeout)
 	}
 }
 
-// A failed node says that it has every token of the request, but echoes nothing: it sends, and hears nobody. It is as
-// failed after that word as before, so the request is computed on. Once a word from it echoes this node, it counts,
-// beginning with that very word.
+// Node 3, which failed, says that it has every token of the request, but echoes nothing: it sends, and hears nobody. So
+// it is still failed, and the request is computed on. Its first word that echoes this node counts.
 TEST(node_ignores_what_a_failed_node_says_of_requests_until_it_echoes)
 {
 	OneNode fixture;
@@ -205,8 +198,8 @@ TEST(node_ignores_what_a_failed_node_says_of_requests_until_it_echoes)
 	CHECK(fixture.lane.request() == request_b && fixture.lane.run_number() == 2);
 }
 
-// A requester says that it has every token of the request computed here. A requester is no node, so its word does not
-// count, and the KV cache is kept. When a live node says the same, the node goes to the next request.
+// A requester is no node, so its word does not count. When a live node says the same, the node goes to the next
+// request.
 TEST(node_keeps_its_kv_cache_when_only_a_requester_has_every_token)
 {
 	OneNode fixture;
@@ -222,10 +215,8 @@ TEST(node_keeps_its_kv_cache_when_only_a_requester_has_every_token)
 	CHECK(fixture.lane.request() == request_b);
 }
 
-// Within one datagram, what a node says of itself is taken before what it says of requests. So a failed node that is
-// alive by this very datagram is a witness by it. Node 2 has every token of a request. So has node 3, which is failed
-// when it first says so, and then is back. When node 2 fails after that, node 3 is still a witness, and the node does
-// not go back to the request.
+// Nodes 2 and 3 have every token of request a. Node 3 is failed when it first says so, and then is back. When node 2
+// fails after that, node 3 is still a witness, so the node does not go back to request a.
 TEST(node_counts_a_node_that_is_back_as_a_witness_from_the_same_datagram)
 {
 	OneNode fixture;
@@ -252,10 +243,9 @@ TEST(node_counts_a_node_that_is_back_as_a_witness_from_the_same_datagram)
 
 // ---- when a step begins
 
-// What a job tells the compute side about the next step (StepJob::next_has_same_size, next_tokens). The next step has
-// as many tokens: what is built for this step serves it too. The tokens of a prompt's next chunk, where the node reads
-// tables: their rows can be read ahead. Node 0 is on stage 0; the prompt has four tokens in chunks of two, and three
-// tokens are generated.
+// If the next step has as many tokens, what is built for this step serves it too (StepJob::next_has_same_size). The
+// table rows of a prompt's next chunk can be read ahead (StepJob::next_tokens). Node 0 is on stage 0, which reads
+// tables.
 TEST(node_tells_its_compute_side_about_the_next_step)
 {
 	OneNode fixture({ .id = 0 });
@@ -283,8 +273,8 @@ TEST(node_tells_its_compute_side_about_the_next_step)
 	}
 }
 
-// A step begins once its inputs are there, however far the other nodes are. Node 0 computes the chunks of a prompt one
-// after another, and its storage keeps up. Memory holds nothing of the finished steps.
+// Node 0 computes the six chunks of a prompt one after another, and its storage keeps up. Memory holds nothing of the
+// finished steps.
 TEST(node_begins_a_step_without_waiting_for_other_nodes)
 {
 	OneNode fixture({ .id = 0 });
@@ -305,9 +295,8 @@ TEST(node_begins_a_step_without_waiting_for_other_nodes)
 	CHECK(fixture.node.counts().steps_blocked_by_storage == 0);
 }
 
-// A step also waits for the storage, which may be at most two steps behind. With a storage that writes nothing, the
-// node stops after two steps. It goes on once the first of them is written, whatever the others do. What waits to be
-// written stays in memory, though no step takes it any more.
+// The storage may be at most two steps behind. It writes nothing at first, so the node stops after two steps, and goes
+// on once the first of them is written. What waits to be written stays in memory, though no step takes it any more.
 TEST(node_begins_no_step_while_its_storage_is_behind)
 {
 	OneNode fixture({ .id = 0 });
@@ -342,8 +331,8 @@ TEST(node_begins_no_step_while_its_storage_is_behind)
 	CHECK(fixture.compute.jobs.size() == 4 && fixture.node.logs().count_unwritten_steps() == 0);
 }
 
-// The first step of the next request also waits for what the previous request left to write. The storage writes
-// nothing: two steps of a wait, and a's third does not begin. Neither does b's first, until they are written.
+// The storage writes nothing, so two steps of request a wait, and its third does not begin. Neither does the first of
+// request b until they are written.
 TEST(node_begins_no_step_while_the_last_requests_values_are_unwritten)
 {
 	OneNode fixture({ .id = 0 });
@@ -372,9 +361,8 @@ TEST(node_begins_no_step_while_the_last_requests_values_are_unwritten)
 
 // ---- when it goes to another shard
 
-// A node moves to a vacant shard only after a node of its own shard with a lower id has said that it is there. It asks
-// that node, and then moves at once, dropping its KV cache in the middle of a step. With two stages of one shard, node
-// 2 is on shard 0 with node 0.
+// The node asks the lower node whether it is there, and moves once that node has answered, dropping its KV cache in the
+// middle of a step. With two stages of one shard, node 2 is on shard 0 with node 0.
 TEST(node_moves_to_a_vacant_shard_once_a_lower_node_is_on_its_own)
 {
 	OneNode fixture({ .id = 2 });
@@ -406,9 +394,8 @@ TEST(node_moves_to_a_vacant_shard_once_a_lower_node_is_on_its_own)
 
 // ---- the head's all-reduce
 
-// The record says which step the node computes, at the head too, and once the step is done, that the KV cache includes
-// it. What the node has made of the step meanwhile is in memory, to be given when asked for. Node 2 is on shard 2 of
-// two stages of two shards. In the head's all-reduce it is the partner of stage 0's shards 0 and 1.
+// What the node has made of the step meanwhile is in memory, to be given when asked for. Node 2 is on shard 2 of two
+// stages of two shards. In the head's all-reduce it is the partner of shards 0 and 1.
 TEST(node_record_gives_the_step_computed_until_the_step_is_done)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 2 });
@@ -436,9 +423,8 @@ TEST(node_record_gives_the_step_computed_until_the_step_is_done)
 	CHECK(fixture.lane.record().kv_cache_step == 0 && fixture.lane.record().computing_step == no_step);
 }
 
-// A partial sum of the head that the compute side makes for others belongs to the shard whose weights made it. Node 4
-// moves from shard 0 to shard 1, which its storage does not hold. It is on shard 1 at once, but has shard 0 loaded
-// until it has pulled the other weights. What its compute side makes meanwhile is shard 0's.
+// Node 4 moves from shard 0 to shard 1, which its storage does not hold. It is on shard 1 at once, but has shard 0
+// loaded until it has pulled the other weights.
 TEST(node_makes_head_partial_sums_of_the_shard_that_is_loaded)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 4 });
@@ -456,9 +442,9 @@ TEST(node_makes_head_partial_sums_of_the_shard_that_is_loaded)
 		!fixture.lane.is_in_memory(partial_sum_name(request_a, 1, head_allreduce, 0)));
 }
 
-// A partial sum of the head made for others needs no KV cache. It is asked of the compute side once, and is made and
-// given even if the KV cache is lost meanwhile. But it belongs to the weights that were loaded when it was asked for: a
-// new load answers nothing asked before it, so it is asked for anew.
+// A partial sum of the head is made from the last stage's output, without a KV cache. But it belongs to the weights
+// that were loaded when the compute side was asked for it: once others are loaded, what was asked before is not
+// answered.
 TEST(node_makes_a_head_partial_sum_even_if_its_kv_cache_is_lost)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 4 });
@@ -476,8 +462,8 @@ TEST(node_makes_a_head_partial_sum_even_if_its_kv_cache_is_lost)
 	CHECK(fixture.lane.is_in_memory(partial_sum_name(request_a, 0, head_allreduce, 0)) &&
 		fixture.compute.head_steps.size() == 1);
 	// Step 1's is asked for. Then the node moves to shard 1, pulls its weights and loads them. What was asked
-	// before is not answered any more, and its input is dropped with it. Asked for shard 1's partial sum of that
-	// step, the node takes the input again and asks its compute side.
+	// before is not answered, and its input is dropped with it. Asked for shard 1's partial sum of that step, the
+	// node takes the input again and asks its compute side.
 	fixture.hear_asks({ Ask{ .name = partial_sum_name(request_a, 0, head_allreduce, 1), .length = 65536 } });
 	fixture.receive_value(stage_output_name(request_a, 1, 1), stage_output_bytes(12, 'h'));
 	CHECK(fixture.compute.head_steps == (std::vector<int32_t>{ 0, 1 }));
@@ -498,9 +484,8 @@ TEST(node_makes_a_head_partial_sum_even_if_its_kv_cache_is_lost)
 	CHECK(fixture.lane.is_in_memory(partial_sum_name(request_a, 1, head_allreduce, 1)));
 }
 
-// A node of the last stage computes a step again and asks for the head's partial sum of it. The input, the last stage's
-// output of that step, is held until the partial sum is made, though no step of the node's own takes it, and is then
-// dropped. Node 4 has begun no step itself. The request has 16 steps, and step 5's partial sum is asked for.
+// A node of the last stage asks for the partial sum of step 5. Node 4, on the first stage, has begun no step itself. It
+// holds the input, the last stage's output of that step, until the partial sum is made, and then drops it.
 TEST(node_makes_the_head_partial_sum_of_a_step_it_never_began)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 4 });

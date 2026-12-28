@@ -1,5 +1,5 @@
-// The lane: its request, its values, how far its stage's log is, and its memory budget. lane_steps.cpp has the steps
-// and the compute side's answers; lane_replay.cpp has replay and backfill.
+// The lane's run, its values, its log's progress and its memory budget. lane_steps.cpp has the steps and the compute
+// side's answers; lane_replay.cpp has replay and backfill.
 #include "protocol/serving/lane.h"
 
 #include <algorithm>
@@ -11,6 +11,19 @@
 
 namespace protocol {
 
+Lane::Lane(const Env &env, const Verifier &verify, const HostedShard &hosted_shard, ComputeSide &compute,
+	NodeStorage &storage, Logs &logs, RequestHeaders &headers, ChangeList &changes)
+	: env_(env),
+	  verify_(verify),
+	  hosted_shard_(hosted_shard),
+	  compute_(compute),
+	  storage_(storage),
+	  logs_(logs),
+	  request_headers_(headers),
+	  changes_(changes)
+{
+}
+
 // ---- the request and its run
 
 bool Lane::switch_request(const std::optional<RequestId> &request)
@@ -19,7 +32,6 @@ bool Lane::switch_request(const std::optional<RequestId> &request)
 	if (next == request_id_)
 		return false;
 	if (run_) {
-		// the KV cache first, since the compute side finds it by its run; then the run, with all its other work
 		drop_kv_cache();
 		compute_.end_run(run_->id.number);
 		run_.reset();
@@ -38,29 +50,25 @@ bool Lane::advance()
 		start_empty_kv_cache();
 		return true;
 	}
-	if (start_log_reads())  // spec: LogReplay, Replay
+	if (start_log_reads())  // spec/decisions/log-replay: Replay
 		return true;
 	if (resume_step())
 		return true;
-	return start_step();  // spec: LogReplay, TakeInput and FinishStep
+	return start_step();  // spec/decisions/log-replay: TakeInput
 }
 
-// Called when the node leaves the shard, loads weights or is given another request, or when the compute side has lost
-// the KV cache. What was made with it stays in the stage's log.
 void Lane::drop_kv_cache()
 {
 	compute_.drop_kv_cache(run_->id.number);
 	run_->kv_cache = KvCacheState(++version_counter_);
 }
 
-// Looking once per reconcile is enough. The compute side answers through an input of its own, and the node reconciles
-// after it, so no stop is missed.
 void Lane::record_idle_since(uint64_t now)
 {
 	KvCacheState &kv_cache = run_->kv_cache;
 	if (kv_cache.step && kv_cache.step->is_computing())
-		kv_cache.idle_since = 0;
-	else if (kv_cache.idle_since == 0)
+		kv_cache.idle_since.reset();
+	else if (!kv_cache.idle_since)  // a KV cache just made counts like one whose computing has just stopped
 		kv_cache.idle_since = now;
 }
 
@@ -72,15 +80,14 @@ bool Lane::is_within_fetch_ahead(int32_t step) const
 
 // ---- what the node tells others of the lane
 
-// Which step values the node holds, others judge by log_progress alone (Graph::holds): the values of the current step
-// count only once they are in the stage's log.
 LaneRecord Lane::make_record() const
 {
 	LaneRecord lane_record;
 	if (!run_)
 		return lane_record;
 	const KvCacheState &kv_cache = run_->kv_cache;
-	lane_record.first_missing_token_step = request_headers_.first_missing_token_step(request_id_);
+	// 0 also if the request itself is not here: has_request tells the two apart
+	lane_record.first_missing_token_step = request_headers_.first_missing_token_step(request_id_).value_or(0);
 	lane_record.has_request = request_headers_.is_in_storage(request_name(request_id_));
 	lane_record.kv_cache_step = kv_cache.last_step;
 	lane_record.log_progress = log_progress();
@@ -93,7 +100,8 @@ std::string Lane::describe_waiting() const
 {
 	const KvCacheState &kv_cache = run_->kv_cache;
 	std::string line = std::format("; request {}: cache {}", request_id_.str(), kv_cache.last_step);
-	if (const RequestHeaders::LoadedRequest *request = loaded_request(); request && !request->tokens.empty()) {
+	const RequestHeaders::LoadedRequest *request = loaded_request();
+	if (request && !request->tokens.empty()) {
 		const auto &tokens = request->tokens;
 		const int32_t first = tokens.begin()->first, last = tokens.rbegin()->first;
 		line += std::format(", tokens of steps {} to {} ({})", first, last, tokens.size());
@@ -102,7 +110,7 @@ std::string Lane::describe_waiting() const
 		line += std::format(
 			", step {} {}", kv_cache.step->step, kv_cache.step->is_computing() ? "running" : "waiting");
 		if (!kv_cache.step->is_computing())
-			line += std::format(" at all-reduce {}", kv_cache.step->waiting_allreduce);
+			line += std::format(" at all-reduce {}", *kv_cache.step->waiting_allreduce);
 	}
 	return line;
 }
@@ -126,8 +134,8 @@ const StepInputsOutputs &Lane::step_inputs_outputs(int32_t step) const
 		});
 		return found->second;
 	}
-	// Entries far behind this step are dropped, except those of the next steps. A log is backfilled in step order,
-	// at most max_backfill_steps at a time (find_log_backfill), so older entries are not needed.
+	// A log is backfilled in step order, at most max_backfill_steps at a time (find_log_backfill), so entries
+	// further back are not needed again.
 	const int32_t max_backfill_steps = env_.max_providers();
 	const int32_t oldest_kept_step = step - max_backfill_steps;
 	std::erase_if(cached_steps, [&](const auto &entry) {
@@ -136,8 +144,6 @@ const StepInputsOutputs &Lane::step_inputs_outputs(int32_t step) const
 	return cached_steps.emplace(step, compute()).first->second;
 }
 
-// The rows depend on the step's own tokens and on the row_history_tokens tokens before them. A position past the prompt
-// has a token that a step made: the first such token comes from the last prompt step.
 Lane::RowTokens Lane::find_row_tokens(int tables_stage, int32_t step) const
 {
 	const std::vector<int32_t> &prompt = loaded_request()->request.prompt;
@@ -153,6 +159,7 @@ Lane::RowTokens Lane::find_row_tokens(int tables_stage, int32_t step) const
 			rows.tokens.push_back(prompt[(size_t)position]);
 			continue;
 		}
+		// the first token after the prompt comes from the last prompt step
 		const int32_t token_step = steps.prompt_step_count() - 1 + (position - prompt_length);
 		if (const auto found = tokens.find(token_step); found != tokens.end())
 			rows.tokens.push_back(found->second);
@@ -176,14 +183,12 @@ bool Lane::is_in_memory(const ValueName &name) const
 	return find_value(name) != nullptr;
 }
 
-// A step value is also listed in ChangeList::run_value_puts. The log and the memory share its bytes.
 void Lane::store_value(const ValueName &name, std::vector<char> &&bytes)
 {
 	if (is_request_or_token(name)) {
 		request_headers_.store_value(name, std::move(bytes));
 		return;
 	}
-	// Whoever reads a held stage output relies on it being well-formed.
 	if (name.kind == ValueKind::stage_output && !decode_stage_output(bytes))
 		return;
 	run_->values.store(name, std::move(bytes), RunValues::RetainReason::step);
@@ -212,7 +217,6 @@ void Lane::drop_on_demand_values(const std::vector<ValueName> &names)
 	});
 }
 
-// Which values can be dropped depends on the key alone, so they are scanned only when the key has changed.
 void Lane::drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, uint64_t on_demand_version)
 {
 	RunValues &values = run_->values;
@@ -224,12 +228,10 @@ void Lane::drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, ui
 		return can_leave_memory(asked_head_steps, name, value);
 	};
 	if (run_->retain_key.matches(key())) {
-		const auto none_can_drop = [&] {
+		verify_.check([&] {
 			return std::none_of(values.all().begin(), values.all().end(),
 				[&](const auto &entry) { return can_drop(entry.first, entry.second); });
-		};
-		verify_.check(none_can_drop,
-			"the run holds a step value it could drop, though nothing changed since it last looked");
+		}, "the run holds a step value it could drop, though nothing changed since it last looked");
 		return;
 	}
 	values.drop_if(can_drop);
@@ -242,7 +244,6 @@ bool Lane::can_leave_memory(
 {
 	if (value.reason != RunValues::RetainReason::step)
 		return false;
-	// The input of a partial sum for the head stays until that partial sum is made for the node that asked.
 	const bool is_head_asked =
 		std::find(asked_head_steps.begin(), asked_head_steps.end(), name.step) != asked_head_steps.end();
 	if (env_.graph.is_head_input(name) && is_head_asked)
@@ -262,9 +263,8 @@ LogProgress Lane::log_progress() const
 	if (!log)
 		return {};
 	const int32_t shard = hosted_shard_.current_shard();
-	// Whether a step logs its table rows depends on whether the storage holds the tables now (storage_diff), not on
-	// whether it did when the weights were loaded (storage_diff_for_steps). Once the tables are stored, the rows
-	// are read from them and are not logged.
+	// storage_diff, not storage_diff_for_steps: once the storage holds the tables, a step's rows are read from them
+	// and not logged, even if the compute side was loaded without them.
 	const auto names = [&](int32_t step) -> LoggedNamesByStep::Names {
 		if (step >= request->steps.step_count())
 			return std::nullopt;
@@ -291,7 +291,7 @@ RunValuesBudget step_values_budget(const Layout &layout, int tokens, const Bytes
 	// the sum of the previous stage's handoff, and this shard's partial sum of its own stage's
 	const uint64_t handoffs = 2 * handoff;
 	constexpr uint64_t token_bytes = sizeof(int32_t);
-	constexpr uint64_t rest_values = 6;  // these two and two, the table rows and the token
+	constexpr uint64_t rest_values = 6;  // input, output, the two of the handoffs, table rows, token
 	budget.whole_rest = chunk_tokens * (input_and_output + handoffs + bytes_per_token.table_rows) + token_bytes +
 		rest_values * value_overhead_bytes;
 	return budget;
@@ -300,7 +300,6 @@ RunValuesBudget step_values_budget(const Layout &layout, int tokens, const Bytes
 RunValuesBudget max_run_values(
 	const Layout &layout, const GroupConfig &group_config, int tokens, const BytesPerToken &bytes_per_token)
 {
-	// each of at most `tokens` tokens
 	const uint64_t steps = (uint64_t)max_steps_in_memory(group_config.link);
 	const uint64_t chunk_tokens = (uint64_t)std::max(tokens, 1), P = (uint64_t)layout.P,
 		       allreduces = (uint64_t)std::max(bytes_per_token.allreduces, 0);
@@ -308,8 +307,8 @@ RunValuesBudget max_run_values(
 	RunValuesBudget budget = step_values_budget(layout, tokens, bytes_per_token);
 	for (uint64_t *whole : { &budget.whole_per_layer, &budget.whole_ple, &budget.whole_rest })
 		*whole *= steps;
-	// In flight, for the current step: this shard's own partial sum of each all-reduce, no larger than the sum. It
-	// is kept until the KV cache has passed the step.
+	// This shard's own partial sum of each all-reduce, no larger than the sum. It is kept until the KV cache has
+	// passed the step.
 	budget.current_step_per_layer = chunk_tokens * bytes_per_token.sums + allreduces * value_overhead_bytes;
 	budget.current_step_ple = chunk_tokens * bytes_per_token.ple_sum + value_overhead_bytes;
 	// For the all-reduce under way: the other shards' partial sums (for the handoff, all P of the previous stage);

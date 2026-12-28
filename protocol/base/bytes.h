@@ -1,5 +1,5 @@
-// Appends and reads an int32 field in a value's bytes, little-endian. The host must be little-endian too (names.h
-// asserts it).
+// Appends and reads the int32 fields of a value's bytes. They are little-endian, as the host must be
+// (protocol/base/names.h asserts it).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +15,7 @@ inline void append_int(std::vector<char> &bytes, int32_t value)
 	memcpy(bytes.data() + size, &value, 4);
 }
 
-// 0 if the field would pass the end.
+// 0 if the field would pass the end of the bytes.
 inline int32_t read_int(const std::vector<char> &bytes, size_t offset)
 {
 	int32_t value = 0;

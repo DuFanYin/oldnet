@@ -1,5 +1,4 @@
-// Tests of Liveness (protocol/membership/liveness.h): when each node was last known alive, when it has failed, and the
-// liveness ages of a datagram.
+// Tests of Liveness (protocol/membership/liveness.h).
 #include "protocol/membership/liveness.h"
 #include "tests/check.h"
 
@@ -7,7 +6,6 @@ using namespace protocol;
 
 namespace {
 
-// the failure timeout, the time an answer takes, the refresh interval
 const uint64_t failure_timeout = 4000, answer_time = 50, refresh_interval = 1000;
 // no tick: an answer takes the trip there and back
 const Timing timing{ 0, refresh_interval, failure_timeout };
@@ -28,9 +26,8 @@ const uint64_t any_time = 0;  // for datagrams whose arrival time the test does 
 
 }  // namespace
 
-// Only an endpoint that hears others judges who has failed, and it counts from when it began to hear. A requester heard
-// once per refresh interval is enough. After a silence of isolated_after no node is failed, and the count begins anew;
-// a shorter silence changes nothing. A datagram without an echo does not count as hearing.
+// A requester heard once per refresh interval is enough to count as hearing others. After a silence of isolated_after
+// the count begins anew; a shorter silence changes nothing.
 TEST(liveness_counts_a_timeout_only_while_it_hears_others)
 {
 	const Timing default_timing;
@@ -38,7 +35,7 @@ TEST(liveness_counts_a_timeout_only_while_it_hears_others)
 	const uint64_t start = ms_to_ns(5000),
 		       interval = default_timing.refresh_interval + default_timing.tick_interval;
 	const auto make_liveness = [&] { return Liveness(default_timing, link, 10); };
-	const auto count_failed = [](const Liveness &liveness, uint64_t now) {  // how many of the ten nodes have failed
+	const auto count_failed = [](const Liveness &liveness, uint64_t now) {
 		int count = 0;
 		for (int32_t node = 0; node < 10; node++)
 			count += liveness.is_failed(node, now);
@@ -53,8 +50,7 @@ TEST(liveness_counts_a_timeout_only_while_it_hears_others)
 	}
 	CHECK(count_failed(connected_by_requester, first + default_timing.failure_timeout - 1) == 0 &&
 		count_failed(connected_by_requester, first + default_timing.failure_timeout) == 10);
-	// It falls silent. The judgement stands until isolated_after; then no node is failed, and a datagram without an
-	// echo does not change that.
+	// It falls silent, and a datagram without an echo does not end the silence.
 	const uint64_t isolated_at = last + connected_by_requester.isolated_after;
 	CHECK(count_failed(connected_by_requester, isolated_at - 1) == 10 &&
 		count_failed(connected_by_requester, isolated_at) == 0 &&
@@ -72,8 +68,8 @@ TEST(liveness_counts_a_timeout_only_while_it_hears_others)
 		CHECK(count_failed(connected_late, time) == (time < heard_at + default_timing.failure_timeout ? 0 : 9));
 	}
 
-	// Cut off, then heard again. After a cut as long as isolated_after the nodes fail a timeout after it hears
-	// again; after a shorter one, a timeout after they were known alive.
+	// After a cut as long as isolated_after the timeout runs from when it hears again; after a shorter one, from
+	// when the nodes were known alive.
 	for (const uint64_t isolated_for : { connected_late.isolated_after, connected_late.isolated_after - 1 }) {
 		Liveness liveness = make_liveness();
 		for (int32_t node = 0; node < 10; node++)
@@ -90,15 +86,13 @@ TEST(liveness_counts_a_timeout_only_while_it_hears_others)
 	}
 }
 
-// When a node was last known alive: by its own datagram, the stamp that it echoes; by another node's, its age before
-// the stamp that one echoes; the latest of all. Ages are rounded up. A datagram without an echo, and an unknown age,
-// change nothing. The node fails a timeout after that.
+// By its own datagram a node was alive at the stamp it echoes; by another node's, at that stamp less the age it gives.
 TEST(liveness_keeps_the_latest_time_a_node_was_alive)
 {
 	Liveness liveness(timing, link, 10);
 	const uint64_t unit = age_unit;
 	const uint64_t start = 1000 * unit;
-	// a requester: this endpoint hears others from here on
+	// a requester, so that this node hears others from here on
 	liveness.record_datagram(datagram_from(10, 1, start, 0), start);
 	liveness.record_datagram(datagram_from(5, 100, 0, 3), start + 8);
 	CHECK(liveness.last_known_alive(5) == 0);

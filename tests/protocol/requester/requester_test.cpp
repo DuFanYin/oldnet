@@ -1,6 +1,4 @@
-// Tests of a Requester (protocol/requester/requester.h) alone, with the nodes' datagrams made by hand: how it takes its
-// number, when its request is accepted, refused or finished, what it gives when asked, and which node it asks for a
-// token.
+// Tests of a Requester alone, with the nodes' datagrams made by hand.
 #include <algorithm>
 #include <cstdint>
 #include <format>
@@ -93,8 +91,8 @@ struct OneRequester {
 
 }  // namespace
 
-// Its number is above the highest one a node knows, and above every one it used. Until a node reports one it has none,
-// and speaks to one node. Then it speaks to as many as it needs, in its order: from its own place on, here node 0.
+// Until a node reports a number it has none, and speaks to one node. Then it speaks to as many as it needs, from its
+// own place on: here from node 0.
 TEST(requester_takes_a_number_above_every_known_one)
 {
 	for (const uint32_t used : { 0u, 4u, 9u }) {
@@ -113,8 +111,8 @@ TEST(requester_takes_a_number_above_every_known_one)
 	}
 }
 
-// Accepted once enough nodes have each said that they wrote the request. One that knows only its name does not count,
-// nor one that said so and later said otherwise. One that does not answer is skipped, and the next is spoken to.
+// A node that knows only the request's name does not count, nor one that said it wrote it and later said otherwise. One
+// that does not answer is skipped, and the next is spoken to.
 TEST(requester_is_accepted_once_enough_nodes_wrote_the_request)
 {
 	OneRequester world;
@@ -138,7 +136,6 @@ TEST(requester_is_accepted_once_enough_nodes_wrote_the_request)
 	CHECK(world.requester.is_accepted() && !world.requester.is_finished() && !world.requester.is_superseded());
 }
 
-// A node knows a higher number of this requester than the one it says: the request has ended, and is refused.
 TEST(requester_is_refused_if_a_node_knows_a_higher_number)
 {
 	OneRequester world(3);
@@ -149,8 +146,6 @@ TEST(requester_is_refused_if_a_node_knows_a_higher_number)
 	CHECK(world.requester.is_superseded() && !world.requester.is_accepted());
 }
 
-// With every token it says the number after its request's, which names no request, until enough nodes say they wrote
-// that. Then it is finished.
 TEST(requester_announces_its_next_number_once_it_has_all_tokens)
 {
 	OneRequester world;
@@ -180,8 +175,8 @@ TEST(requester_announces_its_next_number_once_it_has_all_tokens)
 	CHECK(world.requester.is_finished() && !world.requester.is_superseded());
 }
 
-// Asked for the request, or for a token it collected, it sends the value's piece alone in its datagram, and answers the
-// ask with another. It ignores a token of another requester's request, and one that no node sent.
+// It answers the ask with a datagram besides the piece. It ignores a token of another requester's request, and one that
+// no node sent.
 TEST(requester_sends_a_piece_alone_in_its_datagram)
 {
 	OneRequester world;
@@ -214,9 +209,8 @@ TEST(requester_sends_a_piece_alone_in_its_datagram)
 	CHECK(world.net.pieces.size() == 1 && world.net.pieces[0].second == token(request, 0));
 }
 
-// What happens at one time may change what the requester says. Here node 0 asks it, and both tokens come, with no word
-// of node 0's in between, so all it is sent carries one echo. The node must take each datagram as later than the one
-// before, and know at the end that the requester has both tokens.
+// Node 0 asks it and both tokens come at one time, with no word of node 0's in between, so all it is sent carries one
+// echo. The node must take each datagram as later than the one before.
 TEST(requester_stamps_every_datagram_later_than_the_last)
 {
 	OneRequester world;
@@ -244,8 +238,8 @@ TEST(requester_stamps_every_datagram_later_than_the_last)
 	CHECK(records_of_node.records_by_node.at(world.layout.N).lane.record.first_missing_token_step == 2);
 }
 
-// It asks for the next token alone, though a node says it holds the one after it too, and asks for that one as soon as
-// the next has come. A token it did not ask for yet it does not take.
+// A node says it holds the token after the next too. That one is asked for as soon as the next has come, and is not
+// taken before.
 TEST(requester_asks_for_one_token_at_a_time)
 {
 	OneRequester world;
@@ -286,9 +280,8 @@ TEST(requester_asks_for_one_token_at_a_time)
 	CHECK(world.requester.has_all_tokens());
 }
 
-// With kept asks (will_produce_token), the ask for a token that no node is said to hold goes every time to the one node
-// that will make it, whichever of the last stage's nodes that is. A node that computes another request will not make
-// it. Without kept asks the candidates are asked one after another.
+// Whichever of the last stage's nodes will make it. A node that computes another request will not. Without a forecast
+// the candidates are asked one after another.
 TEST(requester_asks_the_producer_for_a_token_nobody_holds)
 {
 	// the one node of the last stage that computes the request; -1: no kept asks, and it is node 6
@@ -309,9 +302,9 @@ TEST(requester_asks_the_producer_for_a_token_nobody_holds)
 				datagram.lowest_free_request_number = request.number + 1;
 				datagram.node_record.shard = node % 4;
 				datagram.node_record.is_loaded = true;
-				datagram.lane.request = node == (computing_node < 0 ? 6 : computing_node)
-					? request
-					: RequestId{ request.requester, request.number + 7 };
+				const bool computes_this = node == (computing_node < 0 ? 6 : computing_node);
+				datagram.lane.request =
+					computes_this ? request : RequestId{ request.requester, request.number + 7 };
 				world.requester.receive_datagram(
 					world.now, node, encode(datagram, world.requester.group_id));
 			}

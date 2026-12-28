@@ -1,6 +1,5 @@
-// What an all-reduce puts on a node: the datagrams that its values go in, the bytes on the node's link each way, and
-// whether the all-reduce goes in slices. The protocol sends by these rules. The planning and the simulator reckon by
-// them.
+// What the pieces of a value and an all-reduce put on a node's link, and whether an all-reduce is exchanged in slices.
+// The protocol decides by these functions; the planning and the simulator reckon with them.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -11,18 +10,18 @@ namespace protocol {
 
 // ---- how a value travels
 
-// The bytes of a value in one piece. A datagram carries one piece. The smallest MTU has room for a piece, the IP and
-// UDP headers and what the protocol says beside it (transport/datagram.h). The value's last piece may have fewer bytes.
+// The bytes of a value in one piece; the value's last piece may have fewer. A piece and everything a datagram carries
+// beside it fit the smallest MTU (checked in protocol/transport/datagram.h).
 constexpr uint32_t piece_bytes = 896;
 
-// How many pieces a value has. An empty value has one, which is empty.
+// An empty value has one piece, which has no bytes.
 constexpr uint32_t count_pieces(size_t bytes)
 {
 	return bytes == 0 ? 1 : (uint32_t)((bytes + piece_bytes - 1) / piece_bytes);
 }
 
-// The most bytes that a value puts on a link: its own, and with each piece all that a datagram of the smallest MTU has
-// beside a piece.
+// The most bytes that a value puts on a link: its own, and with each piece all that the smallest MTU leaves beside a
+// piece.
 inline double wire_bytes(size_t bytes)
 {
 	return (double)bytes + (double)count_pieces(bytes) * (double)(device::min_mtu - piece_bytes);
@@ -30,24 +29,21 @@ inline double wire_bytes(size_t bytes)
 
 // ---- how an all-reduce travels
 
-// The largest of P slices of `bytes` added bytes. Slices are cut between words of 4 bytes (slice_range in reduce.h).
+// The largest of the P slices that `bytes` added bytes are cut into (slice_range in protocol/base/reduce.h).
 inline size_t largest_slice(size_t bytes, int P)
 {
 	const size_t words = bytes / 4;
 	return 4 * ((words + (size_t)P - 1) / (size_t)P);
 }
 
-// What an all-reduce among P shards puts on a node, from the first partial sum sent until the node has the sum.
+// What an all-reduce among P shards puts on a node's link, from the first partial sum sent until the node has the sum.
+// A partial sum has `bytes` bytes; the first `own` of them are not summed.
+// - Whole: one round. The node sends its partial sum to a node of each other shard, and takes in theirs.
+// - In slices: two rounds. The node sends each other shard a slice of its added bytes, then sends each of them its own
+//   slice of the sum with its own bytes.
 //
-// A partial sum has `bytes` bytes. The first `own` of them are the node's own and are taken as they are. The rest are
-// added.
-// - Whole: a node sends its partial sum to a node of each other shard and takes in theirs. This is one round.
-// - In slices: a node first sends each of the others one slice of its added bytes. It adds up the slice that is its own
-//   and sends that slice of the sum, with its own bytes before it, to each of the others. These are two rounds.
-//
-// In a handoff the P nodes of the next stage add up the partial sums. So each partial sum, or each of its slices, goes
-// to P nodes instead of P - 1. In slices, the two rounds are on the links of two nodes, and they are counted as if they
-// were on one.
+// A handoff's partial sums are summed by the P shards of the next stage, so each goes to P nodes. In slices the second
+// round is on the links of that stage; it is counted here as if it were on the same link as the first.
 struct AllreduceLoad {
 	double up = 0, down = 0;  // bytes
 	double in = 0, out = 0;   // datagrams
@@ -57,7 +53,7 @@ struct AllreduceLoad {
 inline AllreduceLoad allreduce_load(int P, size_t bytes, bool slices, size_t own = 0, bool handoff = false)
 {
 	AllreduceLoad load;
-	// How many nodes a partial sum (or its slices) goes to, and comes from.
+	// How many nodes a partial sum, or its slices, goes to and comes from.
 	const int node_count = handoff ? P : P - 1;
 	if (!slices) {
 		load.up = load.down = node_count * wire_bytes(bytes);
@@ -72,16 +68,14 @@ inline AllreduceLoad allreduce_load(int P, size_t bytes, bool slices, size_t own
 	return load;
 }
 
-// Whether an all-reduce goes in slices. It does if the bytes that slices save the uplink, at up_mbit, take longer than
-// one_way_delay_ms: the slices' second round adds one delay, and one_way_delay_ms is the delay at its longest. Only
-// added bytes are sliced, and a slice has at least one word. With P < 2 nothing is sliced.
-//
-// The protocol reckons with the rate and the delay of its settings, the planning with the network's. They are the same
-// if the settings are the network's (set_from_network).
+// Whether an all-reduce is exchanged in slices: the bytes that slices save on the uplink take longer to send than the
+// one more delay of their second round. one_way_delay_ms: the longest a datagram takes. False where the added bytes are
+// not whole words, or fewer words than shards.
 inline bool is_slicing_sooner(
 	double up_mbit, double one_way_delay_ms, int P, size_t bytes, size_t own = 0, bool handoff = false)
 {
-	if (P < 2 || own > bytes || (bytes - own) % 4 || (bytes - own) / 4 < (size_t)P)
+	const bool has_word_per_slice = own <= bytes && (bytes - own) % 4 == 0 && (bytes - own) / 4 >= (size_t)P;
+	if (P < 2 || !has_word_per_slice)
 		return false;
 	const double saved =
 		allreduce_load(P, bytes, false, own, handoff).up - allreduce_load(P, bytes, true, own, handoff).up;

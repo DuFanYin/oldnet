@@ -15,10 +15,7 @@ static std::vector<int> prompt_step_lengths(const RequestSteps &steps)
 	return lengths;
 }
 
-// The steps depend only on the prompt's length and the chunk length, so a node that replays its log repeats them. The
-// lengths are pinned here so that a change is noticed. The prompt is cut into ubatches of 512 tokens, as the reference
-// computes them, and each ubatch into chunks. A chunk has a single token only if its ubatch does: the KV cache depends
-// on which tokens are computed together.
+// The lengths are pinned, because nodes that divide a prompt in different ways get different bits.
 TEST(request_steps_cut_a_prompt_into_chunks)
 {
 	CHECK(prompt_step_lengths(RequestSteps(20, 64, 1)) == (std::vector<int>{ 20 }));
@@ -38,8 +35,7 @@ TEST(request_steps_cut_a_prompt_into_chunks)
 	CHECK(prompt_step_lengths(RequestSteps(513, 64, 1)) == lengths);
 }
 
-// For every prompt and chunk length: the steps cover the prompt in order, none is longer than the chunk length (3 when
-// it is 2), and a step has a single token only if its ubatch does.
+// No step is longer than the chunk length (3 when it is 2), and a step has a single token only if its ubatch does.
 TEST(request_steps_cover_every_prompt_in_order)
 {
 	for (int chunk_length : { 2, 3, 8, 64 })
@@ -59,8 +55,6 @@ TEST(request_steps_cover_every_prompt_in_order)
 		}
 }
 
-// Every generated token but the last is one step, after the prompt's. Also the KV cache positions filled after each
-// step.
 TEST(request_steps_give_each_generated_token_a_step)
 {
 	const RequestSteps steps(513, 64, 5);
@@ -71,7 +65,6 @@ TEST(request_steps_give_each_generated_token_a_step)
 	CHECK(steps.end_position(7) == 512 && steps.end_position(8) == 513 && steps.end_position(12) == 517);
 }
 
-// A request fits if the KV cache has positions for its prompt and every generated token but the last.
 TEST(request_steps_a_request_must_fit_the_kv_cache)
 {
 	CHECK(request_fits(7, 8, 32, 38) && !request_fits(7, 8, 32, 37));

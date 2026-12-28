@@ -77,7 +77,7 @@ only	decision:drop-kv-cache	call:ComputeSide::drop_kv_cache	Lane::drop_kv_cache
 only	decision:drop-log	call:Logs::drop_logs_through	RequestHeaders::complete_if_all_written RequestHeaders::switch_to_latest_number RequestHeaders::restore
 only	decision:drop-log	call:Log::drop	Logs::drop_logs_through
 only	decision:drop-header	call:NodeStorage::drop_log	RequestHeaders::drop_header Log::drop
-only	decision:restart-with-empty-storage	call:NodeStorage::wipe_and_restart	Node::restart_with_empty_storage
+only	decision:restart-with-empty-storage	call:NodeStorage::wipe_and_restart	Node::input
 #
 wiring	Node::Node
 optimize	on

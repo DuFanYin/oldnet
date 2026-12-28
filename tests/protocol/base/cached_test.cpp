@@ -1,5 +1,4 @@
-// Tests of cached results (protocol/base/cached.h): recomputing on a new key, the list of changes, and the check of a
-// cached result against its rule.
+// Tests of cached results (protocol/base/cached.h).
 #include "protocol/base/cached.h"
 
 #include <csignal>
@@ -11,7 +10,6 @@
 
 using namespace protocol;
 
-// A result is recomputed when the key differs from the last one, and only then.
 TEST(cached_recomputes_only_when_the_key_changes)
 {
 	CacheKey<int> key;
@@ -27,11 +25,11 @@ TEST(cached_recomputes_only_when_the_key_changes)
 	};
 	CacheKey<Key> struct_key;
 	CHECK(struct_key.update({ 1, 2 }) && !struct_key.update({ 1, 2 }) && struct_key.update({ 1, 3 }));
-	const CacheKey<int> computed(7);  // as if already computed under this key
+	const CacheKey<int> computed(7);  // as if computed under this key
 	CHECK(computed.matches(7) && !computed.matches(0));
 }
 
-// Taking a list leaves it empty. When the run is replaced, only its own changes are cleared.
+// A run that is replaced clears only its own changes.
 TEST(cached_change_lists_are_empty_once_taken)
 {
 	const RequestId request{ 9, 1 };
@@ -49,8 +47,7 @@ TEST(cached_change_lists_are_empty_once_taken)
 	CHECK(changes.new_header_values.size() == 1 && changes.logs_read_for_peers.size() == 1);
 }
 
-// When verifying, a rule that does not hold is reported and the process aborts. Otherwise the rule is not even
-// evaluated.
+// While the checks are off, the rule is not even called.
 TEST(cached_verifier_reports_a_mismatch_and_aborts)
 {
 	std::string reported;
@@ -89,9 +86,8 @@ TEST(cached_verifier_reports_a_mismatch_and_aborts)
 		std::string(buf) == "the kept is not the rule's");
 }
 
-// A member may have expired once the earliest time is more than a timeout ago, and not at exactly a timeout. An empty
-// set never has one. Before the first scan, one may have expired once a timeout has passed. Adding a later time changes
-// nothing. While none may have expired, the rule that none has is checked.
+// A scan is due once the earliest time is more than a timeout ago, and not at exactly a timeout. At the start that time
+// is 0.
 TEST(cached_expiry_says_when_to_scan)
 {
 	EarliestExpiry earliest;

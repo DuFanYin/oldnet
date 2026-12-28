@@ -21,10 +21,10 @@ bool is_logged(const Layout &layout, int32_t shard, const ValueName &name)
 	case ValueKind::table_rows:
 		return name.stage() == stage;
 	case ValueKind::sum:
-		return name.slice < 0 &&
+		return !name.is_slice() &&
 			name.stage() == (name.allreduce_number == handoff_allreduce ? stage - 1 : stage);
 	case ValueKind::partial_sum:
-		return name.slice < 0 && name.allreduce_number == handoff_allreduce && name.shard() == shard;
+		return !name.is_slice() && name.allreduce_number == handoff_allreduce && name.shard() == shard;
 	default:
 		return false;
 	}
@@ -184,7 +184,8 @@ ProducerLocation Graph::producer_location(const ValueName &name) const
 	case ValueKind::partial_sum:
 		return { .stage = layout.stage(name.shard()), .shard = name.shard() };
 	case ValueKind::sum:
-		return { .stage = sum_stage(name.stage(), name.allreduce_number), .rank = name.slice };
+		return { .stage = sum_stage(name.stage(), name.allreduce_number),
+			.rank = name.is_slice() ? name.slice : any_rank };
 	default:
 		return {};
 	}
@@ -195,26 +196,30 @@ bool Graph::is_produced_on(const ProducerLocation &producer, int32_t shard) cons
 	if (!layout.is_shard(shard) || layout.stage(shard) != producer.stage)
 		return false;
 	const bool is_its_shard = producer.shard == no_shard || producer.shard == shard;
-	const bool is_its_rank = producer.rank < 0 || producer.rank == layout.rank(shard);
+	const bool is_its_rank = producer.rank == any_rank || producer.rank == layout.rank(shard);
 	return is_its_shard && is_its_rank;
 }
 
 int32_t Graph::producer_shard_for(const ValueName &name, int32_t shard) const
 {
 	const ProducerLocation producer = producer_location(name);
-	const bool is_whole_sum = name.kind == ValueKind::sum && name.slice < 0;
+	const bool is_whole_sum = name.kind == ValueKind::sum && !name.is_slice();
 	if (producer.stage == no_stage || is_whole_sum)
 		return no_shard;
 	if (producer.shard != no_shard)
 		return producer.shard;
-	const int rank = producer.rank >= 0 ? producer.rank : layout.rank(shard);
+	const int rank = producer.rank != any_rank ? producer.rank : layout.rank(shard);
 	return producer.stage * layout.P + rank;
+}
+
+static bool is_head_partial_sum(const ValueName &name)
+{
+	return name.kind == ValueKind::partial_sum && name.allreduce_number == head_allreduce;
 }
 
 bool Graph::is_on_demand(const ValueName &name) const
 {
-	return name.kind == ValueKind::partial_sum && name.allreduce_number == head_allreduce &&
-		layout.stage(name.shard()) != last_stage();
+	return is_head_partial_sum(name) && layout.stage(name.shard()) != last_stage();
 }
 
 bool Graph::are_produced_at_same_point(const ValueName &first, const ValueName &second) const
@@ -222,13 +227,12 @@ bool Graph::are_produced_at_same_point(const ValueName &first, const ValueName &
 	if (first.request != second.request || first.step != second.step)
 		return false;
 	if (first.kind == ValueKind::sum || second.kind == ValueKind::sum) {
-		const bool are_slices = first.kind == second.kind && first.slice >= 0 && second.slice >= 0;
+		const bool are_slices = first.kind == second.kind && first.is_slice() && second.is_slice();
 		return are_slices && first.stage() == second.stage() &&
 			first.allreduce_number == second.allreduce_number;
 	}
-	// The head's partial sums, whatever their stages: each is made on demand, from the same input.
-	if (first.kind == ValueKind::partial_sum && second.kind == ValueKind::partial_sum &&
-		first.allreduce_number == head_allreduce && second.allreduce_number == head_allreduce)
+	// The head's partial sums of all stages are made from one input, the last stage's output.
+	if (is_head_partial_sum(first) && is_head_partial_sum(second))
 		return true;
 	const std::optional<AllreduceId> made_with = find_allreduce_at_same_point(first);
 	return made_with && made_with == find_allreduce_at_same_point(second);
@@ -247,8 +251,10 @@ bool Graph::is_produced_before(const ValueName &earlier, const ValueName &later)
 {
 	const std::optional<int> earlier_position = find_position_in_step(earlier);
 	const std::optional<int> later_position = find_position_in_step(later);
-	if (!earlier_position || !later_position || earlier.request != later.request ||
-		producer_location(earlier).stage != producer_location(later).stage)
+	if (!earlier_position || !later_position)
+		return false;
+	const bool are_of_one_stage = producer_location(earlier).stage == producer_location(later).stage;
+	if (earlier.request != later.request || !are_of_one_stage)
 		return false;
 	return earlier.step < later.step || (earlier.step == later.step && *earlier_position < *later_position);
 }
@@ -363,12 +369,11 @@ bool Graph::holds(
 		return lane_record.has_request;
 	case ValueKind::token:
 		return name.step < lane_record.first_missing_token_step;
-	// By what the node reports: the layout alone says only what a storage held at the start.
 	case ValueKind::weights:
 		return layout.stores_weights(node, node_record.storage_diff, name.shard());
 	case ValueKind::tables:
 		return layout.holds_tables(node, node_record.storage_diff, name.stage());
-	// The storage reads them by the tokens of the steps before. A prompt step needs the request alone.
+	// The rows are read by the tokens of the steps before; those of a prompt step are in the request.
 	case ValueKind::table_rows:
 		return layout.holds_tables(node, node_record.storage_diff, name.stage()) && lane_record.has_request &&
 			name.step <= lane_record.first_missing_token_step;
@@ -387,7 +392,7 @@ bool Graph::will_produce(
 	if (name.kind == ValueKind::table_rows)
 		return layout.holds_tables(node, node_record.storage_diff, name.stage()) &&
 			!holds(node, node_record, lane_record, name);
-	// The head's partial sum before the last stage: made from the head's input, with no KV cache.
+	// It takes no KV cache, so how far the node is in the request does not matter.
 	if (is_on_demand(name))
 		return node_record.shard == name.shard() && node_record.is_loaded;
 	return can_compute(node_record) && is_produced_on(producer_location(name), node_record.shard) &&
@@ -410,8 +415,8 @@ bool Graph::is_valid_name(const ValueName &name) const
 	const bool has_stage = layout.is_stage(name.stage());
 	const bool has_shard = layout.is_shard(name.shard());
 	const bool has_step = name.step >= 0;
-	const bool has_slice = name.slice >= -1 && name.slice < layout.P;
-	const bool is_plain = name.slice == -1 && name.allreduce_number == 0;
+	const bool has_slice = name.slice == no_slice || (name.is_slice() && name.slice < layout.P);
+	const bool is_plain = name.slice == no_slice && name.allreduce_number == 0;
 	switch (name.kind) {
 	case ValueKind::request:
 		return is_plain && name.stage_or_shard == 0 && name.step == 0;
@@ -446,7 +451,7 @@ bool Graph::has_allreduce(const ValueName &name, int stage) const
 std::optional<std::vector<char>> Graph::cut_slice(const ValueName &name, const std::vector<char> &whole) const
 {
 	const bool is_partial_sum = name.kind == ValueKind::partial_sum;
-	if (name.slice < 0 || !(is_partial_sum || name.kind == ValueKind::sum))
+	if (!name.is_slice() || !(is_partial_sum || name.kind == ValueKind::sum))
 		return std::nullopt;
 	const int stage = is_partial_sum ? layout.stage(name.shard()) : name.stage();
 	const AllreduceBytes per_token = partial_sum_bytes_per_token(stage, name.allreduce_number);

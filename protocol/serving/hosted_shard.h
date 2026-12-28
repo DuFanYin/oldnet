@@ -1,6 +1,5 @@
-// The shard a node serves: which shard it is on, whether the compute side has that shard's weights loaded, which
-// weights and tables the node's storage holds, and what the node is pulling into its storage. This class knows nothing
-// of requests: the caller must drop the KV cache before start_load.
+// The shard a node serves: which shard it is on, which shard's weights the compute side has loaded, which weights and
+// tables the storage holds, and which object the node is pulling into it. It knows nothing of requests.
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -18,14 +17,13 @@ namespace protocol {
 
 class HostedShard {
 public:
-	// Once this many ranges have arrived and are not yet written, the node asks for no new range. Two: the one
-	// being written and the next one, so that the storage writes without a gap. More would take more memory and
-	// pull no faster.
+	// With this many ranges waiting to be written, the node asks for no new one. Two: the one being written and the
+	// next, so that the storage writes without a gap.
 	static constexpr int32_t max_unwritten_ranges = 2;
-	// This many of them may wait to be written and take no room from new ones: with one more they are the most.
+	// How many ranges may wait to be written without taking room from new ones (ranges_to_fetch).
 	static constexpr int32_t free_unwritten_ranges = max_unwritten_ranges - 1;
-	// How many ranges the node asks of one provider at a time. Two: the one being sent and the next one, so that
-	// the provider's uplink does not go idle between them.
+	// How many ranges are asked of one provider at a time. Two: the one being sent and the next, so that the
+	// provider's uplink does not go idle between them.
 	static constexpr int32_t ranges_per_provider = 2;
 
 	// The pull of one stored object, a shard's weights or a stage's tables, into the storage.
@@ -52,28 +50,29 @@ public:
 	}
 
 	// ---- the shard, and the weights the compute side has loaded
-	int32_t current_shard() const { return current_shard_; }       // no_shard: none
-	void move_to_shard(int32_t shard) { current_shard_ = shard; }  // the only place it is assigned
-	int32_t loaded_shard() const { return loaded_shard_; }         // no_shard: none, or a load is under way
+	int32_t current_shard() const { return current_shard_; }  // no_shard: none
+	void move_to_shard(int32_t shard) { current_shard_ = shard; }
+	int32_t loaded_shard() const { return loaded_shard_; }  // no_shard: none, or a load is under way
 	// Grows by one with each load. The compute side's answers carry the epoch they were asked in.
 	uint32_t load_epoch() const { return load_epoch_; }
-	// Whether the compute side has the current shard's weights. False while a load is under way.
+	// Whether the compute side has the current shard's weights. False during any load.
 	bool is_loaded() const { return current_shard_ != no_shard && loaded_shard_ == current_shard_; }
 	// Whether to load the current shard's weights now: the storage holds them, the compute side does not have them,
 	// and no load is under way.
 	bool should_load() const;
-	// Starts loading the current shard's weights, in a new load epoch.
+	// Loads the current shard's weights, in a new load epoch. The caller checks should_load() first, and drops the
+	// run's KV cache, which the compute side loses with a load.
 	void start_load(ComputeSide &compute);
-	// Takes the compute side's answer to a load. Returns false if that load is of an earlier epoch; then nothing
-	// changes. If the load failed, the storage does not hold the weights after all, and the node pulls them again.
+	// Takes the compute side's answer to a load. False: a later load has begun, and nothing changes. After a failed
+	// load the shard no longer counts as stored.
 	bool finish_load(uint32_t of_epoch, bool ok);
 
 	// ---- what the storage holds
-	// Called at process start: the storage holds these shards' weights and these stages' tables.
+	// What the storage holds at process start. It does not change storage_version.
 	void restore(const std::set<int32_t> &shards, const std::set<int32_t> &stages);
 	const std::set<int32_t> &stored_shards() const { return stored_shards_; }  // the shards whose weights it holds
 	const std::set<int32_t> &stored_tables() const { return stored_tables_; }  // the stages whose tables it holds
-	// Grows by one with each change of stored_shards or stored_tables. Cached results use it as a key.
+	// Grows by one with each later change of stored_shards or stored_tables. Cached results use it as a key.
 	uint64_t storage_version() const { return storage_version_; }
 	// Whether the storage holds the whole object that `range` belongs to.
 	bool stores_object(const ValueName &range) const;
@@ -82,39 +81,33 @@ public:
 	{
 		return env_.layout.make_storage_diff(env_.id, stored_shards_, stored_tables_);
 	}
-	// The same, but the tables of the current shard's stage count as stored only if they were stored when the
-	// weights were loaded. The node's own steps go by this one, because the compute side reads table rows itself
-	// only in that case.
+	// The same, but the tables of the current shard's stage count as stored only if they were when the last load
+	// began: only then does the compute side read the steps' table rows itself. Requires a current shard.
 	StorageDiff storage_diff_for_steps() const;
 
 	// ---- pulling into the storage
-	// Starts the next pull, if there is one to start, and returns whether it did. The node pulls one object at a
-	// time, in this order:
+	// Starts the next pull and returns true, if there is one to start. The node pulls one object at a time, in this
+	// order:
 	// - the current shard's weights, which interrupt any other pull (the interrupted object is pulled again later,
 	//   from its first range);
 	// - the other shards the layout assigns to the node, by shard number;
 	// - the tables the layout assigns to the node, those of its own stage first.
-	// It pulls what the layout assigns whatever shard it is on. Its steps need only the current shard's weights:
-	// until the tables are here, other nodes provide the table rows.
 	bool start_pull();
 	const std::optional<PullProgress> &pull_progress() const { return pull_progress_; }
-	// Whether the object being pulled is the current shard's weights.
 	bool is_pulling_own_shard() const;
 	// The ranges to ask for now, the lowest missing ones first: `max_ranges` of them, less one for each range
-	// beyond free_unwritten_ranges that waits to be written. So past that bound a range that arrives makes no room
-	// for a new one, a range that is written makes room again, and a range already on its way is never given up. On
-	// their way or waiting to be written are at most max_ranges + free_unwritten_ranges ranges.
+	// beyond free_unwritten_ranges that waits to be written. So at most max_ranges + free_unwritten_ranges ranges
+	// are on their way or waiting, and no range that is on its way is given up.
 	std::vector<ValueName> ranges_to_fetch(int max_ranges) const;
-	// A range arrived: hands it to the storage. Ignores a range that is not missing or not of the object being
-	// pulled.
+	// Hands a range that arrived to the storage, if it is missing and belongs to the object being pulled.
 	void write_range(const ValueName &range, std::vector<char> &&bytes, NodeStorage &storage);
-	// The storage wrote a range. Once every range is written, the storage holds the object.
+	// The storage has written a range. Once every range of the object being pulled is written, the storage holds
+	// the object, and the pull ends.
 	void mark_range_written(const ValueName &range, NodeStorage &storage);
 
 	// Memory budget: the ranges on their way or waiting to be written (ranges_to_fetch, with ranges_per_provider
-	// ranges from each of Link::max_providers nodes), and one bit per range of the largest object, for which ranges
-	// are written. A range costs its bytes and value_overhead_bytes, whether its pieces are still arriving or it
-	// waits for the storage.
+	// ranges from each of Link::max_providers nodes), and one bit per range of the largest object
+	// (PullProgress::is_range_written).
 	static uint64_t max_memory_bytes(const GroupConfig &group_config);
 
 private:
@@ -129,9 +122,8 @@ private:
 	std::set<int32_t> stored_shards_;
 	std::set<int32_t> stored_tables_;
 	uint64_t storage_version_ = 0;
-	// Whether the storage held the tables of the loaded shard's stage when the load started. If so, the compute
-	// side reads table rows itself until the next load. Tables stored later are read through LocalValues, for the
-	// node's own steps too, until the next load finds them.
+	// Whether the storage held the tables of the loading shard's stage when the last load began
+	// (storage_diff_for_steps).
 	bool had_tables_at_load_ = false;
 	std::optional<PullProgress> pull_progress_;
 };

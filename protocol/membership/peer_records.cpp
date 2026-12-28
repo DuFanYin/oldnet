@@ -47,12 +47,6 @@ const PeerRecord *PeerRecords::find_record(int32_t endpoint) const
 	return found == records_by_node.end() ? nullptr : &found->second;
 }
 
-bool PeerRecords::is_fresh(int32_t endpoint, uint64_t now) const
-{
-	const PeerRecord *peer = find_record(endpoint);
-	return peer && is_fresh(*peer, now);
-}
-
 bool PeerRecords::has_timed_out(int32_t endpoint, uint64_t now) const
 {
 	const PeerRecord *peer = find_record(endpoint);
@@ -154,9 +148,8 @@ RecordChange PeerRecords::record_datagram(const Datagram &datagram, uint64_t now
 	return change;
 }
 
-// An echo answers the asks up to its stamp. A later ask becomes the earliest unanswered one, and unanswered_repeats
-// stays. Otherwise a node that always answers late would be asked at the shortest interval for ever, by every node that
-// asks it.
+// An ask sent after the echoed stamp is still unanswered, and unanswered_repeats stays. Otherwise an endpoint that
+// always answers late would be asked at the shortest interval for ever.
 void PeerRecords::record_answer(int32_t endpoint, PeerRecord &peer, uint64_t echo)
 {
 	if (peer.unanswered_since == 0 || echo < peer.unanswered_since)
@@ -234,7 +227,8 @@ void PeerRecords::schedule_check(int32_t endpoint, PeerRecord &peer)
 	uint64_t next = 0;  // 0: never
 	for (const Span &span : spans) {
 		const uint64_t past = span.from + span.length + 1;  // the first moment after the span
-		if (span.from != 0 && past > last_checked_at_ && (next == 0 || past < next))
+		const bool is_ahead = span.from != 0 && past > last_checked_at_;
+		if (is_ahead && (next == 0 || past < next))
 			next = past;
 	}
 	const bool is_scheduled = peer.next_check_at != 0;
@@ -253,7 +247,6 @@ void PeerRecords::record_ask(int32_t endpoint, uint64_t stamp)
 	PeerRecord &peer = records_by_node[endpoint];
 	const bool was_in_retries = retries_.erase({ next_retry_at(endpoint, peer), endpoint }) > 0;
 	peer.last_ask_stamp = stamp;
-	// If an earlier ask is unanswered, the timeout keeps running from that one.
 	if (peer.unanswered_since != 0) {
 		peer.unanswered_repeats++;
 		if (was_in_retries)
@@ -269,6 +262,7 @@ void PeerRecords::record_ask(int32_t endpoint, uint64_t stamp)
 // From the latest ask to the next: Timing::retry_interval, doubled with each repeat, at most a failure timeout.
 uint64_t PeerRecords::retry_interval_for(int32_t endpoint, const PeerRecord &peer) const
 {
+	// The bound of 20 only keeps the shift from overflowing.
 	const uint32_t doublings = std::min<uint32_t>(peer.unanswered_repeats, 20);
 	return std::min(timing.retry_interval(link_to(endpoint)) << doublings, timing.failure_timeout);
 }
@@ -281,7 +275,7 @@ void PeerRecords::clear_ask(int32_t endpoint, const PeerRecord &peer)
 		timed_out_.erase({ peer.unanswered_since, endpoint });
 }
 
-// The endpoint has timed out: its ask is no longer repeated.
+// The endpoint has timed out: due_retries() does not return it.
 void PeerRecords::stop_retrying(int32_t endpoint, const PeerRecord &peer)
 {
 	retries_.erase({ next_retry_at(endpoint, peer), endpoint });
@@ -297,7 +291,8 @@ std::vector<int32_t> PeerRecords::due_retries(uint64_t now)
 	std::vector<int32_t> to_ask_again;
 	for (int32_t endpoint : due) {
 		const PeerRecord &peer = records_by_node.at(endpoint);
-		// A requester, as a rule: take_time_changes() has already taken a timed-out node out of retries_.
+		// take_time_changes() may have taken it out already, but takes out nodes alone, and a requester's own
+		// process never calls it.
 		if (has_timed_out(peer, now))
 			stop_retrying(endpoint, peer);
 		else

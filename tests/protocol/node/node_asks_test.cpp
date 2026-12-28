@@ -1,7 +1,4 @@
-// Tests of one node (protocol/node/node.h): whom it asks for the inputs of a step, and when it asks again. A missing
-// sum is asked of a node that holds it, before a partial sum that is still to be made. Without kept asks, the nodes
-// that may hold a value are asked in turn. With them, an ask that the producer keeps is repeated only when there is
-// something new, once a refresh interval, or once the value is late.
+// Tests of one node (protocol/node/node.h): whom it asks for the inputs of a step, and when it asks again.
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -93,10 +90,9 @@ struct BeforeStep0 : OneNode {
 
 // ---- the candidates for a value, in turn
 
-// A node that says it holds a value but sends nothing of it is left, whatever it goes on saying. By their records nodes
-// 0 and 2 hold stage 0's output of step 0. Node 0 says twice that it holds the value, and nothing comes nearer: node 2
-// is asked. Node 2 does not hold it. When the other candidates have been asked too, the round is over. The next one
-// begins with node 0 again, a retry interval after the last ask at the earliest.
+// By their records nodes 0 and 2 hold stage 0's output of step 0. Node 0 says twice that it holds the value, each time
+// with as many bytes queued before it, so node 2 is asked, which does not hold it. Once the other candidates have been
+// asked too, the next round begins with node 0.
 TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 {
 	OneNode fixture;
@@ -142,8 +138,7 @@ TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 	while (others_asked < 10 && asked_after(fixture.settings.retry_interval_ms) != Nodes{ 0 })
 		others_asked++;
 	CHECK(others_asked < 4, std::format("asked again after {}", others_asked));
-	// What node 0 said before it was left counts no more. It is asked until it says twice again that nothing comes
-	// nearer.
+	// What node 0 said before it was left counts no more. It is asked until it has said the same twice again.
 	hear(0, { held_answer(name) });
 	CHECK(asked_after(fixture.settings.retry_interval_ms) == Nodes{ 0 });
 	hear(0, { held_answer(name) });
@@ -151,10 +146,8 @@ TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 	CHECK(asked_after(fixture.settings.retry_interval_ms) != Nodes{ 0 });
 }
 
-// The input of a head's partial sum is asked of the node that asked for the partial sum, as long as that node answers:
-// it will make the input if it has not yet. If another node asks for the partial sum, that one is asked from then on.
-// Once it answers no more, the input is looked for by name. Node 4 is on the first of two stages, without kept asks.
-// Nodes 3 and 5 are on the last.
+// The asker will make the input if it has not yet, so it is asked as long as it answers. Once it is silent, the input
+// is looked for by name. Node 4 is on the first of two stages, nodes 3 and 5 are on the last.
 TEST(node_asks_the_last_asker_of_a_head_partial_sum_for_its_input)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1), .id = 4, .settings = { .kept_asks = 0 } });
@@ -241,8 +234,8 @@ TEST(node_asks_other_nodes_than_the_asker_for_the_token_of_table_rows)
 	CHECK(fixture.net.asked_of(token_name(request_a, 0)) == std::set<int>{ 3 });
 }
 
-// Table rows are asked of a node that stores the tables and says that it has the step's tokens, though another one that
-// stores them comes first in this node's round.
+// Node 2 says that it has the request, and with it the tokens of step 0, so it alone is asked. While no node says so,
+// the nodes that store the tables are asked in turn.
 TEST(node_asks_for_table_rows_where_the_tokens_are)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 1, 8, 1),
@@ -272,9 +265,8 @@ TEST(node_asks_for_table_rows_where_the_tokens_are)
 	CHECK(fixture.net.asked_of(rows) == std::set<int>{ 2 });
 }
 
-// A failed node is not asked for a value when its turn comes, but the other candidates are. It is still asked whether
-// it is there, and once it answers it has its turn again. Node 3 needs stage 0's output, which any other node may have:
-// the nodes of stage 0 make it, those of its own stage take it.
+// The failed node 2 is still asked whether it is there, and has its turn again once it answers. Node 3 needs stage 0's
+// output, which any other node may have: the nodes of stage 0 make it, those of its own stage take it.
 TEST(node_asks_a_failed_node_for_no_value_until_it_answers)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1), .id = 3, .settings = { .kept_asks = 0 } });
@@ -310,16 +302,15 @@ TEST(node_asks_a_failed_node_for_no_value_until_it_answers)
 	CHECK(!fixture.node.membership().liveness.is_failed(2, fixture.now));
 }
 
-// A counterpart that says nothing is asked all the same, and left after a retry interval for the next candidate, and so
-// on. Node 3 of the last stage has node 2 as its counterpart. In the second case node 4 answers.
+// Node 2 is the counterpart of node 3 of the last stage. It says nothing in either case.
 TEST(node_leaves_a_silent_counterpart_after_a_retry_interval)
 {
 	const RequestId request_a{ 9, 1 };
 	const Request request{ .id = request_a, .n_gen = 16, .prompt = std::vector<int32_t>(16, 11) };
 	const ValueName first = stage_output_name(request_a, 0, 0), second = stage_output_name(request_a, 0, 1);
-	{  // no one answers
+	{  // no node of stage 0 answers
 		OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1), .id = 3 });
-		const auto asked = [&] {  // the nodes asked of the stage, all silent
+		const auto asked = [&] {  // the nodes of stage 0 that are asked
 			std::set<int> nodes;
 			for (int node : { 0, 2, 4, 6 })
 				if (fixture.net.asked(node, first))
@@ -336,7 +327,7 @@ TEST(node_leaves_a_silent_counterpart_after_a_retry_interval)
 			CHECK(asked().size() == 1 && !asked().count(2));
 		}
 	}
-	// node 4 is at the first step
+	// Node 4 says that it is at the first step. It is asked next.
 	OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1), .id = 3 });
 	set_computed_request(fixture.last_node_message, request_a);
 	fixture.hear_last_node();
@@ -355,10 +346,9 @@ TEST(node_leaves_a_silent_counterpart_after_a_retry_interval)
 
 // ---- a sum, or the partial sums it is made of
 
-// A sum is asked of a node that holds it, and a partial sum of one that will make it soon. Node 2 lacks shard 3's
-// partial sum of the head's all-reduce. Its counterpart, node 3, is at the step and has not made it: node 3 is asked
-// for the partial sum, and nobody for the sum. Once node 7 says that it has done the step it holds the sum, and is
-// asked for it at once.
+// Node 2 lacks shard 3's partial sum of the head's all-reduce. While its counterpart, node 3, is still to make it, node
+// 3 is asked for it and nobody for the sum. Once node 7 says that it has done the step, it holds the sum and is asked
+// for it.
 TEST(node_asks_for_a_sum_as_soon_as_a_node_holds_it)
 {
 	OnTheLastStage fixture;
@@ -376,10 +366,8 @@ TEST(node_asks_for_a_sum_as_soon_as_a_node_holds_it)
 	CHECK(fixture.net.asked(7, sum) && !fixture.net.asked(3, sum));
 }
 
-// The all-reduces of its own stage are asked for one step ahead, once the current step has all its sums. A step waits
-// at one all-reduce of its own stage. Node 0, on shard 0, computes the first step of a prompt of five and asks for
-// shard 1's partial sum, but for nothing of the next step. When that has come and the sum is made, it asks for the next
-// step's partial sum, though the current step is still computed.
+// Here a step waits at one all-reduce of its own stage. Node 0, on shard 0, asks for shard 1's partial sum of the next
+// step once the current step has all its sums, though that step is still computed.
 TEST(node_asks_for_its_stages_partial_sums_one_step_ahead)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 0, .own_allreduces = 1 });
@@ -414,10 +402,9 @@ TEST(node_asks_for_its_stages_partial_sums_one_step_ahead)
 
 // ---- the asks it keeps for others
 
-// If a value will not be made after all, those whose asks for it are kept are told so at once. Node 7 asks node 2 for
-// its partial sum of the head's all-reduce, which is still to be made: the ask is kept. Then the sum comes from another
-// node and ends the step, so the partial sum is never made. Node 7 is sent node 2's record, whose KV cache includes the
-// step: so node 2 holds the sum.
+// Node 7 asks node 2 for its partial sum of the head's all-reduce, which is still to be made. Then the sum comes from
+// another node and ends the step, so the partial sum is never made. Node 2 sends node 7 its record at once: its KV
+// cache includes the step, so it holds the sum.
 TEST(node_tells_the_asker_when_the_value_of_a_kept_ask_will_not_be_made)
 {
 	OnTheLastStage fixture;
@@ -444,7 +431,6 @@ TEST(node_tells_the_asker_when_the_value_of_a_kept_ask_will_not_be_made)
 	CHECK(fixture.net.count_pieces(7, own_partial_sum) == 0);
 }
 
-// An ask kept for a node that goes on to another request is dropped: the value, made later, is not sent to it.
 TEST(node_drops_a_kept_ask_when_the_asker_switches_requests)
 {
 	for (const bool switches_request : { false, true }) {
@@ -468,10 +454,8 @@ TEST(node_drops_a_kept_ask_when_the_asker_switches_requests)
 	}
 }
 
-// Without kept asks (Settings::kept_asks 0) a node asks only those that may hold the value now, and keeps no ask
-// itself. Node 3 is at the step and has not made its partial sum. No ask waits there, so the partial sum is asked of
-// shard 3's nodes in turn. The sum is looked for too, since no partial sum is on its way. Node 7 has done the step, so
-// it holds the sum and is asked for it.
+// Node 3 is at the step and has not made its partial sum. No ask waits there for it, so it is asked of the nodes of
+// shard 3 in turn, and the sum is looked for too.
 TEST(node_keeps_no_ask_and_searches_at_once_without_kept_asks)
 {
 	OnTheLastStage fixture({ .kept_asks = 0 });
@@ -493,8 +477,8 @@ TEST(node_keeps_no_ask_and_searches_at_once_without_kept_asks)
 		std::format("the partial sum asked of 3 {} times, of 7 {}", partial_sum_asked_of.count(3),
 			partial_sum_asked_of.count(7)));
 	CHECK(sum_asked_of.count(3) + sum_asked_of.count(6) + sum_asked_of.count(7) + sum_asked_of.count(8) >= 1);
-	// Even after a refresh interval the partial sum is asked of one node a retry interval, with no extra search
-	// beside it: asks with only_if_held belong to kept asks.
+	// Even after a refresh interval the partial sum is asked of one node a retry interval. No ask has only_if_held
+	// set, as those of the search beside a kept ask have.
 	for (const uint64_t until = fixture.now + 2 * ms_to_ns(fixture.settings.refresh_interval_ms);
 		fixture.now < until;) {
 		int partial_sum_asks = 0;
@@ -527,10 +511,9 @@ TEST(node_keeps_no_ask_and_searches_at_once_without_kept_asks)
 
 // ---- the asks it leaves with others
 
-// An ask is repeated until its receiver says that it keeps it. Node 2 asks node 0 for two values and node 1 for one.
-// Node 0 has heard the asks but keeps neither, so both are repeated. Once each value's ask is kept, none is repeated a
-// retry interval later. When shard 0's partial sum has come and a retry interval has passed, the other two values, made
-// along with it, are late. They are asked for again each time, kept or not.
+// Node 0 has heard its two asks but keeps neither, so both are repeated. Once all three asks are kept, none is repeated
+// a retry interval later. When shard 0's partial sum has come, the other two values, made along with it, are late a
+// retry interval later, and are asked for each time, kept or not.
 TEST(node_repeats_an_ask_until_it_is_kept_and_again_when_it_is_late)
 {
 	BeforeStep0 fixture;
@@ -543,7 +526,6 @@ TEST(node_repeats_an_ask_until_it_is_kept_and_again_when_it_is_late)
 	fixture.sent_after(fixture.retry_interval());
 	CHECK(!fixture.net.asked(0, fixture.stage_output) && !fixture.net.asked(0, fixture.partial_sum_0) &&
 		!fixture.net.asked(1, fixture.partial_sum_1));
-	// Shard 0's partial sum comes. What was made with it is late a retry interval after that.
 	fixture.receive_value(fixture.partial_sum_0, Bytes(8, 'p'));
 	fixture.sent_after(fixture.node.tick_ns());
 	CHECK(!fixture.net.asked(0, fixture.stage_output) && !fixture.net.asked(1, fixture.partial_sum_1));
@@ -556,8 +538,7 @@ TEST(node_repeats_an_ask_until_it_is_kept_and_again_when_it_is_late)
 	CHECK(fixture.net.asked(0, fixture.stage_output) && fixture.net.asked(1, fixture.partial_sum_1));
 }
 
-// That a node keeps an ask holds only for the incarnation that said so, and only until the node has made the value. A
-// node that made the value has sent it, so what is missing was lost and is asked for.
+// A node that restarted keeps no ask from before. One that made the value has sent it, so what is missing was lost.
 TEST(node_repeats_a_kept_ask_when_the_producer_restarted_or_made_the_value)
 {
 	for (const bool has_restarted : { true, false }) {
@@ -579,12 +560,11 @@ TEST(node_repeats_a_kept_ask_when_the_producer_restarted_or_made_the_value)
 	}
 }
 
-// An ask that a node keeps is still repeated once a refresh interval.
 TEST(node_repeats_a_kept_ask_once_a_refresh_interval)
 {
 	BeforeStep0 fixture;
 	int repeats = 0;
-	// 1.5 s, in which the node answers each time it is asked.
+	// 1.5 s, in which node 0 answers each time it is asked.
 	for (int k = 0; k < 30; k++) {
 		if (fixture.net.asked(0, fixture.stage_output))
 			fixture.hear_producer(
@@ -599,10 +579,9 @@ TEST(node_repeats_a_kept_ask_once_a_refresh_interval)
 		std::format("repeated {} times in {} ms", repeats, 30 * fixture.settings.retry_interval_ms));
 }
 
-// What a node makes only when asked is waited for in the same way. Node 2 asks nodes 0 and 1 for their shards' partial
-// sums of the head's all-reduce. Node 0 keeps the ask: it is repeated only once a refresh interval. Node 1 says nothing
-// about its ask, and is asked again a retry interval later. Once shard 1's partial sum has come, shard 0's, made from
-// the same input, is late a retry interval after it, and is asked for each time.
+// Nodes 0 and 1 make their shards' partial sums of the head's all-reduce only when asked. Node 0 keeps the ask. Node 1
+// says nothing of its ask, and is asked again a retry interval later. Once shard 1's partial sum has come, shard 0's,
+// made from the same input, is late a retry interval after it, and is asked for each time.
 TEST(node_repeats_a_kept_ask_for_an_on_demand_value_once_a_refresh_interval)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 2 });
@@ -670,10 +649,9 @@ std::string how_repeated(const BeforeStep0 &fixture, const Sent &datagram)
 
 }  // namespace
 
-// The asks that one node keeps are repeated together. Node 0 keeps the first one from the start, the second half a
-// refresh interval later. When the first is due, one datagram repeats both, and so on once a refresh interval. Node 0
-// said of each that it keeps it, so they are not named: the datagram gives their number and the digest of their names,
-// and node 0 confirms it.
+// Node 0 keeps the first ask from the start, and the second half a refresh interval later. When the first is due, one
+// datagram repeats both. Node 0 said of each that it keeps it, so they are not named: the datagram gives their number
+// and the digest of their names.
 TEST(node_refreshes_all_asks_kept_at_one_node_together)
 {
 	BeforeStep0 fixture;
@@ -756,9 +734,8 @@ struct BothKept : BeforeStep0 {
 
 }  // namespace
 
-// A refresh counts only if it is confirmed with the digest it gave. If node 0 says that its asks differ, confirms
-// another digest, or says nothing of it, both asks are repeated by name. Once node 0 says again that it keeps them, the
-// next repeat is a refresh.
+// Node 0 confirms the refresh, says that its asks differ, confirms another digest, or says nothing of it. Once it says
+// again that it keeps the asks, the next repeat is a refresh.
 TEST(node_repeats_asks_by_name_when_their_refresh_is_not_confirmed)
 {
 	enum class Answered { matches, differs, other_digest, nothing };
@@ -804,11 +781,10 @@ TEST(node_repeats_asks_by_name_when_the_node_that_kept_them_restarted)
 	CHECK(how == "=2", how);  // kept by this incarnation, as it said
 }
 
-// A refresh from a node that left asks here. If its number and digest match what is kept for that node, the refresh is
-// confirmed and those asks are kept on, as if repeated. If not, it is denied and none is kept on. Node 3 left an ask
-// for the stage's output and does not name it again. Refreshed every refresh interval, the ask outlives the three
-// intervals an ask is kept, and the value is sent once made. With no refresh, or with a wrong number or digest, the ask
-// expires, and the value is not sent.
+// Node 3 left an ask for the stage's output and does not name it again. A refresh that gives the number and the digest
+// of the asks kept for node 3 is confirmed, and they are kept on. Refreshed every refresh interval, the ask outlives
+// the three intervals that an ask is kept. With no refresh, or with a wrong number or digest, it expires, and the value
+// is not sent.
 TEST(node_keeps_asks_on_when_their_refresh_matches)
 {
 	struct Case {
@@ -864,11 +840,9 @@ TEST(node_keeps_asks_on_when_their_refresh_matches)
 
 // ---- a value searched for while a node keeps its ask
 
-// While the producer keeps the ask, the value is also searched for at other nodes: at once and one node a retry
-// interval if the producer is behind, else one node a refresh interval. It is behind if nodes of its stage or of later
-// ones are more than a step further, or if a token has been made; a prompt's tokens, known from the start, do not
-// count. Node 3 lacks stage 0's output; its counterpart is node 2. Nodes 0, 4, 6 and 8 may hold the value. Nodes 1, 5
-// and 7, on its own shard, are more likely to, and are asked together once a refresh interval.
+// While node 2, the counterpart of node 3, keeps the ask, the value is also searched for at other nodes: one node a
+// retry interval if node 2 is behind, else one node a refresh interval. Nodes 0, 4, 6 and 8 may hold the value. Nodes
+// 1, 5 and 7, on the shard of node 3, are more likely to, and are asked together once a refresh interval.
 TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 {
 	struct Case {

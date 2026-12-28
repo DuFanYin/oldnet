@@ -1,5 +1,4 @@
-// A lane alone, for tests. By default there are two stages of one shard each and five nodes. The compute side and the
-// storage record what they are asked to do.
+// A lane alone, for tests. The compute side and the storage record what they are asked to do.
 #pragma once
 #include <string>
 #include <utility>
@@ -39,7 +38,8 @@ struct Store : NodeStorage {
 	}
 };
 
-// Node `id` on its home shard: node 0 is on stage 0, node 1 on stage 1, the last.
+// Node `id` on its home shard, by default of two stages of one shard each and five nodes: node 0 is on stage 0, node 1
+// on stage 1, the last.
 struct OneLane {
 	const Layout layout;
 	const GroupConfig group_config;
@@ -70,7 +70,7 @@ struct OneLane {
 		group_config.model = ModelShape(layout.G);
 		return group_config;
 	}
-	void load_weights()  // loads the current shard's weights
+	void load_weights()
 	{
 		hosted_shard.start_load(compute);
 		hosted_shard.finish_load(hosted_shard.load_epoch(), true);

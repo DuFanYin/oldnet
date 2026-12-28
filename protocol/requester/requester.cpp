@@ -58,8 +58,7 @@ void Requester::receive_datagram(uint64_t now, int from, std::vector<char> &&byt
 	now_ = std::max(now_, now);
 	if (!has_started_)
 		return;
-	// A piece carries a value and nothing else; only a token is expected. It does not count as hearing from its
-	// sender.
+	// A piece does not count as hearing from its sender.
 	if (const std::optional<ReceivedPiece> received = decode_piece(bytes, group_id)) {
 		if (layout.is_node(from))
 			receive_token_piece(received->piece);
@@ -98,7 +97,6 @@ void Requester::receive_token_piece(const Piece &piece)
 	send_due_datagrams();
 }
 
-// Only the next token was asked for, so another that comes is an old one.
 void Requester::store_token(int32_t step, int32_t token)
 {
 	if (step != next_step_ || step >= steps_.step_count() || token == no_token)
@@ -111,7 +109,6 @@ void Requester::store_token(int32_t step, int32_t token)
 		announce_number(request_id.number + 1);
 }
 
-// Gives the request its number: one above every number that the node knows of or that this requester has used.
 void Requester::choose_number(uint32_t lowest_free_number)
 {
 	announce_number(std::max(lowest_free_number, highest_used_number_ + 1));
@@ -119,8 +116,6 @@ void Requester::choose_number(uint32_t lowest_free_number)
 	request_bytes_ = encode_request(request_);
 }
 
-// Reads the highest request number the node knows, which gives this request its number. Then what the node wrote of
-// this requester: this request with so many tokens, or a higher number.
 void Requester::record_datagram(const Datagram &datagram)
 {
 	const int32_t from = datagram.sender;
@@ -130,6 +125,8 @@ void Requester::record_datagram(const Datagram &datagram)
 		if (report.request.requester != id || !request_.id.number)
 			continue;
 		reported_tokens_[from] = report.request == request_.id ? std::max(report.held_token_count, 0) : 0;
+		// A node reports only what its storage has written. The next number names no request, so there the
+		// number is enough.
 		const bool has_written = report.request.number == highest_used_number_ &&
 			(has_all_tokens() || report.held_token_count > request_not_held);
 		if (has_written)
@@ -140,7 +137,6 @@ void Requester::record_datagram(const Datagram &datagram)
 	}
 }
 
-// A node may ask for the request, and for the tokens collected so far.
 void Requester::answer_ask(int32_t to, const Ask &ask)
 {
 	if (ask.name.request != request_id)
@@ -161,8 +157,6 @@ void Requester::send_value(int32_t to, const Ask &ask, const std::vector<char> &
 
 // ---- what it says and asks
 
-// Changes the number it says: to the request's, or to the one after it once every token has come. So far no node has
-// been told the new number or wrote it.
 void Requester::announce_number(uint32_t number)
 {
 	highest_used_number_ = number;
@@ -180,10 +174,9 @@ void Requester::send_due_datagrams()
 		ask_for_next_token();
 }
 
-// Tells nodes what the requester says now, each once per refresh interval. It goes through the nodes from its own id
-// on, so that requesters begin at different nodes, and skips an unresponsive node until an ask to it is due. It speaks
-// to as many nodes as still have to write what it says. Once enough have, or while the request has no number, it speaks
-// to one node only.
+// Tells what the requester says now to as many nodes as still have to write it, each once per refresh interval. When
+// none has to, or the request has no number yet, it tells one node. It begins at node id % N, so that requesters begin
+// at different nodes. An unresponsive node is passed over until an ask to it is due.
 void Requester::send_reports()
 {
 	const bool needs_writers = request_.id.number && writers_of_announced_.size() < required_writers_;
@@ -205,10 +198,7 @@ void Requester::send_reports()
 	}
 }
 
-// Asks for the next token, and again each retry interval until it comes. One token at a time is enough: making one
-// takes at least two trips between nodes, one after the other, and the computing, so a requester that fell behind gets
-// tokens faster than they are made. One whose own link is slower than that gets its tokens later, and no node waits for
-// it.
+// Asks for the next token alone, and again each retry interval until it comes.
 void Requester::ask_for_next_token()
 {
 	if (asked_token_.asked_at != 0 && now_ - asked_token_.asked_at < timing.retry_interval(config.link))
@@ -224,8 +214,8 @@ void Requester::ask_for_next_token()
 }
 
 // The node to ask for the next token (no_node: none). First the nodes that say they hold it, in rotation, so that one
-// that sends nothing is followed by another. If none does: a node that will make the token and keep the ask
-// (set_producer_forecast), else all candidates in rotation.
+// that sends nothing is followed by another. If none does, one that is forecast to make it (set_producer_forecast), or
+// else the candidates in rotation.
 int32_t Requester::choose_token_provider(const ValueName &token) const
 {
 	const int32_t last_asked = asked_token_.node;
@@ -250,7 +240,6 @@ int32_t Requester::choose_token_provider(const ValueName &token) const
 	return producer != no_node ? producer : peer_records_.next_candidate(nodes, now_, (uint32_t)id, last_asked);
 }
 
-// Whether a node holds a token: by its lane record if it computes this request, or by how many tokens it last reported.
 bool Requester::holds(int32_t node, const PeerRecord &peer, const ValueName &token) const
 {
 	if (!peer_records_.is_fresh(peer, now_))

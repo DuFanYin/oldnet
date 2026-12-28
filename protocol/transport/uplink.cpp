@@ -148,7 +148,6 @@ void Uplink::move_to_priority(QueuePlace &place, const PlaceKey &key, Priority p
 	place.queue_order = queue_order;
 }
 
-// Brings the place's entry in `owed` up to date.
 void Uplink::update_owed(const QueuePlace &place)
 {
 	PriorityLine &line = line_of(place.priority);
@@ -160,7 +159,7 @@ void Uplink::update_owed(const QueuePlace &place)
 		line.owed.erase(key);
 }
 
-// Frees a place. Returns the one after it.
+// Returns the place after it.
 Uplink::Places::iterator Uplink::erase_place(Places::iterator place)
 {
 	line_of(place->second.priority).owed.erase({ place->second.queue_order, 0 });
@@ -188,6 +187,13 @@ void Uplink::expire_records(uint64_t now, uint64_t max_age)
 
 // ---- what leaves
 
+uint64_t Uplink::next_wakeup_at() const
+{
+	const bool is_any_waiting = std::any_of(
+		lines_.begin(), lines_.end(), [](const PriorityLine &line) { return !line.queued.empty(); });
+	return is_any_waiting ? std::max(link_free_at_, timing_.max_wakeup_delay + 1) - timing_.max_wakeup_delay : 0;
+}
+
 Uplink::PriorityLine *Uplink::first_waiting_line()
 {
 	for (PriorityLine &line : lines_)
@@ -212,7 +218,6 @@ Uplink::LeavingPiece Uplink::take_first(PriorityLine &line)
 	return next;
 }
 
-// Whether the asker asked for the value within the last Timing::ask_expires_after.
 bool Uplink::is_still_asked(const QueuedPiece &piece, uint64_t now) const
 {
 	const auto found = places_.find({ piece.asker, piece.name });
@@ -226,8 +231,8 @@ Piece Uplink::cut_piece(const QueuedPiece &piece)
 	return make_piece(piece.name, *piece.bytes, piece.offset);
 }
 
-// The bytes an entry counts for in its queue. The piece of an empty value counts as one byte, so that it has a turn
-// too.
+// The bytes an entry counts for in its queue. The piece of an empty value counts as one byte, so that the value behind
+// it is not next.
 static uint32_t queued_size(const std::vector<char> &value, uint32_t offset)
 {
 	return std::max(piece_length((uint32_t)value.size(), offset), 1u);
@@ -267,8 +272,8 @@ void Uplink::extend_parity_group(const QueuedPiece &piece, PriorityLine &line, c
 }
 
 // Queues a group's parity behind what is queued of the value. At priority step it goes behind everything queued: some
-// step waits for each of those now, and a parity only repairs a possible loss. piece, key: the piece that leaves now,
-// and its key. The parity is made when it leaves, so until then its entry keeps the value's bytes alive.
+// step waits for each of those, and a parity only repairs a possible loss. piece, key: the piece that leaves, and its
+// key.
 void Uplink::queue_parity(const QueuedPiece &piece, const ParityGroup &group, PriorityLine &line, const QueueKey &key)
 {
 	const bool is_behind_all = is_step_line(line) && !line.queued.empty();

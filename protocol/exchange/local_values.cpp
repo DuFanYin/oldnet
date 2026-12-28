@@ -80,11 +80,11 @@ RunValues::Bytes LocalValues::find_run_bytes(const ValueName &name) const
 	return nullptr;
 }
 
-// The slice keeps the whole value alive: ReadsForPeers holds that until the last piece of the slice has left.
+// The slice shares the whole value, so ReadsForPeers holds that until the last piece of the slice has left.
 RunValues::Bytes LocalValues::find_log_bytes(const ValueName &name, Priority priority) const
 {
 	const RunValues::Bytes whole = log_reads_.find_bytes(whole_name(name), priority);
-	if (!whole || name.slice < 0)
+	if (!whole || !name.is_slice())
 		return whole;
 	std::optional<std::vector<char>> slice = env_.graph.cut_slice(name, *whole);
 	if (!slice)
@@ -177,8 +177,8 @@ void LocalValues::record_provided(
 	}
 }
 
-// A read does not start if the value is not in storage any more. Rows whose last token has just come are read as if
-// they were asked for now: a node that left its ask here does not repeat it for that. Only a step waits for table rows.
+// Table rows whose last token has come count as asked for at this moment: a node that left its ask here does not repeat
+// it for that. Only a step waits for table rows, hence the priority.
 void LocalValues::start_reads(uint64_t now)
 {
 	if (on_demand_values_)
@@ -223,6 +223,17 @@ void LocalValues::finish_log_read(const ValueName &name, bool ok, std::vector<ch
 void LocalValues::finish_rows_read(const ValueName &rows, std::vector<char> &&data, uint64_t now)
 {
 	log_reads_.finish_read(rows, std::make_shared<const std::vector<char>>(std::move(data)), now);
+}
+
+// ---- memory budget
+
+uint64_t LocalValues::max_read_bytes(const GroupConfig &group_config)
+{
+	constexpr uint64_t tables = 2;  // weights, logs
+	// weights: background and extra_copy; logs and table rows: step and background
+	constexpr uint64_t priorities_used = 2;
+	return tables * priorities_used * ReadsForPeers::values_per_priority *
+		(group_config.range_bytes + value_overhead_bytes);
 }
 
 }  // namespace protocol

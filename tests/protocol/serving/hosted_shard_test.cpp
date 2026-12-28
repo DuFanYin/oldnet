@@ -9,7 +9,6 @@ using namespace protocol;
 
 namespace {
 
-// a storage that records which objects it was told it holds
 struct Store : NodeStorage {
 	std::vector<ValueName> stored_objects;
 	void mark_object_stored(const ValueName &object) override { stored_objects.push_back(object); }
@@ -28,8 +27,7 @@ GroupConfig make_group_config(const Layout &layout)
 	return group_config;
 }
 
-// Pulls until there is nothing left to pull, writing each range as soon as it is asked for. Returns the objects in
-// order, first the one that was being pulled already.
+// Pulls until nothing is left to pull. Returns the objects in order, first the one that was being pulled already.
 std::vector<ValueName> finish_pulls(HostedShard &hosted_shard, Store &storage)
 {
 	std::vector<ValueName> objects;
@@ -45,8 +43,6 @@ std::vector<ValueName> finish_pulls(HostedShard &hosted_shard, Store &storage)
 
 }  // namespace
 
-// A node on its home shard, with an empty storage, pulls that shard, then the other shards of its block, then its
-// stage's tables.
 TEST(hosted_shard_pulls_its_shard_then_its_block_then_its_tables)
 {
 	const Layout layout = make_block_layout(3, 3, 22, 3);  // node 0 stores shards 0 to 2 and stage 0's tables
@@ -70,9 +66,9 @@ TEST(hosted_shard_pulls_its_shard_then_its_block_then_its_tables)
 	CHECK(!whole.start_pull() && !whole.pull_progress());
 }
 
-// A block over two stages that both read tables. The current shard comes first, then the other shards by number, then
-// the tables, those of the node's stage first. A node on no shard pulls the shards and then the tables by number. A
-// node that moves to another shard pulls that one first, and begins the interrupted shard again.
+// After the current shard come the other shards by number, then the tables, those of the node's own stage first. A node
+// on no shard pulls its shards and then its tables by number. A node that moves pulls its new shard first, and starts
+// the interrupted one again.
 TEST(hosted_shard_pulls_the_current_shard_before_all_others)
 {
 	Layout layout = make_block_layout(3, 2, 6, 3);  // node 2 (home shard 2, on stage 1) stores shards 0 to 2
@@ -87,12 +83,10 @@ TEST(hosted_shard_pulls_the_current_shard_before_all_others)
 			tables_name(0, 0) }));
 	CHECK(on_shard.storage_diff() == StorageDiff{});
 	const Env env_on_no_shard{ 2, layout, group_config, Timing{}, 0 };
-	HostedShard on_no_shard(env_on_no_shard);  // on no shard
+	HostedShard on_no_shard(env_on_no_shard);
 	CHECK(finish_pulls(on_no_shard, storage) ==
 		(std::vector<ValueName>{ weights_name(0, 0), weights_name(1, 0), weights_name(2, 0), tables_name(0, 0),
 			tables_name(1, 0) }));
-	// The node moves to shard 1 while it pulls shard 0: shard 1 comes first, then shard 0 from its start, shard 2,
-	// and the tables, those of shard 1's stage first.
 	const Env env_moved{ 2, layout, group_config, Timing{}, 0 };
 	HostedShard moved(env_moved);
 	CHECK(moved.start_pull() && moved.pull_progress()->object == weights_name(0, 0));
@@ -104,9 +98,8 @@ TEST(hosted_shard_pulls_the_current_shard_before_all_others)
 			tables_name(1, 0) }));
 }
 
-// While fewer than HostedShard::max_unwritten_ranges (two) ranges wait to be written, a range that arrives makes room
-// for a new one. From then on it does not, and no range on its way is given up. Each range that is written makes room
-// for one.
+// While two ranges wait to be written, a range that arrives makes no room for a new one, and no range on its way is
+// given up. A range that is written makes room for one.
 TEST(hosted_shard_asks_for_no_new_range_while_two_wait_to_be_written)
 {
 	const Layout layout = make_block_layout(1, 1, 2, 1);

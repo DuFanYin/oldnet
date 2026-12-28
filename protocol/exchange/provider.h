@@ -1,6 +1,5 @@
 // The providing side: how this node answers the asks of others. A value in memory is sent. If it must first be read, or
-// produced on demand, the answer is that it is held, and the ask is kept until the value is here. The state is one
-// table of kept asks per local store (KeptAskTable).
+// made on demand, the answer is that it is held, and the ask is kept until the value is here.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -26,26 +25,27 @@ public:
 		LocalValues &local_values);
 	void attach(ProvideHook *hook) { hook_ = hook; }
 
-	// Answers a datagram's asks with one answer per value (the asks for one value, one per missing range, follow
-	// each other in the datagram). A refresh of kept asks (KeptAskRefresh) is checked first, before the datagram's
+	// Answers a datagram's asks with one answer per value. The asks for one value, one per missing range, must
+	// follow each other in the datagram. A refresh of kept asks (KeptAskRefresh) is checked before the datagram's
 	// own asks change what is kept. node_record: this node's own, as of its last reconcile.
 	struct Reply {
 		std::vector<Answer> answers;
 		std::optional<KeptAskRefresh::Answer> refresh_answer;
 	};
 	Reply answer_asks(const Datagram &datagram, const NodeRecord &node_record, uint64_t now);
-	// Node `asker` no longer computes this request: its asks about the request's steps are dropped from every
-	// store. Its asks for the request itself and for tokens stay: its headers may still lack them.
+	// Node `asker` does not compute this request any more: its asks about the request's steps are dropped from
+	// every store. Its asks for the request itself and for tokens stay: its headers may still lack them.
 	void drop_step_asks(int32_t asker, const RequestId &request);
 	// Finishes the kept asks of one store: sends the values that are here, and drops the asks that have expired or
-	// whose value will not come. A value read from storage is sent only if its asker still repeats the ask
-	// (Timing::ask_expires_after). held_changed: the names that came to be held or were dropped since the last call
-	// for this store. Returns the askers whose value will not come: the caller must tell each of them at once.
+	// whose value will not come. For an ask in promised_asks the value is sent only if its asker still repeats the
+	// ask (Timing::ask_expires_after). held_changed: the names that came to be held or were dropped since the last
+	// call for this store. Returns the askers whose value will not come: the caller must tell each of them at once.
 	std::set<int32_t> answer_kept_asks(LocalStore store, const std::vector<ValueName> &held_changed,
 		const NodeRecord &node_record, uint64_t now);
 	// The lane's run was replaced or ended. The asks kept for it are dropped, with their places on the uplink.
 	void on_run_changed();
 
+	// For tests: which asks for held values are kept. No answer says it.
 	const KeptAskTable &promised_asks(LocalStore store) const { return promised_asks_[(size_t)store]; }
 
 private:
@@ -72,8 +72,8 @@ private:
 	Uplink &uplink_;
 	LocalValues &local_values_;
 	ProvideHook *hook_ = nullptr;  // nullptr: asks for what the run has yet to produce are not kept
-	// By LocalStore: the asks for values in storage or produced on demand. Each has its place on the uplink from
-	// the moment it was asked (Uplink::reserve_place).
+	// By LocalStore: the asks for values in storage or made on demand. Each has its place on the uplink from the
+	// moment it was asked (Uplink::reserve_place).
 	std::array<KeptAskTable, local_store_count> promised_asks_;
 };
 

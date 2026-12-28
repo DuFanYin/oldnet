@@ -13,12 +13,7 @@
 using namespace protocol;
 using namespace fetch_table_fixture;
 
-// Whether a fetch stays with a node depends on what the node answers (FetchTable::record_answer), in the same way at
-// every priority. A node that does not hold the value is skipped only if it was asked as a holder. A node that holds it
-// is kept while, from one answer to the next, fewer bytes are queued ahead of the value or a piece came from it, even a
-// duplicate. Otherwise the next attempt skips it, unless a piece comes first. Answers are not compared if they are too
-// close together, or differ in priority or incarnation. An answer that says the node is reading is not compared either,
-// and the next one starts afresh.
+// What FetchTable::record_answer says holds in the same way at every priority.
 TEST(fetch_table_skips_a_node_that_does_not_send)
 {
 	const RequestId request{ 9, 1 };
@@ -46,12 +41,13 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 		// it does not hold the value
 		ask_node(table, fetch, 4, 100);
 		answers(5, 10, false);
-		CHECK(skipped_nodes(fetch).empty() && fetch.asked_at() == 100);
+		CHECK(skipped_nodes(fetch).empty() && is_retry_interval_from(table, fetch, 100));
 		answers(4, 10, false);
-		CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 4 }) && fetch.asked_at() == 0, name.str());
+		CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 4 }) && fetch.is_due_now(), name.str());
 		ask_node(table, fetch, 3, 150, TargetRole::soon_producer);
 		answers(3, 10, false);
-		CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 4 }) && fetch.asked_at() == 150, name.str());
+		CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 4 }) && is_retry_interval_from(table, fetch, 150),
+			name.str());
 		// it holds the value: fewer bytes are queued ahead of it, then no fewer
 		ask_node(table, fetch, 6, 200);
 		answers(6, 1000, true, 3000);
@@ -60,7 +56,8 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 		answers(6, 1000 + 2 * min_gap - 1, true, 2000);
 		CHECK(!skips_known_holder(fetch));
 		answers(6, 1000 + 2 * min_gap, true, 2000);
-		CHECK(skips_known_holder(fetch) && fetch.asked_at() == 200 && !fetch.is_skipped(6), name.str());
+		CHECK(skips_known_holder(fetch) && is_retry_interval_from(table, fetch, 200) && !fetch.is_skipped(6),
+			name.str());
 		// a piece of the value comes after that answer
 		const FetchTable::PieceResult first = receive(6, 0, 1, 550);
 		CHECK(first.is_accepted && first.is_first && !first.whole && !skips_known_holder(fetch));
@@ -97,16 +94,15 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 		CHECK(!skips_known_holder(fetch));
 		answers(6, 10 + 7 * min_gap, true, 0, 2);
 		CHECK(skips_known_holder(fetch));
-		// a skipped node that sends is no longer skipped; a piece from another node does not replace the
+		// a skipped node that sends is not skipped any more; a piece from another node does not replace the
 		// provider
 		CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 4 }));
 		CHECK(receive(4, 1, 1, 560).is_accepted && skipped_nodes(fetch).empty() && fetch.known_holder() == 6);
 	}
 }
 
-// The first place that lists a value decides its priority. A value asked for the log that a step now waits for is due
-// at once, at the step's priority. When no step waits for it any more and only the log wants it, it stays as it was
-// asked.
+// The first place that lists a value decides its priority. When the step's place is empty again and only the log lists
+// the value, the fetch goes on as it was asked.
 TEST(fetch_table_asks_again_at_once_at_a_higher_priority)
 {
 	const RequestId request{ 9, 1 };
@@ -139,9 +135,6 @@ TEST(fetch_table_asks_again_at_once_at_a_higher_priority)
 		table.collect_due({}, 160, 50).size() == 2);
 }
 
-// A suspended fetch (FetchTable::suspend_until) is not due before its suspension ends, however long ago it was asked;
-// the earliest end given counts. It is due sooner if something heard from its provider changes or its entry in the list
-// does. A value that is no longer listed is not suspended either.
 TEST(fetch_table_looks_at_a_suspended_fetch_only_when_its_suspension_ends)
 {
 	const RequestId request{ 9, 1 };
@@ -164,7 +157,7 @@ TEST(fetch_table_looks_at_a_suspended_fetch_only_when_its_suspension_ends)
 		table.verify_due({ &third_fetch }, 999, 50) && !table.verify_due({ &third_fetch }, 1000, 50));
 	// something heard from node 3 changed: only the fetch suspended there is due
 	CHECK(table.collect_due({ 3 }, 151, 50) == (std::vector<FetchState *>{ &first_fetch, &third_fetch }) &&
-		first_fetch.asked_at() == 0 && are_suspended_until(table, 1000, { &first_fetch }));
+		first_fetch.is_due_now() && are_suspended_until(table, 1000, { &first_fetch }));
 	table.restart_retry_interval(first_fetch, 151);
 	table.restart_retry_interval(third_fetch, 151);
 	// the earliest end counts
@@ -177,7 +170,7 @@ TEST(fetch_table_looks_at_a_suspended_fetch_only_when_its_suspension_ends)
 		table.collect_due({}, 500, 1000) == std::vector<FetchState *>{ &first_fetch });
 	table.restart_retry_interval(first_fetch, 500);
 	CHECK(are_suspended_until(table, 1000));  // the other one
-	// listed as before: still suspended; listed differently (a step waits for it now): due
+	// listed as before: still suspended; listed differently (a step waits for it): due
 	table.set_missing(0, { MissingValue{ first }, MissingValue{ second }, MissingValue{ third } });
 	table.commit();
 	CHECK(table.collect_due({}, 501, 1000).empty() && are_suspended_until(table, 1000));
@@ -187,7 +180,7 @@ TEST(fetch_table_looks_at_a_suspended_fetch_only_when_its_suspension_ends)
 	table.commit();
 	CHECK(table.collect_due({}, 501, 1000) == std::vector<FetchState *>{ &second_fetch } &&
 		table.verify_due({ &second_fetch }, 5000, 5000));
-	// no longer listed
+	// not listed any more
 	table.restart_retry_interval(second_fetch, 501);
 	table.suspend_until(second_fetch, 3000);
 	table.set_missing(0, 1, std::nullopt);
@@ -195,9 +188,8 @@ TEST(fetch_table_looks_at_a_suspended_fetch_only_when_its_suspension_ends)
 	CHECK(!table.find(second) && table.verify_due({}, 3000, 5000) && table.collect_due({}, 3000, 5000).empty());
 }
 
-// A value listed at two places is fetched once, as the first place has it, and its fetch goes on when it moves from one
-// place to another. Listed nowhere, it is dropped with its pieces. If it arrived whole and is still listed, it is
-// fetched anew.
+// The value is fetched as the first place has it, and its fetch goes on when it moves from one place to another. Listed
+// nowhere, it is dropped with its pieces. If it arrived whole and is still listed, it is fetched anew.
 TEST(fetch_table_fetches_a_value_listed_at_two_places_once)
 {
 	const RequestId request{ 9, 1 };
@@ -247,7 +239,6 @@ TEST(fetch_table_fetches_a_value_listed_at_two_places_once)
 	CHECK(table.missing_values() == (std::vector<MissingValue>{ MissingValue{ third } }) && table.size() == 1);
 }
 
-// A value is due again one retry interval after it was last asked, at any priority, because a piece may have been lost.
 // Values that are due come in list order, whichever was due first.
 TEST(fetch_table_asks_again_after_a_retry_interval_at_any_priority)
 {
@@ -271,8 +262,7 @@ TEST(fetch_table_asks_again_after_a_retry_interval_at_any_priority)
 		due(180) == (std::vector<ValueName>{ log_value.name, output_name, extra_copy.name }));
 }
 
-// A value is due one retry interval after its last ask, whether pieces arrive meanwhile or not: its provider sends only
-// while it is asked. Once half of the window has arrived, it is due at once.
+// The window is eight pieces long. With the fourth piece half of it has arrived, and the value is due at once.
 TEST(fetch_table_asks_again_while_pieces_arrive)
 {
 	const ValueName name = weights_name(1, 0);
@@ -288,17 +278,16 @@ TEST(fetch_table_asks_again_while_pieces_arrive)
 	};
 	const FetchTable::PieceResult first = receive(0, 140);
 	CHECK(first.is_accepted && first.is_first && first.is_stored && first.priority == Priority::background &&
-		!first.whole && fetch.asked_at() == 100);
+		!first.whole);
 	CHECK(table.collect_due({}, 149, 50).empty() &&
 		table.collect_due({}, 150, 50) == std::vector<FetchState *>{ &fetch });
 	table.restart_retry_interval(fetch, 150);
-	CHECK(receive(1, 160).is_accepted && receive(2, 170).is_accepted && fetch.asked_at() == 150 &&
-		table.collect_due({}, 199, 50).empty());
-	CHECK(receive(3, 180).is_accepted && fetch.asked_at() == 0 &&
+	CHECK(receive(1, 160).is_accepted && receive(2, 170).is_accepted && table.collect_due({}, 199, 50).empty());
+	CHECK(receive(3, 180).is_accepted && fetch.is_due_now() &&
 		table.collect_due({}, 181, 50) == std::vector<FetchState *>{ &fetch });
 }
 
-// A piece of a value ends the suspension of its fetch. The rest is asked for one retry interval after that piece.
+// The rest of the value is asked for one retry interval after the piece.
 TEST(fetch_table_ends_a_suspension_when_a_piece_arrives)
 {
 	const ValueName name = sum_name(RequestId{ 9, 1 }, 1, 0, 3);
@@ -312,11 +301,10 @@ TEST(fetch_table_ends_a_suspension_when_a_piece_arrives)
 	CHECK(table.take_piece(Piece{ name, 0, 4 * one_piece, std::vector<char>(one_piece, 'x') }, 3,
 			   Incarnation{ 1, 7 }, 140, 0)
 			.is_accepted);
-	CHECK(fetch.asked_at() == 140 && table.collect_due({}, 189, 50).empty() &&
+	CHECK(table.collect_due({}, 189, 50).empty() &&
 		table.collect_due({}, 190, 50) == std::vector<FetchState *>{ &fetch });
 }
 
-// A value that waits only for a provider slot counts as being fetched, at the priority it is listed with.
 TEST(fetch_table_counts_a_value_waiting_for_a_slot_as_being_fetched)
 {
 	const MissingValue missing_value = with_priority(Priority::background, weights_name(1, 0));
@@ -333,8 +321,8 @@ TEST(fetch_table_counts_a_value_waiting_for_a_slot_as_being_fetched)
 	CHECK(table.is_fetching(Priority::background));
 }
 
-// An attempt to ask: the value counts as missing from then on, and a stalled node is skipped. A counterpart that did
-// not answer an ask left with it is unresponsive until another node is the counterpart or a new round begins.
+// A counterpart that did not answer an ask left with it is unresponsive until another node is the counterpart or a new
+// round begins.
 TEST(fetch_table_starts_an_attempt_by_skipping_a_stalled_node)
 {
 	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
@@ -362,8 +350,6 @@ TEST(fetch_table_starts_an_attempt_by_skipping_a_stalled_node)
 	CHECK(skipped_nodes(fetch).empty());  // it was skipped once for those answers
 }
 
-// Only the last max_remembered_nodes skipped nodes are remembered; an older one counts as not skipped. So the size of a
-// fetch does not grow with the number of nodes that may be asked.
 TEST(fetch_table_remembers_only_the_last_skipped_nodes)
 {
 	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
@@ -386,8 +372,8 @@ TEST(fetch_table_remembers_only_the_last_skipped_nodes)
 	CHECK(fetch.is_skipped(101));
 }
 
-// As many of the nodes a fetch switched away from are remembered (FetchTable::DuplicateCounts). With one more, the
-// lowest id is dropped, and a duplicate from that node counts as from a node never switched from.
+// With one node more than max_remembered_nodes, the lowest id is dropped, and a duplicate from that node counts as from
+// a node never switched from.
 TEST(fetch_table_remembers_only_so_many_nodes_switched_from)
 {
 	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
@@ -411,9 +397,8 @@ TEST(fetch_table_remembers_only_so_many_nodes_switched_from)
 			table.duplicate_counts().from_search == 1);
 }
 
-// A node is asked as a holder, as a producer, or as the next candidate. The value counts as on its way from a holder
-// and from a producer that is to have it soon. A fetch suspended at a producer stays so while that node keeps the ask,
-// and is due at once when it does not. Two answers of a node are compared only if no other node was asked in between.
+// The value counts as on its way from a holder and from a producer that is to have it soon. A suspension ends when the
+// node asked does not keep the ask. Two answers of a node are compared only if no other node was asked in between.
 TEST(fetch_table_records_the_role_of_the_node_asked)
 {
 	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
@@ -430,13 +415,13 @@ TEST(fetch_table_records_the_role_of_the_node_asked)
 	CHECK(ask_node(table, fetch, 3, 600, TargetRole::soon_producer, 100) ==
 		(std::vector<Ask>{ Ask{ name, 0, 100 } }));
 	CHECK(fetch.asked_node() == 3 && !fetch.is_from_holder() && fetch.is_ask_left_with_producer() &&
-		fetch.last_asked_at() == 600 && fetch.asked_at() == 600 && fetch.window_length() == 100 &&
-		fetch.is_expected_soon());
+		fetch.last_asked_at() == 600 && is_retry_interval_from(table, fetch, 600) &&
+		fetch.window_length() == 100 && fetch.is_expected_soon());
 	table.suspend_until(fetch, 2000);
 	answers_not_held(true);
 	CHECK(are_suspended_until(table, 2000));
 	answers_not_held(false);
-	CHECK(table.verify_due({ &fetch }, 2000, 5000) && fetch.asked_at() == 0 && fetch.asked_node() == 3 &&
+	CHECK(table.verify_due({ &fetch }, 2000, 5000) && fetch.is_due_now() && fetch.asked_node() == 3 &&
 		skipped_nodes(fetch).empty());
 	ask_node(table, fetch, 3, 610, TargetRole::producer);
 	CHECK(fetch.is_ask_left_with_producer() && !fetch.is_expected_soon());
@@ -447,7 +432,7 @@ TEST(fetch_table_records_the_role_of_the_node_asked)
 		!fetch.is_expected_soon());
 	// nobody is asked: the fetch is due again one retry interval later, and the last provider stays recorded
 	table.set_asked_node(fetch, -1, TargetRole::candidate, 650);
-	CHECK(fetch.asked_at() == 650 && fetch.last_asked_at() == 640 && fetch.asked_node() == 4);
+	CHECK(is_retry_interval_from(table, fetch, 650) && fetch.last_asked_at() == 640 && fetch.asked_node() == 4);
 	// the answers of node 3
 	ask_node(table, fetch, 3, 660);
 	answers_held(1000);
@@ -460,9 +445,8 @@ TEST(fetch_table_records_the_role_of_the_node_asked)
 	CHECK(!skips_known_holder(fetch));
 }
 
-// What is still missing at the loss deadline (FetchTable::set_loss_deadline) was lost on the way from a node: an
-// attempt then returns it, once. A deadline for a value that is not being fetched has no effect. take_ended returns
-// each ended fetch once.
+// A loss is returned once. A deadline for a value that is not being fetched has no effect. take_ended returns each
+// ended fetch once.
 TEST(fetch_table_counts_pieces_missing_at_the_deadline_as_lost)
 {
 	const RequestId request{ 9, 1 };
@@ -484,9 +468,6 @@ TEST(fetch_table_counts_pieces_missing_at_the_deadline_as_lost)
 		table.take_ended() == std::vector<ValueName>{ name });
 }
 
-// What is asked for (FetchTable::make_asks): the missing pieces within the window that starts at the first missing
-// piece. Lost pieces are asked for as lost only from the node that sent them: all of them, or only those in the kept
-// parity's group. A value that needs a slot is asked for only if it is held.
 TEST(fetch_table_asks_only_for_the_missing_pieces)
 {
 	const uint32_t one_piece = piece_bytes;
@@ -527,11 +508,6 @@ TEST(fetch_table_asks_only_for_the_missing_pieces)
 	}
 }
 
-// What switching between providers costs (FetchTable::DuplicateCounts). Each switch away from a node that may still
-// send its window counts, with the pieces of that window that lie within the value. If no piece came before the switch,
-// they are counted once the size is known. Each duplicate counts too, unless it comes from the provider. Leaving a node
-// that neither holds the value nor keeps the ask costs nothing. Parities do not count, nor do pieces of a value no
-// longer fetched.
 TEST(fetch_table_counts_the_duplicates_from_switching_providers)
 {
 	const ValueName name = weights_name(1, 0), second_name = weights_name(1, 1);

@@ -1,5 +1,4 @@
-// Tests of Membership (protocol/membership/membership.h): the gossip rotation, the stamps of what is sent, and that the
-// placement and the liveness have the same nodes failed. Also of how a node decides to leave its shard for a vacant
+// Tests of Membership (protocol/membership/membership.h), and of how a node decides to leave its shard for a vacant
 // one, which reads the membership (protocol/membership/vacant_shards.h).
 #include <cstdint>
 #include <set>
@@ -20,7 +19,7 @@ struct World {
 	const Layout layout;
 	const GroupConfig config = make_config();
 	const Env env;
-	std::vector<int32_t> changed;  // the nodes whose state changed, until taken
+	std::vector<int32_t> changed;
 	Membership membership;
 	const uint64_t retry_interval = timing.retry_interval(config.link);
 	World(int nodes, int32_t id, int stages = 1)
@@ -51,13 +50,11 @@ struct World {
 
 }  // namespace
 
-// One node per interval: every other node once in as many intervals as there are others, never itself, then again in
-// the same order. A node that has timed out keeps its turn.
+// The order repeats, and a node that has timed out keeps its turn.
 TEST(membership_gossips_with_every_other_node_in_turn)
 {
 	World world(9, 4);
 	uint64_t now = timing.refresh_interval;
-	// Nodes 2 and 7 were asked and never answered: they have timed out.
 	world.membership.peer_records.record_ask(2, now);
 	world.membership.peer_records.record_ask(7, now);
 	now += timing.failure_timeout + timing.refresh_interval;
@@ -65,10 +62,14 @@ TEST(membership_gossips_with_every_other_node_in_turn)
 		world.membership.peer_records.has_timed_out(7, now) &&
 		!world.membership.peer_records.has_timed_out(3, now));
 	std::vector<int32_t> first, second;
-	for (int k = 0; k < 8; k++, now += timing.refresh_interval)
+	for (int k = 0; k < 8; k++) {
 		first.push_back(world.membership.take_gossip_partner(now, true));
-	for (int k = 0; k < 8; k++, now += timing.refresh_interval)
+		now += timing.refresh_interval;
+	}
+	for (int k = 0; k < 8; k++) {
 		second.push_back(world.membership.take_gossip_partner(now, true));
+		now += timing.refresh_interval;
+	}
 	CHECK(std::set<int32_t>(first.begin(), first.end()) == (std::set<int32_t>{ 0, 1, 2, 3, 5, 6, 7, 8 }));
 	CHECK(second == first && world.membership.peer_records.has_timed_out(2, now) &&
 		world.membership.peer_records.has_timed_out(7, now));
@@ -87,7 +88,6 @@ TEST(membership_gossips_with_every_other_node_in_turn)
 	CHECK(two.membership.take_gossip_partner(now + timing.refresh_interval, true) == 0);
 	CHECK(one.membership.take_gossip_partner(now, true) == -1);
 	CHECK(one.membership.take_gossip_partner(now, false) == -1);
-	// Any number of nodes: each of the others once, whatever the node.
 	for (int nodes = 2; nodes <= 40; nodes++)
 		for (int32_t id : { 0, nodes / 2, nodes - 1 }) {
 			World any(nodes, id);
@@ -102,8 +102,7 @@ TEST(membership_gossips_with_every_other_node_in_turn)
 		}
 }
 
-// If the partner has not answered within a retry interval, the next node is asked then, not an interval later. After a
-// partner that answered, the next is asked when the next interval begins.
+// After a partner that answered, the next is asked only when the next interval begins.
 TEST(membership_asks_the_next_partner_when_one_does_not_answer)
 {
 	World world(9, 4);
@@ -133,15 +132,14 @@ TEST(membership_asks_the_next_partner_when_one_does_not_answer)
 	CHECK(fourth >= 0 && fourth != third);
 }
 
-// Node 3 of six, all on shard 0. It may leave on the word of a lower node that it is on shard 0, however long ago it
-// said so, while anyone knows that node alive. Not if that node said otherwise since, was heard in a later incarnation
-// without an answer, or is elsewhere by the roster. What the roster says of a node that said nothing is not enough.
+// Node 3 of six, all on shard 0. The word of a lower node counts however long ago it was given, while anyone knows that
+// node alive. It does not count if that node said otherwise since, was heard in a later incarnation without an answer,
+// or is elsewhere by the roster.
 TEST(membership_lets_a_node_leave_on_a_lower_nodes_word)
 {
 	World world(6, 3);
 	uint64_t now = 10 * timing.refresh_interval;
-	// The node says that it is on a shard, in this incarnation, echoing this node's stamp (0: none), with an age
-	// column and roster entries if given.
+	// echo: the stamp of this node that the datagram echoes (0: none).
 	const auto says = [&](int32_t node, uint32_t incarnation, int32_t shard, uint64_t echo,
 				  std::vector<uint8_t> ages = {}, std::vector<RosterEntry> entries = {}) {
 		Datagram datagram;
@@ -249,9 +247,8 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 	CHECK((matched_shard() == 1) == (match_spare_nodes(world.layout, placed)[1] == 2));
 	says({ 0, age_unknown, 0, age_unknown, 0 }, { RosterEntry{ 4, Incarnation{ 1, 5 }, 1, -1, {}, {} } });
 	CHECK(matched_shard() == 1);
-	// It leaves on the word of node 0, the lowest on its shard, but only on one that answers something sent since
-	// it was matched. What node 0 said before does not count: it might have stopped together with nodes 1 and 3. So
-	// node 2 asks node 0 and stays.
+	// What node 0, the lowest on the shard, said before the match does not count: it might have stopped together
+	// with nodes 1 and 3.
 	Datagram sent;
 	world.membership.stamp_and_record(0, sent, now);  // its last stamp before it is matched
 	const MoveDecision unconfirmed = decide(0);
@@ -318,8 +315,8 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 	CHECK(elsewhere.node_to_confirm == 0);
 }
 
-// After take_changed_nodes the placement has the same nodes failed as the liveness. It differs for a node that has
-// timed out since, and for one that was set wrongly, either way. A node that hears no one judges no one.
+// The two differ for a node that has timed out since take_changed_nodes, and for one that was set wrongly, either way.
+// A node that hears no one judges no one.
 TEST(membership_finds_where_placement_and_liveness_differ)
 {
 	World world(4, 1);
@@ -350,8 +347,8 @@ TEST(membership_finds_where_placement_and_liveness_differ)
 	CHECK(!world.membership.liveness.is_connected(now) && world.membership.find_liveness_mismatch(now) == no_node);
 }
 
-// A datagram gets its stamp when it is recorded as sent: of this node's incarnation, by its clock, and later than the
-// last one even if the clock stood still or went back. One that wants an answer is recorded as an ask with that stamp.
+// The stamps grow even if the clock stood still or went back. A datagram that wants an answer is recorded as an ask
+// with its stamp.
 TEST(membership_stamps_every_datagram_later_than_the_last)
 {
 	World world(4, 0);

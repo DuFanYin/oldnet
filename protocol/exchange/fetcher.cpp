@@ -79,7 +79,7 @@ uint64_t Fetcher::memory_bytes() const
 
 uint64_t Fetcher::max_memory_bytes(const Layout &layout, const GroupConfig &group_config, int tokens)
 {
-	const uint64_t request_bytes = max_request_bytes(group_config.n_ctx) + piece_bytes;  // (and a parity)
+	const uint64_t request_bytes = max_request_bytes(group_config.n_ctx) + piece_bytes;  // with a kept parity
 	const uint64_t names = max_asked_names(layout, group_config, tokens);
 	return FetchTable::max_memory_bytes(names) + (uint64_t)group_config.max_requesters * request_bytes;
 }
@@ -102,9 +102,8 @@ std::string Fetcher::describe_waiting(LocalStore store, uint64_t now) const
 
 // ---- asking
 
-// The order matters. The headers leave out what the run is fetching, so the run comes before them.
-// has_more_urgent_fetch looks at what the run asked for at the previous reconcile, so it comes before the run is
-// updated.
+// The order matters: the run's log backfill gets the provider slots that the weights leave, and the headers leave out
+// what the run is fetching. So has_more_urgent_fetch sees what the run asked for at the previous reconcile.
 OutgoingAsks Fetcher::make_asks(const ChangeList &changes, bool should_pull_first_copy, uint64_t now)
 {
 	const HostedShard &hosted_shard = hosted_shard_;
@@ -134,12 +133,11 @@ OutgoingAsks Fetcher::make_asks(const ChangeList &changes, bool should_pull_firs
 }
 
 // Runs at every reconcile while there is a run: each change is in the change list only once, and is applied here or
-// nowhere. The missing inputs are laid out again only when their key differs (MissingValuesKey).
+// nowhere.
 void Fetcher::update_run_missing(const ChangeList &changes, int weights_slot_count, uint64_t now)
 {
 	RunFetch &run_fetch = *run_fetch_;
 	const Lane &lane = lane_;
-	// Before ask_due_values: this can make a fetch due.
 	limit_suspensions_for(changes.run_value_puts, now);
 	const std::vector<int32_t> changed_nodes = holders_.update_nodes(changes.changed_nodes, now);
 	if (hook_)
@@ -194,8 +192,6 @@ void Fetcher::ask_value(OutgoingAsks &out, LocalStore store, FetchState &fetch, 
 	fetch.start_attempt(holders_.counterpart(missing_value), holders_.is_counterpart_silent(fetch, now), now);
 	const FetchTarget target = take_target(store, fetch, now);
 
-	// The partial sums of this sum are on their way (MissingValue::can_be_summed_here), and no node is known to
-	// hold the sum: nobody is asked.
 	const bool waits_for_partial_sums =
 		missing_value.can_be_summed_here && !target.is_holder && fetch_table.are_partial_sums_expected(fetch);
 	if (waits_for_partial_sums) {
@@ -203,8 +199,8 @@ void Fetcher::ask_value(OutgoingAsks &out, LocalStore store, FetchState &fetch, 
 		return;
 	}
 
-	// Whether there is something the node has not been told: another priority, that pieces have arrived, or that
-	// pieces were lost. Read before set_asked_node, which overwrites the priority.
+	// Whether there is something the node asked has not been told: another priority, that pieces have arrived, or
+	// that pieces were lost. Read before set_asked_node, which overwrites the priority.
 	const bool loss_covers_all_missing = lost.covers_all_missing && lost.sender == target.node;
 	const bool says_something_new = fetch.priority() != missing_value.priority ||
 		fetch_table.find_assembly(missing_value.name) || loss_covers_all_missing;
@@ -221,12 +217,12 @@ void Fetcher::ask_value(OutgoingAsks &out, LocalStore store, FetchState &fetch, 
 void Fetcher::probe_other_nodes(OutgoingAsks &out, const MissingValue &missing_value, const FetchState &fetch,
 	int32_t asked_node, uint64_t now) const
 {
-	// Ranges are pulled from as many nodes as answer and hold them. So every unresponsive node that may hold this
-	// one is asked for an answer now, rather than when it next happens to talk to this node.
+	// Ranges are pulled from as many nodes as are known to hold them. So every nearby candidate that is silent is
+	// asked whether it is there, not only the node the range is asked from.
 	if (is_stored_object(missing_value.name))
 		probe_nodes(out, holders_.candidates_from_own_offset(missing_value), asked_node, now);
-	// The same for the counterpart while another node is asked: once it answers, the next value can be asked from
-	// it.
+	// The counterpart is asked too while another node is asked for the value: once it answers, the next value can
+	// be asked from it.
 	if (asked_node != no_node && fetch.counterpart() != no_node)
 		probe_nodes(out, { fetch.counterpart() }, asked_node, now);
 }
@@ -243,7 +239,6 @@ void Fetcher::wait_for_producer(
 			.only_if_held = true,
 			.priority = missing_value.priority },
 		now);
-	// Whatever the hook says, a suspension lasts at most one refresh interval.
 	if (target.producer_choice.suspended_until != 0)
 		fetch_table.suspend_until(
 			fetch, std::min(target.producer_choice.suspended_until, now + env_.timing.refresh_interval));
@@ -290,8 +285,8 @@ FetchTarget Fetcher::choose_target(LocalStore store, const FetchState &fetch, ui
 		if (choice.node != no_node)
 			return FetchTarget(choice);
 	}
-	// An input of the head's partial sum, which likely_holder asked this node to make. That node has the input or
-	// will have it shortly. While it answers, it is asked, and there is no round through the candidates.
+	// likely_holder asked this node for the head's partial sum, so it has the input or will have it shortly. While
+	// it can be asked, no other candidate is tried.
 	if (missing_value.likely_holder != no_node && env_.graph.is_head_input(missing_value.name) &&
 		holders_.can_be_asked(missing_value.likely_holder, now))
 		return FetchTarget(missing_value.likely_holder);
@@ -341,8 +336,8 @@ void Fetcher::ask_extra_nodes(
 
 // ---- what comes
 
-// Each local store is checked only after the one before has taken the piece: a token that is now in the headers is no
-// longer missing for the run.
+// Each local store is checked only after the one before has taken the piece: a token that has reached the headers is
+// not missing for the run.
 Fetcher::PieceResult Fetcher::take_piece(
 	const Piece &piece, int32_t sender, const Incarnation &incarnation, uint64_t now)
 {

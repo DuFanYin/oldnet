@@ -16,8 +16,8 @@ RequestSteps::RequestSteps(int prompt_length, int chunk_length, int n_gen)
 		for (int position = ubatch_start; position < ubatch_end; position += tokens) {
 			const int remaining = ubatch_end - position;
 			tokens = std::min(chunk_len, remaining);
-			// A single token would remain as the next chunk. Leave it one of this chunk's tokens, or absorb
-			// it if this chunk has only two.
+			// A single token would remain as the next chunk. Leave it one of this chunk's tokens, or take
+			// it in if this chunk has only two.
 			if (remaining - tokens == 1)
 				tokens = tokens > 2 ? tokens - 1 : tokens + 1;
 			chunk_starts.push_back(position);

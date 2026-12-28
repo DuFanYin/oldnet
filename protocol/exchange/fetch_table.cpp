@@ -165,8 +165,8 @@ void FetchTable::set_missing(size_t group, size_t index, const std::optional<Mis
 	FetchState *fetch = find(missing_value->name);
 	if (!fetch)
 		return;
-	// At a higher priority than it was asked with, the value is asked for again now, so that the node asked sends
-	// it at that priority. A suspended fetch is due because its entry changed.
+	// The node asked must be told of a higher priority. A suspension ends because the ask that the node keeps may
+	// differ from the entry.
 	const bool is_higher_priority = fetch->position() == position && missing_value->priority < fetch->priority_;
 	const bool is_suspended = fetch->suspended_until_ != 0;
 	if (is_higher_priority || is_suspended)
@@ -191,7 +191,7 @@ void FetchTable::remove_position(const ValueName &name, const FetchState::ListPo
 	if (!fetch)
 		return;
 	std::erase(fetch->positions_, position);
-	// If another place still lists the value, it may want it differently, so a suspension ends.
+	// Another place still lists the value, and it may want it differently.
 	if (fetch->positions_.empty())
 		unwanted_names_.push_back(name);
 	else if (fetch->suspended_until_ != 0)
@@ -387,8 +387,8 @@ std::vector<Ask> FetchTable::make_asks(FetchState &fetch, uint32_t window, const
 	PieceAssembly::MissingPieces missing_pieces;
 	if (assembly)
 		missing_pieces = assembly->find_missing(window);
-	if (missing_pieces.gaps.empty())
-		missing_pieces.gaps.push_back({ .offset = missing_pieces.first_offset, .length = window });
+	if (missing_pieces.ranges.empty())
+		missing_pieces.ranges.push_back({ .offset = missing_pieces.first_offset, .size = window });
 	fetch.window_offset_ = missing_pieces.first_offset;
 	fetch.window_length_ = window;
 	fetch.may_still_send_ = true;
@@ -397,14 +397,14 @@ std::vector<Ask> FetchTable::make_asks(FetchState &fetch, uint32_t window, const
 	const bool is_only_parity_group_lost =
 		is_lost_here && !lost.covers_all_missing && assembly && assembly->kept_parity;
 	if (is_only_parity_group_lost)
-		missing_pieces.gaps = assembly->find_missing_in_parity_group();
+		missing_pieces.ranges = assembly->find_missing_in_parity_group();
 	const bool is_for_lost_bytes = is_lost_here && (lost.covers_all_missing || is_only_parity_group_lost);
 
 	std::vector<Ask> asks;
-	for (const PieceAssembly::Gap &gap : missing_pieces.gaps)
+	for (const ByteRange &range : missing_pieces.ranges)
 		asks.push_back(Ask{ .name = missing.name,
-			.offset = gap.offset,
-			.length = gap.length,
+			.offset = (uint32_t)range.offset,
+			.length = (uint32_t)range.size,
 			.only_if_held = needs_slot(missing),
 			.priority = missing.priority,
 			.is_for_lost_bytes = is_for_lost_bytes });
@@ -472,7 +472,7 @@ void FetchTable::record_held(
 	FetchState &fetch, const Answer &answer, int32_t node, const Stamp &stamp, uint64_t min_gap)
 {
 	fetch.record_holder(node, stamp.incarnation);
-	// The node is to be asked as a holder now.
+	// So that a node that holds the value is asked at once.
 	if (fetch.suspended_until_ != 0)
 		make_due(fetch);
 	if (fetch.known_holder_ == node)
@@ -512,7 +512,6 @@ FetchTable::PieceResult FetchTable::take_piece(
 		return result;
 	}
 	if (put_result == PieceAssembly::AddResult::parity_kept) {
-		// The pieces of its group were sent before it: those still missing one jitter span from now are lost.
 		fetch.record_sender(node);
 		set_loss_deadline(fetch, now + jitter_span, false, node);
 		return result;
@@ -529,15 +528,14 @@ FetchTable::PieceResult FetchTable::take_piece(
 
 void FetchTable::on_piece_stored(FetchState &fetch, const PieceAssembly &assembly, uint64_t now)
 {
-	// The node asked had kept the ask, and the value is arriving now. The rest is asked for one retry interval
-	// after this piece.
+	// The value is arriving. The rest of it is asked for one retry interval after this piece.
 	if (fetch.suspended_until_ != 0)
 		restart_retry_interval(fetch, now);
-	// No kept parity is left: nothing of its group is missing.
+	// Without a kept parity, nothing of its group is missing.
 	if (!fetch.loss_covers_all_missing_ && !assembly.kept_parity)
 		fetch.loss_deadline_ = 0;
-	// A piece does not postpone the retry, because a node sends only while it is asked. Half of the window has
-	// arrived: more is asked for at once.
+	// Except when suspended, a piece does not postpone the next ask: a node may stop sending if it is not asked
+	// again (Timing::ask_expires_after).
 	if (assembly.has_first_half_of_window(fetch.window_offset_, fetch.window_length_))
 		make_due(fetch);
 }
@@ -557,7 +555,7 @@ std::vector<char> FetchTable::finish_value(std::map<ValueName, FetchState>::iter
 
 // ---- what switching from one node to another cost
 
-// How many pieces of a value of `total` bytes lie in this window.
+// How many pieces of a value of total_bytes bytes lie in this window.
 static uint32_t count_pieces_in_window(uint32_t offset, uint32_t length, uint32_t total_bytes)
 {
 	return count_pieces(std::min(length, total_bytes - std::min(offset, total_bytes)));

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <utility>
 
@@ -15,14 +16,15 @@ ValueName of_step_0(ValueName name)
 	return name;
 }
 
-// The names for which is_wanted(name) is true, in the same order.
-template <class IsWanted> LoggedNamesByStep::Names pick(const LoggedNamesByStep::Names &names, IsWanted &&is_wanted)
+// Of each step's names, those for which is_wanted(name) is true. log_names must outlive the result.
+template <class IsWanted> LoggedNamesByStep pick(const LoggedNamesByStep &log_names, IsWanted is_wanted)
 {
-	if (!names)
-		return std::nullopt;
-	std::vector<ValueName> picked;
-	std::copy_if(names->begin(), names->end(), std::back_inserter(picked), is_wanted);
-	return picked;
+	return LoggedNamesByStep{ log_names.key, [&log_names, is_wanted](int32_t step) {
+		LoggedNamesByStep::Names names = log_names.names(step);
+		if (names)
+			std::erase_if(*names, std::not_fn(is_wanted));
+		return names;
+	} };
 }
 
 }  // namespace
@@ -56,8 +58,6 @@ std::optional<ValueName> LoggedSteps::first_missing(const std::vector<ValueName>
 	return missing == names.end() ? std::nullopt : std::optional(*missing);
 }
 
-// Moves the names from later_names_ to the spans. If they differ from the last span's only in the step, that span
-// grows.
 void LoggedSteps::add_step(const std::vector<ValueName> &names)
 {
 	std::vector<ValueName> names_at_step_0;
@@ -125,7 +125,6 @@ void Log::append(const ValueName &name, std::shared_ptr<const std::vector<char>>
 	group_of(name).put(name);
 }
 
-// ignores a value that this log does not wait for
 void Log::mark_written(const ValueName &name) { unwritten_values_.erase(name); }
 
 void Log::drop(NodeStorage &storage)
@@ -169,42 +168,37 @@ std::vector<int32_t> Log::partial_sum_shards() const
 	return shards;
 }
 
-// The shared values, the shard's partial sums and the table rows advance separately, each as far as it goes. The
-// partial sums are looked at only once the shard has put one: at a stage without a handoff no step has any, so every
-// step would count as complete. It is the same with the table rows. They advance only so that their names are kept as
-// spans. The names of a step are computed once, even if all look at the same step.
 LogProgress Log::update_progress(int32_t shard, const LoggedNamesByStep &log_names, const Verifier &verify)
 {
+	// Asked twice in a row for the same step, it computes the names once.
 	std::optional<int32_t> last_step;
 	LoggedNamesByStep::Names last_names;
-	const auto names_of = [&](int32_t step) -> const LoggedNamesByStep::Names & {
+	const LoggedNamesByStep names{ log_names.key, [&](int32_t step) {
 		if (last_step != step) {
 			last_names = log_names.names(step);
 			last_step = step;
 		}
 		return last_names;
-	};
-	const auto shared_names = [&](int32_t step) {
-		return pick(names_of(step), [](const ValueName &name) {
-			return name.kind != ValueKind::partial_sum && name.kind != ValueKind::table_rows;
-		});
-	};
-	const auto table_rows_names = [&](int32_t step) {
-		return pick(names_of(step), [](const ValueName &name) { return name.kind == ValueKind::table_rows; });
-	};
-	const auto partial_sum_names = [&](int32_t step) {
-		return pick(names_of(step), [&](const ValueName &name) {
-			return name.kind == ValueKind::partial_sum && name.stage_or_shard == shard;
-		});
-	};
+	} };
+
+	const LoggedNamesByStep shared_names = pick(names, [](const ValueName &name) {
+		return name.kind != ValueKind::partial_sum && name.kind != ValueKind::table_rows;
+	});
+	const LoggedNamesByStep partial_sum_names = pick(names, [shard](const ValueName &name) {
+		return name.kind == ValueKind::partial_sum && name.stage_or_shard == shard;
+	});
+	const LoggedNamesByStep table_rows_names =
+		pick(names, [](const ValueName &name) { return name.kind == ValueKind::table_rows; });
 
 	LogProgress progress;
-	progress.shared_through = shared_steps_.advance(LoggedNamesByStep{ log_names.key, shared_names }, verify);
+	progress.shared_through = shared_steps_.advance(shared_names, verify);
+	// The partial sums, and the table rows below, are looked at only once one was put, because at a stage where no
+	// step has any, every step would count as complete.
 	if (const auto partial_sums = partial_sum_steps_.find(shard); partial_sums != partial_sum_steps_.end())
-		progress.partial_sums_through =
-			partial_sums->second.advance(LoggedNamesByStep{ log_names.key, partial_sum_names }, verify);
+		progress.partial_sums_through = partial_sums->second.advance(partial_sum_names, verify);
+	// advances only so that the names are kept as spans
 	if (!table_rows_steps_.empty())
-		table_rows_steps_.advance(LoggedNamesByStep{ log_names.key, table_rows_names }, verify);
+		table_rows_steps_.advance(table_rows_names, verify);
 	return progress;
 }
 

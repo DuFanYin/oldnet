@@ -1,5 +1,4 @@
-// Byte formats of the values whose content the protocol reads: a stage output, a token, a request. Every field is a
-// little-endian int32. All other values are opaque bytes to the protocol.
+// Byte formats of the values whose content the protocol reads. Every field is a little-endian int32.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -14,10 +13,10 @@ namespace protocol {
 
 constexpr size_t field_bytes = 4;
 
-// The number of the step's tokens, the tokens, then the hidden state.
+// Encoded as the number of the step's tokens, the tokens, then the hidden state.
 struct StageOutput {
 	std::vector<int32_t> tokens;
-	std::span<const char> hidden_state;  // a view into the decoded bytes: valid only while they are
+	std::span<const char> hidden_state;  // points into the decoded bytes: valid only while they are
 };
 
 inline std::vector<char> encode_stage_output(const std::vector<int32_t> &tokens, std::span<const char> hidden_state)
@@ -31,7 +30,7 @@ inline std::vector<char> encode_stage_output(const std::vector<int32_t> &tokens,
 	return bytes;
 }
 
-// nullopt: the token count is negative or exceeds the bytes.
+// nullopt: there is no token count, or it is negative or exceeds the bytes.
 inline std::optional<StageOutput> decode_stage_output(const std::vector<char> &bytes)
 {
 	if (bytes.size() < field_bytes)
@@ -47,7 +46,6 @@ inline std::optional<StageOutput> decode_stage_output(const std::vector<char> &b
 	return output;
 }
 
-// A token: one int32.
 inline std::vector<char> encode_token(int32_t token)
 {
 	std::vector<char> bytes;
@@ -62,7 +60,7 @@ inline std::optional<int32_t> decode_token(const std::vector<char> &bytes)
 	return read_int(bytes, 0);
 }
 
-// A request: requester, number, n_gen, chunk_len, prompt length, then the prompt's tokens.
+// The fields before the prompt's tokens: requester, number, n_gen, chunk_len, prompt length.
 constexpr size_t request_header_bytes = 5 * field_bytes;
 
 inline std::vector<char> encode_request(const Request &request)
@@ -78,10 +76,10 @@ inline std::vector<char> encode_request(const Request &request)
 	return bytes;
 }
 
-// Upper bound on an encoded request: its prompt has at most n_ctx tokens (request_fits).
+// The most bytes of a request that the group serves: its prompt has at most n_ctx tokens (request_fits).
 constexpr uint64_t max_request_bytes(int n_ctx) { return request_header_bytes + field_bytes * (uint64_t)n_ctx; }
 
-// nullopt: the prompt length does not match the bytes.
+// nullopt: the bytes are fewer than the fields, or the prompt length does not match them.
 inline std::optional<Request> decode_request(const std::vector<char> &bytes)
 {
 	if (bytes.size() < request_header_bytes)

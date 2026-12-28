@@ -1,6 +1,6 @@
-// Cached results: computed from other state and kept between inputs. A result is recomputed when its key changes
-// (CacheKey), or repaired from the node's list of changes (ChangeList). Verifier checks it against its rule.
-// EarliestExpiry limits how often a set is scanned for timeouts.
+// Results computed from other state and kept until it changes: by a key (CacheKey) or by a list of what changed
+// (ChangeList). Verifier checks them against their rules, and EarliestExpiry says when a set must be scanned for
+// timeouts.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -16,7 +16,7 @@
 
 namespace protocol {
 
-// The key under which a cached result was last computed. The result is recomputed when the key differs, and only then.
+// The key that a cached result was last computed for. Until one is set, no key matches.
 template <class Key> class CacheKey {
 public:
 	CacheKey() = default;
@@ -26,7 +26,7 @@ public:
 	}
 	bool matches(const Key &key) const { return key_ && *key_ == key; }
 	void set(const Key &key) { key_ = key; }
-	// Makes `key` the last one. Returns whether it differs from the one before.
+	// Sets the key. Returns whether it differs from the last one, so that the result must be computed again.
 	bool update(const Key &key)
 	{
 		if (matches(key))
@@ -39,20 +39,21 @@ private:
 	std::optional<Key> key_;
 };
 
-// What changed since the node last reconciled its state. Whoever changes state appends here. Only Node::reconcile takes
-// the lists, each at a fixed point.
+// What changed since the node last reconciled its state. Whoever changes such state appends here; only Node::reconcile
+// takes the lists.
 struct ChangeList {
 	std::vector<int32_t> changed_nodes;        // nodes whose record, freshness or liveness changed
 	std::vector<ValueName> held_changed;       // values of the run that became held or were dropped
 	std::vector<ValueName> new_header_values;  // the request and tokens that came into the headers' memory
 	std::vector<ValueName> arriving_changed;   // names whose pieces started or stopped arriving
-	// Step values put into the run's memory, one entry per put, even if the value was held before (`held_changed`
-	// has only those that were not).
+	// Step values put into the run's memory, one entry for each put. One that was held before is only here, not in
+	// held_changed.
 	std::vector<ValueName> run_value_puts;
-	// values read from storage for other nodes
+	// Read from storage for other nodes: ranges of weights and tables; logged values, table rows, the request and
+	// tokens.
 	std::vector<ValueName> weights_read_for_peers, logs_read_for_peers;
 	template <class T> static std::vector<T> take(std::vector<T> &list) { return std::exchange(list, {}); }
-	// The run was replaced: what changed in the old one says nothing about the new one.
+	// For a run that is replaced: its changes say nothing about the next one.
 	void clear_run()
 	{
 		held_changed.clear();
@@ -61,18 +62,19 @@ struct ChangeList {
 	}
 };
 
-// Checks cached results when Settings::verify is on. A result that differs from its rule is reported, and the process
-// aborts. Nothing else compares or aborts.
+// Checks cached results against their rules when Settings::verify is on. A result that differs is reported, and the
+// process aborts.
 class Verifier {
 public:
-	// report: writes the mismatch, before the abort
+	// report: writes out a mismatch, before the abort.
 	Verifier(bool on, std::function<void(const std::string &)> report)
 		: on_(on),
 		  report_(std::move(report))
 	{
 	}
 	bool is_on() const { return on_; }
-	// rule() must be true. what: the mismatch, as a string or as a callable that returns one.
+	// rule() must be true. It is not called while the checks are off. what: the mismatch, as a string or as a
+	// callable that returns one.
 	template <class Rule, class What> void check(Rule &&rule, What &&what) const
 	{
 		if (!on_ || rule())
@@ -92,21 +94,18 @@ private:
 };
 
 constexpr uint64_t no_time = ~0ull;  // the earliest time of an empty set
-// For a set of things that each expire one timeout after a time of their own. It keeps a time no later than the
-// earliest of theirs, so the set is scanned only when one may have expired, not on every input. After a scan it is
-// exactly the earliest. It starts at 0, so the first scan comes once a timeout has passed.
+// Says when a set must be scanned for things that have expired, where each expires one timeout after a start of its
+// own. The time kept here is never later than the earliest start in the set, so nothing expires unnoticed. It may be
+// earlier, and then a scan finds nothing.
 class EarliestExpiry {
 public:
-	void add(uint64_t started_at)
-	{
-		earliest_start_ = std::min(earliest_start_, started_at);
-	}  // a thing with this start is now in the set
+	void add(uint64_t started_at) { earliest_start_ = std::min(earliest_start_, started_at); }
 	bool may_have_expired(uint64_t now, uint64_t timeout) const
 	{
 		return earliest_start_ <= now && now - earliest_start_ > timeout;
 	}
-	// The same. While nothing may have expired, `verify` also checks none_expired(): that nothing in the set has.
-	// what: the mismatch.
+	// The same, and while nothing may have expired, it checks that none_expired() is true. what: the mismatch if it
+	// is not.
 	template <class NoneExpired> bool may_have_expired(uint64_t now, uint64_t timeout, const Verifier &verify,
 		NoneExpired &&none_expired, const char *what) const
 	{
@@ -115,7 +114,7 @@ public:
 		verify.check(none_expired, what);
 		return false;
 	}
-	// After a scan: the earliest time of the things that remain (no_time: none remain).
+	// After a scan: the earliest start among the things that remain (no_time: none remain).
 	void reset_to(uint64_t earliest_start) { earliest_start_ = earliest_start; }
 	bool operator==(const EarliestExpiry &) const = default;
 

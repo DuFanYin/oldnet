@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <expected>
 #include <format>
 #include <string>
 
@@ -620,20 +621,21 @@ FakeCompute::FakeStep *FakeCompute::waiting_at(
 void FakeCompute::add(
 	FakeStep *waiting, int32_t step, uint32_t allreduce, const std::vector<std::vector<char>> &partial_sums)
 {
-	std::vector<char> sum;
-	std::string why;
+	std::expected<std::vector<char>, std::string> sum;
 	if (allreduce == head_allreduce) {
-		sum = best_argmax(partial_sums, why);
+		sum = best_argmax(partial_sums);
 	} else if (!partial_sums.empty() && are_of_one_size(partial_sums)) {
 		const size_t size = partial_sums[0].size(), own = std::min(waiting ? waiting->own_bytes : 0, size);
 		const auto add_all = [this](char *out, const std::vector<const char *> &added_bytes, size_t added) {
 			sum_by_slices(out, added_bytes, added, env_.layout.P);
 		};
-		sum = sum_partial_sums_with(partial_sums, size - own, add_all, why);
-		sum.resize(std::max<size_t>(sum.size(), 8), 0);
+		sum = sum_partial_sums_with(partial_sums, size - own, add_all);
+		if (sum && sum->size() < 8)
+			sum->resize(8);
 	}
-	if (sum.size() < 8) {
+	if (!sum || sum->size() < 8) {
 		const uint32_t request = waiting ? env_.number_in_run(waiting->job.run.request) : 0;
+		const std::string why = sum.error_or("");
 		env_.record.record_failure(device_.name(),
 			std::format("request {} step {} all-reduce {}: the partial sums given cannot be added, their "
 				    "sizes are {}{}{}",
@@ -642,10 +644,10 @@ void FakeCompute::add(
 	}
 	if (!waiting)
 		return;
-	device_.call_after(0, [this, ticket = ticket_of(waiting->job), allreduce, sum]() mutable {
+	device_.call_after(0, [this, ticket = ticket_of(waiting->job), allreduce, sum = *sum]() mutable {
 		give_sum(ticket, allreduce, std::move(sum));
 	});
-	take_sum(*waiting, sum);
+	take_sum(*waiting, *sum);
 }
 
 // Adds one slice of the partial sums. The protocol gets that slice of the sum at once, with the own bytes of the
@@ -665,8 +667,7 @@ void FakeCompute::add_slice(const FakeStep &waiting, uint32_t slice, const std::
 	const auto add_whole = [](char *out, const std::vector<const char *> &whole_slices, size_t size) {
 		sum_range(out, whole_slices, 0, size);
 	};
-	std::string why;
-	std::vector<char> sum = sum_partial_sums_with(slices, added, add_whole, why);
+	std::vector<char> sum = sum_partial_sums_with(slices, added, add_whole).value();
 	when_core_is_free([this, ticket = ticket_of(waiting.job), allreduce, sum = std::move(sum)]() mutable {
 		give_sum(ticket, allreduce, std::move(sum));
 	});

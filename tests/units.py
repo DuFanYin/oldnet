@@ -1,60 +1,49 @@
-"""Who touches whose fields in protocol/, held against a table of its units (tests/units.tsv).
+"""Checks which functions of protocol/ touch which fields, against the table of its units (tests/units.tsv).
 
-The protocol is cut into units by what each holds, not by what its files include: a unit is a file (x.h and x.cpp) with
-its classes and free functions, and the table says of each its kind, and which other units it reads and which it writes
-(through their methods). This reads, from clang's syntax tree, what each function really touches: every field of every
-class, read or written, reached through a parameter, a member, a reference or a chain of them, and every method and
-free function called. A bundle of references handed down does not hide a touch: it is seen where the field is named.
+A unit is a file, x.h and x.cpp, with its classes and free functions. The table gives each unit its kind, and the units
+it reads and writes. What a function touches is read from clang's syntax tree: every field it reads or writes, and every
+method and free function it calls. A field reached through a reference is seen where the field is named.
 
-  tests/units.py            exit 0 if what the code does that the table forbids is what the table lists as owed, no
-                            more and no less; else each that is not, what to do about it, and exit 1 (2: the tool
-                            could not tell). Its last line counts what is owed, check by check
-  tests/units.py --prune    first takes out of the table all that holds no more (owed lines, claims of what is gone,
-                            members listed and touched no more, leaving classes gone or smaller), saying each; it
-                            never adds anything. Then the same check
+  tests/units.py            exit 0 if what breaks a check is exactly what the table lists as owed; 1 if not, with each
+                            difference and what to do about it; 2 if the code could not be read
+  tests/units.py --prune    first takes out of the table what does not hold, and prints each. It adds nothing
   tests/units.py --summary [REV]
-                            one line, of the table alone (no check run): what is owed, check by check, and against
-                            the table at REV (HEAD unless given) how many lines were taken out and how many added, each
-                            added one after it. The owed list only shrinks: one added is a debt renamed, or a new one
-  tests/units.py --touches  besides: of each unit, the members of each other unit it touches (to write a row from)
-  tests/units.py --blind    besides: where the tool does not see (the counts are said every time)
-  options: -j N (clang's runs at once), --facts FILE (the facts read, written there as JSON)
+                            only counts what the table lists as owed, and compares it with the table at REV (HEAD)
+  options: --touches (also prints the members each unit touches of each other unit), --blind (also prints each place
+  that the tool does not see into), -j N (clang processes at once), --facts FILE (writes what was read, as JSON)
 
 The checks:
-  1  every class and every file's free functions are a unit's (its own file's, or claimed), or a class listed as leaving
-  2  a field of a unit that keeps state is written by that unit's own functions alone
-  3  what a function touches of another unit is in its unit's reads or writes (a write, a non-const method: in its
-     writes); of a unit in another folder, the member touched is listed too
-  4  no class is a bundle of references (every field const or a reference, one of them to another unit's state); a
-     reference a unit keeps is to a unit in its reads or writes, const if in its reads alone, and that comes before it
-  5  what a decision does that nothing takes back is done in the one place the table names
-  6  the core does not include protocol/optimize/, no class there keeps a reference to the core that is not const, and
-     the switches are read where the table says alone (in force once the table says `optimize on`)
+  1  every class and free function belongs to a unit, or to a class listed as leaving
+  2  a field of a unit that keeps state is written only by that unit's functions
+  3  what a function touches of another unit is in its unit's reads or writes, and a method that is not const is in the
+     writes. Of a unit in another folder, the member is listed too. Open units need no listing
+  4  no class is a bundle of references: every field const or a reference, and one of them to another unit that is not
+     open. A reference that a unit keeps is to a unit in its reads or writes that comes before it in the table, and it
+     is const if that unit is only in the reads
+  5  an action with an `only` line is done only in the functions named there
+  6  the core (CORE) does not include protocol/optimize/, no class there keeps a reference to a class of the core that
+     is not const, and only the wiring functions read a switch. It fails only if the table says `optimize on`
 
-The table (tab-separated; `-` for nothing), in the order of the layers, the lowest first:
-  unit     name, kind, has, cells, reads, writes. The name is the unit's file under protocol/ without its extension:
-           every class and free function of that file is the unit's unless another unit claims it. has: what it claims
-           of other files: `Class`, `Class::member` (a field or a method), `file:function`. cells: the cells of the
-           protocol's tables it is the one place of (not checked here). reads, writes: units, one in another folder
-           with the members touched, `serving/log(put,reach)`; `*`: every unit.
-           kind: value, interface, mechanism (anyone's to use, as every unit of base/ and io/ is); state, kept (made of
-           state and kept), part, right-of-the-line (their fields are their own to write); rule (functions; what it
-           hands back is a value). Kinds join with `+`.
-  leaving  Class, members, what takes its place: a class of today's that the target has no place for. What is claimed
-           of it is checked as the claimer's; the rest is owed whole, as this one line, until the class is gone: its
-           members (fields and methods) may not be more than the line says.
-  only     decision, action (`call:Class::method`, `call:function`, `write:Class::field`), the functions it may be in
-  wiring   the functions that may read a switch (check 6)
-  optimize on | off
-  owed     check, then what names it: what the code does against the table today. The check passes when these are
-           what it finds: a new one fails it, and one that holds no more must be taken out, so the list only shrinks.
-           An owed touch is named by units and bare names (unit, function, unit, member): moving a function or a field
-           to its unit's own file leaves its line as it is.
+The table's lines are tab-separated, `-` for nothing. The units come in the order of the layers, the lowest first.
+  unit      name, kind, has, cells, reads, writes
+            name: the unit's file under protocol/, without the extension
+            kind: one of these, or several joined by `+`. value, interface, mechanism: open, any unit may use it, as
+            is every unit of base/ and io/. state, kept, part, right-of-the-line: it keeps state. rule: functions
+            has: what it claims of other files, as `Class`, `Class::member` or `file:function`
+            cells: the parts of the protocol it is the place of. Not checked
+            reads, writes: units, or `*` for every unit. One in another folder comes with the members touched, as in
+            `serving/log(put,reach)`
+  leaving   class, number, what takes its place: a class that is to go, owed as a whole. It may have at most that number
+            of fields and methods that no unit claims
+  only      decision, action, functions. The action is `call:Class::method`, `call:function` or `write:Class::field`
+  wiring    the functions that may read a switch
+  optimize  `on` or `off`
+  owed      check, then the four names the tool prints for it: something the code does against the table and may do for
+            the time being. One that the code does not do fails the check, so the list only shrinks
 
-What it does not see is counted and said every time: a call in a template or a generic lambda that is never
-instantiated in protocol/ (its target not known), and what a callback does when another unit runs it (it is counted for
-whoever wrote it; that the other unit runs the writer's code is not counted against either), and what a template's
-instantiation touches of a unit above the template's own (it came with the template's arguments: counted for no one).
+What the tool does not see is counted in its output: calls in templates and generic lambdas never instantiated in
+protocol/; what a callback does when another unit runs it, which counts for the unit that wrote it; and what a
+template touches of a later unit through its arguments, which counts for no unit.
 """
 import json
 import os
@@ -92,12 +81,12 @@ HELP = """What to do, by how a line above begins:
 CASTS = {"ImplicitCastExpr", "ParenExpr", "MaterializeTemporaryExpr", "CXXBindTemporaryExpr", "ExprWithCleanups",
          "CXXFunctionalCastExpr", "CStyleCastExpr", "CXXStaticCastExpr", "ConstantExpr", "CXXConstCastExpr", "FullExpr",
          "CXXDefaultArgExpr"}
-# a class, and a class template's instantiations: what these touch is counted for the template's own members
+# a class and a class template's instantiations
 RECORDS = ("CXXRecordDecl", "ClassTemplateSpecializationDecl", "ClassTemplatePartialSpecializationDecl")
 FUNCS = ("FunctionDecl", "CXXMethodDecl", "CXXConstructorDecl", "CXXDestructorDecl", "CXXConversionDecl")
 TOUCHES = ("access", "calls", "inst_access", "inst_calls")
 CALLS = ("CallExpr", "CXXMemberCallExpr", "CXXOperatorCallExpr")
-# functions of the standard library that take what they are given by a forwarding reference and do not write it
+# functions of the standard library that count as only reading their arguments
 TAKES_TO_READ = {"format", "print", "println", "emplace", "emplace_back", "emplace_front", "try_emplace", "make_pair",
                  "make_tuple", "make_optional", "min", "max", "forward"}
 DEPENDENT = ("CXXDependentScopeMemberExpr", "UnresolvedMemberExpr", "UnresolvedLookupExpr", "DependentScopeDeclRefExpr")
@@ -106,7 +95,8 @@ DEPENDENT = ("CXXDependentScopeMemberExpr", "UnresolvedMemberExpr", "UnresolvedL
 # ---------------------------------------------------------------------------------------------------- the facts
 
 def dump(root, path):
-    """clang's syntax tree of one file, the declarations of namespace protocol alone: its JSON objects, its errors"""
+    """The declarations of namespace protocol in clang's syntax tree of one file: the JSON objects, the number of errors
+    and what clang printed."""
     r = subprocess.run(["clang++", "-std=c++23", "-fsyntax-only", "-I.", "-Ithird_party/llama.cpp/ggml/include",
                         "-Ithird_party/llama.cpp/include", "-Xclang", "-ast-dump=json", "-Xclang",
                         "-ast-dump-filter=protocol", path], capture_output=True, text=True, cwd=root)
@@ -129,7 +119,7 @@ def strip(e):
 
 
 def refers(t):
-    """a type that is a reference or a pointer: what is reached through it is not the holder's own"""
+    """Whether a type is an lvalue reference or a pointer."""
     t = t.strip()
     return not t.endswith("&&") and (t.endswith("&") or t.endswith("*"))
 
@@ -143,19 +133,20 @@ def refers_mutably(t):
 
 
 def analyse(args):
-    """One file's records and functions. A function: what it touches (a field of a record: read or written, and
-    whether through a local value of its own), what it calls, where its calls cannot be told, and its lambdas."""
+    """One file's records and functions. A function comes with the fields it touches (read or written, and whether in a
+    local value of its own), what it calls, how many calls have no known target, and its lambdas that write."""
     root, path = args
     objs, errors, stderr = dump(root, path)
     here = {"file": None, "line": None}
     at = {}             # a declaration's id -> (file, line)
     records, outer_of = {}, {}
     fields = {}         # a field's id -> (record id, name, type)
-    methods = {}        # a method's id -> (record id, name, const, static)
+    methods = {}        # a method's id -> (record id, name, const, static, implicit)
     free = {}           # a free function's id -> name
 
     def track(n):
-        """the file and line clang's JSON is at: each is left out where it is the same as the one printed before"""
+        """The file and first line of a node. clang leaves out a file or line equal to the last one printed, so each
+        node must pass here, in order."""
         line = None
         for key in ("loc", "range"):
             v = n.get(key)
@@ -179,11 +170,11 @@ def analyse(args):
         return None
 
     def in_closure(parents):
-        """a lambda's own member: what it does is counted for the function it is written in"""
+        """Whether a member is a lambda's own: its class has no name. It counts for the function around the lambda."""
         return bool(parents) and parents[-1].get("kind") in RECORDS and not parents[-1].get("name")
 
     def plain(name):
-        """a function's name without a class template's arguments (its constructor's: X<T>)"""
+        """A function's name without template arguments, which a class template's constructor has in its name."""
         return name if name.startswith("operator") else re.sub(r"<.*>$", "", name)
 
     def index(n, parents):
@@ -243,7 +234,8 @@ def analyse(args):
                 if c.get("kind") in FUNCS and not c.get("isImplicit") and has_body(c)]
 
     def function(n, parents, made=False):
-        """made: a template that is instantiated here (what its instantiations touch is seen)"""
+        """What a function touches and calls. `made`: it is a template with instantiations, where the targets of its
+        calls are known."""
         rid = named_outer(parents) or (n.get("parentDeclContextId") if n.get("kind") != "FunctionDecl" else None)
         cls = record_name(rid) if rid in records else None
         f, line = at.get(n["id"], (None, None))
@@ -254,10 +246,11 @@ def analyse(args):
         var = {}        # a parameter's, a local's or a binding's id -> its type
         lambda_of = {}  # a local's id -> the lambda it is
         inside = []     # the lambdas the walk is in
-        seen = [made]   # whether the template the walk is in is instantiated: a generic lambda's is its own
+        seen = [made]   # whether there are instantiations: of the function, then of each template the walk is in
 
         def chain(e):
-            """a chain of members, the outermost last, and what it starts from: this, a declaration, or else"""
+            """The declaration that a chain of members starts from (None for `this` and other expressions), and the
+            members in the order they are written."""
             e, path = strip(e), []
             while e is not None and e.get("kind") == "MemberExpr":
                 path.insert(0, (e.get("referencedMemberDecl"), e.get("name")))
@@ -271,10 +264,10 @@ def analyse(args):
             return t.startswith("const ") or t.endswith(" const") or re.search(r"\bconst\s*[*&]\s*$", t) is not None
 
         def mode_of(stack, i):
-            """Read or write, of the expression at stack[i], up through the casts and the chain it is the base of.
-            clang marks a read: the value taken (LValueToRValue) or the object bound as const (a NoOp cast to a const
-            type). What reaches a method call, an argument, a reference or an assignment without one is written
-            through, whoever's the function."""
+            """Whether the expression at stack[i] is read ("r") or written ("w"), by the expressions around it. clang
+            marks a read: the value is taken (LValueToRValue) or the object is bound as const (a NoOp cast to a const
+            type). Without such a mark, an object that is not const counts as written where a method is called on it,
+            a function of protocol/ takes it, a reference is bound to it or something is assigned to it."""
             j = i
             while j > 0:
                 par, k = stack[j - 1], stack[j - 1].get("kind")
@@ -288,13 +281,13 @@ def analyse(args):
                     assigns = par.get("opcode") == "=" or k == "CompoundAssignOperator"
                     return "w" if par["inner"][0] is stack[j] and assigns else "r"
                 elif k == "UnaryOperator":
-                    if par.get("opcode") != "&":      # (an address: by what is done with it)
+                    if par.get("opcode") != "&":      # an address counts by what is done with it
                         return "w" if par.get("opcode") in ("++", "--") else "r"
                 elif k in CALLS:
                     idx = next((x for x, c in enumerate(par["inner"]) if c is stack[j]), 0)
                     if idx == 0 or is_const(stack[j]):
                         return "r"
-                    if callee_of(par) is None:      # not the protocol's: one known to read what it is given
+                    if callee_of(par) is None:      # not a function of protocol/
                         c = strip(par["inner"][0]) or {}
                         name = c.get("name") or c.get("referencedDecl", {}).get("name")
                         if name in TAKES_TO_READ or (name == "operator=" and idx == 2):
@@ -307,7 +300,7 @@ def analyse(args):
                 elif k == "VarDecl":
                     t = par.get("type", {}).get("qualType", "")
                     loops = j >= 2 and stack[j - 2].get("kind") == "CXXForRangeStmt"
-                    if par.get("name", "").startswith("__range") and loops:      # (by the loop's variable)
+                    if par.get("name", "").startswith("__range") and loops:      # by the loop's own variable
                         loop = [c for c in stack[j - 2].get("inner") or () if not c.get("name", "").startswith("__")
                                 and c.get("kind") in ("VarDecl", "DecompositionDecl")]
                         t = loop[-1].get("type", {}).get("qualType", "") if loop else ""
@@ -323,7 +316,7 @@ def analyse(args):
             c = strip(x["inner"][0]) if x.get("inner") else None
             cid = (c or {}).get("referencedMemberDecl") or (c or {}).get("referencedDecl", {}).get("id")
             if cid in methods:
-                rid, name, const, static, implicit = methods[cid]      # (one not written: a whole value copied)
+                rid, name, const, static, implicit = methods[cid]      # implicit: as a copy of a whole value
                 if rid not in records or implicit:
                     return None
                 return (record_name(rid), name, "r" if const or static else "w")
@@ -345,7 +338,7 @@ def analyse(args):
             elif k == "LambdaExpr":
                 inside.append({"id": x["id"], "line": at.get(x["id"], (None, None))[1], "writes": set(), "to": set()})
                 for c in x.get("inner") or ():
-                    if c.get("kind") != "CompoundStmt":     # (the body is in the closure's operator() too)
+                    if c.get("kind") != "CompoundStmt":     # the body is also in the closure's operator()
                         walk(c, stack)
                 fn["lambdas"].append(inside.pop())
                 return
@@ -356,7 +349,7 @@ def analyse(args):
                 if x.get("referencedMemberDecl") in fields and not base_of_field:
                     ref, path = chain(x)
                     mode = mode_of(stack, len(stack) - 1)
-                    local = ref in var and not refers(var[ref])     # a value of its own: a copy, or one it is making
+                    local = ref in var and not refers(var[ref])     # in a value of the function's own
                     for fid, _ in path:
                         if fid in fields:
                             rec = record_name(fields[fid][0])
@@ -367,14 +360,14 @@ def analyse(args):
             if k in DEPENDENT or (k in CALLS and x.get("type", {}).get("qualType") == "<dependent type>"):
                 par = stack[-2] if len(stack) > 1 else {}
                 called = par.get("kind") in CALLS and par.get("inner") and strip(par["inner"][0]) is x
-                if not (k in DEPENDENT and called):      # (a call and its callee are one place)
+                if not (k in DEPENDENT and called):      # a call and its callee count once
                     fn["unknown"][seen[-1]] += 1
             if k in CALLS:
                 callee = callee_of(x)
                 if callee:
                     obj = strip(x["inner"][0])
                     ref = chain(obj["inner"][0])[0] if obj.get("kind") == "MemberExpr" and obj.get("inner") else None
-                    if ref in var and not refers(var[ref]):     # on a value of its own: no one else's is written
+                    if ref in var and not refers(var[ref]):     # called on a value of the function's own
                         callee = callee[:2] + ("r",)
                     fn["calls"].add(callee)
                     if callee[2] == "w":
@@ -383,7 +376,7 @@ def analyse(args):
                     for a in (x.get("inner") or ())[1:]:
                         a = strip(a)
                         while a is not None and a.get("kind") == "CXXConstructExpr" and len(a.get("inner") or ()) == 1:
-                            a = strip(a["inner"][0])       # (made a std::function on the way)
+                            a = strip(a["inner"][0])       # converted, as to a std::function
                         lam = None
                         if a is not None and a.get("kind") == "LambdaExpr":
                             lam = a["id"]
@@ -419,7 +412,7 @@ def analyse(args):
     def visit(n, parents):
         k = n.get("kind")
         if k == "FunctionTemplateDecl":
-            # the template as written, then its instantiations: what they touch is the template's
+            # the first is the template as written, and what its instantiations touch counts for it
             made = bodies(n)
             if made:
                 fn = function(made[0], parents, len(made) > 1)
@@ -457,7 +450,7 @@ def analyse(args):
 
 
 def facts(root=ROOT, jobs=None):
-    """protocol/'s records and functions, of every .cpp and of every header (one more file that includes them all)"""
+    """The records and functions of protocol/, from every .cpp and from one more file that includes every header."""
     root = Path(root)
     sources = sorted(str(p.relative_to(root)) for p in (root / "protocol").rglob("*.cpp"))
     headers = sorted(str(p.relative_to(root)) for p in (root / "protocol").rglob("*.h"))
@@ -483,8 +476,8 @@ def facts(root=ROOT, jobs=None):
         for f in part["functions"]:
             if not (f["file"] or "").startswith("protocol/"):
                 continue
-            # the same function of several files, and a class template's member with its instantiations, are one:
-            # what the instantiations touch is kept apart (inst_access, inst_calls), as a function template's is
+            # One entry for a function that several files have, and for a class template's member and its
+            # instantiations. What instantiations touch is kept apart (inst_access, inst_calls).
             cur = functions.get((f["name"], f["file"], f["line"]))
             if cur is None:
                 cur = functions[(f["name"], f["file"], f["line"])] = dict(
@@ -492,15 +485,15 @@ def facts(root=ROOT, jobs=None):
             for key in TOUCHES:
                 cur["inst_" + key.removeprefix("inst_") if f["instance"] else key] |= set(map(tuple, f[key]))
             cur["lambdas"] += [x for x in f["lambdas"] if x not in cur["lambdas"]]
-            if f["unknown"][1] > cur["unknown"][1] or not sum(cur["unknown"]):     # (instantiated in this file)
+            if f["unknown"][1] > cur["unknown"][1] or not sum(cur["unknown"]):     # best where it is instantiated
                 cur["unknown"] = f["unknown"]
             cur["instance"] = cur["instance"] or f["instance"]
     for f in functions.values():
         for key in TOUCHES:
             f[key] = sorted(f[key])
-        if f["instance"]:       # a class template's member, instantiated: what it touches was seen there
+        if f["instance"]:       # an instantiated class template's member: its calls' targets are known there
             f["unknown"] = [0, sum(f["unknown"])]
-    # each where clang said: its name is on that line of that file (a location told wrong would move a unit's bounds)
+    # A wrong location would put a class or a function in the wrong unit, so its name must be on the line clang gave.
     text = {}
 
     def on_its_line(file, line, name):
@@ -526,9 +519,9 @@ class Table:
         self.path = Path(path)
         self.units, self.order = {}, []
         self.claims = {}        # what a unit claims -> the unit
-        self.leaving = {}       # a class -> (members at most, what takes its place, the table's line)
+        self.leaving = {}       # a class -> (most members, what takes its place, the number of its line)
         self.only, self.wiring, self.optimize = [], set(), False
-        self.owed = {}          # an owed key -> the table's line
+        self.owed = {}          # an owed key -> the number of its line
         self.bad = []
         self.lines = (self.path.read_text() if text is None else text).splitlines()
         for n, ln in enumerate(self.lines, 1):
@@ -586,7 +579,8 @@ class Table:
         return bool(self.units[unit]["kinds"] & OWN_KINDS)
 
     def may(self, u, v, member, write):
-        """None if unit u may touch that member of unit v (write: as one who writes it), else what is missing"""
+        """None if unit u may touch this member of unit v, else what its row lacks. `write`: by a call of a method that
+        is not const."""
         if u == v or self.open(v):
             return None
         cols = (1,) if write else (0, 1)
@@ -600,8 +594,8 @@ class Table:
         return None
 
     def unused(self, touched):
-        """the members listed of a unit in another folder that nothing of the unit touches any more: (unit, column, the
-        other unit, member)"""
+        """The members listed in a unit's reads or writes that the unit does not touch: (unit, column, the other unit,
+        member)."""
         for name, u in self.units.items():
             for col in (0, 1):
                 for v, members in u["may"][col].items():
@@ -610,14 +604,14 @@ class Table:
                         yield name, col, v, m
 
     def counts(self):
-        """what is owed: the classes leaving, then the owed lines of each check"""
+        """How many classes are leaving, then how many lines are owed of each check."""
         return [len(self.leaving)] + [sum(1 for k in self.owed if k[0] == c) for c in range(1, 7)]
 
     def owed_lines(self):
         return {"leaving\t" + cls for cls in self.leaving} | {"owed\t" + "\t".join(map(str, k)) for k in self.owed}
 
     def pruned(self, no_more):
-        """the table's text without what holds no more: (what, which) as check() finds them"""
+        """The table's text without what check() found not to hold: `no_more` has a (what, which) for each."""
         lines, drop = list(self.lines), set()
 
         def edit(n, col, how):
@@ -652,11 +646,11 @@ def stem(file):
 
 
 class Units:
-    """The facts read against the table: whose each class, field, method and free function is; what breaks a check"""
+    """The facts against the table: the unit of each class, member and free function, and what breaks a check."""
 
     def __init__(self, table, fx):
         self.t, self.records, self.functions = table, fx["records"], fx["functions"]
-        self.found = defaultdict(list)     # a key -> where it is, for whoever reads the output
+        self.found = defaultdict(list)     # a finding's key -> each place where it is, as a line to print
         self.used_claims, self.notes, self.above = set(), [], set()
         self.free_units = defaultdict(set)
         for f in self.functions:
@@ -670,7 +664,8 @@ class Units:
         return None
 
     def unit_of_member(self, record, member=None):
-        """the unit of a class's member (None: the class's own), `!Class` of a leaving class's, None if no unit's"""
+        """The unit of a class's member, or of the class if no member is given. For what no unit claims of a leaving
+        class it is `!Class`, and for what is no unit's it is None."""
         parts = record.split("::")
         outward = ["::".join(parts[:i]) for i in range(len(parts), 0, -1)]
         for name in ([record + "::" + member] if member else []) + outward:
@@ -689,10 +684,9 @@ class Units:
         return self.claimed(s + ":" + f["name"]) or (s if s in self.t.units else None)
 
     def touched(self, f, u):
-        """What f, of unit u, touches of other units: (the unit, the class, the member, written, a field or a call).
-        What an instantiation of a template touches of a unit above the template's own came with its arguments, from
-        whoever instantiated it (the template can name no unit above): not counted against the template, and said
-        among what is not seen (self.above)"""
+        """What function f of unit u touches of other units: (unit, class, member, whether it is written, whether it is
+        a field). What a template's instantiation touches of a later unit comes from its arguments. That does not count
+        against the template, and goes into self.above."""
         order = self.t.order
         for inst in ("", "inst_"):
             def counted(v, what, inst=inst):
@@ -716,7 +710,7 @@ class Units:
 
     def run(self):
         t = self.t
-        # 1: every class and every file's free functions a unit's
+        # check 1
         for name, r in self.records.items():
             if self.unit_of_member(name) is None:
                 self.note((1, name, "-", "-", "-"), f"{r['file']}:{r['line']}: class {name} is no unit's")
@@ -727,7 +721,7 @@ class Units:
                           f"{f['file']}:{f['line']}: function {f['name']} is no unit's")
             if u is None or u.startswith("!"):
                 continue
-            # 2, 3: what it touches
+            # checks 2 and 3
             short = f["name"].split("::")[-1]
             where = f"{f['file']}:{f['line']}: {f['name']}"
             for v, cls, member, write, field in self.touched(f, u):
@@ -744,7 +738,7 @@ class Units:
         return self
 
     def pointees(self, record, type_):
-        """the classes a field's type refers to: (class, through a const)"""
+        """The classes that a field's type has pointers or references to: (class, whether as const)."""
         for m in re.finditer(r"(const\s+)?((?:protocol::)?[A-Za-z_]\w*(?:::\w+)*)(\s+const)?\s*[*&]", type_):
             name = m.group(2).removeprefix("protocol::")
             for cand in (name, record + "::" + name, record.split("::")[0] + "::" + name):
@@ -753,7 +747,7 @@ class Units:
                     break
 
     def references(self):
-        """4: no bundle of references; a reference kept is to a unit listed, const if only read, and before"""
+        """Check 4."""
         t = self.t
         for name, r in self.records.items():
             u = self.unit_of_member(name)
@@ -781,7 +775,7 @@ class Units:
                           "a reference, one to another unit's state: a bundle of references")
 
     def decisions(self):
-        """5: what a decision does that nothing takes back, in the place named alone; 6: the optimizations' line"""
+        """Checks 5 and 6."""
         t = self.t
         for decision, action, places in t.only:
             how, what = action.split(":", 1)
@@ -794,7 +788,7 @@ class Units:
                     does = any(r == cls and fl == member and m == "w" and not local
                                for r, fl, m, local in f["access"] + f["inst_access"])
                 seen = seen or does
-                makes = how == "write" and f["name"] == cls + "::" + cls.split("::")[-1]     # (its constructor)
+                makes = how == "write" and f["name"] == cls + "::" + cls.split("::")[-1]     # its constructor
                 if does and f["name"] not in places and not makes:
                     self.note((5, decision, f["name"], action, "-"), f"{f['file']}:{f['line']}: {f['name']} does "
                               f"{action}, which {decision} has in {' '.join(sorted(places))} alone")
@@ -815,7 +809,7 @@ class Units:
                                     "const"))
         for f in self.functions:
             for rec, field, _, _ in f["access"] + f["inst_access"]:
-                if rec == "Switches" and f["name"] not in t.wiring and f["class"] != "Switches":
+                if rec == "OptimizationSwitches" and f["name"] not in t.wiring and f["class"] != "OptimizationSwitches":
                     six.append(((6, "switch", f["name"], field, "-"),
                                 f"{f['file']}:{f['line']}: {f['name']} reads the switch {field}: only the wiring does"))
         if t.optimize:
@@ -830,7 +824,7 @@ class Units:
                 yield str(path.relative_to(root)), path.read_text()
 
     def members_of_leaving(self, cls):
-        """a leaving class's fields and methods, nested classes' too, that no unit claims"""
+        """How many fields and methods of a leaving class and its nested classes no unit claims."""
         n = 0
         for name, r in self.records.items():
             if name.split("::")[0] == cls:
@@ -849,9 +843,9 @@ class Units:
         return out
 
     def blind(self):
-        """where the tool does not see: (calls of a target not known, in templates and generic lambdas never
-        instantiated; in those instantiated; callbacks that write, handed to another unit; fields that keep a callback;
-        what a template's instantiation touches of a unit above), each with where"""
+        """The places the tool does not see into, as five lists of lines: templates never instantiated that have calls
+        with no known target; instantiated ones that have; lambdas that write and are handed to another unit; fields
+        that keep a std::function; and what a template's instantiation touches of a later unit."""
         never, made, handed, kept = [], [], [], []
         for f in self.functions:
             for lst, n in zip((never, made), f["unknown"], strict=True):
@@ -890,7 +884,7 @@ def said_counts(c, six=None):
 
 
 def check(root=ROOT, table=None, jobs=None, prune=False, fx=None):
-    """(exit code, lines to say, the Units)"""
+    """The exit code, the lines to print, and the Units (None if the code could not be read)."""
     root = Path(root)
     t = Table(table or root / "tests" / "units.tsv")
     fx = fx or facts(root, jobs)
@@ -898,8 +892,8 @@ def check(root=ROOT, table=None, jobs=None, prune=False, fx=None):
         return 2, fx["errors"] + ["units: the facts could not be read"], None
     u = Units(t, fx).run()
     at = t.path.name
-    wrong = list(t.bad)         # the table's own
-    new, no_more = [], []       # what the code does and is not owed; what the table lists and holds no more
+    wrong = list(t.bad)         # errors of the table itself
+    new, no_more = [], []       # what the code does and is not owed; what the table lists and is not so
     names = set(u.records) | {r + "::" + x["name"] for r, rec in u.records.items() for x in rec["fields"]} | \
         {r + "::" + m for r, rec in u.records.items() for m in rec["methods"]} | \
         {stem(f["file"]) + ":" + f["name"] for f in u.functions if not f["class"]}
@@ -961,7 +955,7 @@ def check(root=ROOT, table=None, jobs=None, prune=False, fx=None):
 
 
 def summary(root=ROOT, rev="HEAD"):
-    """one line of the table alone: what is owed, and against the table at rev what was taken out and what added"""
+    """The lines of --summary: what the table lists as owed, and how that differs from the table at `rev`."""
     root = Path(root)
     t = Table(root / "tests" / "units.tsv")
     say = ["units: " + said_counts(t.counts())]

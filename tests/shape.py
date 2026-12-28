@@ -1,21 +1,19 @@
-"""How the code of protocol/ is written, in six numbers: said, never judged, so that each check of a change shows which
-way they went.
+"""Prints six numbers on how the code of protocol/ is written. It judges nothing.
 
   tests/shape.py [ROOT] [--list FILE] [-j N]
-                 one line, the numbers of protocol/ in the tree ROOT (this one unless given); in FILE what each is
-                 made of, with its file and line. Exit 2 if clang could not read the code
+                 one line, for protocol/ in the tree ROOT (by default this one). FILE gets what each number counts, with
+                 file and line. -j: clang processes at once. Exit 2 if clang could not read the code
 
-They are read from clang's syntax tree. A function is one defined in protocol/: a template and its instantiations are
-one, and a lambda is a part of the function it is written in.
-  1  functions of more than PARAMETERS parameters, the constructors apart
+A function is one defined in protocol/. A template and its instantiations count once, and a lambda is a part of the
+function it is written in.
+  1  functions with more than PARAMETERS parameters, constructors apart
   2  functions longer than LINES lines, from the first of the declaration to the closing brace
-  3  functions nested deeper than NESTING: ifs, loops and switches one in another; an `else if` is as deep as its `if`
-  4  functions that only hand a call on: the body is one statement, a call of a function of protocol/ that is given
-     the function's own parameters, all of them, as they are, and nothing else. (A call of the standard library's is
-     what a class does with its own field, and a constructor or a destructor is there for the language: not counted)
-  5  callbacks: the fields and the parameters that are a std::function, the lambdas made into one, and the lambdas kept
-     in a variable. (A lambda written where it is handed to a template, as to an algorithm, is none of these)
-  6  the fields and the methods of protocol/node/'s class Node, those of one name counted once, as tests/units.py does
+  3  functions nested deeper than NESTING: ifs, loops and switches in one another. An `else if` is as deep as its `if`
+  4  functions that only hand a call on: the body is one call of a function of protocol/, with all of the function's own
+     parameters and nothing else. Constructors and destructors do not count
+  5  callbacks: the fields and parameters that are a std::function or the like (CALLABLE), the lambdas made into one,
+     and the lambdas kept in a variable
+  6  the fields and methods of protocol/node/'s class Node. Methods of one name count once
 """
 import os
 import re
@@ -52,7 +50,7 @@ def depth(n):
 
 
 def bare(e):
-    """an expression without its casts, the copy or the move of a value, and std::move or std::forward"""
+    """An expression without its casts, copies, moves, std::move and std::forward."""
     def same(a, b):
         return re.sub(r"\bconst\b|[&\s]", "", type_of(a)) == re.sub(r"\bconst\b|[&\s]", "", type_of(b))
 
@@ -69,7 +67,7 @@ def bare(e):
 
 
 def the_lambda(e):
-    """the lambda an expression is, made into another type on the way or not"""
+    """The lambda that an expression is, converted to another type or not. None if it is no lambda."""
     e = strip(e) or {}
     while e.get("kind") == "CXXConstructExpr" and len(inner(e)) == 1:
         e = strip(inner(e)[0]) or {}
@@ -77,7 +75,7 @@ def the_lambda(e):
 
 
 def hands_on(function, body, known):
-    """whether the body is a call of a known function with the function's own parameters and nothing else"""
+    """Whether the body is one call of a known function with all of the function's own parameters and nothing else."""
     if len(inner(body)) != 1:
         return False
     call = inner(body)[0]
@@ -92,7 +90,7 @@ def hands_on(function, body, known):
     given = [bare(a).get("referencedDecl", {}).get("id") for a in inner(call)[1:]
              if a.get("kind") != "CXXDefaultArgExpr"]
     own = {c["id"] for c in inner(function) if c.get("kind") == "ParmVarDecl"}
-    if callee.get("kind") == "MemberExpr":      # what the method is called on: a field of its own, or a parameter
+    if callee.get("kind") == "MemberExpr":      # a method, called on `this`, a field or a variable
         on = callee
         while on.get("kind") == "MemberExpr" or (on.get("kind") == "CXXOperatorCallExpr" and len(inner(on)) == 2):
             on = strip(inner(on)[-1]) or {}
@@ -104,13 +102,13 @@ def hands_on(function, body, known):
 
 
 def read(args):
-    """One file's functions and callbacks, each by where it begins, and its class Node; and clang's errors"""
+    """One file's functions and callbacks, each by where it begins, its class Node, and clang's errors."""
     root, path = args
     objs, errors, stderr = dump(root, path)
     here = {"file": "", "line": 0}
     known, records = set(), {}      # the functions' ids; a class's id -> its name, as a prefix
     functions, callbacks, node = {}, {}, None
-    made = {}                       # a lambda's id -> what it is kept as
+    made = {}                       # a lambda's id -> (made into a std::function or kept, the variable's name)
 
     def index(n, outer):
         if n.get("kind") in FUNCS:
@@ -121,7 +119,8 @@ def read(args):
             index(c, outer)
 
     def place(n):
-        """a node's file, first and last line, and offset: clang leaves out a file or a line it has just said"""
+        """A node's file, first line, last line and offset. clang leaves out a file or line equal to the last one
+        printed, so each node must pass here, in order."""
         def go(loc):
             for part in ((loc.get("spellingLoc"), loc.get("expansionLoc")) if "expansionLoc" in loc else (loc,)):
                 here.update({k: part[k] for k in ("file", "line") if k in (part or {})})
@@ -150,7 +149,7 @@ def read(args):
             body = next((c for c in inner(n) if c.get("kind") == "CompoundStmt"), None)
             params = [c for c in inner(n) if c.get("kind") == "ParmVarDecl"]
             if not closure:
-                name = n.get("name", "?")       # (a class template's constructor is named with its arguments)
+                name = n.get("name", "?")       # a class template's constructor has the arguments in its name
                 within = (records.get(n.get("parentDeclContextId"), cls)
                           + (name if name.startswith("operator") else name.split("<")[0]))
             if ours and (body or n.get("pure")):
@@ -183,7 +182,7 @@ def read(args):
 
 
 def shape(root, jobs=None):
-    """(the functions, the callbacks, the class Node or None, clang's errors) of protocol/ in the tree root"""
+    """The functions, the callbacks, the class Node (or None) and clang's errors, of protocol/ in the tree `root`."""
     sources = sorted(str(p.relative_to(root)) for p in (root / "protocol").rglob("*.cpp"))
     headers = sorted(str(p.relative_to(root)) for p in (root / "protocol").rglob("*.h"))
     with tempfile.TemporaryDirectory() as tmp:

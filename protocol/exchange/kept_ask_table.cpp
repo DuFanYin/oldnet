@@ -53,13 +53,13 @@ void KeptAskTable::drop_ask(const ValueName &name, int32_t asker)
 		asks_.erase(by_asker);
 }
 
-// An ask can only become finished when something it depends on changes, so most calls look at few asks: those for a
-// name in held_changed or for a slice of one. All asks are looked at when what the store will hold may have changed
+// An ask becomes finished only when something it depends on changes, so most calls look only at the asks for the names
+// in held_changed and for slices of them. All asks are looked at when what the store will hold may have changed
 // (LocalValues::WillHoldKey), when the request or a token arrived, or when the oldest ask may have expired.
 std::vector<KeptAskTable::FinishedAsk> KeptAskTable::take_finished(
 	const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now)
 {
-	// Computed first and on its own: every call must update the key, whatever the other two conditions say.
+	// Computed on its own: every call must update the key, whatever the other two conditions say.
 	const bool will_hold_changed = will_hold_key_.update(local_values_.make_will_hold_key(store_, node_record));
 	const bool has_new_header_value = std::any_of(held_changed.begin(), held_changed.end(), is_request_or_token);
 	const bool may_have_expired = earliest_asked_at_.may_have_expired(now, env_.timing.kept_ask_expires_after());
@@ -157,7 +157,7 @@ std::set<ValueName> KeptAskTable::asked_names(const std::vector<ValueName> &name
 void KeptAskTable::add_asked_slices(const ValueName &whole, std::set<ValueName> &asked) const
 {
 	auto entry = asks_.lower_bound(slice_name(whole, 0));
-	while (entry != asks_.end() && entry->first.stage_or_shard == whole.stage_or_shard && entry->first.slice >= 0) {
+	while (entry != asks_.end() && entry->first.stage_or_shard == whole.stage_or_shard && entry->first.is_slice()) {
 		const ValueName &name = entry->first;
 		const ValueName slice = slice_name(whole, name.slice);
 		if (name == slice)

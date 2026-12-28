@@ -1,5 +1,4 @@
-// Tests of the provider slots (protocol/exchange/provider_slots.h): their number limits the nodes asked at once, and a
-// node keeps its slot until nothing more can come from its last ask.
+// Tests of the provider slots (protocol/exchange/provider_slots.h).
 #include <cstdint>
 #include <format>
 
@@ -12,9 +11,6 @@
 using namespace protocol;
 using namespace fetch_table_fixture;
 
-// With two slots, the two nodes asked take them and may be asked again, and a third node may not be asked while both
-// are taken. A slot is free a fixed time after its node was last asked, not a moment sooner. Asking again starts that
-// time anew.
 TEST(provider_slots_are_taken_when_a_node_is_asked_and_expire_by_time)
 {
 	ProviderSlots slots(2);
@@ -30,8 +26,8 @@ TEST(provider_slots_are_taken_when_a_node_is_asked_and_expire_by_time)
 		slots.can_ask(7, 810) && slots.taken_count(810) == 0);
 }
 
-// How long a node keeps its slot after its last ask, on the default link: 24 ms for the ask to arrive, 4 x 73 ms until
-// an ask that is not repeated expires, 24 ms for the last piece to arrive, and 8 ms for late wakeups.
+// On the default link: 24 ms for the ask to arrive, 4 x 73 ms until an ask that is not repeated expires, 24 ms for the
+// last piece to arrive, and 8 ms for late wakeups.
 TEST(provider_slots_expire_a_fixed_time_after_the_last_ask)
 {
 	const Timing timing;
@@ -41,8 +37,8 @@ TEST(provider_slots_expire_a_fixed_time_after_the_last_ask)
 		std::format("{} and {}", timing.ask_expires_after(link), timing.provider_slot_expires_after(link)));
 }
 
-// The values asked from each node at a priority no step waits for are counted over all fetch tables. A fetch that ends,
-// or a table that is destroyed, takes its counts with it.
+// Only values that no step waits for are counted, over all fetch tables. A fetch that ends, or a table that is
+// destroyed, takes its counts with it.
 TEST(provider_slots_count_the_values_asked_from_each_node)
 {
 	ProviderSlots slots(5);

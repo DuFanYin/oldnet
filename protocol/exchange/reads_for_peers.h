@@ -1,5 +1,5 @@
-// What a node reads from its storage for other nodes: values of its logs and headers, and ranges of weights and tables.
-// For each priority the bytes read or held at once are bounded.
+// What a node reads from its storage for other nodes: values of its logs and headers, table rows, and ranges of weights
+// and tables.
 #pragma once
 #include <array>
 #include <cstddef>
@@ -15,8 +15,8 @@
 namespace protocol {
 
 // Reads wait in a queue per priority, first asked first. Each priority has its own quota of bytes, and what is read for
-// it is given only to its askers; a value asked for at two priorities is held for each. Pieces of a low priority leave
-// last: with a shared quota or a shared copy they would keep values of a higher priority from being read.
+// it is given only to its askers; a value asked for at two priorities is held for each. With a shared quota or a shared
+// copy, values of a low priority, whose pieces leave last, would keep values of a higher priority from being read.
 //
 // A value is held while a piece of it waits on the uplink, and for Timing::peer_read_retention after that, so that a
 // lost piece can be sent again without another read.
@@ -25,8 +25,7 @@ public:
 	using Bytes = RunValues::Bytes;
 	// max_value_bytes: the bytes of the longest value it reads, a range of weights. The quota of a priority is
 	// three of these: one is being sent, the next is read and waits, and the one before is held for its lost
-	// pieces. So neither the uplink nor the storage waits for the other. Of shorter values there are as many as fit
-	// in the same bytes.
+	// pieces. Of shorter values there are as many as fit in the same bytes.
 	static constexpr uint64_t values_per_priority = 3;
 	// arrived_values: the name of each value read is appended here.
 	ReadsForPeers(uint64_t max_value_bytes, std::vector<ValueName> &arrived_values)
@@ -36,7 +35,8 @@ public:
 	}
 	uint64_t max_bytes() const { return values_per_priority * max_value_bytes_; }
 
-	// Queues a read for this priority, unless the value is already queued, being read or held for it.
+	// Queues a read for this priority, unless the value is already being read or held for it. If it is queued
+	// already, this is its last ask.
 	void request_read(const ValueName &name, Priority priority, uint64_t now);
 	// Drops what is no longer needed, then starts the reads that fit. read(name) hands one to the storage; it
 	// returns false if the value is not stored any more. A read that nobody has asked for within
@@ -69,16 +69,16 @@ public:
 			used_bytes_[(size_t)priority] += max_value_bytes_;
 		}
 	}
-	// The storage read the value. It is held for each priority it was being read for, and appended to
-	// arrived_values_. If it was not being read here, it was read for another purpose, and nothing happens.
+	// The storage read the value: it is held for each priority it was being read for, and its name is appended to
+	// arrived_values. No effect if it was not being read here.
 	void finish_read(const ValueName &name, const Bytes &bytes, uint64_t now);
 	void fail_read(const ValueName &name);                             // the storage could not read it
 	Bytes find_bytes(const ValueName &name, Priority priority) const;  // nullptr: not held for this priority
 	bool has_bytes(const ValueName &name) const;                       // for any priority
 	void record_provided(const ValueName &name, Priority priority, uint64_t now);  // pieces of it were given
 	// Drops the values no piece of which waits on the uplink: at once if nothing of them was given, else
-	// `retention` + `interval` after the last use. (A piece waits as long as somebody else shares the bytes.) It
-	// scans once per `interval`. A piece found waiting by one scan may have left just after it, which is why
+	// `retention` + `interval` after the last use. A piece waits as long as somebody else shares the bytes. This
+	// scans once per `interval`: a piece found waiting by one scan may have left just after it, which is why
 	// `interval` is added.
 	void drop_unused(uint64_t now, uint64_t retention, uint64_t interval);
 	uint64_t memory_bytes() const;

@@ -15,8 +15,8 @@
 namespace protocol {
 
 struct PeerRecord {
-	uint64_t unanswered_since = 0;    // the earliest ask it has not answered, by stamp (0: none)
-	uint64_t last_ask_stamp = 0;      // the latest ask to it, by stamp (0: never asked)
+	uint64_t unanswered_since = 0;    // since when it owes an answer: an ask's stamp, or start_timeout() (0: none)
+	uint64_t last_ask_stamp = 0;      // the stamp of the latest ask to it (0: none)
 	uint32_t unanswered_repeats = 0;  // repeats of an unanswered ask: each doubles the retry interval
 	// the first requester in its latest Datagram::request_reports (no_node: none yet)
 	int32_t last_reported_requester = no_node;
@@ -48,18 +48,17 @@ struct RecordChange {
 // - Fresh: the echo is within the failure timeout. What the endpoint said is believed.
 // - Timed out: an ask to it went unanswered for the failure timeout. An endpoint has answered an ask once it echoes the
 //   ask's stamp or a later one.
-// - Unresponsive: an ask to it went unanswered for Timing::unresponsive_after. For now no value is asked of it.
+// - Unresponsive: an ask to it went unanswered for Timing::unresponsive_after. A value is asked of it only when an ask
+//   is due again (is_ask_due).
 //
-// An unanswered ask is repeated with backoff, so the loss of a datagram or two makes no endpoint time out. An endpoint
-// that is neither fresh nor timed out tells nothing either way: a value it may hold is not counted on, and not counted
-// lost.
+// An unanswered ask is repeated with backoff, so the loss of a datagram or two makes no endpoint time out.
 //
 // What an endpoint says before it echoes anything is kept as a hint of whom to ask, until a datagram with an echo
 // comes. It is never evidence.
 class PeerRecords {
 public:
-	// nominal: the link the settings assume. nodes: their number; an endpoint numbered from there on is a
-	// requester.
+	// nominal: the link taken for every endpoint (link_to). nodes: their number; an endpoint numbered from there on
+	// is a requester.
 	PeerRecords(const Timing &timing, const Link &nominal, int32_t nodes);
 	const Timing timing;
 	const int32_t nodes;
@@ -77,9 +76,9 @@ public:
 	// Clears a datagram's echo unless it is of this endpoint's incarnation: the stamp is then not of this process's
 	// clock. Call move_past_echoed_incarnation first, which reads the echo.
 	void clear_foreign_echo(Datagram &datagram) const;
-	// Whether a datagram echoes a stamp of another process of this node, with this incarnation number or a higher
-	// one. Then the storage was wiped and gave out a number again. The node takes the number after the echoed one,
-	// and its storage must keep that for the next start.
+	// If the datagram echoes a stamp of another process of this node, with this incarnation number or a higher one,
+	// the storage was wiped and gave out a number again: the node takes the number after the echoed one. Returns
+	// whether it did. The storage must keep that number for the next start.
 	bool move_past_echoed_incarnation(const Datagram &datagram)
 	{
 		return datagram.echo.time != 0 && move_past_incarnation(datagram.echo.incarnation);
@@ -88,17 +87,15 @@ public:
 	bool move_past_incarnation(const Incarnation &other);
 
 	// ---- what is known of an endpoint
-	bool is_fresh(int32_t endpoint, uint64_t now) const;
 	bool is_fresh(const PeerRecord &peer, uint64_t now) const { return is_within_timeout(peer.echo, now); }
 	bool has_timed_out(int32_t endpoint, uint64_t now) const;
 	bool is_unresponsive(int32_t endpoint, uint64_t now) const;
-	// The link to an endpoint: the settings' one for all, until nodes measure their links. Every timing that
-	// depends on the peer reads its link here.
+	// Every timing that depends on the peer reads its link here.
 	const Link &link_to(int32_t) const { return nominal_; }
 	const PeerRecord *find_fresh(int32_t endpoint, uint64_t now) const;
 	// Its record if it is fresh and not unresponsive: a value may be asked of it by what it said.
 	const PeerRecord *find_fresh_and_responsive(int32_t endpoint, uint64_t now) const;
-	// Whether it was heard, fresh or not, and is not unresponsive. A value it said it has may be asked of it.
+	// Whether it was heard, fresh or not, and is not unresponsive.
 	bool can_be_asked(int32_t endpoint, uint64_t now) const
 	{
 		return has_heard_from(endpoint) && !is_unresponsive(endpoint, now);
@@ -109,27 +106,26 @@ public:
 	// The incarnation a node was last heard in. What it said in an earlier one tells nothing of what it has now.
 	Incarnation last_incarnation(int32_t node) const;
 	// The node's record if it has answered something sent after the stamp `since` (0: anything), in the incarnation
-	// it was last heard in. nullptr: not yet. The answer counts however old it is. So a caller that asks many nodes
-	// one after another has all their answers in the end, even if they are never all fresh at once.
+	// it was last heard in. nullptr: not yet. The answer counts however old it is.
 	const PeerRecord *find_answer_after(int32_t node, uint64_t since) const;
 	// Whether it ever sent this endpoint a datagram.
 	bool has_heard_from(int32_t endpoint) const;
 	Stamp echo_to(int32_t endpoint) const;
 
 	// ---- what is heard, and what time alone changes
-	// Call before record_datagram(). Whether the datagram answers an ask by which its sender had timed out, in the
-	// incarnation the sender had then. If so the network was cut, and the sender never stopped. Returns the last
-	// stamp the sender had echoed before: until then the network was not cut (0: it had echoed none). nullopt: the
-	// datagram shows no cut.
+	// Call before record_datagram(). If the datagram answers an ask by which its sender had timed out, and the
+	// sender is still in the incarnation it had then, the network was cut and the sender never stopped. Returns the
+	// last stamp the sender had echoed before: until then the network was whole (0: it had echoed none). nullopt:
+	// the datagram shows no cut.
 	std::optional<uint64_t> find_connected_until(const Datagram &datagram, uint64_t now) const;
 	// Records a datagram heard at `now`. Call clear_foreign_echo() on it first. What it says replaces the sender's
 	// record if its echo is later, or equal with a later stamp of the sender. The echo answers every ask up to its
 	// stamp; an ask sent after that stamp stays unanswered.
 	RecordChange record_datagram(const Datagram &datagram, uint64_t now);
-	// The endpoints that may have become unresponsive, timed out or no longer fresh since the last call, by time
-	// alone. With what record_datagram and void_timeouts report, these are all the changes of the three: a result
-	// derived from them is recomputed for these endpoints and no others. It may return an endpoint that did not
-	// change.
+	// The endpoints that may have become unresponsive, timed out or ceased to be fresh since the last call, by time
+	// alone. With what record_datagram, void_timeouts and forget_timed_out_requesters report, these are all the
+	// changes of the three, so what is derived from them is recomputed for these endpoints alone. It may return an
+	// endpoint that did not change.
 	std::vector<int32_t> take_time_changes(uint64_t now);
 	// Voids the timeouts that a cut of the network may have caused: those nodes are as if never asked.
 	// connected_until: the network was not cut until then (find_connected_until). A node that had timed out by then
@@ -137,16 +133,16 @@ public:
 	std::vector<int32_t> void_timeouts(uint64_t now, uint64_t connected_until);
 
 	// ---- the asks
-	// Records that the datagram with this stamp asks the endpoint for an answer. If none comes, the endpoint times
-	// out, counted from its earliest unanswered ask.
+	// Records that the datagram with this stamp asks the endpoint for an answer. If an earlier ask is unanswered,
+	// the endpoint's timeout keeps running from that one.
 	void record_ask(int32_t endpoint, uint64_t stamp);
 	// The endpoints whose unanswered ask is due to be repeated, by id. The caller sends each a datagram that wants
 	// an answer, and reports it with record_ask(). A timed-out endpoint is not among them: it is asked again only
 	// when a value or the gossip rotation comes to it.
 	std::vector<int32_t> due_retries(uint64_t now);
-	// Whether the endpoint may be asked about itself now. It may if it was never asked; if its ask is unanswered
-	// and the backoff interval is over (at most a failure timeout, so a timed-out node is still tried); or if it
-	// answered, and a refresh interval has passed since it was asked.
+	// Whether an ask to the endpoint is due. It is if the endpoint was never asked; if an ask is unanswered and the
+	// backoff interval is over (at most a failure timeout, so a timed-out node is still tried); or if it answered,
+	// and a refresh interval has passed since it was asked.
 	bool is_ask_due(int32_t endpoint, uint64_t now) const;
 	// The next candidate to ask for a value, in rotation, whatever each said: the first after `last_asked` in the
 	// candidates' order, wrapping around. If `last_asked` is no candidate, it starts at index `rotation_offset`
@@ -159,8 +155,8 @@ public:
 		int32_t last_asked) const;
 
 	// ---- the requesters
-	// A requester is not asked whether it is there, as a node is: it speaks as long as it is. If the endpoint is
-	// not fresh and has no unanswered ask, its timeout starts at `now`.
+	// A requester is not asked whether it is there: it speaks once per refresh interval as long as it is. If the
+	// endpoint is not fresh and owes no answer, its timeout starts at `now`.
 	void start_timeout(int32_t endpoint, uint64_t now);
 	// Erases the requesters that have timed out, and returns them. Records are erased nowhere else.
 	std::vector<int32_t> forget_timed_out_requesters(uint64_t now);
@@ -178,14 +174,14 @@ public:
 	}
 
 private:
-	const PeerRecord *find_record(int32_t endpoint) const;  // nullptr: there is none
+	const PeerRecord *find_record(int32_t endpoint) const;
 
 	// `echo` may be a little past `now`: take_stamp() never gives the same stamp twice.
 	bool is_within_timeout(uint64_t echo, uint64_t now) const
 	{
 		return echo != 0 && now <= echo + timing.failure_timeout;
 	}
-	// How long its earliest unanswered ask has waited (0: it has none).
+	// How long it has owed an answer (0: it owes none).
 	static uint64_t unanswered_time(const PeerRecord &peer, uint64_t now)
 	{
 		return peer.unanswered_since != 0 && now > peer.unanswered_since ? now - peer.unanswered_since : 0;
@@ -215,9 +211,9 @@ private:
 
 	const Link nominal_;
 	uint64_t last_stamp_ = 0;
-	// The endpoints with an unanswered ask that have not timed out, by when to repeat it.
+	// The endpoints with an unanswered ask that is still repeated, by when to repeat it.
 	std::set<std::pair<uint64_t, int32_t>> retries_;
-	// The nodes that had timed out by the last take_time_changes(), by PeerRecord::unanswered_since.
+	// The nodes found to have timed out (stop_retrying), by PeerRecord::unanswered_since.
 	std::set<std::pair<uint64_t, int32_t>> timed_out_;
 	// The endpoints by when to check them next (PeerRecord::next_check_at).
 	std::set<std::pair<uint64_t, int32_t>> checks_;

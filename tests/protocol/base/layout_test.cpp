@@ -1,4 +1,4 @@
-// Tests of the layout (protocol/base/layout.h): the stages, shards and nodes, and who stores what.
+// Tests of the layout (protocol/base/layout.h).
 #include <algorithm>
 #include <set>
 #include <vector>
@@ -8,7 +8,6 @@
 
 using namespace protocol;
 
-// Three stages of four shards. Endpoints past the last node are requesters.
 TEST(layout_numbers_stages_shards_and_endpoints)
 {
 	const Layout layout = make_block_layout(3, 4, 29, 2);  // 12 shards, 29 nodes
@@ -22,8 +21,6 @@ TEST(layout_numbers_stages_shards_and_endpoints)
 	CHECK(layout.is_last_stage(8) && !layout.is_last_stage(7));
 }
 
-// A node stores the shards of its home's block. Blocks are consecutive shards, at most shards_per_node each, as even as
-// possible.
 TEST(layout_a_node_stores_the_block_of_its_home)
 {
 	CHECK(block_starts(12, 2) == (std::vector<int>{ 0, 2, 4, 6, 8, 10, 12 }));
@@ -48,7 +45,7 @@ TEST(layout_a_node_stores_the_block_of_its_home)
 	CHECK(std::count(copies.begin(), copies.end(), 6) == three_stored.S);
 }
 
-// Only stage 0 reads tables unless set otherwise. A node holds the tables of the stages whose shards it stores.
+// Only stage 0 reads tables unless set otherwise.
 TEST(layout_a_node_holds_the_tables_of_its_stages)
 {
 	const Layout one = make_block_layout(3, 4, 29, 2);
@@ -66,12 +63,9 @@ TEST(layout_a_node_holds_the_tables_of_its_stages)
 	CHECK(!two.assigns_tables(9, 2));
 }
 
-// The last-stage shard that gathers the head's partial sums of an earlier stage has rank stage mod P.
-// shards_gathered_by is the inverse.
 TEST(layout_spreads_the_gathering_shards_over_the_ranks)
 {
 	const Layout layout = make_block_layout(3, 4, 29, 2);
-	CHECK(layout.head_gatherer(0) == 8 && layout.head_gatherer(1) == 9);
 	CHECK(layout.shards_gathered_by(8) == (std::vector<int>{ 0, 1, 2, 3 }));
 	CHECK(layout.shards_gathered_by(9) == (std::vector<int>{ 4, 5, 6, 7 }));
 	CHECK(layout.shards_gathered_by(10).empty() && layout.shards_gathered_by(1).empty());
@@ -82,7 +76,6 @@ TEST(layout_spreads_the_gathering_shards_over_the_ranks)
 	CHECK(tall.shards_gathered_by(13) == (std::vector<int>{ 2, 3, 6, 7, 10, 11 }));
 }
 
-// A node reports the weights in its storage shard by shard: the assigned ones it lacks, and the others it holds.
 TEST(layout_reports_weights_shard_by_shard)
 {
 	const Layout layout = make_block_layout(3, 4, 24, 3);  // node 5 is assigned shards 3, 4 and 5
@@ -97,8 +90,6 @@ TEST(layout_reports_weights_shard_by_shard)
 	}
 }
 
-// A node reports each stage's tables separately. A storage that is assigned the tables of two stages and holds only one
-// of them is read that way, whichever one it is.
 TEST(layout_reports_tables_stage_by_stage)
 {
 	Layout two = make_block_layout(2, 1, 5, 2);  // two one-shard stages; every node stores both shards

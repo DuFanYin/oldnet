@@ -190,7 +190,7 @@ MoveDecision decide_move(
 	const int32_t vacant = decision.shard_peers.lowest_alive_below_self != no_node
 		? find_matched_shard(env, membership, now)
 		: no_shard;
-	// A new match, or none any more: nothing heard so far answers what is sent from now on.
+	// The match has changed: nothing heard so far answers what is sent from now on.
 	if (vacant != last_match.matched_shard) {
 		decision.match = vacant != no_shard ? VacancyMatch{ .matched_shard = vacant,
 			.matched_at_stamp = membership.peer_records.last_stamp() }

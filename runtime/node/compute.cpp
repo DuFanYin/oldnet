@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <expected>
 
 #include "device/clock.h"
 #include "model/step/inputs.h"
@@ -533,19 +534,20 @@ std::optional<std::vector<char>> RealCompute::wait_for_sum(
 std::vector<char> RealCompute::add_partial_sums(
 	const Step &step, uint32_t allreduce, size_t added_bytes, const std::vector<std::vector<char>> &partial_sums)
 {
-	std::string why;
-	std::vector<char> sum;
+	std::expected<std::vector<char>, std::string> sum;
 	step.shard.runner()->work_outside_step([&] {
-		sum = allreduce == head_allreduce ? best_argmax(partial_sums, why)
-						  : sum_partial_sums(partial_sums, added_bytes, why);
-		return (uint64_t)(partial_sums.size() + 1) * sum.size();  // read, and written
+		sum = allreduce == head_allreduce ? best_argmax(partial_sums)
+						  : sum_partial_sums(partial_sums, added_bytes);
+		const size_t sum_bytes = sum ? sum->size() : 0;
+		return (uint64_t)(partial_sums.size() + 1) * sum_bytes;  // read, and written
 	});
-	if (sum.empty())
+	if (!sum || sum->empty()) {
 		log_wrong("request {} step {} all-reduce {}: {}", step.request.run.request.str(), step.job.step,
-			allreduce, why);
-	else
-		answer(ComputeAnswer::sum(step.ticket, allreduce, std::vector<char>(sum)));
-	return sum;
+			allreduce, sum.error_or(""));
+		return {};
+	}
+	answer(ComputeAnswer::sum(step.ticket, allreduce, std::vector<char>(*sum)));
+	return std::move(*sum);
 }
 
 // The step could not be done: the protocol is told that the KV cache is gone, and an event says so.

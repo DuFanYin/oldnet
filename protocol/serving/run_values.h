@@ -1,6 +1,4 @@
-// The values a request's run holds whole in memory: made here, received from another node, or read from the storage.
-// The request itself and its tokens are not here but in RequestHeaders. This class does not know who wants a value or
-// who asked for one.
+// The step values that a request's run holds whole in memory. The request itself and its tokens are in RequestHeaders.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -16,9 +14,8 @@ namespace protocol {
 // What a held value costs in memory besides its bytes: its map entry, its name, its vector's header and malloc's.
 constexpr uint64_t value_overhead_bytes = 192;
 
-// Bytes per token of each kind of value that a stage makes or takes. The memory budget of a run's values is computed
-// from them (max_run_values). PLE: the per-layer embedding. One layer of the model has it, with an all-reduce of its
-// own.
+// The sizes of a stage's values in bytes per token, for the memory budget (max_run_values). PLE: the per-layer
+// embedding, which one layer of the model has, with an all-reduce of its own.
 struct BytesPerToken {
 	uint64_t sums = 0;             // the sums of one layer's all-reduces, without the PLE layer's own
 	int allreduces = 0;            // how many all-reduces those are
@@ -29,16 +26,15 @@ struct BytesPerToken {
 	uint64_t table_rows = 0;  // the table rows the stage reads (0: it reads none)
 };
 
-// A name determines its bytes, so a held value never changes. share_bytes copies nothing: pieces that wait in the
-// uplink point into the same bytes. The bytes live until the last piece has left, even if the value is dropped before
-// that.
+// The bytes of a held value never change, and they outlive it while the uplink or the storage shares them
+// (share_bytes).
 class RunValues {
 public:
-	// Why a value is held, which decides how long it is held. The caller of store says why, because the name does
-	// not tell: a partial sum of the head may be an input of the node's own step, or made for another node.
+	// Why a value is held, and so how long. Its name does not tell: a partial sum of the head may be an input of
+	// the node's own step, or made for another node.
 	enum class RetainReason : uint8_t {
-		step,       // made or taken for a step: held until the step is done (Lane::can_leave_memory)
-		on_demand,  // made for other nodes: held while they ask for it (OnDemandValues)
+		step,       // for this node's own steps (Lane::drop_unneeded_values)
+		on_demand,  // for other nodes, while they ask for it (OnDemandValues)
 	};
 	using Bytes = std::shared_ptr<const std::vector<char>>;
 	struct HeldValue {
@@ -47,14 +43,14 @@ public:
 		const std::vector<char> &bytes() const { return *bytes_ptr; }
 	};
 
-	// changed: gets each name that comes to be held or is dropped, in the order this happens. Replacing a held
-	// value is not a change. Whatever is cached from the set of held values is repaired for these names alone.
+	// changed: gets each name that comes to be held or is dropped, in the order this happens, but not a name whose
+	// value is replaced.
 	explicit RunValues(std::vector<ValueName> &changed)
 		: changed_(changed)
 	{
 	}
 
-	// Holds a value. It replaces a held value of the same name.
+	// Replaces a held value of the same name, and its reason.
 	void store(const ValueName &name, std::vector<char> &&bytes, RetainReason reason)
 	{
 		HeldValue value{ std::make_shared<const std::vector<char>>(std::move(bytes)), reason };
@@ -73,13 +69,12 @@ public:
 		const HeldValue *value = find(name);
 		return value ? value->bytes_ptr.get() : nullptr;
 	}
-	// The bytes, shared (nullptr: not held).
 	Bytes share_bytes(const ValueName &name) const
 	{
 		const HeldValue *value = find(name);
 		return value ? value->bytes_ptr : nullptr;
 	}
-	// Drops each value for which should_drop(name, value) is true. Calls it in name order.
+	// Drops the values for which should_drop(name, value) is true. It is called in name order.
 	template <class ShouldDrop> void drop_if(ShouldDrop &&should_drop)
 	{
 		std::erase_if(values_, [&](const auto &entry) {
@@ -91,8 +86,7 @@ public:
 			return true;
 		});
 	}
-	// Grows by one each time a value is stored, replaced or dropped. While it is the same, so are the held values
-	// and why each is held.
+	// Grows with each value that is stored, replaced or dropped.
 	uint64_t version() const { return version_; }
 	const std::map<ValueName, HeldValue> &all() const { return values_; }
 	uint64_t total_bytes() const

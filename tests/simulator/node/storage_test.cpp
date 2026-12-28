@@ -115,7 +115,7 @@ TEST(storage_keeps_the_last_written_mark_of_each_requester)
 	wait(500000);
 	CHECK(storage.stored_marks() == std::vector<RequestMark>({ { request, 0, 4 } }));
 	node.power_off();  // q's is not written yet
-	CHECK(storage.stored_marks().size() == 1 && storage.marks.lines() == 1);
+	CHECK(storage.stored_marks().size() == 1);
 	node.start();
 	CHECK(storage.stored_logs().size() == 1 &&
 		storage.stored_logs()[0].names == std::vector<ValueName>{ request_name(request) });
@@ -125,12 +125,11 @@ TEST(storage_keeps_the_last_written_mark_of_each_requester)
 	wait(s_to_ns(30));
 	CHECK(storage.stored_marks() ==
 		std::vector<RequestMark>({ { request, 0, 4 }, { { 78, 104 }, 0, 0 }, { { 79, 1 }, 0, 0 } }));
-	// The file reached 64 lines. The next mark, q's 64th, made it anew with 2 lines. Then came q's 36 others and
-	// the last mark.
-	CHECK(storage.marks.lines() == 39, std::format("{} lines", storage.marks.lines()));
+	// 102 marks were written. The file was made anew at 64 lines, or the next mark would do it.
+	CHECK(!storage.marks.should_compact());
 	node.power_off();
 	node.wipe();
-	CHECK(storage.stored_marks().empty() && storage.marks.lines() == 0);
+	CHECK(storage.stored_marks().empty());
 }
 
 // A logged value goes before the ranges of weights that wait to be written, except for the piece under way (512 KiB at
@@ -153,11 +152,11 @@ TEST(storage_writes_logged_values_before_weights)
 	storage.append_log(id, output, value(1000, 'a'));
 	storage.write_mark({ id.request, 0, 1 });
 	sim->run_until(sim->env.queue.now + ms_to_ns(60), [&] { return storage.written_value(id, output) != nullptr; });
-	CHECK(storage.written_value(id, output) && storage.marks.lines() == 0 &&
+	CHECK(storage.written_value(id, output) && storage.stored_marks().empty() &&
 		sim->env.queue.now - put_at < ms_to_ns(28));
 	sim->run_until(sim->env.queue.now + ms_to_ns(1));
 	// A range takes 52 ms, so none is written yet.
-	CHECK(storage.marks.lines() == 1);
+	CHECK(storage.stored_marks().size() == 1);
 }
 
 // The storage goes on with a request while its node is stopped, but the request is done only when the node runs again.

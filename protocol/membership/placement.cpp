@@ -267,7 +267,7 @@ int32_t Placement::node_after(const CandidateListId &list, int32_t node) const
 // Walks the lists in the order tried. A node is returned only from the first list it is on, so it comes once.
 std::optional<uint64_t> Placement::next_key_from(const Candidates &candidates, uint64_t start) const
 {
-	constexpr int32_t before_first = -1;  // before node 0
+	constexpr int32_t before_first = -1;
 	const CandidateKey key = decode_key(start);
 	CandidateListId list = list_from(candidates, key.list);
 	int32_t node = list == key.list ? key.node - 1 : before_first;
@@ -392,7 +392,7 @@ int32_t Placement::counterpart(const ValueName &name, int32_t shard, int32_t ask
 	const std::vector<std::vector<int32_t>> &present = includes_failed ? nodes_on_ : alive_nodes_;
 	const std::vector<int32_t> &askers = present[(size_t)shard];
 	const std::vector<int32_t> &producers = present[(size_t)producer_shard];
-	// The asker may still be listed among the producers by its own placement. It is skipped.
+	// By its own placement the asker is at its home, which may be the producing shard. It is skipped.
 	const size_t asker_index = index_among_present(producers, producer_shard, asker);
 	const bool lists_asker = asker_index < producers.size() && producers[asker_index] == asker;
 	const size_t other_count = producers.size() - lists_asker;

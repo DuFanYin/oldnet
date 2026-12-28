@@ -1,6 +1,6 @@
-// Where each node is and what it stores beyond the layout, as the roster says, and which nodes have failed (Liveness).
-// From these it gives a shard's nodes, each asker's counterpart, and the order in which a value's candidates are tried.
-// All of it is derived: whoever changes a roster entry or whether a node has failed updates it in the same call.
+// Where each node is and what it stores beyond the layout, as the roster says, and which nodes have failed, as
+// Membership::take_changed_nodes last found. From these it gives a shard's nodes, each asker's counterpart, and the
+// order in which a value's candidates are tried.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -28,7 +28,8 @@ public:
 	// values of, and the shards whose weights it stores beyond the layout. Returns whether anything changed.
 	bool update_node(int32_t node, int32_t shard, const std::vector<int32_t> &former_shards,
 		const std::vector<int32_t> &extra_shards);
-	uint64_t version() const { return version_; }  // one more each time update_node() changed something
+	// one more each time update_node() changed something; set_failed() does not count
+	uint64_t version() const { return version_; }
 	// A failed node stays on its shard's list (listed_nodes) but is left out of the pairing (counterpart).
 	void set_failed(int32_t node, bool has_failed);
 	bool is_failed(int32_t node) const { return failed_[(size_t)node]; }
@@ -40,8 +41,7 @@ public:
 	{
 		return layout.is_node(node) && shard != no_shard && current_shard_[(size_t)node] == shard;
 	}
-	// Whether listed_nodes(shard) has the node. A node stays on its home's list while it is on another shard or on
-	// none.
+	// Whether listed_nodes(shard) has the node. A node stays on its home's list wherever it is.
 	bool is_listed_on(int32_t node, int32_t shard) const
 	{
 		return is_on_shard(node, shard) || (layout.is_node(node) && layout.home_shard(node) == shard);
@@ -57,10 +57,9 @@ public:
 	uint32_t position_in_listed_nodes(int32_t shard, int32_t node) const;
 
 	// The counterpart: the node that `asker`, on `shard`, asks first for a value, among the nodes that make it
-	// alike. The nodes present on both shards are taken in list order, and the asker at index k is paired with the
-	// producer at index k modulo their number. So each producer serves one asker before any serves two. Askers that
-	// agree on who is present agree on the pairing without a message. Where they disagree, a value is asked of a
-	// second-best node and still arrives.
+	// alike. The present nodes of the two shards are taken in list order, and the asker at index k is paired with
+	// the producer at index k modulo their number. So each producer serves one asker before any serves two. Askers
+	// that agree on who is present agree on the pairing without a message.
 	//
 	// An asker is never its own counterpart, and it need not be on `shard` by this placement. no_node: there is
 	// none (a stored value, a whole sum, a value the asker's own shard makes, or no producer present).
@@ -69,12 +68,14 @@ public:
 
 	// ---- the order a value's candidates (Graph::candidates) are tried in
 	// The candidates are on a few lists, tried one after another. The shards that make the value come first, then
-	// those that take it. Within a shard come the nodes whose home it is, then its guests, then the nodes that left
-	// it. A candidate's key is its position in that order, as one number: a larger key comes later. A node on
-	// several lists has one key, for the first of them.
+	// those that take it, then the requester. Within a shard come the nodes whose home it is, then its guests, then
+	// the nodes that left it. For a shard's weights, the nodes that store them by the layout come first, and those
+	// that store them beyond the layout last. A candidate's key is its position in that order, as one number: a
+	// larger key comes later. A node on several lists has one key, for the first of them.
 	//
-	// No list of all candidates is kept, so visiting the next one costs the same however many there are.
-	// nullopt: it is no candidate
+	// No list of all candidates is kept, so visiting the next one costs about the same however many there are.
+	//
+	// nullopt: it is no candidate.
 	std::optional<uint64_t> candidate_key(const Candidates &candidates, int32_t node) const;
 	std::vector<int32_t> candidate_nodes(const Candidates &candidates) const;  // all of them, in that order
 	static int32_t node_of_key(uint64_t key) { return (int32_t)(uint32_t)key; }
@@ -90,18 +91,18 @@ public:
 	// started yet starts at `start_key`.
 	std::optional<int32_t> advance_cursor(
 		const Candidates &candidates, CandidateCursor &cursor, uint64_t start_key) const;
-	// The node at home on one of `shards` that the asker with index `offset` among its peers starts at. They are
-	// counted shard by shard, each shard's by id, and round again: as many askers as there are such nodes start at
-	// as many nodes. There is at least one shard.
+	// The node, among those at home on `shards`, that the asker with index `offset` among its peers starts at. They
+	// are counted shard by shard, each shard's by id, and round again. Only the first N / S home nodes of a shard
+	// are counted. There must be at least one shard.
 	int32_t home_node_at(const Candidates::ShardRange &shards, uint32_t offset) const;
-	// Where the asker with index `rotation_offset` among its peers starts its round, so that different askers start
-	// at different candidates. It need not be a candidate's key: the round starts at the first key from it on.
+	// Where the asker with index `rotation_offset` among its peers starts its round, which spreads the askers over
+	// the candidates. It need not be a candidate's key: the round starts at the first key from it on.
 	uint64_t start_key_for(const Candidates &candidates, uint32_t rotation_offset) const;
 
 	// Memory per node, for the budget: its place in guests_, former_nodes_ and extra_storing_nodes_ (48 each);
-	// current_shard_, failed_, and its entries in nodes_on_, alive_nodes_ and guest_shards_of_stage_ (4 each); the
-	// headers of its two per-shard lists; and its former_shards_ and extra_shards_ with one shard each. A node with
-	// more such shards takes more.
+	// current_shard_, failed_, and its entries in nodes_on_, alive_nodes_ and guest_shards_of_stage_ (4 each); a
+	// shard's headers in nodes_on_ and alive_nodes_ (24 each); and its former_shards_ and extra_shards_ with one
+	// shard each. A node with more such shards takes more.
 	static constexpr uint64_t bytes_per_node = 3 * 48 + 5 * 4 + 2 * 24 + 2 * (24 + 4);
 	static uint64_t max_memory_bytes(const Layout &layout) { return (uint64_t)layout.N * bytes_per_node; }
 

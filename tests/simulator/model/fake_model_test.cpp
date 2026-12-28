@@ -94,11 +94,10 @@ TEST(fake_model_sums_to_the_bytes_written_down)
 		partial_sums.push_back(make_partial_sum(hash, own + added, own, P));
 	CHECK(hash_of_bytes(partial_sums[0]) == 0x059bb58220b39036ULL);
 	CHECK(digest_of_slice(0x0123456789abcdefULL, added, 1, P) == 0xf120c2414cf49a00ULL);
-	std::string why;
-	const std::vector<char> sum = protocol::sum_partial_sums_with(
-		partial_sums, added, [](char *out, const std::vector<const char *> &added_bytes, size_t size) {
+	const auto add = [](char *out, const std::vector<const char *> &added_bytes, size_t size) {
 		sum_by_slices(out, added_bytes, size, P);
-	}, why);
+	};
+	const std::vector<char> sum = protocol::sum_partial_sums_with(partial_sums, added, add).value();
 	CHECK(sum.size() == 3 * own + added);
 	CHECK(hash_of_bytes(sum) == 0xd1e239c29e030381ULL);
 	CHECK(digest_of_sum(sum, own, P) == 0x184b4bc67984b7e3ULL);

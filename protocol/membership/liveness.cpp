@@ -47,7 +47,7 @@ std::vector<int32_t> Liveness::take_changes(uint64_t now)
 	std::vector<int32_t> changed;
 	if (!is_connected(now))
 		return changed;
-	// It hears others, for the first time or after a silence: no node is failed until a timeout from then.
+	// This node hears others, for the first time or after a silence: no node is failed until a timeout from then.
 	if (connected_since_at_last_check_ != connected_since) {
 		connected_since_at_last_check_ = connected_since;
 		for (int32_t node : std::exchange(failed_, {})) {
@@ -64,7 +64,7 @@ std::vector<int32_t> Liveness::take_changes(uint64_t now)
 	while (!expiries_.empty() && expiries_.begin()->first <= now) {
 		const int32_t node = expiries_.begin()->second;
 		expiries_.erase(expiries_.begin());
-		// Known alive since it was queued: check it again at its new deadline.
+		// Its deadline has moved since it was queued: it was known alive later, or this node was cut off.
 		if (fails_at(node) > now) {
 			expiries_.insert({ fails_at(node), node });
 			continue;

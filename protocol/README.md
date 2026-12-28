@@ -120,7 +120,7 @@ One function judges each decision. The step that cannot be taken back happens in
 | drop the KV cache | lane, node | `Lane::drop_kv_cache` |
 | drop a request's logs | request_headers | `Logs::drop_logs_through`, through `Log::drop` |
 | drop a header | request_headers | `RequestHeaders::drop_header` |
-| start over after a storage failure | node | `Node::restart_with_empty_storage` |
+| start over after a storage failure | node | `NodeStorage::wipe_and_restart`, called by `Node::input` |
 | take a number, count a request as accepted, end it | requester | `Requester` |
 
 ## Cached results

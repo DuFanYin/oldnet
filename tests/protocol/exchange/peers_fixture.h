@@ -87,8 +87,6 @@ struct World {
 			membership, request, log_step, node, shard, kv_cache_step, echo, now, extra_shard, alive_node);
 	}
 	void receive_datagram(const Datagram &datagram, uint64_t now) { membership.record_datagram(datagram, now); }
-	// How far each node's log of the lane's request is, as the nodes say now.
-	PeerLogProgress log_progress(uint64_t now) const;
 	std::vector<int32_t> candidates(const ValueName &name, uint64_t now) const;
 };
 
@@ -115,7 +113,8 @@ struct AskerAt {
 		holders.switch_request(&world.request);
 		holders.update_nodes({}, now);
 	}
-	// Whom it asks when no hook is attached, as in Fetcher::choose_target.
+	// Whom it asks when no hook is attached: as Fetcher::choose_target, except for an input of the head's partial
+	// sum.
 	FetchTarget choose_target(const MissingValue &missing_value, FetchState &fetch)
 	{
 		start_run();
@@ -127,7 +126,6 @@ struct AskerAt {
 	}
 };
 
-inline PeerLogProgress World::log_progress(uint64_t now) const { return AskerAt{ *this, now }.holders.log_progress(); }
 inline std::vector<int32_t> World::candidates(const ValueName &name, uint64_t now) const
 {
 	return AskerAt{ *this, now }.holders.all_candidates(MissingValue{ name });

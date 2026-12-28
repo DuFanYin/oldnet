@@ -49,7 +49,7 @@ Provider::Reply Provider::answer_asks(const Datagram &datagram, const NodeRecord
 		const ProvideHook::RefreshResult refreshed =
 			hook_->check_refresh(*datagram.kept_ask_refresh, datagram.sender);
 		reply.refresh_answer = refreshed.answer;
-		// Each of these asks is handled as if it had been repeated by itself. So a value produced on demand
+		// Each of these asks is handled as if it had been repeated by itself, so that a value made on demand
 		// stays asked for.
 		for (const Ask &ask : refreshed.repeated_asks)
 			answer_ask(LocalStore::run, ask, datagram.sender, node_record, now);
@@ -68,8 +68,6 @@ Provider::Reply Provider::answer_asks(const Datagram &datagram, const NodeRecord
 	return reply;
 }
 
-// A value produced on demand is answered like one that is being read: it is held, and the ask is kept until it is here.
-// The asker then waits at this node and asks no other. An ask with only_if_held does not start production.
 Answer Provider::answer_ask(
 	LocalStore store, const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now)
 {
@@ -81,7 +79,6 @@ Answer Provider::answer_ask(
 	return answer_missing(store, ask, asker, node_record, now);
 }
 
-// Queues the pieces behind what already waits at this priority.
 Answer Provider::answer_held(
 	LocalStore store, const Ask &ask, int32_t asker, const RunValues::Bytes &bytes, uint64_t now)
 {
@@ -93,17 +90,15 @@ Answer Provider::answer_held(
 	return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = bytes_ahead };
 }
 
-// Answers that the value is held, and has it read or produced. The ask is kept and takes its place on the uplink now,
-// so what is asked for later goes behind it.
+// The ask takes its place on the uplink before the value is here, so what is asked for later goes behind it.
 //
-// If the table is full, the answer is still "held", behind everything that waits, but nothing is kept, read or
-// produced. The asker repeats its ask or goes to another node.
+// If the table is full, the answer is still "held", behind everything that waits, but nothing is kept, read or made.
+// The asker repeats its ask or goes to another node.
 Answer Provider::answer_later(LocalStore store, const Ask &ask, int32_t asker, uint64_t now)
 {
 	if (!promised_asks_[(size_t)store].add(ask, asker, now)) {
-		// At least 1, though nothing may be queued: this ask has no place yet. Once it is kept and next to
-		// leave, the answer is 0, and the asker sees progress. Two answers of 0 in a row would count as none
-		// (FetchState::update_stalled).
+		// At least 1, though nothing may be queued. Once the ask is kept and next to leave the answer is 0,
+		// which the asker must see as progress (FetchState::update_stalled).
 		const uint32_t bytes_ahead = std::max(uplink_.queued_bytes(ask.priority), 1u);
 		return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = bytes_ahead };
 	}
@@ -117,9 +112,8 @@ Answer Provider::answer_later(LocalStore store, const Ask &ask, int32_t asker, u
 	return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = uplink_.bytes_ahead_of(asker, ask.name) };
 }
 
-// The answer is "not held". It also says whether the ask is kept: the hook may keep it if the run has yet to produce
-// the value. A value that can be produced on demand becomes a job (LocalValues::request_value). An ask with
-// only_if_held is not kept and starts nothing.
+// The answer is "not held". The hook may keep the ask if the run has yet to make the value. request_value makes a job
+// of what the run makes on demand but cannot make yet, and of table rows that lack a token.
 Answer Provider::answer_missing(
 	LocalStore store, const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now)
 {
@@ -155,9 +149,6 @@ void Provider::on_run_changed()
 
 // ---- the kept asks
 
-// An asker whose value will not come is told at once, by this node's record. One example: the node took the sum of an
-// all-reduce from another node, so it does not produce its own partial sum any more. If it were not told, the asker
-// would look for another holder at only one candidate per refresh interval.
 std::set<int32_t> Provider::answer_kept_asks(
 	LocalStore store, const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now)
 {
@@ -180,7 +171,7 @@ std::set<int32_t> Provider::answer_kept_asks(
 			bytes = local_values_.find_bytes(store, finished.name, ask.priority);
 		last_provided = &finished;
 		local_values_.record_provided(store, finished.name, finished.asker, ask.priority, now);
-		// The time given is that of the ask, not now: the uplink compares it with when pieces were sent.
+		// The time given is that of the ask: the uplink compares it with when pieces were sent.
 		for (const KeptAsk::Range &range : ask.ranges) {
 			const Ask ask_for_range{ .name = finished.name,
 				.offset = range.offset,
@@ -207,7 +198,7 @@ std::vector<Provider::EndedAsk> Provider::take_finished(
 				.finished = std::move(finished) });
 	}
 	// An ask that the hook keeps is repeated only once per refresh interval, so ask_expires_after says nothing
-	// about it. The hook's table drops it when it has expired.
+	// about it.
 	if (ProvideHook *hook = hook_for(store))
 		for (KeptAskTable::FinishedAsk &finished : hook->take_finished(held_changed, node_record, now))
 			ended.push_back({ .should_send = finished.outcome == KeptAskTable::Outcome::available,

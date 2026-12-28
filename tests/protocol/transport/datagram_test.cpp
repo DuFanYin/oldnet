@@ -1,6 +1,4 @@
-// Tests of the two kinds of datagram (protocol/transport/datagram.h): what is encoded decodes to the same; bytes that
-// are cut short, too long or malformed are rejected; a whole piece fits in the smallest MTU; the pieces of a value; the
-// group's identity; what is within the layout. Also the order of requests (protocol/base/names.h).
+// Tests of the two kinds of datagram (protocol/transport/datagram.h).
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -162,7 +160,7 @@ TEST(datagram_malformed_or_cut_short_is_rejected)
 	too_long.push_back(0);
 	CHECK(!decode(too_long, group_id));
 	std::vector<char> other_group = bytes;
-	other_group[0] = (char)(bytes[0] + 1);  // of another group
+	other_group[0] = (char)(bytes[0] + 1);
 	CHECK(!decode(other_group, group_id));
 	// an entry with more former shards than allowed
 	Datagram with_entry = datagram;
@@ -203,7 +201,6 @@ TEST(datagram_malformed_or_cut_short_is_rejected)
 	CHECK(!is_rejected_with(36, (uint16_t)8));
 }
 
-// How many pieces a value has and how long each is, for a value of any size
 TEST(datagram_piece_count_and_length_of_a_value_of_any_size)
 {
 	CHECK(count_pieces(0) == 1);
@@ -218,7 +215,6 @@ TEST(datagram_piece_count_and_length_of_a_value_of_any_size)
 	CHECK(piece_length(piece_bytes, 2 * piece_bytes) == 0);
 }
 
-// Requests are ordered by number, then by requester
 TEST(datagram_requests_are_ordered_by_number_then_requester)
 {
 	const RequestOrder before;
@@ -231,7 +227,6 @@ TEST(datagram_requests_are_ordered_by_number_then_requester)
 	CHECK(!before(request_a, request_a));
 }
 
-// The group's identity changes with anything its nodes must agree on, and not with what is a node's own
 TEST(datagram_group_id_changes_with_what_all_nodes_agree_on)
 {
 	const GroupConfig group_config;
@@ -265,7 +260,7 @@ TEST(datagram_group_id_changes_with_what_all_nodes_agree_on)
 		else if (setting == 5)
 			other_config.link.jitter_ns += 1;
 		else
-			other_config.allreduce_slices = false;  // every node must decide it alike
+			other_config.allreduce_slices = false;
 		check_differs(layout, other_config, timing);
 	}
 	// The model's shape: no all-reduce at all; then one, its own bytes, its added bytes, a handoff, the row
@@ -298,9 +293,6 @@ TEST(datagram_group_id_changes_with_what_all_nodes_agree_on)
 	CHECK(make_group_id(layout, group_config, other_timing) == group_id);
 }
 
-// A piece datagram: what is encoded decodes to the same, and a whole piece fits in a datagram. Neither kind of datagram
-// is read as the other. One of another group, one with its header cut short and one with bytes past the value's end are
-// rejected
 TEST(datagram_of_a_piece_is_told_from_a_general_one)
 {
 	const ValueName sum = sum_name(r1, 18, 7, 12);
@@ -331,8 +323,6 @@ TEST(datagram_of_a_piece_is_told_from_a_general_one)
 	CHECK(!decode_piece(bytes, group_id));
 }
 
-// A datagram is within the layout if the values it asks for or answers about exist there, and so do the shards of its
-// sender and of each roster entry: the one the node is on, those its storage holds besides, those it left
 TEST(datagram_that_names_what_is_outside_the_layout_is_found)
 {
 	const Layout layout = make_block_layout(2, 2, 8, 1);

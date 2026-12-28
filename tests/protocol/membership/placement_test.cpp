@@ -1,6 +1,5 @@
-// Tests of Placement (protocol/membership/placement.h): a shard's list as the nodes say where they are, a value's
-// candidates in the order they are tried, and each asker's counterpart among the nodes present. Most use two stages of
-// two shards and nine nodes: node n's home is n mod 4, so shard 0 has three.
+// Tests of Placement (protocol/membership/placement.h). Most use two stages of two shards and nine nodes: node n's home
+// is n mod 4, so shard 0 has three.
 #include <algorithm>
 #include <format>
 #include <map>
@@ -44,7 +43,6 @@ std::vector<int32_t> nodes_of_stage(const Placement &placement, int stage)
 
 }  // namespace
 
-// Who is on which list, as each node said, and the candidates of each kind of value, in order.
 TEST(placement_lists_the_candidates_of_each_kind_of_value)
 {
 	const Graph graph(layout, make_config(layout));
@@ -176,9 +174,7 @@ TEST(placement_lists_the_candidates_of_each_kind_of_value)
 		plain.candidate_nodes(graph3.candidates(token_name(request, 5))));
 }
 
-// The counterpart is the producer at the asker's own position on the shard that makes the value for it, so each
-// producer has one asker. Three stages of three shards and 22 nodes: three on each of shards 0 to 3, two on each of the
-// others.
+// Three stages of three shards and 22 nodes: three on each of shards 0 to 3, two on each of the others.
 TEST(placement_pairs_askers_and_producers_by_position)
 {
 	const Layout nine_shards = make_block_layout(3, 3, 22, 3);
@@ -220,10 +216,8 @@ TEST(placement_pairs_askers_and_producers_by_position)
 		placement.counterpart(token_name(request, 5), 7, 7) == -1);
 }
 
-// The pairing among the nodes present. If a producer fails, the askers are spread over the others, one each before any
-// has two. If an asker fails too, the rest are one to one again. A node on another shard, or on none, is not paired at
-// its home, though its home's list keeps it. Guests come after the nodes at home, by id. A guest finds the same
-// position in its own placement, which has it at its home.
+// A node on another shard, or on none, is not paired at its home, though its home's list keeps it. Guests come after
+// the nodes at home, by id. A guest finds the same position in its own placement, which has it at its home.
 TEST(placement_pairs_only_the_nodes_present)
 {
 	// shard 3 (stage 1, rank 0): nodes 3, 12, 21; shard 0: nodes 0, 9, 18
@@ -275,9 +269,7 @@ TEST(placement_pairs_only_the_nodes_present)
 	CHECK(placement_of_13.counterpart(output, 3, 13) == 9);
 }
 
-// Random moves, former shards, extra shards and failures, against lists put together here. A name's candidates are each
-// listed once, where they first come, and their keys are in that order. The counterparts are counted off among the
-// nodes present. count_listed_before counts the lists before a shard.
+// The changes are moves, former shards, extra shards and failures.
 TEST(placement_equals_plain_lists_after_random_changes)
 {
 	const Layout layout = make_block_layout(3, 2, 32, 2);
@@ -305,7 +297,8 @@ TEST(placement_equals_plain_lists_after_random_changes)
 			placement.set_failed(node, state.has_failed = !state.has_failed);
 		else {
 			state.shard = one_of(3) ? layout.home_shard(node) : one_of(layout.S + 1) - 1;
-			state.former_shards.clear(), state.extra_shards.clear();
+			state.former_shards.clear();
+			state.extra_shards.clear();
 			for (int32_t shard = 0; shard < layout.S; shard++) {
 				if (one_of(8) == 0)
 					state.former_shards.push_back(shard);
@@ -351,10 +344,11 @@ TEST(placement_equals_plain_lists_after_random_changes)
 				key && one_by_one.size() <= nodes.size();
 				key = placement.next_key_from(candidates, *key + 1))
 				one_by_one.push_back(*key);
-			const uint64_t start_key = one_of(2)
-				? placement.start_key_for(candidates, (uint32_t)one_of(1000))
-				: keys.empty() ? 0
-					       : keys[(size_t)one_of((int)keys.size())] + (uint64_t)one_of(2);
+			uint64_t start_key = 0;
+			if (one_of(2))
+				start_key = placement.start_key_for(candidates, (uint32_t)one_of(1000));
+			else if (!keys.empty())
+				start_key = keys[(size_t)one_of((int)keys.size())] + (uint64_t)one_of(2);
 			Placement::CandidateCursor cursor;
 			std::vector<int32_t> round;
 			for (std::optional<int32_t> other = placement.advance_cursor(candidates, cursor, start_key);
@@ -371,16 +365,21 @@ TEST(placement_equals_plain_lists_after_random_changes)
 			expected.clear();
 		};
 		const int stage = one_of(layout.G);
-		for (int rank = 0; rank < 2; rank++)
-			add_present(layout.shard(stage, rank)), add_former(layout.shard(stage, rank));
+		for (int rank = 0; rank < 2; rank++) {
+			add_present(layout.shard(stage, rank));
+			add_former(layout.shard(stage, rank));
+		}
 		check_candidates(sum_name(request, stage, 0, 5));
-		for (int rank = 0; rank < 2; rank++)
-			add_present(layout.shard(stage, rank)), add_former(layout.shard(stage, rank));
+		for (int rank = 0; rank < 2; rank++) {
+			add_present(layout.shard(stage, rank));
+			add_former(layout.shard(stage, rank));
+		}
 		for (int rank = 0; rank < 2 && stage + 1 < layout.G; rank++)
 			add_present(layout.shard(stage + 1, rank));
 		check_candidates(stage_output_name(request, stage, 5));
 		const int32_t shard = one_of(layout.S), asker_shard = (shard + 1 + one_of(layout.S - 1)) % layout.S;
-		add_present(shard), add_former(shard);
+		add_present(shard);
+		add_former(shard);
 		check_candidates(partial_sum_name(request, shard, 0, 5));
 		add([&](int32_t other, const NodeState &) {
 			return layout.assigned_shards_by_node[(size_t)other].count(shard) > 0;

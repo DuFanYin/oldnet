@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <expected>
 #include <format>
 #include <map>
 #include <memory>
@@ -331,12 +332,12 @@ struct LocalCommunicator : Communicator {
 		for (int r = 0; r < s.P; r++)
 			partial_sums.emplace_back((const char *)s.partial[r].data(),
 				(const char *)(s.partial[r].data() + s.partial[r].size()));
-		std::string why;
-		const std::vector<char> b = sum_partial_sums(partial_sums, (v.size() - own) * sizeof(float), why);
-		if (b.empty())
-			throw std::logic_error(std::format("an all-reduce: {}", why));
-		v.resize(b.size() / sizeof(float));
-		memcpy(v.data(), b.data(), b.size());
+		const std::expected<std::vector<char>, std::string> sum =
+			sum_partial_sums(partial_sums, (v.size() - own) * sizeof(float));
+		if (!sum || sum->empty())
+			throw std::logic_error(std::format("an all-reduce: {}", sum.error_or("")));
+		v.resize(sum->size() / sizeof(float));
+		memcpy(v.data(), sum->data(), sum->size());
 		s.barrier();
 		return true;
 	}

@@ -58,14 +58,15 @@ int32_t current_news(RequestReporter &reporter)
 
 }  // namespace
 
-// A requester whose mark was written is the news once, for a refresh interval, in the order the marks were written. A
-// second mark before that does not queue it again. When there is no news, the next one starts at the next update.
+// The news come in the order the marks were written. A second mark before that does not queue a requester again. When
+// there is no news, the next one starts at the next update.
 TEST(request_reporter_reports_each_news_for_one_refresh_interval)
 {
 	RequestReporter reporter(4);
 	reporter.update_news(0, refresh_interval);
 	CHECK(current_news(reporter) == -1);
-	reporter.add_news(21), reporter.add_news(22), reporter.add_news(21);
+	for (const int32_t requester : { 21, 22, 21 })
+		reporter.add_news(requester);
 	CHECK(current_news(reporter) == -1);
 	reporter.update_news(10, refresh_interval);
 	CHECK(current_news(reporter) == 21);
@@ -83,9 +84,8 @@ TEST(request_reporter_reports_each_news_for_one_refresh_interval)
 	CHECK(current_news(reporter) == 23);
 }
 
-// A node that this node has a record of is told of the requesters in turn, in the headers' order, separately from other
-// nodes. The requester whose request this node computes is skipped. An unknown node is told of the first one each time,
-// and nothing is remembered.
+// Each known node has its own turns. The requester whose request this node computes is skipped. An unknown node is told
+// of the first one each time, and nothing is remembered.
 TEST(request_reporter_takes_requesters_in_turn_for_each_known_node)
 {
 	HeldRequests held{ 20, 21, 22 };
@@ -108,8 +108,7 @@ TEST(request_reporter_takes_requesters_in_turn_for_each_known_node)
 	CHECK(first_reported_requester(reporter, 2, true, -1, empty.headers) == -1);
 }
 
-// Every node is told the news instead of the requester in its turn, and the turn stays where it was. If the news is the
-// requester whose request this node computes, which is reported anyway, the turn goes on.
+// If the news is the requester whose request this node computes, which is reported anyway, the turn goes on.
 TEST(request_reporter_reports_news_without_using_up_a_turn)
 {
 	HeldRequests held{ 20, 21, 22 };
@@ -119,17 +118,14 @@ TEST(request_reporter_reports_news_without_using_up_a_turn)
 	reporter.update_news(0, refresh_interval);
 	CHECK(first_reported_requester(reporter, 2, true, -1, held.headers) == 22 &&
 		first_reported_requester(reporter, 3, false, 20, held.headers) == 22);
-	CHECK(first_reported_requester(reporter, 2, true, 22, held.headers) ==
-		21);  // the news is its own requester: the turn goes on
+	CHECK(first_reported_requester(reporter, 2, true, 22, held.headers) == 21);
 	reporter.update_news(refresh_interval, refresh_interval);
 	CHECK(first_reported_requester(reporter, 2, true, -1, held.headers) == 22 &&
 		first_reported_requester(reporter, 2, true, -1, held.headers) == 20);
 }
 
-// A node is told of the requester in its turn, of the one this node computes for, and of the one that node computes
-// for; if that one is reported already or there is none, of the one that node last reported. Each requester comes once.
-// An unknown node is told of the first one each time. A requester is told of its own request, and of the highest number
-// only after a node was heard.
+// In place of the one that the node computes for, if that is reported already or there is none, comes the one that it
+// last reported. A requester is told the highest number only after a node was heard.
 TEST(request_reporter_reports_the_turn_its_own_and_the_peers_requester)
 {
 	const HeldRequests held{ 20, 21, 22 };

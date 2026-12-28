@@ -1,7 +1,5 @@
-// Tests of PeerRecords (protocol/membership/peer_records.h): when an endpoint is fresh, unresponsive or timed out; how
-// an unanswered ask is repeated; what a datagram without an echo, or with an echo of another incarnation, counts for.
-// Also of CandidateChoice and PeerRecords::next_candidate together, as a node uses them to pick whom to ask for a
-// value.
+// Tests of PeerRecords (protocol/membership/peer_records.h), and of CandidateChoice together with
+// PeerRecords::next_candidate.
 #include "protocol/membership/peer_records.h"
 
 #include "protocol/membership/candidate_choice.h"
@@ -11,7 +9,6 @@ using namespace protocol;
 
 namespace {
 
-// the failure timeout, the time an answer takes, the refresh interval
 const uint64_t failure_timeout = 4000, answer_time = 50, refresh_interval = 1000;
 // no tick: an answer takes the trip there and back
 const Timing timing{ 0, refresh_interval, failure_timeout };
@@ -30,9 +27,9 @@ Datagram datagram_from(int32_t node, uint64_t stamp, uint64_t echo, int32_t kv_c
 
 int32_t kv_cache_step_of(const PeerRecord &peer) { return peer.lane.record.kv_cache_step; }
 
-// What a test takes a candidate for, and the node to ask, picked in the order a node uses (Fetcher::ask_value). A node
-// that holds the value comes before any that will make it; of those, one that makes it soon before one that makes it
-// later. A counterpart that has said nothing counts as soon. With none of these, it is the next candidate in rotation.
+// What a test takes a candidate for. ask_target prefers a holder, then a node that makes the value soon, then one that
+// makes it later. A counterpart that has said nothing counts as making it soon. With none of these it is the next
+// candidate in rotation.
 enum Role { nothing, producer, soon_producer, holder };
 struct Target {
 	int32_t node = -1;
@@ -57,14 +54,12 @@ template <class RoleOf> Target ask_target(const PeerRecords &peer_records, const
 	return { .node = peer_records.next_candidate(nodes, now, rotation_offset, last_asked) };
 }
 
-// For datagrams whose arrival time the test does not read. (peer_records_report_what_a_datagram_changed reads what they
-// change.)
+// For datagrams whose arrival time the test does not read.
 const uint64_t any_time = 0;
 
 }  // namespace
 
-// The requester a node last reported on comes from its latest datagram, like what it says of itself. A datagram that
-// comes late, older by its echo or its stamp, changes nothing; nor does one that reports on no request.
+// A datagram that comes late, older by its echo or its stamp, changes nothing; nor does one that reports on no request.
 TEST(peer_records_keep_the_requester_last_reported_on)
 {
 	PeerRecords peer_records(timing, link, 10);
@@ -86,7 +81,7 @@ TEST(peer_records_keep_the_requester_last_reported_on)
 TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 {
 	PeerRecords peer_records(timing, link, 10);  // ten nodes
-	CHECK(!peer_records.is_fresh(5, 10));
+	CHECK(!peer_records.find_fresh(5, 10));
 	CHECK(!peer_records.has_timed_out(5, 10));
 	CHECK(!peer_records.is_unresponsive(5, 10));
 	CHECK(!peer_records.has_heard_from(5));
@@ -94,12 +89,10 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 	CHECK(peer_records.is_ask_due(5, 10));
 	// Before it echoes anything: kept as a hint, neither fresh nor timed out.
 	CHECK(!peer_records.record_datagram(datagram_from(5, 100, 0, 3), any_time));
-	CHECK(!peer_records.is_fresh(5, 110));
+	CHECK(!peer_records.find_fresh(5, 110));
 	CHECK(peer_records.has_heard_from(5));
 	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 1, 5 }, 100 }));
 	CHECK(kv_cache_step_of(peer_records.records_by_node.at(5)) == 3);
-	// Asked, and no answer: unresponsive after a few times what an answer takes, timed out after the failure
-	// timeout.
 	peer_records.record_ask(5, 200);
 	CHECK(!peer_records.is_unresponsive(5, 200 + 4 * answer_time) &&
 		peer_records.is_unresponsive(5, 201 + 4 * answer_time));
@@ -109,7 +102,7 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 	CHECK(peer_records.record_datagram(datagram_from(5, 400, 300, 4), any_time));
 	CHECK(peer_records.records_by_node.at(5).unanswered_since == 0 && !peer_records.is_unresponsive(5, 9000) &&
 		!peer_records.has_timed_out(5, 9000));
-	CHECK(peer_records.is_fresh(5, 300 + failure_timeout) && !peer_records.is_fresh(5, 301 + failure_timeout) &&
+	CHECK(peer_records.find_fresh(5, 300 + failure_timeout) && !peer_records.find_fresh(5, 301 + failure_timeout) &&
 		kv_cache_step_of(*peer_records.find_fresh(5, 350)) == 4);
 	// An older datagram (a lower echo, or the same echo and an older stamp) does not replace it.
 	CHECK(!peer_records.record_datagram(datagram_from(5, 390, 250, 2), any_time) &&
@@ -118,9 +111,8 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 	CHECK(peer_records.record_datagram(datagram_from(5, 401, 300, 5), any_time) &&
 		kv_cache_step_of(peer_records.records_by_node.at(5)) == 5 &&
 		peer_records.echo_to(5) == (Stamp{ Incarnation{ 1, 5 }, 401 }));
-	// Asked again while fresh: from then on it is judged by this ask. An echo of a stamp before the ask does not
-	// answer it. Of two asks, an echo between them leaves the later one unanswered and keeps the repeat count, so a
-	// late answer does not bring back the shortest interval.
+	// Asked again while fresh, it is judged by this ask. An echo between two asks leaves the later one unanswered
+	// and keeps the repeat count.
 	peer_records.record_ask(5, 1000);
 	CHECK(peer_records.record_datagram(datagram_from(5, 402, 900, 6), any_time) &&
 		peer_records.records_by_node.at(5).unanswered_since == 1000);
@@ -134,13 +126,12 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 		peer_records.has_timed_out(5, 1501 + failure_timeout));
 	CHECK(peer_records.record_datagram(datagram_from(5, 9000, 8800, 6), any_time));
 	CHECK(peer_records.records_by_node.at(5).unanswered_since == 0);
-	CHECK(peer_records.is_fresh(5, 9000));
+	CHECK(peer_records.find_fresh(5, 9000));
 	CHECK(!peer_records.has_timed_out(5, 9000));
 }
 
-// An unanswered ask is repeated, twice as long after each, until the node has timed out. From then on it is asked when
-// its turn comes (is_ask_due), at most a timeout apart. One that answered is due a refresh interval after it was asked.
-// A fresh node that does not answer becomes unresponsive: no value is asked of it by what it said.
+// Once the node has timed out, due_retries() does not return it, but an ask to it is still due from time to time
+// (is_ask_due).
 TEST(peer_records_repeat_an_unanswered_ask_with_backoff)
 {
 	PeerRecords peer_records(timing, link, 10);
@@ -173,9 +164,8 @@ TEST(peer_records_repeat_an_unanswered_ask_with_backoff)
 	CHECK(peer_records.find_fresh_and_responsive(4, 2000 + 4 * answer_time));
 }
 
-// A timed-out node that answers in the same incarnation was cut off, not stopped: the nodes that timed out meanwhile
-// are then as never asked (void_timeouts). One that answers in a new incarnation tells nothing of the others; nor does
-// one that answers within the timeout.
+// A timed-out node that answers in the same incarnation was cut off, not stopped. One that answers in a later
+// incarnation tells nothing of the other nodes.
 TEST(peer_records_void_the_timeouts_of_a_cut)
 {
 	for (bool restarted : { false, true }) {
@@ -252,7 +242,7 @@ TEST(peer_records_keep_a_timeout_from_before_the_cut)
 	CHECK(peer_records.records_by_node.at(4).unanswered_since == 500);
 }
 
-// A requester is not asked. Once it is not fresh, it times out unless it speaks again.
+// A requester that is not fresh times out unless it speaks again.
 TEST(peer_records_forget_a_silent_requester)
 {
 	PeerRecords peer_records(timing, link, 10);
@@ -266,9 +256,9 @@ TEST(peer_records_forget_a_silent_requester)
 		peer_records.has_timed_out(12, 102 + 2 * failure_timeout));
 	CHECK(peer_records.record_datagram(datagram_from(12, 6, 200 + failure_timeout, 0), any_time) &&
 		peer_records.records_by_node.at(12).unanswered_since == 0 &&
-		peer_records.is_fresh(12, 102 + 2 * failure_timeout));
-	// Requesters that have timed out are forgotten, and returned so that others can drop what they keep of them.
-	// One that was asked and never answered leaves no repeat behind, which would look for its erased record.
+		peer_records.find_fresh(12, 102 + 2 * failure_timeout));
+	// A requester that was asked and never answered leaves no repeat behind, which would look for its erased
+	// record.
 	peer_records.record_ask(12, 300 + failure_timeout);
 	peer_records.record_ask(13, 300 + failure_timeout);
 	CHECK(peer_records.due_retries(300 + failure_timeout + answer_time) == (std::vector<int32_t>{ 12, 13 }) &&
@@ -280,9 +270,9 @@ TEST(peer_records_forget_a_silent_requester)
 	CHECK(peer_records.due_retries(301 + 2 * failure_timeout).empty());
 }
 
-// Incarnations. Node 5 restarts, its clock back near its start: the stamps of its new incarnation are the later ones,
-// and are echoed back to it. An echo counts only in this endpoint's own incarnation. It does not with a lower number,
-// nor with the same number and another nonce (a process before its storage was wiped).
+// Node 5 restarts, its clock back near its start: the stamps of its later incarnation are the later ones, and are
+// echoed back to it. An echo of another incarnation of this endpoint does not count, neither with a lower number nor
+// with the same number and another nonce (a process before its storage was wiped).
 TEST(peer_records_ignore_an_echo_of_another_incarnation)
 {
 	PeerRecords peer_records(timing, link, 10);  // ten nodes
@@ -304,7 +294,7 @@ TEST(peer_records_ignore_an_echo_of_another_incarnation)
 		datagram.echo.incarnation = other;
 		peer_records.clear_foreign_echo(datagram);
 		CHECK(datagram.echo == Stamp{} && !peer_records.record_datagram(datagram, any_time) &&
-			!peer_records.is_fresh(5, 400));
+			!peer_records.find_fresh(5, 400));
 	}
 	datagram = datagram_from(5, 61, 300, 6);
 	datagram.stamp.incarnation = Incarnation{ 2, 1 };
@@ -312,20 +302,20 @@ TEST(peer_records_ignore_an_echo_of_another_incarnation)
 	peer_records.clear_foreign_echo(datagram);
 	CHECK(datagram.echo == (Stamp{ Incarnation{ 2, 7 }, 300 }));
 	CHECK(peer_records.record_datagram(datagram, any_time));
-	CHECK(peer_records.is_fresh(5, 400));
+	CHECK(peer_records.find_fresh(5, 400));
 	CHECK(kv_cache_step_of(peer_records.records_by_node.at(5)) == 6);
 }
 
-// The node a value is asked of: one that answers and holds it (here: KV cache step 9 or more), else one that makes it
-// (5 to 8). Among those: the node asked last, else the counterpart, else the one at index `rotation_offset`. With
-// neither known, the candidates in the value's own rotation, whatever each said and whatever else each was asked.
+// Here a node holds the value from KV cache step 9 on, and makes it from step 5 on.
 TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 {
 	const uint64_t now = 10000;
 	PeerRecords peer_records(timing, link, 10);
 	auto role_of = [](int32_t, const PeerRecord &peer) {
 		const int32_t step = kv_cache_step_of(peer);
-		return step >= 9 ? holder : step >= 5 ? producer : nothing;
+		if (step >= 9)
+			return holder;
+		return step >= 5 ? producer : nothing;
 	};
 	auto target_at = [&](uint64_t time, const std::vector<int32_t> &candidates, int32_t last_asked,
 				 uint32_t rotation_offset) {
@@ -344,11 +334,10 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	answers(5, 7, now - 10);                                // makes it
 	answers(6, 9, now - 300);                               // holds it
 	answers(7, 9, now - 10);                                // holds it
-	CHECK(peer_records.has_timed_out(2, now) && !peer_records.is_fresh(3, now) &&
+	CHECK(peer_records.has_timed_out(2, now) && !peer_records.find_fresh(3, now) &&
 		!peer_records.has_timed_out(3, now));
 	const std::vector<int32_t> all{ 1, 2, 3, 4, 5, 6, 7 }, no_holder{ 1, 2, 3, 4, 5 }, neither{ 1, 2, 3 };
-	// A holder before a producer. Among several, the one at `rotation_offset`; the one asked last stays while it is
-	// one of them.
+	// Among several holders, the one at `rotation_offset`; the one asked last stays while it is one of them.
 	Target chosen = target(all, -1, 0);
 	CHECK(chosen.node == 6);
 	CHECK(chosen.role == holder);
@@ -368,8 +357,7 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	// not heard: before a producer, not before a holder
 	CHECK(target_with_counterpart(all, -1, 0, 3).node == 6 &&
 		target_with_counterpart(no_holder, -1, 0, 3).node == 3);
-	// No holder: a producer, by `rotation_offset`; the one asked last stays, and the counterpart goes before
-	// `rotation_offset`.
+	// No holder: the same among the producers.
 	chosen = target(no_holder, -1, 0);
 	CHECK(chosen.node == 4);
 	CHECK(chosen.role == producer);
@@ -378,10 +366,9 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	CHECK(target_with_counterpart(no_holder, -1, 0, 5).node == 5);
 	// A holder that does not answer is not asked by what it said: another holder is, or a producer.
 	peer_records.record_ask(6, now - 4 * answer_time - 1);
-	CHECK(peer_records.is_fresh(6, now) && target(all, 6, 0).node == 7 && target({ 1, 4, 6 }, 6, 0).node == 4);
-	// Neither known: the candidates in rotation, first the one at `rotation_offset`, then each time the one after
-	// the node asked last. One that has timed out too: asking is how it is heard again. If the node asked last is
-	// no longer a candidate, from `rotation_offset` again.
+	CHECK(peer_records.find_fresh(6, now) && target(all, 6, 0).node == 7 && target({ 1, 4, 6 }, 6, 0).node == 4);
+	// Neither known: the candidates in rotation. One that has timed out too: asking is how it is heard again. If
+	// the node asked last is no candidate, the rotation starts at `rotation_offset`.
 	chosen = target(neither, -1, 0);
 	CHECK(chosen.node == 1);
 	CHECK(chosen.role == nothing);
@@ -412,15 +399,18 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	CHECK(target({ 1, 3 }, -1, 0).node == 1);
 }
 
-// A holder before a producer, and a producer that makes the value soon before one that makes it later. The node asked
-// last stays only while no candidate is preferred to it.
+// The node asked last stays only while no candidate is preferred to it.
 TEST(peer_records_choose_a_soon_producer_before_a_later_one)
 {
 	const uint64_t now = 10000;
 	PeerRecords peer_records(timing, link, 10);
 	auto role_of = [](int32_t, const PeerRecord &peer) {
 		const int32_t step = kv_cache_step_of(peer);
-		return step >= 9 ? holder : step >= 7 ? soon_producer : step >= 5 ? producer : nothing;
+		if (step >= 9)
+			return holder;
+		if (step >= 7)
+			return soon_producer;
+		return step >= 5 ? producer : nothing;
 	};
 	auto target = [&](const std::vector<int32_t> &candidates, int32_t last_asked, uint32_t rotation_offset,
 			      int32_t counterpart) {
@@ -447,15 +437,18 @@ TEST(peer_records_choose_a_soon_producer_before_a_later_one)
 	CHECK(chosen.node == 3 && chosen.role == producer && target({ 3 }, 3, 5, -1).node == 3);
 }
 
-// A counterpart that has said nothing will make the value soon by the layout. It is asked before the producers that
-// were heard, until it is unresponsive or says how far it is. A holder comes before it, as before any producer.
+// A counterpart that has said nothing is taken to make the value soon, until it is unresponsive or says how far it is.
 TEST(peer_records_choose_an_unheard_counterpart_as_a_soon_producer)
 {
 	const uint64_t now = 10000;
 	PeerRecords peer_records(timing, link, 10);
 	auto role_of = [](int32_t, const PeerRecord &peer) {
 		const int32_t step = kv_cache_step_of(peer);
-		return step >= 9 ? holder : step >= 7 ? soon_producer : step >= 5 ? producer : nothing;
+		if (step >= 9)
+			return holder;
+		if (step >= 7)
+			return soon_producer;
+		return step >= 5 ? producer : nothing;
 	};
 	auto target = [&](uint64_t time, int32_t last_asked, int32_t counterpart) {
 		return ask_target(peer_records, { 1, 2, 3 }, time, role_of, last_asked, 0, counterpart);
@@ -489,8 +482,7 @@ TEST(peer_records_choose_an_unheard_counterpart_as_a_soon_producer)
 		ask_target(peer_records, { 1, 3 }, now + 20, role_of, -1, 0, 2).node == 3);
 }
 
-// With no holder or producer known, every candidate is asked once per round, even if one of them answers at once each
-// time and the others have not answered yet.
+// Node 1 answers each ask at once, the others none: each is still asked once per round.
 TEST(peer_records_rotate_through_every_candidate)
 {
 	PeerRecords peer_records(timing, link, 10);
@@ -508,8 +500,7 @@ TEST(peer_records_rotate_through_every_candidate)
 	CHECK(asked == (std::vector<int32_t>{ 1, 2, 3, 1, 2, 3 }));
 }
 
-// What a node says of its lane is as old as the echo it came with, like what it says of itself. For a request that it
-// does not compute, it counts as not started. A requester says its own request, and how far its tokens are.
+// A requester's record is of its own request, and says how far its tokens are.
 TEST(peer_records_date_a_lane_record_by_its_echo)
 {
 	PeerRecords peer_records(timing, link, 3);
@@ -531,15 +522,14 @@ TEST(peer_records_date_a_lane_record_by_its_echo)
 		peer_records.find_fresh(7, 4100)->lane.record.first_missing_token_step == 6);
 }
 
-// An endpoint that said it has a value may be asked for it, with an echo or without, until it leaves an ask unanswered
-// and becomes unresponsive.
+// The node need not have echoed anything.
 TEST(peer_records_allow_an_ask_until_the_node_is_unresponsive)
 {
 	PeerRecords peer_records(timing, link, 3);
 	CHECK(!peer_records.can_be_asked(1, 100) && !peer_records.can_be_asked(7, 100));
 	for (const int32_t node : { 1, 7 }) {
 		peer_records.record_datagram(datagram_from(node, 100, 0, 0), 100);  // it echoes nothing yet
-		CHECK(peer_records.can_be_asked(node, 200) && !peer_records.is_fresh(node, 200));
+		CHECK(peer_records.can_be_asked(node, 200) && !peer_records.find_fresh(node, 200));
 		peer_records.record_ask(node, 200);
 		const uint64_t unresponsive_at = 200 + timing.unresponsive_after(link);
 		CHECK(peer_records.can_be_asked(node, unresponsive_at) &&
@@ -549,7 +539,6 @@ TEST(peer_records_allow_an_ask_until_the_node_is_unresponsive)
 	}
 }
 
-// What a datagram changes, compared with what was believed (RecordChange).
 TEST(peer_records_report_what_a_datagram_changed)
 {
 	PeerRecords peer_records(timing, link, 10);
@@ -599,7 +588,7 @@ TEST(peer_records_report_what_a_datagram_changed)
 	CHECK(!change.responsiveness_changed);
 	CHECK(kv_cache_step_of(peer_records.records_by_node.at(5)) == 4);
 	// No longer fresh, then heard with the same words: believed again, which is a change.
-	CHECK(!peer_records.is_fresh(5, 580 + failure_timeout + 100));
+	CHECK(!peer_records.find_fresh(5, 580 + failure_timeout + 100));
 	change = peer_records.record_datagram(on_shard_3(700, 580 + failure_timeout + 80), 580 + failure_timeout + 100);
 	CHECK(change);
 	CHECK(change.node_changed);

@@ -1,17 +1,15 @@
-// How a request's tokens are divided into steps. The division is part of the request: the KV cache depends on which
-// tokens were computed together, so a replay must repeat it.
+// How a request's tokens are divided into steps. The bits of the KV cache depend on which tokens were computed
+// together, so a replay must divide them the same way.
 #pragma once
 #include <cstdint>
 #include <vector>
 
 namespace protocol {
 
-// The prompt is cut into ubatches of 512 tokens, as llama.cpp does on a single machine, and each ubatch into chunks of
-// at most chunk_len tokens. Each chunk is a step. A chunk of one token would get other bits than llama.cpp's: ggml adds
-// in another order when it multiplies one row than when it multiplies several. So a chunk has a single token only if
-// its ubatch does. chunk_len is therefore at least 2, and with 2 a chunk may have 3 tokens. After the prompt, every
-// generated token but the last is a step of its own. The prompt's last step and every step after it yield one token
-// each.
+// The prompt is cut into ubatches of 512 tokens, as llama.cpp cuts it, and each ubatch into chunks, a step each. A
+// chunk has at most chunk_len tokens, and 3 where chunk_len is 2 and a single token would remain. No chunk has a single
+// token unless its ubatch does, because ggml gives one row other bits than several. A chunk_len below 2 counts as 2.
+// After the prompt, every generated token but the last is a step of its own.
 struct RequestSteps {
 	int prompt_tokens = 0, chunk_len = 64, n_gen = 0;
 	std::vector<int> chunk_starts;  // by prompt step: its first token's position; then prompt_tokens
@@ -34,7 +32,7 @@ struct RequestSteps {
 };
 
 // Whether the group serves such a request. The last generated token is never fed back, so it needs no position in the
-// KV cache. The requester checks this before it asks, a node before it accepts a request.
+// KV cache. Requesters and nodes both refuse a request that does not fit.
 inline bool request_fits(int prompt_length, int chunk_length, int n_gen, int n_ctx)
 {
 	return prompt_length >= 1 && chunk_length >= 1 && n_gen >= 1 && (int64_t)prompt_length + n_gen - 1 <= n_ctx;

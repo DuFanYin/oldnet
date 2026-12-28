@@ -22,7 +22,7 @@ ValueName range_name(int32_t k) { return weights_name(1, k); }
 
 ReadsForPeers::Bytes make_bytes(size_t n) { return std::make_shared<const std::vector<char>>(n, 'a'); }
 
-// The reads that start now.
+// The reads that start at an update.
 struct StartedReads {
 	std::vector<ValueName> names;
 	void update(ReadsForPeers &reads_for_peers)
@@ -37,8 +37,8 @@ struct StartedReads {
 
 }  // namespace
 
-// Three of the longest values are read at once, in the order they were first asked for. The fourth starts when one of
-// them is dropped, which is at once if nothing of it was given. A read that is refused takes no room.
+// The fourth starts when one of them is dropped, which is at once if nothing of it was given. A read that is refused
+// takes no room.
 TEST(reads_for_peers_reads_three_of_the_longest_values_at_once_first_asked_first)
 {
 	std::vector<ValueName> arrived;
@@ -68,8 +68,8 @@ TEST(reads_for_peers_reads_three_of_the_longest_values_at_once_first_asked_first
 	CHECK(started.names == (std::vector<ValueName>{ value_name(1) }) && !reads_for_peers.has_bytes(value_name(1)));
 }
 
-// Of short values, as many are read as fit in the room of three of the longest, and never more, though each is held a
-// while after it was sent. When those are dropped, the others are read.
+// The quota is never exceeded, though each value is held a while after it was sent. When those are dropped, the others
+// are read.
 TEST(reads_for_peers_fills_the_quota_with_short_values)
 {
 	std::vector<ValueName> arrived;
@@ -105,8 +105,7 @@ TEST(reads_for_peers_fills_the_quota_with_short_values)
 	CHECK(all.size() == 100 && all.front() == value_name(0) && all.back() == value_name(99) && max_held <= room);
 }
 
-// Extra copies have a quota of their own, and are read only when nothing else waits. A value that is asked for at both
-// priorities is read once and held for both.
+// A value that is asked for at both priorities is read once and held for both.
 TEST(reads_for_peers_reads_an_extra_copy_only_when_nothing_else_waits)
 {
 	std::vector<ValueName> arrived;
@@ -137,7 +136,6 @@ TEST(reads_for_peers_reads_an_extra_copy_only_when_nothing_else_waits)
 		ChangeList::take(arrived).back() == range_name(8));
 }
 
-// Each priority has a quota of its own: a full one does not keep a value of another from being read.
 TEST(reads_for_peers_a_full_quota_does_not_block_another_priority)
 {
 	std::vector<ValueName> arrived;
@@ -153,8 +151,8 @@ TEST(reads_for_peers_a_full_quota_does_not_block_another_priority)
 	CHECK(started.names == (std::vector<ValueName>{ value_name(0), value_name(1), value_name(2) }));
 }
 
-// What is read for a priority is given only to its askers. An extra copy whose pieces still wait on the uplink does not
-// take the room of the same value read for another priority.
+// An extra copy whose pieces still wait on the uplink does not take the room of the same value read for another
+// priority.
 TEST(reads_for_peers_holds_a_value_for_each_priority_apart)
 {
 	std::vector<ValueName> arrived;
@@ -197,8 +195,8 @@ TEST(reads_for_peers_holds_a_value_for_each_priority_apart)
 		served_together.find_bytes(range_name(8), Priority::extra_copy));
 }
 
-// A value is held while pieces of it wait on the uplink (they share its bytes), and for `retention` after they were
-// last found waiting or a piece was last given. The next scan then drops it. Scans run at most once per interval.
+// Pieces that wait on the uplink share the value's bytes. The time runs from when they were last found waiting or a
+// piece was last given. Scans run at most once per interval.
 TEST(reads_for_peers_holds_a_value_for_a_while_after_its_last_piece_left)
 {
 	std::vector<ValueName> arrived;

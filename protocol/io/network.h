@@ -3,6 +3,8 @@
 #pragma once
 #include <vector>
 
+#include "protocol/base/names.h"
+
 namespace protocol {
 
 // Sends UDP datagrams: each may be lost, duplicated or late. `to` is a node or a requester (Layout::is_requester).
@@ -11,9 +13,10 @@ struct NodeNetwork {
 	virtual void send(int to, std::vector<char> &&bytes) = 0;
 };
 
-// A datagram arrived: one of a node's inputs.
+// A datagram arrived: one of a node's inputs. sender: the endpoint that the network received it from, whatever the
+// bytes name.
 struct DatagramInput {
-	int sender = -1;
+	int sender = no_node;
 	std::vector<char> bytes;
 };
 

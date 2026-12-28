@@ -16,7 +16,6 @@ WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const Fetc
 	if (!hosted_shard.pull_progress())
 		return out;
 	const bool is_extra = is_pulling_extra_copy(hosted_shard, should_pull_first_copy);
-	// A range that is already being fetched goes on.
 	const bool may_start_range = !(is_extra && has_more_urgent_fetch);
 	for (const ValueName &range : hosted_shard.ranges_to_fetch(provider_count * HostedShard::ranges_per_provider))
 		if (may_start_range || fetch_table.find(range))
@@ -49,7 +48,7 @@ std::vector<MissingValue> find_header_values_to_fetch(const PeerRecords &peer_re
 		// Its tokens cannot be stored before the request itself.
 		if (!headers.is_in_storage(request_name(request)))
 			continue;
-		const int32_t first_missing = headers.first_missing_token_step(request);
+		const int32_t first_missing = *headers.first_missing_token_step(request);
 		const int32_t missing_tokens =
 			source.report.held_token_count - headers.consecutive_token_count(request);
 		for (int32_t step = 0; step < missing_tokens && (int)out.size() < max_header_names; step++)
@@ -72,13 +71,15 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 		max_own_allreduces = std::max<uint64_t>(max_own_allreduces, stage_shape.allreduces.size());
 	for (int shard = (layout.G - 1) * layout.P; layout.S > 1 && shard < layout.S; shard++)
 		max_gathered = std::max<uint64_t>(max_gathered, layout.shards_gathered_by(shard).size());
-	const uint64_t names_per_allreduce = 2 * P;
+	const uint64_t names_per_allreduce = 2 * P;  // the partial sums, the sum and its other slices
 	const uint64_t handoff_names = names_per_allreduce;
+	// Of one step: those of the next are fetched only once these have their sums (has_all_stage_sums).
 	const uint64_t own_allreduce_names = max_own_allreduces * names_per_allreduce;
 	const uint64_t head_names = names_per_allreduce + max_gathered;
 	const uint64_t step_names = handoff_names + own_allreduce_names + head_names;
 	constexpr uint64_t input_and_table_rows = 2;
 	const uint64_t ahead_names = steps_ahead * (handoff_names + input_and_table_rows);
+	// One node of each shard asks for the head's partial sum or for table rows, for each step ahead.
 	const uint64_t askers = P * steps_ahead;
 	const uint64_t on_demand_names = std::min(max_tokens, askers) +
 		std::min(max_tokens, (uint64_t)layout.table_stages.size() * askers * chunk_tokens);
@@ -113,8 +114,7 @@ MissingValuesKey make_missing_values_key(
 
 namespace {
 
-// Adds a value that a step waits for, unless the lane has it, or it is table rows and the node's own storage has the
-// tables.
+// Adds a value that a step waits for, unless the lane has it or, for table rows, the node's own storage has the tables.
 void add_missing(const RunContext &run_context, std::vector<MissingValue> &out, const ValueName &name,
 	BlockedSince blocked_since, int32_t likely_holder = no_node)
 {
@@ -127,10 +127,9 @@ void add_missing(const RunContext &run_context, std::vector<MissingValue> &out, 
 			.priority = Priority::step });
 }
 
-// Adds the inputs of what other nodes asked this run for: of the head's partial sum the stage output, of table rows the
-// tokens. The node that asked for the head's partial sum has its input or will have it shortly, whatever its record
-// says. A node that asked for table rows is not taken to have their tokens: if it computes that step, its record says
-// that it has them; if it asks ahead, it lacks them too.
+// Adds the inputs of what other nodes asked this run for (OnDemandValues::inputs_of). The node that asked for the
+// head's partial sum has its input or will have it shortly, whatever its record says. A node that asked for table rows
+// may lack their tokens too, so it does not count as a likely holder.
 void add_on_demand_inputs(const RunContext &run_context, std::vector<MissingValue> &out, BlockedSince blocked_since)
 {
 	for (const auto &[output, job] : run_context.on_demand_values.all()) {
@@ -171,7 +170,6 @@ std::vector<MissingValue> find_missing_values(const RunContext &run_context, con
 	return out;
 }
 
-// What this reads must be covered by depends_on_value.
 std::vector<MissingValue> values_for_input(const RunContext &run_context, const RunInput &run_input)
 {
 	using Kind = RunInput::Kind;
@@ -216,7 +214,6 @@ static bool allreduce_depends_on(const Env &env, const RunInput &run_input, cons
 	return is_gathered || env.layout.stage(name.stage_or_shard) == allreduce.partial_sum_stage;
 }
 
-// Must cover every value whose presence or arrival decides what values_for_input and find_missing_at return.
 bool depends_on_value(const Env &env, const RunInput &run_input, const ValueName &name)
 {
 	using Kind = RunInput::Kind;
@@ -234,9 +231,8 @@ bool depends_on_value(const Env &env, const RunInput &run_input, const ValueName
 	return true;
 }
 
-// A missing sum can come from a node that holds it, or be added up here from its partial sums. Both ways stay open
-// while it is missing: each missing partial sum is asked for, and so is the sum, but only from a holder while the
-// partial sums are on their way (MissingValue::can_be_summed_here, Fetcher::ask_value).
+// A missing sum can come from a node that holds it, or be added up here. So it is listed besides its missing partial
+// sums (MissingValue::can_be_summed_here).
 std::optional<MissingValue> find_missing_at(const AllreduceState &state, size_t position, BlockedSince blocked_since)
 {
 	if (state.is_done)

@@ -1,6 +1,5 @@
-// The values an endpoint is fetching: which ones are missing and in what order, the state of each fetch (which node was
-// asked, for which window, when), and the pieces that have arrived so far. The caller decides why a value is missing
-// and which node to ask.
+// The values a node is fetching for one of its local stores: the list of what is missing, the state of each fetch, and
+// the pieces that have arrived. The caller decides which values are missing and which node is asked.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -23,37 +22,36 @@
 
 namespace protocol {
 
-// A value this endpoint lacks, and how it may be asked for.
+// A value this node lacks, and how it may be asked for.
 struct MissingValue {
 	ValueName name;
 	// A node that probably holds the value (no_node: none known).
 	int32_t likely_holder = no_node;
-	// Set for a sum that this node can add up from the partial sums in the same group. While all of those are on
-	// their way, the sum is asked only from a node that holds it.
+	// The value is a sum that this node can add up from the partial sums in the same group. While all of those that
+	// are missing are on their way, the sum is asked only from a node known to hold it.
 	bool can_be_summed_here = false;
 	BlockedSince blocked_since = BlockedSince::first_asked;
-	// The value fills a gap in the log of this node's stage (RunInput::Kind::log). A holder in this stage is asked
-	// first, then one in the other stage that logs the value. If no holder is known, only nodes that may have this
-	// stage's log are asked. Different steps start at different nodes.
+	// The value fills a gap in the log of this node's stage (RunInput::Kind::log). While no holder is known, only
+	// the nodes that may have this stage's log are asked (Graph::stage_log_candidates).
 	bool is_for_log = false;
 	Priority priority = Priority::step;    // sent with the ask
 	bool only_from_likely_holder = false;  // likely_holder said it has the value: nobody else is asked
 	bool operator==(const MissingValue &) const = default;
 };
 
-// Whether asking for this value takes a provider slot (ProviderSlots): true for ranges of weights or tables and for
-// values that fill a log. Several of these are fetched at once, and no step waits for them. Such a value is asked only
-// from a node that may already hold it; the ask is never left with a producer. The request and the tokens missing from
-// the headers take no slot.
+// Whether asking for the value takes a provider slot (ProviderSlots): true for ranges of weights or tables and for
+// values that fill a log, which no step waits for. Such a value is asked from one node at a time, and only from a node
+// that may hold it already: the ask is never left with a producer. The requests and tokens that the headers lack take
+// no slot.
 inline bool needs_slot(const MissingValue &missing_value)
 {
 	return missing_value.priority != Priority::step &&
 		(missing_value.is_for_log || is_stored_object(missing_value.name));
 }
 
-// Why a node was chosen. candidate: next in the round, it may hold the value. holder: it is known to hold the value.
-// producer: it will produce the value, and the ask is left with it until then. soon_producer: the same, and it will do
-// so soon (FetchHook::ProducerChoice::is_soon).
+// How the node asked was chosen. candidate: it may hold the value. holder: it is known to hold it. producer: it will
+// produce the value, and the ask is left with it until then. soon_producer: the same, and it will do so soon
+// (FetchHook::ProducerChoice::is_soon).
 enum class TargetRole : uint8_t { candidate, holder, producer, soon_producer };
 
 class FetchTable;
@@ -68,15 +66,14 @@ public:
 	// How many nodes skipped_nodes_ and switched_from_ each remember.
 	static constexpr size_t max_remembered_nodes = 16;
 
-	int32_t asked_node() const { return asked_node_; }  // the node asked last (no_node: none yet)
-	uint64_t asked_at() const { return asked_at_; }     // 0: due now
-	bool is_due_now() const { return asked_at_ == 0; }
-	uint64_t last_asked_at() const { return last_asked_at_; }
+	int32_t asked_node() const { return asked_node_; }         // the node asked last (no_node: none yet)
+	bool is_due_now() const { return asked_at_ == 0; }         // whether or not a retry interval has passed
+	uint64_t last_asked_at() const { return last_asked_at_; }  // when a node was last chosen to be asked
 	Priority priority() const { return priority_; }            // the priority it was last asked with
 	uint32_t window_offset() const { return window_offset_; }  // in bytes
 	uint32_t window_length() const { return window_length_; }
 	uint64_t missing_since() const { return missing_since_; }  // 0: not looked at yet
-	// How the node asked was chosen: as a holder, or as a producer the ask is left with.
+	// How the node asked was chosen (TargetRole).
 	bool is_from_holder() const { return role_ == TargetRole::holder; }
 	bool is_ask_left_with_producer() const
 	{
@@ -88,25 +85,24 @@ public:
 	}
 
 	// ---- which node may be asked next
-	// Whether this round is done with the node: it said it holds the value but sent nothing of it (is_stalled_), or
-	// it was asked as a holder and said it does not hold it. Only the last max_remembered_nodes are remembered. An
-	// older one counts as not skipped and may be asked once more in the round. The newest is always remembered, so
-	// no node is asked again right after it was skipped.
+	// Whether this round is done with the node: it said it holds the value but made no progress with it
+	// (is_stalled_), or it was asked as a holder and said it does not hold it. Of more than max_remembered_nodes
+	// such nodes the oldest is forgotten, and may be asked again in the round.
 	bool is_skipped(int32_t node) const
 	{
 		return std::find(skipped_nodes_.begin(), skipped_nodes_.end(), node) != skipped_nodes_.end();
 	}
-	// How far the round through the candidates has come (Holders::next_candidate). A node asked in the round is not
-	// asked that way again until the next round, but it may still be asked as a holder.
+	// How far the round through the candidates has come (Holders::next_candidate). A node it has passed is not
+	// asked as a candidate again before the next round, but it may still be asked as a holder.
 	const Placement::CandidateCursor &cursor() const { return cursor_; }
-	// A node that holds the value judging by what it sent, whatever its record says: a piece of the value, or an
-	// answer that it holds it. This is the node asked if that is such a node, else the latest such node (no_node:
-	// none). It counts only in this incarnation: after a restart the node may hold nothing.
+	// The latest node that showed that it holds the value, by a piece of it or an answer, whatever its record says
+	// (no_node: none). While that is the node asked, another such node does not replace it. It counts only in this
+	// incarnation: after a restart the node may hold nothing.
 	int32_t known_holder() const { return known_holder_; }
 	const Incarnation &known_holder_incarnation() const { return known_holder_incarnation_; }
-	// The counterpart at the last attempt (Holders::counterpart). is_counterpart_unresponsive: the ask was left
-	// with it while nothing fresh was heard from it, and it did not answer. The rest of the round passes over it,
-	// unless it says it holds the value.
+	// The counterpart at the last attempt (Holders::counterpart). is_counterpart_unresponsive: in this round the
+	// ask was left with it, and at the next attempt nothing fresh was known of it. The round passes over it from
+	// then on (Holders::next_candidate).
 	int32_t counterpart() const { return counterpart_; }
 	bool is_counterpart_unresponsive() const { return is_counterpart_unresponsive_; }
 	bool is_ask_left_with_counterpart() const { return is_ask_left_with_producer() && asked_node_ == counterpart_; }
@@ -114,12 +110,11 @@ public:
 	// ---- one attempt to ask (Fetcher::ask_value)
 	// The pieces that count as lost, once their deadline has passed. Each loss is returned once.
 	LostPieces take_lost_pieces(uint64_t now);
-	// Starts an attempt. The value counts as missing from now if it did not already, a stalled node is skipped, and
-	// the counterpart is stored. is_counterpart_silent: the ask was left with the counterpart, and nothing fresh
-	// was heard from it since (Holders::is_counterpart_silent).
+	// Starts an attempt: the value counts as missing from now if it did not already, and a stalled node is skipped.
+	// is_counterpart_silent: Holders::is_counterpart_silent.
 	void start_attempt(int32_t counterpart, bool is_counterpart_silent, uint64_t now);
-	// Begins a new round: no node is skipped, the cursor starts over, and the counterpart is treated like any other
-	// node.
+	// Begins a new round: no node is skipped, the cursor starts over, and the counterpart does not count as
+	// unresponsive.
 	void start_new_round();
 	void set_cursor(const Placement::CandidateCursor &cursor) { cursor_ = cursor; }
 	// Nobody is asked: the next node has no provider slot and none is free.
@@ -127,8 +122,8 @@ public:
 
 private:
 	friend class FetchTable;
-	// The last answer of known_holder_. Its next answer is compared with this one (update_stalled). Cleared when
-	// another node is asked.
+	// The last answer of known_holder_, which its next one is compared with (update_stalled). Cleared when another
+	// node is asked.
 	struct LastAnswer {
 		int32_t node = no_node;              // who answered (no_node: nobody yet)
 		Stamp stamp;                         // when, by that node's clock
@@ -143,22 +138,22 @@ private:
 	};
 
 	const ListPosition &position() const { return positions_.front(); }
-	// skip_node: the node is not asked again in this round. unskip_node: it sends again, so it may be.
 	void skip_node(int32_t node);
 	void unskip_node(int32_t node);
 	void record_sender(int32_t node);  // a piece of the value came from the node
 	// the node sent a piece or said it holds the value
 	void record_holder(int32_t node, const Incarnation &incarnation);
-	// known_holder_ says that it holds the value. Compares this answer with its previous one and sets is_stalled_.
-	// stamp: the answer's. min_gap: answers closer together than this are not compared.
+	// known_holder_ said that it holds the value: compares this answer with its previous one and sets is_stalled_.
+	// min_gap: answers closer together than this are not compared.
 	void update_stalled(const Answer &answer, const Stamp &stamp, uint64_t min_gap);
-	// If the list is too long, the lowest id other than this node's is dropped.
+	// If the list is full, the lowest id other than this node's is dropped.
 	void add_switched_from(int32_t node);
 	void drop_switched_from(int32_t node);
 
 	int32_t asked_node_ = no_node;
-	uint64_t asked_at_ = 0, last_asked_at_ = 0, missing_since_ = 0;
-	uint64_t suspended_until_ = 0;  // not looked at before then (0: not suspended)
+	uint64_t asked_at_ = 0;  // when the current retry interval started (0: due now)
+	uint64_t last_asked_at_ = 0, missing_since_ = 0;
+	uint64_t suspended_until_ = 0;  // 0: not suspended (FetchTable::suspend_until)
 	Priority priority_ = Priority::step;
 	uint32_t window_offset_ = 0, window_length_ = 0;
 	TargetRole role_ = TargetRole::candidate;
@@ -169,62 +164,59 @@ private:
 	Incarnation known_holder_incarnation_;
 	LastAnswer last_answer_;
 	// Between its last two answers known_holder_ sent nothing of the value, and the queue ahead of the value did
-	// not shrink. The next attempt skips it.
+	// not shrink. The next attempt skips it, unless it sends a piece first.
 	bool is_stalled_ = false;
-	bool waits_for_slot_ = false;  // nobody is asked, because no provider slot is free
+	bool waits_for_slot_ = false;
 	int32_t counterpart_ = no_node;
 	bool is_counterpart_unresponsive_ = false;
 
 	// ---- what switching to another node may cost (FetchTable::DuplicateCounts)
-	// asked_node_ may still send pieces of the window: it was asked for them, and it has not said since that it
-	// neither holds the value nor keeps the ask (Answer::is_ask_kept).
+	// asked_node_ was asked for pieces of the window and has not said since that it neither holds the value nor
+	// keeps the ask (Answer::is_ask_kept): it may still send them.
 	bool may_still_send_ = false;
-	// The nodes this fetch switched away from while they might still send, by ascending id. At most
-	// max_remembered_nodes: a node dropped from the list counts as one never switched from.
+	// The nodes this fetch left while they might still send, by ascending id, at most max_remembered_nodes. A node
+	// dropped from the list counts as one never left.
 	std::vector<int32_t> switched_from_;
-	// How many of those switches came before the value's size was known, and the largest window asked then. Their
-	// cost is counted once a piece brings the size.
+	// How many of those switches came before the value's size was known, and the largest window asked then. They
+	// are counted in DuplicateCounts::left_in_flight once a piece brings the size.
 	uint32_t unsized_switches_ = 0, unsized_window_ = 0;
 
-	// When the missing pieces count as lost, if they are still missing then (0: no deadline;
-	// FetchTable::set_loss_deadline). loss_covers_all_missing_: all missing pieces; else only those in the kept
-	// parity's group.
+	// When the pieces that are still missing count as lost (0: no deadline; FetchTable::set_loss_deadline).
+	// loss_covers_all_missing_: as in LostPieces.
 	uint64_t loss_deadline_ = 0;
 	bool loss_covers_all_missing_ = false;
-	int32_t lost_sender_ = no_node;  // who sent the lost pieces
+	int32_t lost_sender_ = no_node;
 
 	std::vector<ListPosition> positions_;            // everywhere the value is listed, in list order
 	std::list<FetchState *>::iterator order_entry_;  // its entry in FetchTable::by_asked_at_ or suspended_
-	// Valid only while suspended: its entries in FetchTable::suspended_by_time_ and suspended_by_asked_node_.
+	// Its entries in FetchTable::suspended_by_time_ and suspended_by_asked_node_, valid only while it is suspended.
 	std::multimap<uint64_t, FetchState *>::iterator by_time_entry_;
 	std::multimap<int32_t, FetchState *>::iterator by_asked_node_entry_;
 };
 
-// The missing values and their fetches. The list of missing values is set place by place, and only where it changed, so
-// an update costs the work of the changed places, not of the whole list.
+// The missing values and their fetches. The caller sets the list place by place, and only where it changed, so an
+// update costs the work of the changed places, not of the whole list.
 //
-// A fetch is due when it is new, and again one retry interval after it was last asked, whether pieces arrive meanwhile
-// or not. A suspended fetch is due only when its suspension ends (suspend_until).
+// A fetch is due when it is new, and at the latest one retry interval after it was last asked, even if pieces arrive
+// meanwhile. A suspended fetch is not due until its suspension ends (suspend_until).
 class FetchTable {
 public:
 	// What take_piece did with a piece.
 	struct PieceResult {
-		bool is_accepted = false;                // the value is being fetched, and the piece is no duplicate
+		bool is_accepted = false;                // it was stored, or it is a parity kept for later
 		bool is_first = false;                   // the first piece of its value
-		bool is_stored = false;                  // it filled a gap; else it is a parity kept for later
+		bool is_stored = false;                  // a missing piece was stored
 		Priority priority = Priority::step;      // the priority the value was asked with
 		std::optional<std::vector<char>> whole;  // the value's bytes, once complete
 	};
 	// What switching from one node to another cost.
 	// - switches: how often a fetch left a node that might still send pieces of its window.
-	// - left_in_flight: the pieces of those windows, as far as they lie within the value. That many may arrive on
-	//   top of what the next node sends.
-	// - after_switch: duplicate pieces from nodes left that way. At most `left_in_flight`, plus what the network
-	//   duplicated.
-	// - from_search: duplicate pieces from any other node except the one asked, such as one asked in an extra
-	//   search.
+	// - left_in_flight: the pieces of those windows, as far as they lie within the value, whether they have arrived
+	//   or not.
+	// - after_switch: duplicate pieces from nodes left that way.
+	// - from_search: duplicate pieces from any other node except the one asked.
 	//
-	// Parities do not count, nor do pieces of a value that is no longer fetched.
+	// Parities do not count, nor do pieces of a value that is not being fetched.
 	struct DuplicateCounts {
 		uint64_t switches = 0, left_in_flight = 0, after_switch = 0, from_search = 0;
 		DuplicateCounts &operator+=(const DuplicateCounts &other);
@@ -242,10 +234,10 @@ public:
 	FetchTable &operator=(const FetchTable &) = delete;
 
 	// ---- the missing values, in the order they are asked for: by group, then by place in the group
-	// Call commit() after the last change. It stops fetching each value that is no longer listed anywhere and drops
-	// its pieces. A value that arrived whole and is still listed is fetched again: its store did not take it, or
-	// has dropped it since. A newly listed value is due at once. nullopt: nothing is missing at that place.
-	// replace_all: sets the whole list as one group, and commits.
+	// Call commit() after the last change. It stops fetching each value that no place lists and drops its pieces. A
+	// newly listed value is due at once. A value that arrived whole and is still listed is fetched again: its store
+	// did not take it, or has dropped it since. nullopt: nothing is missing at that place. replace_all: sets the
+	// whole list as one group, and commits.
 	void resize_groups(size_t count);
 	void resize_group(size_t group, size_t count);
 	void set_missing(size_t group, size_t index, const std::optional<MissingValue> &missing_value);
@@ -263,70 +255,63 @@ public:
 	FetchState *find(const ValueName &name) { return const_cast<FetchState *>(std::as_const(*this).find(name)); }
 	size_t size() const { return states_.size(); }
 	const std::map<ValueName, FetchState> &all() const { return states_; }
-	// The values whose fetch ended since the last call.
+	// Each value whose fetch ended since the last call, whether it arrived or is not wanted any more.
 	std::vector<ValueName> take_ended() { return std::exchange(ended_, {}); }
 	const PieceAssembly *find_assembly(const ValueName &name) const;  // nullptr: no piece arrived yet
-	// Whether every missing partial sum in the sum's group is on its way.
+	// Whether every missing partial sum in the sum's group is on its way (true if none is missing).
 	bool are_partial_sums_expected(const FetchState &sum) const;
 	// Whether a value is being asked for at this priority. A value that waits only for a provider slot counts too,
 	// at the priority it is listed with.
 	bool is_fetching(Priority priority) const;
 
 	// ---- asking (Fetcher::ask_value)
-	// The fetches due now, in list order: those marked due, those whose suspension or loss deadline is over, and
-	// those last asked `retry_interval` or longer ago. A fetch suspended at one of changed_nodes is due too:
-	// something heard from that node changed (its record, its incarnation, or whether it answers).
+	// The fetches due now, in list order. This also ends the suspension of each fetch whose asked node is among
+	// changed_nodes: what that node said about the ask may not hold any more.
 	std::vector<FetchState *> collect_due(
 		const std::vector<int32_t> &changed_nodes, uint64_t now, uint64_t retry_interval);
-	// For verification: checks `due` and the number of suspended fetches by walking the whole list.
+	// To verify: compares `due` and the number of suspended fetches with a walk over the whole list.
 	bool verify_due(const std::vector<FetchState *> &due, uint64_t now, uint64_t retry_interval) const;
-	// The value was asked for, or looked at, now. The fetch is due again one retry interval later, and its
-	// suspension ends. `now` must not be earlier than at any call before: by_asked_at_ is sorted by it.
+	// The fetch is due again one retry interval after `now`, and its suspension ends. `now` must not be earlier
+	// than at any call before: by_asked_at_ is sorted by it.
 	void restart_retry_interval(FetchState &fetch, uint64_t now);
-	// Records that the value is asked of this node, at the priority the value is listed with. The last answer is
-	// dropped if the node differs: only answers of one node are compared. no_node: nobody is asked, the node asked
-	// before stays recorded, and the fetch is due again one retry interval later.
+	// Records that the value is asked of this node, at the priority it is listed with (no_node: of nobody, and the
+	// node asked before stays recorded). A retry interval starts, and a suspension ends. If the node differs from
+	// the one asked before, the last answer is dropped: only answers of one node are compared.
 	void set_asked_node(FetchState &fetch, int32_t node, TargetRole role, uint64_t now);
-	// Returns the asks to send to the node asked, for the pieces missing within `window` bytes from the first
-	// missing one. If that node sent the lost pieces, they are asked for as lost (Ask::is_for_lost_bytes). If only
-	// the kept parity's group was lost, that group alone is asked for, because the rest may still be in flight. A
-	// value that needs a slot is asked with Ask::only_if_held: a node that kept the ask would send the value when
-	// its slot has long expired.
+	// The asks to send to the node asked, for the pieces missing within `window` bytes from the first missing one.
+	// If that node sent the lost pieces, they are asked for as lost (Ask::is_for_lost_bytes). If only the kept
+	// parity's group was lost, that group alone is asked for, because the rest may still be in flight. A value that
+	// needs a slot is asked with Ask::only_if_held: a node that kept the ask would send the value after its slot
+	// has expired.
 	std::vector<Ask> make_asks(FetchState &fetch, uint32_t window, const FetchState::LostPieces &lost);
-	// Suspends the fetch until this time, which must be later than now: the node asked keeps the ask, and there is
-	// nothing new to tell it. The suspension ends early if the value is asked for again, a piece of it arrives, its
-	// entry in the list changes, a node says it holds it, the node asked no longer keeps the ask, anything heard
-	// from that node changes, or the loss deadline passes. If the fetch is already suspended, the earlier time
-	// wins.
+	// The node asked keeps the ask, and there is nothing to tell it: the fetch is not due before `until`. If it is
+	// suspended already, the earlier time wins. The suspension ends sooner if the value is asked for again, a piece
+	// of it is stored, its entry in the list changes, a node says it holds it, the node asked says it does not keep
+	// the ask, that node is among the changed_nodes of collect_due, or the loss deadline passes.
 	void suspend_until(FetchState &fetch, uint64_t until);
 	// Ends a suspension by this time at the latest. No effect on a fetch that is not suspended.
 	void limit_suspension(FetchState &fetch, uint64_t deadline);
 
 	// ---- answers and pieces
-	// What this node answered about a value. stamp: the answer's. min_gaps: by priority, how far apart two answers
-	// must be to be compared (Timing::min_answer_comparison_gap).
+	// Records what a node answered about a value. stamp: the answer's. min_gaps: by priority, how far apart two
+	// answers must be to be compared (Timing::min_answer_comparison_gap).
 	//
-	// It does not hold the value: if it was asked as a holder, it is skipped and the next node is asked at once.
-	// Otherwise the ask stays with it, and a suspension ends unless it keeps the ask (Answer::is_ask_kept).
+	// The node does not hold the value: if it was asked as a holder, the round skips it, and the value is due at
+	// once. Otherwise the ask stays with it, and a suspension ends unless it keeps the ask (Answer::is_ask_kept).
 	//
-	// It holds the value: it becomes the known holder, unless the node asked is one already. The fetch stays with
-	// the known holder while that node makes progress. Progress means that since its previous answer it sent a
-	// piece of the value, even a duplicate, or fewer bytes are queued ahead of the value. Without progress the next
-	// attempt skips it, unless a piece comes from it first (is_stalled_).
-	//
-	// Only answers of one node are compared, by that node's own clock, in one incarnation and at one priority.
-	// min_gaps gives the node time to send something in between. An answer that says it is reading is not compared,
-	// and the next answer starts the comparison afresh: nothing leaves before the read ends.
+	// The node holds the value: it becomes the known holder, unless the node asked is one already. The next attempt
+	// skips a known holder that has made no progress since its previous answer: it sent no piece of the value, not
+	// even a duplicate, and no fewer bytes are queued ahead of the value. Only answers from one incarnation and at
+	// one priority are compared. An answer that says the node is reading is not compared, and the comparison starts
+	// afresh after it: nothing leaves before the read ends.
 	void record_answer(const Answer &answer, int32_t node, const Stamp &stamp,
 		const std::array<uint64_t, priority_count> &min_gaps);
-	// Takes a piece that arrived from this node in this incarnation.
+	// Takes a piece that arrived from this node in this incarnation. jitter_span: that of the link from the node.
 	//
-	// A parity (Piece::parity_count) restores the missing piece of its group if exactly one is missing. If none is
-	// missing it is dropped. If several are missing it is kept (PieceAssembly::kept_parity), and those still
-	// missing after `jitter_span` count as lost. jitter_span: that of the link from the node.
-	//
-	// Once half of the window has arrived the fetch is due at once, so that the next window follows without a gap.
-	// The last window of a value is excepted (PieceAssembly::has_first_half_of_window).
+	// If the piece is a parity that is kept (PieceAssembly::kept_parity), the pieces of its group that are still
+	// missing after `jitter_span` count as lost. Once half of the window has arrived the fetch is due at once, so
+	// that the next window follows without a gap. The last window of a value is excepted
+	// (PieceAssembly::has_first_half_of_window).
 	PieceResult take_piece(
 		const Piece &piece, int32_t node, const Incarnation &incarnation, uint64_t now, uint64_t jitter_span);
 	// Whether some fetch may have reached its loss deadline.
@@ -339,12 +324,11 @@ public:
 	const DuplicateCounts &duplicate_counts() const { return duplicate_counts_; }
 	// The bytes of the values arriving in pieces, kept parities included.
 	uint64_t memory_bytes() const;
-	// Memory budget for each value fetched at once, in bytes: its state in the map (344), two places in the list
-	// with their entries (104), its entry in by_asked_at_ (32), its entries while suspended (128), the skipped
-	// nodes and those switched from (168), and its assembly without the bytes of the pieces (316). Rounded up.
+	// Memory budget for each value fetched at once: its fetch, two places that list it, its entries in the orders
+	// and indexes below, the nodes it remembers, and its assembly without the bytes of the pieces.
 	static constexpr uint64_t bytes_per_name = 1096;
 	static uint64_t max_memory_bytes(uint64_t names) { return names * bytes_per_name; }
-	// For logs: what is asked from whom, and how many pieces are missing of what is arriving.
+	// As text: what is asked from whom, and how many pieces are missing of what is arriving.
 	std::string describe_waiting(uint64_t now) const;
 
 private:
@@ -360,7 +344,7 @@ private:
 	// erase it.
 	std::list<FetchState *> &end_suspension(FetchState &fetch);
 	PieceAssembly &start_assembly(const ValueName &name);  // created if no piece came yet
-	// The piece filled a gap, and others are still missing.
+	// A missing piece was stored, and others are still missing.
 	void on_piece_stored(FetchState &fetch, const PieceAssembly &assembly, uint64_t now);
 	// Takes the complete bytes and ends the fetch.
 	std::vector<char> finish_value(std::map<ValueName, FetchState>::iterator entry);
@@ -368,19 +352,19 @@ private:
 	void record_not_held(FetchState &fetch, int32_t node, bool is_ask_kept);
 	void record_held(FetchState &fetch, const Answer &answer, int32_t node, const Stamp &stamp, uint64_t min_gap);
 
-	// Counts what leaving the node asked for this one may cost. Call it before asked_node_ changes.
+	// Counts what leaving the node asked for this one may cost (DuplicateCounts). Call it before asked_node_
+	// changes.
 	void record_switch(FetchState &fetch, int32_t node);
 	// The same for the switches made before the value's size was known. total_bytes: that size.
 	void count_unsized_switches(FetchState &fetch, uint32_t total_bytes);
 	void count_duplicate(const FetchState &fetch, const Piece &piece, int32_t node);
 
-	// Sets the deadline after which missing pieces count as lost. covers_all_missing: every missing piece; else
-	// only those in the kept parity's group. The evidence is something the node sent after them: a parity of their
-	// group, or a value it produced later (FetchHook::on_piece). A datagram arrives at most one jitter span before
-	// one sent ahead of it, so what is still missing one span later will not come.
+	// covers_all_missing: every missing piece; else only those in the kept parity's group. The deadline is one
+	// jitter span after the arrival of something that `sender` sent after those pieces: a datagram arrives at most
+	// that much before one sent ahead of it, so what is still missing by then will not come.
 	//
-	// Once a deadline for all pieces is set, later calls change nothing. Until then the latest call counts, because
-	// only the latest parity is kept.
+	// A deadline for all pieces is never replaced. Until there is one the latest call counts, because only the
+	// latest parity is kept.
 	void set_loss_deadline(FetchState &fetch, uint64_t deadline, bool covers_all_missing, int32_t sender);
 	void lower_next_loss_deadline(uint64_t deadline);
 	void make_lost_due(uint64_t now);  // those past their loss deadline
@@ -398,7 +382,7 @@ private:
 	std::vector<std::pair<ValueName, std::vector<FetchState::ListPosition>>> completed_;
 	// Fetches that are not suspended: first those due now, then the others by asked_at_, the earliest first.
 	std::list<FetchState *> by_asked_at_;
-	// Suspended fetches, with an index by the end of the suspension and one by the node asked.
+	// Suspended fetches, indexed by the end of the suspension and by the node asked.
 	std::list<FetchState *> suspended_;
 	std::multimap<uint64_t, FetchState *> suspended_by_time_;
 	std::multimap<int32_t, FetchState *> suspended_by_asked_node_;

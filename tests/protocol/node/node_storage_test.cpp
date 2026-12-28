@@ -1,6 +1,5 @@
-// Tests of one node (protocol/node/node.h): the weights and the tables. It pulls what its storage is to hold and does
-// not, from as many nodes at once as its downlink takes, what is wanted most first. What its storage holds it gives to
-// those who ask, to the nodes on that shard before one that wants an extra copy.
+// Tests of one node (protocol/node/node.h): the weights and tables that it pulls into its storage, from how many nodes
+// at once and in which order, and those that it gives from its storage.
 #include <cstdint>
 #include <format>
 #include <map>
@@ -53,9 +52,8 @@ struct Others {
 
 // ---- what it pulls into its storage
 
-// A node whose storage was emptied pulls its shard's weights and loads them, then pulls the tables that the layout
-// assigns to it. Until these are there it says that it lacks them, and another node gives the table rows of a step.
-// From then on it says that it has them, and reads the rows from its own storage.
+// Until the tables are there the node says that it lacks them, and asks another node for the table rows of a step. From
+// then on it says that it has them, and reads the rows from its own storage.
 TEST(node_pulls_its_weights_and_then_its_tables_when_its_storage_is_empty)
 {
 	OneNode fixture({ .id = 0, .is_storage_empty = true });  // on stage 0, which reads tables
@@ -91,8 +89,6 @@ TEST(node_pulls_its_weights_and_then_its_tables_when_its_storage_is_empty)
 	CHECK(!fixture.node.logs().find(LogId{ request_a, 0 })->contains(rows));
 }
 
-// The tables come while a step is computed. The next step's rows, already being asked of another node, are asked for no
-// more: they are read from its own storage when that step begins.
 TEST(node_asks_for_no_table_rows_once_it_holds_the_tables)
 {
 	OneNode fixture({ .id = 0, .is_storage_empty = true });  // on stage 0, which reads tables
@@ -120,9 +116,9 @@ TEST(node_asks_for_no_table_rows_once_it_holds_the_tables)
 	CHECK(!is_asking_for_next_rows() && fixture.storage.row_reads.empty());
 }
 
-// A node pulls all that its storage is to hold and does not. Two stages of one shard, both reading tables. Node 4 is to
-// hold both shards and both tables, the other nodes those of their own stage. Emptied, node 4 pulls its shard's
-// weights, the other shard's, then stage 0's tables, then stage 1's.
+// There are two stages of one shard, and both read tables. Node 4 is to hold both shards and both tables, the other
+// nodes those of their own stage. Its storage is empty, and it pulls its own shard's weights, the other shard's, stage
+// 0's tables and stage 1's, in that order.
 TEST(node_pulls_everything_its_storage_is_to_hold)
 {
 	Layout layout = make_block_layout(2, 1, 5, 1);
@@ -182,10 +178,10 @@ TEST(node_pulls_everything_its_storage_is_to_hold)
 
 // ---- from which nodes it pulls, and how much at once
 
-// A shard's ranges are asked of all nodes at once that answer and hold them. When a pull begins, every node that may
-// hold the shard is asked whether it is there. Here these are nodes 2, 4, 6 and 8, and node 2 does not answer. A retry
-// interval later each of the others is asked for two ranges or so, and no range is asked of two nodes. (A node that was
-// asked for a range before it answered may have one fewer: what it did not give went to another.)
+// When a pull begins, every node that may hold the shard is asked whether it is there. Here these are nodes 2, 4, 6 and
+// 8, and node 2 does not answer. A retry interval later the others are asked for six ranges, two for each, and no range
+// is asked of two nodes. (A node that was asked for a range before it answered may have one fewer: what it did not give
+// went to another.)
 TEST(node_pulls_a_shard_from_all_its_holders_at_once)
 {
 	OneNode fixture({
@@ -213,10 +209,9 @@ TEST(node_pulls_a_shard_from_all_its_holders_at_once)
 	CHECK(all == (std::set<int32_t>{ 0, 1, 2, 3, 4, 5 }) && asks == 6, std::format("{} asks", asks));
 }
 
-// At most as many nodes provide ranges at once as the downlink takes uplinks: seven hold the shard, five are asked. A
-// node counts until its slot expires. One of the five says that it holds none of what it was asked for. Its ranges go
-// to the other four, and not to the two that have no slot, because what it sent before it said so may still be on its
-// way.
+// Seven nodes hold the shard, and five are asked. One of the five says that it holds none of what it was asked for. Its
+// ranges go to the other four, and not to the two that have no slot: its own slot counts until it expires, because what
+// it sent before may still be on its way.
 TEST(node_pulls_from_no_more_providers_at_once_than_its_downlink_takes)
 {
 	OneNode fixture({
@@ -251,8 +246,8 @@ TEST(node_pulls_from_no_more_providers_at_once_than_its_downlink_takes)
 	CHECK(went_to_others && fixture.slots_taken() == 5, std::format("{} slots taken", fixture.slots_taken()));
 }
 
-// A node that is asked no more keeps its slot until nothing more can come from it
-// (Timing::provider_slot_expires_after), and no longer. Node 0 asks node 2 for its shard's one range.
+// After the last ask to a node, its slot counts until nothing more can come from it
+// (Timing::provider_slot_expires_after). Node 0 asks node 2 for its shard's one range.
 TEST(node_counts_a_provider_slot_as_taken_until_it_expires)
 {
 	OneNode fixture({ .id = 0, .is_storage_empty = true, .shard_bytes = 2 * piece_bytes });
@@ -278,10 +273,9 @@ TEST(node_counts_a_provider_slot_as_taken_until_it_expires)
 		std::format("{} slots taken after {} ticks", fixture.slots_taken(), ticks));
 }
 
-// Nodes that hold the slots and send nothing do not keep the others out. Seven nodes say that they hold the shard, and
-// each says at every ask that as much is queued before the range as ever. The ranges go round the five that have slots,
-// and then wait for a slot for the sixth. While they wait nobody is asked for them. So the five slots expire, and the
-// sixth and the seventh are asked. At no time do more than five nodes hold a slot.
+// Each of the seven nodes says at every ask that as much is queued before the range as ever. The ranges go round the
+// five that have slots, and then wait for a slot for the sixth. While they wait nobody is asked for them, so the five
+// slots expire, and the sixth and the seventh are asked. At no time do more than five nodes have a slot.
 TEST(node_asks_other_providers_when_those_with_slots_send_nothing)
 {
 	OneNode fixture({
@@ -326,8 +320,8 @@ TEST(node_asks_other_providers_when_those_with_slots_send_nothing)
 			max_at_once));
 }
 
-// The only node that holds a shard's weights says that it does not (its storage was emptied). The round is over at
-// once. The next one begins a retry interval after the node was asked, not at once.
+// The only other node that may hold the shard's weights says that it does not. So the round is over at once, but the
+// next one begins only a retry interval after the node was asked.
 TEST(node_begins_the_next_round_a_retry_interval_after_the_last_ask)
 {
 	OneNode fixture({ .is_storage_empty = true });
@@ -345,8 +339,8 @@ TEST(node_begins_the_next_round_a_retry_interval_after_the_last_ask)
 	}
 }
 
-// A range that no node is known to hold is asked of one node at a time. A value that a step waits for is also searched
-// for at other nodes while one keeps its ask. A range is not, as those nodes would send it without a slot.
+// No node is known to hold the range. A value that a step waits for is also searched for at other nodes while one keeps
+// its ask. A range is not, as those nodes would send it without a slot.
 TEST(node_searches_for_a_range_at_one_node_at_a_time)
 {
 	OneNode fixture({
@@ -381,10 +375,9 @@ TEST(node_searches_for_a_range_at_one_node_at_a_time)
 
 // ---- extra copies come after what is wanted more
 
-// An extra copy begins no new range while other background values are missing. Node 2 is to hold the weights of a shard
-// that it is not on, and asks each node that holds them for two ranges at once. Then a node of its stage has a log that
-// goes further than node 2's own steps ask for. Node 2 goes on asking for the ranges it has begun and for no other,
-// even when one of them comes, until its own log goes as far.
+// Node 2 is to hold the weights of a shard that it is not on, and asks each node that holds them for two ranges at
+// once. Then a node of its stage has a log that goes further than node 2's own steps ask for. Node 2 goes on asking for
+// the ranges it has begun and for no other, even when one of them comes, until its own log goes as far.
 TEST(node_begins_no_range_of_an_extra_copy_while_other_background_values_are_missing)
 {
 	const Layout layout = make_block_layout(2, 2, 9, 2);
@@ -446,11 +439,10 @@ TEST(node_begins_no_range_of_an_extra_copy_while_other_background_values_are_mis
 	CHECK(ask_ranges() == as_extra_copies(2, 7) && backfill_asked.empty());
 }
 
-// An extra copy does not keep the values of a log waiting. The node pulls another stage's shard from nodes that hold
-// all five slots. Then a request comes whose log it must backfill, from a node that is none of the five. The log's
-// values wait for a slot, and while they wait no new range is begun. So the slots expire, and the log is asked for, of
-// the node that has it and of no other. That holds in both cases: the five send their ranges, or they say that they
-// hold them and send nothing.
+// The node pulls another stage's shard from nodes that take all five slots. Then a request comes whose log it must
+// backfill, from a node that is none of the five. The log's values wait for a slot, and while they wait no new range is
+// begun. So the slots expire, and the log is asked for, of the node that has it and of no other. This is so whether the
+// five send their ranges, or say that they hold them and send nothing.
 TEST(node_backfills_its_log_before_it_pulls_an_extra_copy)
 {
 	for (const bool sends_ranges : { true, false }) {
@@ -539,10 +531,10 @@ TEST(node_backfills_its_log_before_it_pulls_an_extra_copy)
 	}
 }
 
-// The first copy of a shard's weights goes before extra ones. Node 4, its storage emptied, is on shard 0 with nodes 0,
-// 2, 6 and 8. Node 1 stores shard 0's weights besides its own and gives them. While other nodes of its shard have the
-// weights, what node 4 pulls is an extra copy. It still is when none of them has any, because nodes 0 and 2 are to pull
-// them first. Once those two have failed, node 4's copy is the first.
+// Node 4, its storage emptied, is on shard 0 with nodes 0, 2, 6 and 8. Node 1 stores shard 0's weights besides its own
+// and gives them. While other nodes of its shard have the weights, what node 4 pulls is an extra copy. It still is when
+// none of them has any, because nodes 0 and 2 are to pull them first. Once those two have failed, node 4's copy is the
+// first.
 TEST(node_pulls_the_first_copy_of_a_shard_before_extra_copies)
 {
 	OneNode fixture({
@@ -640,8 +632,8 @@ private:
 			for (int other : others)
 				if (net.last_stamps.count(other))
 					hear_node(other);
-			if (node.membership().peer_records.is_fresh(0, now) &&
-				node.membership().peer_records.is_fresh(5, now))
+			if (node.membership().peer_records.find_fresh(0, now) &&
+				node.membership().peer_records.find_fresh(5, now))
 				return true;
 		}
 		return false;
@@ -650,8 +642,8 @@ private:
 
 }  // namespace
 
-// A node gives what its storage holds to the nodes on that shard before one that wants an extra copy. Nodes 0 and 5
-// both ask for shard 2's weights. They are read once for both, and node 5's leave first.
+// Nodes 0 and 5 both ask for shard 2's weights, node 0 for an extra copy. They are read once for both, and node 5's
+// leave first.
 TEST(node_sends_weights_first_to_the_nodes_on_that_shard)
 {
 	AskedNode fixture;
@@ -669,7 +661,6 @@ TEST(node_sends_weights_first_to_the_nodes_on_that_shard)
 	CHECK(first->to == 5);
 }
 
-// If a range or the table rows of a step cannot be read, the storage is emptied and the process restarts.
 TEST(node_wipes_its_storage_and_restarts_when_a_read_fails)
 {
 	AskedNode fixture;
@@ -685,10 +676,9 @@ TEST(node_wipes_its_storage_and_restarts_when_a_read_fails)
 	CHECK(reads_rows.storage.restarts == 1);
 }
 
-// Reads for extra copies have a limit of their own and take nothing from the others. Node 0 asks for the tables of
-// three stages, which are read, and for a range of shard 2's weights, which waits. Node 5 then asks for all four ranges
-// of those weights, and three are read at once. The fourth is read once one of them has been given and can no longer be
-// asked for again as lost, though node 0 goes on asking for it as an extra copy.
+// Reads for extra copies have a limit of their own. Node 0 asks for the tables of three stages, which are read, and for
+// a range of shard 2's weights, which waits. Node 5 then asks for all four ranges of those weights, and three are read
+// at once. The fourth is read once one of them has been given and can no longer be asked for again as lost.
 TEST(node_reads_for_extra_copies_leave_room_for_other_reads)
 {
 	AskedNode fixture;
@@ -714,9 +704,8 @@ TEST(node_reads_for_extra_copies_leave_room_for_other_reads)
 		std::format("{} reads", fixture.ranges_read.size()));
 }
 
-// A read that waits as an extra copy is done at once when a node on that shard asks for the range too. Node 0's three
-// tables take all the reads for extra copies, and its range of shard 2's weights waits behind them until node 5 asks
-// for it.
+// Node 0's three tables take all the reads for extra copies, so its range of shard 2's weights waits behind them until
+// node 5 asks for it.
 TEST(node_reads_a_waiting_range_at_once_when_a_node_on_that_shard_asks_for_it)
 {
 	AskedNode fixture;

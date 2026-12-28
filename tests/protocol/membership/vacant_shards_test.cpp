@@ -1,5 +1,4 @@
-// Tests of which node goes to a shard with no node on it (protocol/membership/vacant_shards.h): as many go as can, no
-// shard is emptied, the first ranks of the order, and how little one node more or less changes.
+// Tests of the matching of spare nodes to vacant shards (protocol/membership/vacant_shards.h).
 #include <algorithm>
 #include <cstdint>
 #include <set>
@@ -23,7 +22,7 @@ struct Rng {
 	int below(int n) { return (int)(next() % (uint64_t)n); }
 };
 
-// Each node is on its home shard with this chance in a hundred, else not present.
+// percent: the chance of each node to be on its home shard. The others are not present.
 std::vector<NodePlace> homes(const Layout &layout, Rng &random, int percent)
 {
 	std::vector<NodePlace> placed((size_t)layout.N);
@@ -54,9 +53,8 @@ Counts count_nodes(const Layout &layout, const std::vector<NodePlace> &placed)
 
 }  // namespace
 
-// 200 random cases on 12 shards. Each vacant shard gets one node as long as there are spare nodes, from a shard that
-// keeps a lower node. If at least as many nodes are present as there are shards, no shard is vacant afterwards. Some
-// nodes have already moved, and some are not present.
+// 200 random cases on 12 shards, in which some nodes have moved before and some are not present. A node goes only from
+// a shard that keeps a lower node. With at least as many nodes present as shards, no shard is vacant afterwards.
 TEST(vacant_shards_are_filled_while_there_are_spare_nodes)
 {
 	const Layout layout = make_block_layout(4, 3, 40, 3);
@@ -89,8 +87,8 @@ TEST(vacant_shards_are_filled_while_there_are_spare_nodes)
 	CHECK(filled > 200);
 }
 
-// A node whose storage holds the vacant shard's weights goes first. Else one that leaves behind a node whose storage
-// holds their shard's weights.
+// After a node that stores the vacant shard's weights comes one that leaves behind a node whose storage holds their own
+// shard's.
 TEST(vacant_shards_go_first_to_nodes_that_need_no_pull)
 {
 	const Layout layout = make_block_layout(1, 4, 12, 1);  // each stores the weights of its home only
@@ -118,7 +116,6 @@ TEST(vacant_shards_go_first_to_nodes_that_need_no_pull)
 	CHECK(match_spare_nodes(layout, placed) == (std::vector<int32_t>(4, -1)));
 }
 
-// If a spare node that was matched is missing, its shard takes another one, and few other pairs change.
 TEST(vacant_shards_keep_most_matches_when_a_node_is_missing)
 {
 	const Layout layout = make_block_layout(8, 4, 100, 2);

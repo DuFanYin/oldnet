@@ -1,6 +1,5 @@
-// Tests of Roster (protocol/membership/roster.h): which of a node's two entries stands, when a node has an entry, the
-// digest, and how two rosters are made equal. Two stages of two shards, nine nodes (node n's home is n mod 4), and a
-// requester, which keeps no roster.
+// Tests of Roster (protocol/membership/roster.h). Two stages of two shards, nine nodes (node n's home is n mod 4), and
+// a requester, which keeps no roster.
 #include <cstdint>
 #include <map>
 #include <utility>
@@ -44,9 +43,9 @@ struct Endpoint {
 		  incarnation(incarnation)
 	{
 	}
-	void set_own(int32_t shard, const StorageDiff &storage_diff = {}, std::vector<int32_t> shards = {})
+	bool set_own(int32_t shard, const StorageDiff &storage_diff = {}, std::vector<int32_t> shards = {})
 	{
-		roster.set_own_entry(incarnation, shard, storage_diff, std::move(shards));
+		return roster.set_own_entry(incarnation, shard, storage_diff, std::move(shards));
 	}
 	Datagram make_datagram(int32_t node, uint64_t now, size_t room = max_datagram_bytes)
 	{
@@ -68,7 +67,7 @@ struct Endpoint {
 		return roster.record_datagram(datagram, incarnation, now);
 	}
 	bool lists_itself() const { return roster.find_entry(id) != nullptr; }
-	size_t entry_count() const  // how many nodes its roster has an entry for
+	size_t entry_count() const
 	{
 		size_t count = 0;
 		for (int32_t node = 0; node < layout.N; node++)
@@ -92,9 +91,11 @@ int exchange_datagrams(Endpoint &asker, Endpoint &answerer, uint64_t now, size_t
 	answerer.hear(asker.make_datagram(answerer.id, now, room), now);
 	bool has_reply = asker.hear(answerer.make_datagram(asker.id, now, room), now);
 	int count = 2;
-	for (Endpoint *sender = &asker, *receiver = &answerer; has_reply && count < 100;
-		std::swap(sender, receiver), count++)
+	Endpoint *sender = &asker, *receiver = &answerer;
+	for (; has_reply && count < 100; count++) {
 		has_reply = receiver->hear(sender->make_datagram(receiver->id, now, room), now);
+		std::swap(sender, receiver);
+	}
 	return count;
 }
 
@@ -107,7 +108,6 @@ StorageDiff storing(int32_t shard)
 
 }  // namespace
 
-// Of a node's two entries the later one stands: by incarnation, then by version.
 TEST(roster_keeps_the_later_of_two_entries)
 {
 	const RosterEntry entry{ 3, Incarnation{ 1, 5 }, 4, 3, {}, {} },
@@ -139,8 +139,7 @@ TEST(roster_keeps_the_later_of_two_entries)
 		node_b.roster.digest() == roster_entry_digest(later_number));
 }
 
-// A node that is as the layout says has no entry anywhere. Once it said otherwise it keeps its entry, even when it is
-// as the layout says again: another roster may have the one before.
+// A node that once said otherwise keeps its entry, even when it is as the layout says again.
 TEST(roster_has_no_entry_for_a_node_that_is_as_the_layout_says)
 {
 	Endpoint node_a(1, Incarnation{ 1, 5 }), node_b(2, Incarnation{ 1, 6 });
@@ -160,8 +159,8 @@ TEST(roster_has_no_entry_for_a_node_that_is_as_the_layout_says)
 	CHECK(node_a.roster.find_entry(1)->version == 1);
 	CHECK(node_a.roster.find_entry(1)->shard == 3);
 	CHECK(node_a.placement.guest_shard_of(1) == -1);  // its own placement has it at its home
-	node_a.set_own(3);                                // said again: the same entry
-	CHECK(node_a.roster.find_entry(1)->version == 1 && node_a.roster.version() == 1);
+	// said again: the same entry
+	CHECK(!node_a.set_own(3) && node_a.roster.find_entry(1)->version == 1);
 	node_a.set_own(3, {}, { 3, 1, 0, 0 });  // former shards: not the one it is on, nor its home
 	CHECK(node_a.roster.find_entry(1)->version == 2 &&
 		node_a.roster.find_entry(1)->former_shards == (std::vector<int32_t>{ 0 }));
@@ -178,8 +177,7 @@ TEST(roster_has_no_entry_for_a_node_that_is_as_the_layout_says)
 		node_c.placement.guest_shard_of(4) == -1);
 }
 
-// A node goes from shard to shard, holding values of each one it left. Its entry lists the last twelve it left, and
-// grows no longer. A shard it holds values of anew counts as the latest. Twenty stages of one shard; node 0.
+// A node goes from shard to shard, holding values of each one it left. Twenty stages of one shard; node 0.
 TEST(roster_lists_only_the_latest_former_shards)
 {
 	const Layout twenty_stages = make_block_layout(20, 1, 20, 1);
@@ -211,7 +209,6 @@ TEST(roster_lists_only_the_latest_former_shards)
 	CHECK(roster.find_entry(0)->former_shards == (std::vector<int32_t>{ 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 }));
 }
 
-// The digest, updated as entries change, equals one computed from the entries.
 TEST(roster_digest_equals_one_computed_from_the_entries)
 {
 	Endpoint node_a(1, Incarnation{ 1, 5 }), node_b(2, Incarnation{ 1, 6 }), node_c(5, Incarnation{ 1, 7 });
@@ -235,8 +232,8 @@ TEST(roster_digest_equals_one_computed_from_the_entries)
 		node_c.entry_count() == 2);
 }
 
-// After two nodes have talked, their rosters are equal. Each was sent what it lacked, and the placement of each has
-// every node where it said it is, with what it said it holds.
+// Each node was sent only what it lacked, and the placement of each has every node where it said it is, with what it
+// said it holds.
 TEST(roster_equals_the_peers_after_an_exchange)
 {
 	Endpoint node_a(1, Incarnation{ 1, 5 }), node_b(2, Incarnation{ 1, 6 }), node_c(5, Incarnation{ 1, 7 });
@@ -274,8 +271,7 @@ TEST(roster_equals_the_peers_after_an_exchange)
 	CHECK(node_b.sent_count == 2);
 }
 
-// What was sent is not sent again while its echo may be on its way, nor once it was echoed. If it was lost, it is sent
-// again after a retry interval. Of what changed since, only the change is sent.
+// An entry counts as lost when the datagram with it was not echoed within a retry interval.
 TEST(roster_sends_an_entry_again_only_if_it_was_lost)
 {
 	Endpoint node_a(1, Incarnation{ 1, 5 }), node_b(2, Incarnation{ 1, 6 });
@@ -342,8 +338,8 @@ TEST(roster_as_many_as_fit)
 	CHECK(node_a.make_datagram(2, 1 + retry_interval, 0).roster_entries.empty());
 }
 
-// A node starts again as the layout says and has no entry, but another node keeps the one of its earlier incarnation.
-// Once it sees that one it keeps its own, and the other node takes it.
+// A node starts again as the layout says, without an entry. Once it sees that another node has one for it, it keeps its
+// own.
 TEST(roster_replaces_an_entry_of_an_earlier_incarnation)
 {
 	Endpoint node_a(1, Incarnation{ 1, 5 }), node_b(2, Incarnation{ 1, 6 }), node_c(3, Incarnation{ 1, 7 });
@@ -412,8 +408,8 @@ TEST(roster_reports_a_later_incarnation_after_a_wipe)
 	CHECK(node_b.roster.digest() == wiped.roster.digest());
 }
 
-// The earlier entry may also replace the new one for a while: a node took the new entry, then got the earlier one,
-// which is of a later incarnation. The node hears of that, issues its own above it, and that one stands.
+// A node took the entry from after the wipe, then gets the one from before it, which is of a later incarnation and
+// replaces it. The wiped node hears of that and issues its own above it.
 TEST(roster_outdoes_an_entry_from_before_a_wipe)
 {
 	Endpoint node_a(1, Incarnation{ 3, 5 }), node_b(2, Incarnation{ 1, 6 }), node_e(5, Incarnation{ 1, 8 });
@@ -454,8 +450,7 @@ TEST(roster_outdoes_an_entry_from_before_a_wipe)
 		*node_b.roster.find_entry(1) == *wiped.roster.find_entry(1));
 }
 
-// An entry for this node, of its own incarnation, that differs from its own and is not earlier: the node issues its own
-// above it, and takes nothing from it.
+// The other entry differs and is not earlier. The node takes nothing from it.
 TEST(roster_outdoes_an_entry_of_its_own_incarnation)
 {
 	Endpoint node_a(1, Incarnation{ 1, 5 }), node_b(2, Incarnation{ 1, 6 });
@@ -474,18 +469,18 @@ TEST(roster_outdoes_an_entry_of_its_own_incarnation)
 		RosterEntry{ 1, Incarnation{ 1, 5 }, 4, 0, {}, {} } };
 	node_a.hear(datagram, 2);
 	CHECK(node_a.roster.find_entry(1)->version == 8 && node_a.roster.find_entry(1)->shard == 3);
-	const uint64_t version_before = node_a.roster.version();
+	exchange_datagrams(node_a, node_b, 2);
 	datagram.stamp.time = 3;
-	// an earlier one, and its own: nothing to do
+	// an earlier one, and its own: nothing to do, and nothing to tell node_b again
 	datagram.roster_entries = { RosterEntry{ 1, Incarnation{ 1, 5 }, 2, 0, {}, {} }, *node_a.roster.find_entry(1) };
 	node_a.hear(datagram, 3);
-	CHECK(node_a.roster.find_entry(1)->version == 8 && node_a.roster.version() == version_before);
+	CHECK(node_a.roster.find_entry(1)->version == 8 && node_a.make_datagram(2, 3).roster_entries.empty());
 	node_a.set_own(0);  // what it says next is above all of them
 	CHECK(node_a.roster.find_entry(1)->version == 9 && exchange_datagrams(node_a, node_b, 4) <= 4 &&
 		*node_b.roster.find_entry(1) == *node_a.roster.find_entry(1));
 }
 
-// A requester keeps no roster: a node sends it no entry, and takes none from it.
+// A node sends a requester no entry, and takes none from it.
 TEST(roster_ignores_a_requester)
 {
 	Endpoint node_a(1, Incarnation{ 1, 5 }), node_b(2, Incarnation{ 1, 6 }),

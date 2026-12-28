@@ -8,7 +8,7 @@
 
 namespace protocol {
 
-// The number written in `text`. nullopt unless the whole text is one finite number: "12x" and "" are not.
+// nullopt unless the whole text is one finite number: "12x" and "" are not.
 template <class Number> std::optional<Number> parse_number(const std::string &text)
 {
 	Number number{};

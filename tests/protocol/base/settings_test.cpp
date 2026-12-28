@@ -1,4 +1,4 @@
-// Tests of the settings (protocol/base/settings.h): setting one by its name, and what is derived from the network.
+// Tests of the settings (protocol/base/settings.h).
 #include "protocol/base/settings.h"
 
 #include "device/network.h"
@@ -23,7 +23,7 @@ TEST(settings_are_set_by_name)
 			not_finite);
 	CHECK(!set_setting(settings, "chunk_len", "1e12") && settings.chunk_len == 8 &&
 		settings.refresh_interval_ms == 1000);
-	// the network's own parameters are not settings (device::NetworkSpec), nor are names of earlier versions
+	// the network's own parameters are not settings (device::NetworkSpec)
 	CHECK(!set_setting(settings, "datagram_max", "1200"));
 	CHECK(!set_setting(settings, "link_up_mbit", "20"));
 	CHECK(!set_setting(settings, "relay", "1"));
@@ -37,9 +37,6 @@ TEST(settings_are_set_by_name)
 		settings.verify == 3);
 }
 
-// What follows from the network. The retry interval is a round trip at the longest delay plus a tick. The jitter is the
-// most by which one datagram's delay exceeds another's. The window is what the uplink sends in two round trips, in
-// whole 64 KiB.
 TEST(settings_follow_from_the_network)
 {
 	const auto window_kb = [](const Settings &settings) {
@@ -69,7 +66,6 @@ TEST(settings_follow_from_the_network)
 	CHECK(window_kb(fast) == 2048);  // 100 Mbit/s for 160 ms: 2000 KB
 }
 
-// The parts the protocol keeps of the settings: the group's configuration with its link, the switches, the timing.
 TEST(settings_are_split_into_three_parts)
 {
 	Settings settings;
@@ -97,7 +93,6 @@ TEST(settings_are_split_into_three_parts)
 	CHECK(!make_group_config(kept_whole, {}).allreduce_slices);
 }
 
-// The times and sizes that depend on the link to a peer.
 TEST(settings_times_depend_on_the_link)
 {
 	Settings settings;
@@ -116,10 +111,9 @@ TEST(settings_times_depend_on_the_link)
 	CHECK(timing.window_bytes(far_link) == timing.window_bytes(link));
 	CHECK(timing.transmit_time(far_link, 0) == 2 * timing.transmit_time(link, 0));
 
-	// How many pieces one parity covers. A datagram of the smallest MTU takes 0.512 ms on the link, and a retry
-	// takes 73 ms plus a round trip of 48 ms. With one datagram in a thousand lost that gives sqrt(2 x 0.512 /
-	// (1e-6 x 121)) = 91. Ten times the loss gives a tenth of them. No loss gives the maximum. Every other datagram
-	// lost gives one.
+	// A datagram of the smallest MTU takes 0.512 ms on the link, and a retry takes 73 ms plus a round trip of 48
+	// ms. With one datagram in a thousand lost that gives sqrt(2 x 0.512 / (1e-6 x 121)) = 91. Ten times the loss
+	// gives a tenth of them.
 	const auto losing = [&](double loss) {
 		return Link{ .one_way_delay_ns = link.one_way_delay_ns, .up_mbit = link.up_mbit, .loss = loss };
 	};
@@ -131,10 +125,9 @@ TEST(settings_times_depend_on_the_link)
 	CHECK(timing.max_parity_group(losing(0.5)) == 1);
 }
 
-// How long the values of one step occupy an uplink at the busiest stage. Two stages of two shards, chunks of eight
-// tokens, 20 Mbit/s, no slices. Per token, stage 0 sends a partial sum of 100 bytes to one node, a partial sum of the
-// handoff of 400 bytes to two, and an output of 300 bytes to one. Stage 1 sends the head's input, 500 bytes for the
-// step's last token alone, to one node of stage 0. Without a model it is zero.
+// Two stages of two shards, chunks of eight tokens, 20 Mbit/s, no slices. Per token, stage 0 sends a partial sum of 100
+// bytes to one node, a partial sum of the handoff of 400 bytes to two, and an output of 300 bytes to one. Stage 1 sends
+// the head's input, 500 bytes for the step's last token alone, to one node of stage 0.
 TEST(settings_count_how_long_a_step_occupies_the_uplink)
 {
 	Settings settings;
@@ -156,8 +149,8 @@ TEST(settings_count_how_long_a_step_occupies_the_uplink)
 	const Timing timing = make_timing(settings, 2, group_config);
 	CHECK(timing.step_uplink_time == (uint64_t)(up * 400) && timing.tick_interval == plain.tick_interval);
 
-	// The retry interval does not depend on the priority. Two answers of a provider are compared only so far apart
-	// that it has sent a datagram of the priority; behind a step's values that takes longer.
+	// Two answers of a provider are compared only so far apart that it has sent a datagram of the priority. Behind
+	// a step's values that takes longer.
 	const Link &link = group_config.link;
 	CHECK(timing.retry_interval(link) == plain.retry_interval(link));
 	CHECK(timing.peer_read_retention(link) == 2 * timing.retry_interval(link));

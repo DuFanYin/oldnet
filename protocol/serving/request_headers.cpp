@@ -8,6 +8,14 @@
 
 namespace protocol {
 
+RequestHeaders::RequestHeaders(Logs &logs, NodeStorage &storage, int n_ctx, std::vector<ValueName> &arrived_values)
+	: logs_(logs),
+	  storage_(storage),
+	  n_ctx_(n_ctx),
+	  arrived_values_(arrived_values)
+{
+}
+
 // ---- a requester's entry
 
 void RequestHeaders::TokenSet::add(int32_t position)
@@ -82,10 +90,6 @@ void RequestHeaders::merge_reports(
 	}
 }
 
-// The node has heard of this request. This is the only merge rule: of a requester's numbers the highest counts. The
-// earlier requests have ended. They are dropped from memory now, and from the storage after the new mark is put. Their
-// logs are dropped even if the request itself never came here: a node can hold values of a request that it knows only
-// by name.
 void RequestHeaders::switch_to_latest_number(const RequestId &request)
 {
 	if (!request)
@@ -107,13 +111,14 @@ void RequestHeaders::switch_to_latest_number(const RequestId &request)
 		drop_header(header_log_id(previous));
 		drop_version_++;
 	}
+	// Even if the earlier request itself was never here: a node can hold values of a request that it knows only by
+	// name.
 	logs_.drop_logs_through(RequestId{ request.requester, request.number - 1 }, storage_);
 }
 
-// The order of writes is an invariant. The request itself is put before the mark that says it is here (store_value).
-// The mark of a higher number is put before the header and the logs of the earlier request are dropped
-// (switch_to_latest_number). So whenever the process stops, a request that is here by its mark is here, or was being
-// dropped.
+// The order of the writes must not change: the request itself before the mark that says it is here (store_value), and
+// the mark of a higher number before the earlier header and logs are dropped (switch_to_latest_number). So wherever the
+// process stops, a request that its mark says is here is here, or was being dropped.
 void RequestHeaders::write_mark(RequesterEntry &entry)
 {
 	const RequestMark mark{ entry.request, entry.first_token_step, entry.n_gen };
@@ -195,15 +200,12 @@ bool RequestHeaders::complete_if_all_written(const RequesterEntry &entry)
 bool RequestHeaders::record_mark_written(const RequestMark &mark)
 {
 	const auto found = entries_.find(mark.request.requester);
-	// false: a mark that this process did not put
 	if (found == entries_.end())
 		return false;
 	found->second.written_mark = mark;
 	return true;
 }
 
-// A mark says a requester's latest number and whether that request itself is here. The names in its header's log say
-// which tokens are here. Any other header or log in the storage was being dropped, or its mark was never written.
 void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::vector<StoredLog> &stored)
 {
 	for (const RequestMark &mark : marks) {
@@ -230,8 +232,7 @@ void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::v
 		add_to_queue(*entry);
 		complete_if_all_written(*entry);
 	}
-	// A mark may have been written while its request was not: the request was dropped before the storage got to it.
-	// Then the request itself is not here.
+	// The mark can be written although the request was dropped before the storage got to it.
 	for (auto &[requester, entry] : entries_)
 		if (!entry.has_request()) {
 			entry.handed_mark = RequestMark{ entry.request, 0, 0 };
@@ -269,12 +270,6 @@ std::optional<RequestId> RequestHeaders::choose_request(
 	return std::nullopt;
 }
 
-bool RequestHeaders::has_ended(const RequestId &request) const
-{
-	const auto found = entries_.find(request.requester);
-	return found != entries_.end() && request.number < found->second.request.number;
-}
-
 bool RequestHeaders::is_unfinished(const RequestId &request) const
 {
 	return find_latest(request) &&
@@ -287,10 +282,12 @@ int32_t RequestHeaders::consecutive_token_count(const RequestId &request) const
 	return entry ? entry->held_tokens.consecutive_count : 0;
 }
 
-int32_t RequestHeaders::first_missing_token_step(const RequestId &request) const
+std::optional<int32_t> RequestHeaders::first_missing_token_step(const RequestId &request) const
 {
 	const RequesterEntry *entry = find_latest(request);
-	return entry && entry->has_request() ? entry->first_token_step + entry->held_tokens.consecutive_count : 0;
+	if (!entry || !entry->has_request())
+		return std::nullopt;
+	return entry->first_token_step + entry->held_tokens.consecutive_count;
 }
 
 bool RequestHeaders::is_behind(const RequestReport &report) const
@@ -315,7 +312,7 @@ void RequestHeaders::load_request(const std::optional<RequestId> &request)
 		return;
 	loaded_.emplace().id = *request;
 	const RequesterEntry *entry = find_latest(*request);
-	// The request itself is not here yet: it comes through store_value.
+	// It comes through store_value.
 	if (!entry || !entry->has_request())
 		return;
 	start_read(request_name(*request), /*is_for_step=*/true);

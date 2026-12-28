@@ -17,7 +17,6 @@ namespace {
 
 const RequestId r1{ 9, 1 }, r2{ 9, 2 };
 
-// a storage that records what it is asked to do
 struct Store : NodeStorage {
 	std::vector<std::pair<LogId, ValueName>> put, read;
 	std::vector<LogId> dropped;
@@ -68,13 +67,11 @@ GroupConfig make_group_config(const Layout &layout)
 
 }  // namespace
 
-// What a stage's log records of a step:
 // - stage 0, on a node without the tables: the table rows, the sums of the two all-reduces, the stage's output, and the
 //   shard's own partial sum of the handoff;
-// - stage 1: also stage 0's output and the sum of its handoff;
+// - stage 1: also stage 0's output and the sum of its handoff, but no table rows;
 // - the last stage, at a step that yields a token: also the head's sum, and the stage's output, which is the head's
 //   input.
-// Never the request itself, a token, any other partial sum, a slice, or a value of another stage.
 TEST(log_records_the_values_of_a_step_by_stage)
 {
 	const Layout layout = make_block_layout(3, 3, 22, 3);
@@ -101,10 +98,8 @@ TEST(log_records_the_values_of_a_step_by_stage)
 		CHECK(!is_logged(layout, 1, name), name.str());
 }
 
-// Graph::holds uses is_logged, which knows only the name. The log's progress uses logged_values, which knows what the
-// step takes and gives. The two must agree: of all the names that a step uses on any node, each one that is_logged
-// gives to a shard is among that shard's logged_values. Table rows are left out, because no record says that a log
-// holds them. Checked for prompt steps and for steps that yield a token, with several shards per stage and with one.
+// is_logged, which Graph::holds uses, knows only the name. logged_values, which the log's progress uses, knows what the
+// step takes and gives. The two must agree. Table rows are left out, because no record says that a log holds them.
 TEST(log_records_every_value_that_is_logged_says_it_does)
 {
 	for (const Layout &layout : { make_block_layout(3, 3, 22, 3), make_block_layout(3, 1, 5, 1) }) {
@@ -141,9 +136,6 @@ TEST(log_records_every_value_that_is_logged_says_it_does)
 	}
 }
 
-// A value is handed to the storage once, however often it is put. From then on the log holds it, written or not. The
-// progress is the last step up to which every step's values were put. A log is restored at process start, and dropped
-// whole.
 TEST(log_holds_a_value_once_it_is_put_and_writes_it_once)
 {
 	Store store;
@@ -163,7 +155,7 @@ TEST(log_holds_a_value_once_it_is_put_and_writes_it_once)
 		log.update_progress(4, log_names, checks).shared_through == before_first_step &&
 		putting_bytes(log) == 4);
 	log.append(b0, bytes('b'), store);
-	// put is enough, it need not be written
+	// put is enough: it need not be written
 	CHECK(log.update_progress(4, log_names, checks).shared_through == 0 && putting_bytes(log) == 8);
 	log.mark_written(a0);
 	CHECK(log.contains(a0) && !log.is_unwritten(a0) && putting_bytes(log) == 4);
@@ -185,15 +177,13 @@ TEST(log_holds_a_value_once_it_is_put_and_writes_it_once)
 	CHECK(store.put.size() == 4);
 }
 
-// The steps that the log has passed keep the names they had then: a name that a step did not have is not held, whatever
-// the later steps have. A partial sum of the handoff is held for its own shard alone: a node that moved to another
-// shard of the stage has none of the new shard's.
+// A name that a passed step did not have is not held, whatever the later steps have. A partial sum of the handoff is
+// held for its own shard alone.
 TEST(log_keeps_the_names_a_passed_step_had)
 {
 	Store store;
 	Log log(LogId{ r1, 0 });
-	// What a step (0 to 3) puts in the log on `shard`: the stage's output, the shard's partial sum of the
-	// handoff, and its table rows while `rows` is true.
+	// What a step (0 to 3) puts in the log: table rows only while `rows` is true.
 	bool rows = true;
 	int32_t shard = 1;
 	const auto names = [&](int32_t step) -> std::optional<std::vector<ValueName>> {
@@ -227,8 +217,8 @@ TEST(log_keeps_the_names_a_passed_step_had)
 	CHECK(log.update_progress(1, log_names(), checks) == (LogProgress{ 3, 3 }));
 }
 
-// The values that all nodes of the stage log alike and a shard's own partial sums are counted separately, and neither
-// waits for the other. A backfilled log has the first kind alone until the steps are computed. A gap ends the count.
+// Neither count waits for the other. A backfilled log has only the shared values until the steps are computed. A gap
+// ends a count.
 TEST(log_counts_shared_values_and_partial_sums_separately)
 {
 	Store store;
@@ -251,7 +241,6 @@ TEST(log_counts_shared_values_and_partial_sums_separately)
 	CHECK(log.update_progress(1, log_names, checks) == (LogProgress{ 3, 4 }));
 }
 
-// When the key changes, a step that lacked a value is looked at again: it may have other names now and be complete.
 TEST(log_checks_an_incomplete_step_again_when_its_names_change)
 {
 	Store store;
@@ -272,9 +261,8 @@ TEST(log_checks_an_incomplete_step_again_when_its_names_change)
 	CHECK(log.update_progress(0, log_names(false), checks).shared_through == 0);
 }
 
-// The progress does not count table rows. A backfilled log has none, and is complete all the same. The rows that the
-// node's own steps take from others are put all the same, and stay in the log for a replay, though a step before them
-// has none.
+// A backfilled log has no table rows and is complete all the same. The rows that the node's own steps took stay in the
+// log for a replay, though a step before them has none.
 TEST(log_progress_does_not_count_table_rows)
 {
 	Store store;
@@ -299,9 +287,7 @@ TEST(log_progress_does_not_count_table_rows)
 	CHECK(rows_only.empty() && rows_only.update_progress(1, log_names, checks) == LogProgress{});
 }
 
-// Asking for the progress costs only the steps it advances, however long the request is. At a stage without a handoff
-// there are no partial sums at any step; still no step past the first incomplete one is looked at. That one is looked
-// at again only when the value it lacked is put.
+// At a stage without a handoff no step has a partial sum, and still no step past the first incomplete one is looked at.
 TEST(log_progress_costs_only_the_steps_it_advances)
 {
 	Store store;
@@ -329,10 +315,6 @@ TEST(log_progress_costs_only_the_steps_it_advances)
 	CHECK(log.update_progress(7, log_names, checks).shared_through == 3);
 }
 
-// The logs of a node. They are found at process start, or created when a first value is put. Dropping a request drops
-// its logs at every stage and no other request's. A value is found in its log at any stage, written or not. It is read
-// by one read at a time. A failed read of a value that its log still holds is reported and does not change the log. A
-// failed read does not matter if the log was dropped meanwhile.
 TEST(logs_are_restored_found_read_and_dropped_by_request)
 {
 	Store store;
@@ -382,7 +364,6 @@ TEST(logs_are_restored_found_read_and_dropped_by_request)
 	CHECK(logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), false));
 }
 
-// The steps before a given one that have an unwritten value. A step counts until all its values are written.
 TEST(log_counts_a_step_as_unwritten_until_all_its_values_are_written)
 {
 	Store store;
@@ -401,9 +382,7 @@ TEST(log_counts_a_step_as_unwritten_until_all_its_values_are_written)
 	CHECK(log.count_unwritten_steps(2) == 1);
 }
 
-// shards_with_logged_values: a log with partial sums of the handoff gives their shards. A log without any gives its
-// stage's first shard, unless the node is at home on that stage or on it now. An empty log gives nothing. The most
-// recently used log comes first. count_unwritten_steps counts over all logs.
+// A log without partial sums gives its stage's first shard, unless the node is at home on that stage or on it now.
 TEST(logs_give_the_former_shards_a_node_is_asked_for)
 {
 	const Layout layout = make_block_layout(3, 2, 12, 1);

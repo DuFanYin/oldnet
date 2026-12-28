@@ -56,7 +56,7 @@ struct OneFetcher : lane_fixture::OneLane {
 		fetcher.on_run_changed(&on_demand_values);
 		advance();
 	}
-	// The lane does all it can now.
+	// The lane does all it can.
 	void advance()
 	{
 		while (lane.advance()) {
@@ -94,7 +94,7 @@ struct OneFetcher : lane_fixture::OneLane {
 					   parity_count },
 			node, peers_fixture::incarnation_of(node), now);
 	}
-	// What it asks for now, as in a node's reconcile.
+	// What it asks for at this moment, as in a node's reconcile.
 	OutgoingAsks make_asks()
 	{
 		if (lane.run())
@@ -116,7 +116,6 @@ inline std::vector<int32_t> nodes_asked_for(const OutgoingAsks &outgoing, const 
 			nodes.push_back(outgoing_ask.node);
 	return nodes;
 }
-// The names that the node was asked for.
 inline std::set<ValueName> names_asked_of(const OutgoingAsks &outgoing, int32_t node)
 {
 	std::set<ValueName> names;

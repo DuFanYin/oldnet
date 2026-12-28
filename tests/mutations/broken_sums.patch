@@ -9,18 +9,18 @@ diff --git a/runtime/node/compute.cpp b/runtime/node/compute.cpp
  #include <algorithm>
 +#include <cmath>
  #include <cstring>
+ #include <expected>
  
- #include "device/clock.h"
-@@ -538,6 +539,12 @@ std::vector<char> RealCompute::add_partial_sums(
+@@ -538,6 +539,12 @@
  	step.shard.runner()->work_outside_step([&] {
- 		sum = allreduce == head_allreduce ? best_argmax(partial_sums, why)
- 						  : sum_partial_sums(partial_sums, added_bytes, why);
-+		if (allreduce != head_allreduce &&
-+			sum.size() >= added_bytes) {  // broken: every word of the sum one unit in the last place up
-+			float *values = (float *)(sum.data() + sum.size() - added_bytes);
+ 		sum = allreduce == head_allreduce ? best_argmax(partial_sums)
+ 						  : sum_partial_sums(partial_sums, added_bytes);
++		if (allreduce != head_allreduce && sum &&
++			sum->size() >= added_bytes) {  // broken: every word of the sum one unit in the last place up
++			float *values = (float *)(sum->data() + sum->size() - added_bytes);
 +			for (size_t i = 0; i < added_bytes / sizeof(float); i++)
 +				values[i] = nextafterf(values[i], INFINITY);
 +		}
- 		return (uint64_t)(partial_sums.size() + 1) * sum.size();  // read, and written
+ 		const size_t sum_bytes = sum ? sum->size() : 0;
+ 		return (uint64_t)(partial_sums.size() + 1) * sum_bytes;  // read, and written
  	});
- 	if (sum.empty())

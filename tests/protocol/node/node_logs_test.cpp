@@ -1,6 +1,5 @@
-// Tests of one node (protocol/node/node.h): the logs of its requests. What a step takes and makes goes into its stage's
-// log. A dropped KV cache is made again from the log. A log is backfilled from the nodes of its stage. What a log holds
-// is given to those who ask, a few reads at a time. And a request's header is completed.
+// Tests of one node (protocol/node/node.h): what goes into the logs of its requests, how steps are replayed from a log,
+// how a log is backfilled, and how its values are given to others. Also the tokens that a request's header lacks.
 #include <cstdint>
 #include <cstdlib>
 #include <format>
@@ -41,10 +40,9 @@ struct AtStep0 : OneNode {
 
 // ---- a step's values in its stage's log
 
-// Each value of a step is written to its stage's log once, as the node comes to hold it: the input (stage 0's output),
-// the head's sum, the stage's own output; but not the request and not the token. The log includes step 0 once all its
-// values are handed to the storage, written or not. If the lane goes to another request before this one has ended, the
-// log stays, and the request's next run has it again. When the request ends, its log is dropped.
+// The request and the token do not go into the log of the stage. The log includes step 0 once all its values are handed
+// to the storage, written or not. If the lane goes to another request before this one has ended, the log stays, and the
+// request's next run has it again.
 TEST(node_logs_each_value_of_a_step_once)
 {
 	AtStep0 fixture;
@@ -78,10 +76,9 @@ TEST(node_logs_each_value_of_a_step_once)
 		!fixture.node.logs().find(fixture.log));
 }
 
-// A run with no KV cache replays the steps that its stage's log holds. Step 0's inputs are read from the storage and
-// asked of nobody. The step is computed as it was the first time, and what it makes, already in the log, is not written
-// again. Step 1 is not in the log, so its input is asked of stage 0. The lane of node 1 computed a's step 0, went to b,
-// and has a again.
+// The lane of node 1 computed step 0 of request a, went to request b, and has a again. The inputs of step 0 are read
+// from the storage and asked of nobody, and what the step makes is not written again. Step 1 is not in the log, so its
+// input is asked for.
 TEST(node_replays_the_logged_steps_in_a_run_without_a_kv_cache)
 {
 	AtStep0 fixture;
@@ -114,7 +111,6 @@ TEST(node_replays_the_logged_steps_in_a_run_without_a_kv_cache)
 	CHECK(!fixture.net.asked_any(fixture.input) && !fixture.net.asked_any(fixture.head_sum));
 }
 
-// A step's values are in memory while the step runs, and only in its stage's log afterwards (Graph::belongs_in_memory).
 // Node 6, on stage 2 of four, has made step 0 and loses its KV cache: it reads the step's input from its log again.
 // Then node 2 says that it is on the same shard, so node 6 may leave, and moves to the vacant shard 0. Its memory holds
 // nothing of stage 2, but it still gives stage 2's values from its log.
@@ -172,11 +168,10 @@ TEST(node_has_a_finished_steps_values_only_in_its_log)
 
 // ---- a log backfilled from the nodes of its stage
 
-// A node backfills its log from the nodes of its stage alone, with the values that all its shards take (shared_inputs).
-// It asks for five steps at once, as many as its downlink takes uplinks, and for more only once these are written. If
-// two nodes have a value, the one that is asked for fewer is asked. If they say later that their logs end sooner, as
-// nodes whose storage was wiped do, the steps past that are asked for no more within a refresh interval. Node 2 is on
-// shard 2 of two stages of two shards, its weights not loaded. Nodes 3 and 7 are on the other shard.
+// The node asks for five steps at once, as many as its downlink takes uplinks, and for more only once these are
+// written. If two nodes have a value, the one that is asked for fewer is asked. When they say later that their logs end
+// sooner, as nodes whose storage was wiped do, the steps past that are asked for at most a refresh interval more. Node
+// 2 is on shard 2 of two stages of two shards, with nodes 3 and 7 on the other shard of its stage.
 TEST(node_backfills_its_log_from_the_nodes_of_its_stage)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 2, .is_storage_empty = true });
@@ -288,7 +283,7 @@ TEST(node_backfills_no_more_steps_than_its_storage_can_take)
 
 // What no step waits for comes from at most five nodes at once: the weights of its own shard first, then its log, then
 // extra copies. Node 2 is alone on its shard, with nothing in its storage. The one node that holds its shard's weights
-// takes one of the five places, so the log is asked for four steps ahead, even while two ranges that came wait to be
+// takes one of the five slots, so the log is asked for four steps ahead, even while two ranges that came wait to be
 // written. Once its weights are stored it asks for five steps, and for no range of the other shard it is to hold until
 // its log is full.
 TEST(node_backfills_its_log_with_the_provider_slots_its_weights_leave)
@@ -356,10 +351,9 @@ TEST(node_backfills_its_log_with_the_provider_slots_its_weights_leave)
 
 // ---- what its logs hold, given to those who ask
 
-// A value that is only in the log is read from the storage once for all who ask meanwhile. It then stays in memory
-// until a lost piece of it can no longer be asked for again. While the step runs it is given from memory. An ask that
-// wants it only if it is held (Ask::only_if_held) is served too, since a value in the log is held. If it cannot be
-// read, the storage is wiped and the process restarted; but not if the request has ended and its log is dropped.
+// The value read stays in memory until a lost piece of it can no longer be asked for again. An ask with only_if_held
+// set is served too, since a value in the log is held. If the value cannot be read, the storage is wiped and the
+// process restarted, but not if the request has ended and its log is dropped.
 TEST(node_reads_a_logged_value_once_for_all_who_ask)
 {
 	AtStep0 fixture;
@@ -430,8 +424,8 @@ TEST(node_reads_a_logged_value_once_for_all_who_ask)
 	CHECK(fixture.storage.restarts == 1);
 }
 
-// A node that lacks pieces here and there of a value asks for each stretch of them in one datagram. All of them are
-// given once the value is read from the log. What it asked for before is not, as the later asks replace it.
+// The ranges asked for in one datagram are all sent once the value is read. What the same node asked for before is not:
+// the later asks replace it.
 TEST(node_sends_every_range_asked_for_of_a_logged_value)
 {
 	AtStep0 fixture;
@@ -462,11 +456,10 @@ TEST(node_sends_every_range_asked_for_of_a_logged_value)
 	CHECK(sent_pieces() == (std::vector<uint32_t>{ 0, 2, 4 }));
 }
 
-// A value in its logs is given whatever has become of the request here. Stage 0's output is in the logs of both stages,
-// as the node took it on stage 1 and made it on stage 0. It is read from one of them, once, and given to each node that
-// asked. If the storage cannot read it, the other log is not tried, because the whole storage is wiped. A value that is
-// not written yet can be asked for all the same. If the request ends while a value is read, those who wait for it are
-// told at once, and what was read is given to nobody and dropped.
+// Stage 0's output is in the logs of both stages, as the node made it on stage 0 and took it on stage 1. It is read
+// from one of them, once. If the storage cannot read it, the other log is not tried, because the whole storage is
+// wiped. A value that is not written yet can be asked for all the same. If the request ends while a value is read,
+// those who wait for it are told at once, and nobody is given what was read.
 TEST(node_provides_logged_values_of_a_request_it_no_longer_computes)
 {
 	const RequestId request_a{ 5, 2 }, request_b{ 6, 1 };
@@ -520,9 +513,8 @@ TEST(node_provides_logged_values_of_a_request_it_no_longer_computes)
 	CHECK(fixture.node.memory_bytes() < memory_before);
 }
 
-// An ask is judged by when it came, not by when it is answered. An ask that crossed the value on its way does not have
-// it sent twice, though the value is read from the log and answered long after. An ask that comes later does, since
-// what was sent was lost.
+// An ask that crossed the value on its way does not have it sent twice, though the value is read from the log long
+// after. An ask that comes later does, since what was sent was lost.
 TEST(node_judges_an_ask_by_when_it_arrived)
 {
 	AtStep0 fixture;
@@ -540,9 +532,9 @@ TEST(node_judges_an_ask_by_when_it_arrived)
 	CHECK(fixture.net.count_pieces(fixture.output) == 2 && fixture.storage.log_reads.size() == 1);
 }
 
-// A node answers each value it is asked for in the datagram that answers the ask (Answer). The value is held, with
-// nothing queued before it. Or it is held in the log and still to be read. Or it is not held and the ask is kept, for a
-// later step of the request it computes. Or it is not held, for a request that neither its lane nor its logs know.
+// The value is held, with nothing queued before it. Or it is held in the log and still to be read. Or it is not held
+// and the ask is kept, for a later step of the request that the node computes. Or it is not held, for a request that
+// neither its lane nor its logs know.
 TEST(node_answers_whether_it_holds_a_value_or_keeps_the_ask)
 {
 	AtStep0 fixture;
@@ -578,9 +570,9 @@ TEST(node_answers_whether_it_holds_a_value_or_keeps_the_ask)
 	CHECK(ask_for({ fixture.input, other }) == (Answers{ held_answer(fixture.input), Answer{ other } }));
 }
 
-// A node reads three values of its logs at a time, the first asked for first, and tells those who ask that it is
-// reading. So what it holds in memory for others does not grow with their number. Three nodes ask for the same three
-// values, and one of them for a fourth. Each value is read once and given to every node that asked for it.
+// The limit keeps what the node holds in memory for others from growing with their number. Three nodes ask for the same
+// three values, and one of them for a fourth. Each value is read once, in the order asked for, and given to every node
+// that asked for it.
 TEST(node_reads_three_logged_values_at_a_time)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1) });
@@ -644,10 +636,10 @@ TEST(node_reads_three_logged_values_at_a_time)
 
 // ---- its request headers
 
-// The tokens that a header lacks are asked of a node that says it has more of them, of that node alone, as background
-// priority, and only so many at once. Once every token is in the storage, the run ends and the request's logs are
-// dropped, though nobody said that the request ended. The node still reports the tokens, and gives them from its
-// storage. Node 1 is on the last stage, where no step takes a token.
+// Node 1 is on the last stage, where no step takes a token. It asks for the missing tokens only of a node that says it
+// has more of them, at most max_header_names at once, with background priority. Once every token is in the storage, the
+// run ends and the request's logs are dropped, though nobody said that the request ended. The node still reports the
+// tokens, and gives them from its storage.
 TEST(node_fetches_the_tokens_missing_from_a_request_header)
 {
 	const RequestId request_a{ 5, 1 };

@@ -1,5 +1,4 @@
-// Tests of the events between two states of a node (protocol/node/state.h), on states made by hand. Each event comes
-// where it is due and nowhere else, and a step counts each time it is begun.
+// Tests of the events between two states of a node (protocol/node/state.h), on states made by hand.
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -13,8 +12,6 @@ using namespace protocol;
 
 namespace {
 
-// A node on shard 3, loaded, that stores shards 3 and 7 and computes request 2 of requester 20. Its KV cache is through
-// step 4, and it has begun step 5.
 NodeState computing_state()
 {
 	NodeState state;
@@ -52,7 +49,6 @@ TEST(state_gives_no_event_for_the_rest_of_the_lane_record)
 {
 	NodeState before = computing_state(), after = before;
 	CHECK(events_text(before, before) == "");
-	// no event is about the rest of the lane record
 	after.lane_record.first_missing_token_step = 3;
 	after.lane_record.has_request = true;
 	after.lane_record.log_progress = LogProgress{ 4, 4 };
@@ -158,8 +154,8 @@ TEST(state_gives_an_event_for_each_request_and_step)
 		"request_started requester=20 request=2; step_done step=4; step_started step=5");
 }
 
-// A step counts as often as it is begun. If the KV cache is dropped and the step begins again within one input, the
-// record looks the same as before.
+// If the KV cache is dropped and the step begins again within one input, the lane record looks the same as before. Only
+// the KV cache's version tells the two apart.
 TEST(state_gives_an_event_for_each_dropped_kv_cache)
 {
 	NodeState before = computing_state(), after = before;

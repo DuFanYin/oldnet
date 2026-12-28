@@ -2,6 +2,26 @@
 
 namespace protocol {
 
+FetchTarget::FetchTarget(int32_t node, bool is_holder)
+	: node(node),
+	  is_holder(is_holder)
+{
+}
+
+FetchTarget::FetchTarget(const FetchHook::ProducerChoice &choice)
+	: node(choice.node),
+	  producer_choice(choice)
+{
+}
+
+FetchTarget::FetchTarget(const Holders::NextCandidate &next)
+	: node(next.node),
+	  cursor(next.cursor),
+	  round_done(next.round_done),
+	  waits_for_slot(next.waits_for_slot)
+{
+}
+
 TargetRole FetchTarget::role() const
 {
 	if (is_holder)

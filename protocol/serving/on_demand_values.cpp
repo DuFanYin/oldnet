@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "protocol/base/formats.h"
+#include "protocol/base/reduce.h"
 
 namespace protocol {
 
@@ -114,7 +115,6 @@ std::vector<ValueName> OnDemandValues::take_readable_rows()
 	return readable;
 }
 
-// The compute side makes one at a time. It needs the shard's weights and the last stage's output of the step.
 void OnDemandValues::start_head(const ValueName &partial_sum)
 {
 	const bool is_busy =
@@ -186,6 +186,14 @@ std::vector<ValueName> OnDemandValues::take_expired_values(uint64_t now, uint64_
 	std::erase_if(produced_, is_expired);
 	produced_since_.reset_to(earliest);
 	return expired;
+}
+
+uint64_t OnDemandValues::max_memory_bytes(const Layout &layout)
+{
+	const uint64_t steps = (uint64_t)layout.P * fetch_ahead_steps;
+	const uint64_t head_partial_sums = steps * (local_argmax_bytes + value_overhead_bytes);
+	const uint64_t row_jobs = (uint64_t)layout.table_stages.size() * steps * value_overhead_bytes;
+	return head_partial_sums + row_jobs;
 }
 
 }  // namespace protocol

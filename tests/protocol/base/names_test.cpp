@@ -1,4 +1,4 @@
-// Tests of the names (protocol/base/names.h): how request ids and value names are printed and ordered.
+// Tests of the names (protocol/base/names.h).
 #include "protocol/base/names.h"
 #include "tests/check.h"
 
@@ -20,7 +20,7 @@ TEST(names_are_printed_in_their_notation)
 	CHECK(tables_name(1, 4).str() == "T(1,4)");
 }
 
-// Names are ordered by kind and by stage or shard, then by step, and by request last.
+// The order is by stage or shard, slice, all-reduce and kind, then by step, and by request last.
 TEST(names_are_ordered_by_kind_place_step_and_request)
 {
 	const RequestId earlier{ 640, 7 }, later{ 641, 7 };

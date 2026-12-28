@@ -40,7 +40,7 @@ struct MissingStageOutput : OneNode {
 	{
 		return make_parity(stage_output, bytes, first * piece_bytes, count);
 	}
-	bool has_computed_with_it() const  // the step is computed with it
+	bool has_computed_with_it() const
 	{
 		return compute.jobs.size() == 1 &&
 			compute.jobs[0].hidden_state == Bytes(bytes.begin() + 8, bytes.end());
@@ -66,7 +66,6 @@ TEST(node_asks_for_nothing_past_the_last_window_of_a_value)
 
 // ---- parities
 
-// If one piece of a parity group is missing, it is made at once from the parity and the others.
 TEST(node_rebuilds_the_only_missing_piece_of_a_parity_group)
 {
 	for (uint32_t lost = 0; lost < 4; lost++) {
@@ -81,8 +80,7 @@ TEST(node_rebuilds_the_only_missing_piece_of_a_parity_group)
 	}
 }
 
-// If two are missing, the parity is kept, and makes the second once the first has come. A parity whose pieces have all
-// come is of no use, nor is one whose group is not in the value.
+// Two parities are not kept: one whose pieces have all come, and one whose group is not in the value.
 TEST(node_keeps_a_parity_until_only_one_piece_of_its_group_is_missing)
 {
 	MissingStageOutput fixture;
@@ -102,15 +100,19 @@ TEST(node_keeps_a_parity_until_only_one_piece_of_its_group_is_missing)
 	CHECK(fixture.has_computed_with_it());
 }
 
-// Parities that come before their pieces: only the later one is kept.
+// Both parities come before any piece of their groups, pieces 0 and 1 and pieces 2 and 3. Piece 3 makes piece 2 with
+// the later one. Piece 1 would make piece 0 with the first one.
 TEST(node_keeps_only_the_later_of_two_parities)
 {
 	MissingStageOutput fixture;
 	fixture.receive_value(fixture.parity(0, 2));
-	fixture.receive_value(fixture.piece(1));
+	const uint64_t memory_with_one = fixture.node.memory_bytes();
 	fixture.receive_value(fixture.parity(2, 2));
-	CHECK(fixture.compute.jobs.empty());
+	CHECK(fixture.node.memory_bytes() == memory_with_one);
+	fixture.receive_value(fixture.piece(1));
 	fixture.receive_value(fixture.piece(3));
+	CHECK(fixture.compute.jobs.empty());
+	fixture.receive_value(fixture.piece(0));
 	CHECK(fixture.has_computed_with_it());
 }
 
@@ -125,10 +127,9 @@ TEST(node_takes_a_value_of_one_piece_from_its_parity)
 	CHECK(fixture.lane.record().has_request && fixture.unused_pieces() == 0);
 }
 
-// The pieces a node sends are followed by their parity (Settings::parity). Node 2 is asked for its stage's output of
-// step 0, which has four pieces: it sends the four and their parity, which makes any one of them from the other three.
-// Asked for the request, which is one piece, it sends the piece twice. Without the setting it sends the pieces alone.
-// As asks are not kept here, the parities are the only words of an optimization that it says (Node::Counts).
+// Node 2 is asked for its stage's output of step 0, which has four pieces, and for the request, which is one piece: the
+// parity of one piece is that piece again. Asks are not kept here, so the parities are the only words of an
+// optimization that the node says (Node::Counts).
 TEST(node_sends_a_parity_after_the_pieces_of_a_value)
 {
 	const RequestId request_a{ 9, 1 };
@@ -224,9 +225,9 @@ struct LosingPieces : MissingStageOutput {
 
 }  // namespace
 
-// What came after a piece shows that the piece was lost, once the jitter span (4 ms) has passed. The piece is then
-// asked for as lost at once, not a retry interval after the last piece. Here a parity comes with two pieces of its
-// group missing: those two are asked for, and nothing else. If one of them comes within the span, nothing is asked for.
+// What came after a piece shows that the piece was lost, once the jitter span (4 ms) has passed. Here a parity comes
+// with two pieces of its group missing: those two are asked for, and nothing else. If one of them comes within the
+// span, nothing is asked for.
 TEST(node_asks_at_once_for_the_pieces_a_parity_shows_lost)
 {
 	for (const bool one_comes_late : { false, true }) {
@@ -344,11 +345,7 @@ NodeMessage message_at_first_step(const OneNode &fixture, int node, const Reques
 
 }  // namespace
 
-// A node counts each word that only an optimization says, once (Counts::optimization_words): a refresh of kept asks,
-// the answer to a refresh, an ask marked as lost, an answer that an ask is kept, an ask only for what is held now for a
-// value that a step waits for, a parity. The words of the core protocol are not counted. Among those are asks for
-// ranges of weights that also ask only for what is held now. The words of kept asks and the parities are also counted
-// on their own. The mark of a lost value serves both, and is in neither of the two.
+// Asks for ranges of weights also ask only for what is held, but they are words of the core protocol.
 TEST(node_counts_no_words_of_the_core_protocol_as_optimization_words)
 {
 	OneNode fixture({ .is_storage_empty = true });  // it pulls its shard's weights
@@ -360,7 +357,7 @@ TEST(node_counts_no_words_of_the_core_protocol_as_optimization_words)
 		std::format("{} asks for slots, {} optimization words", words.slot_asks, words.total()));
 }
 
-// Node 3 leaves an ask with it, refreshes it, and is given the value.
+// Node 3 leaves an ask with the node, refreshes it, and is given the value.
 TEST(node_counts_the_optimization_words_about_asks_it_keeps)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 2 });

@@ -1,14 +1,14 @@
-"""What one event costs a device's core as the network grows, run: the target layout (20 x 16) with one, three and five
-copies of the model (320, 960, 1600 nodes), three quarters of the nodes killed at random at 30 s, 120 s simulated, the
-protocol's own work counted on the host (simulate --protocol-cost). tests/scale_bounds.py checks the code for what
-walks the nodes; this, what runs: the periods and the decisions after a mass kill included.
+"""Checks by simulation that what one input costs a node does not grow with the network.
 
-  tests/scale_dynamic.py <simulate> <out dir>   exit 0 if one input's instructions at the most (any device, by the
-                                                input's kind) grow less than half from 320 nodes to 1600, and the most
-                                                one input costs a device's core is under a tenth of a refresh interval;
-                                                else each that does not hold, and exit 1. <out dir>/<nodes>.txt: each
-                                                run's output; <nodes>.events: its events (common/line.h), whose lines
-                                                `counts inputs`, one a node, are what is read
+It runs the 20 x 16 layout with one, three and five copies of the model (320, 960 and 1600 nodes) for 120 s simulated,
+with three quarters of the nodes killed at random at 30 s. The simulator counts the protocol's instructions on the host
+(--protocol-cost).
+
+  tests/scale_dynamic.py <simulate> <out dir>   exit 0 if, of each kind of input, the costliest takes at most
+                                                GROWTH_MOST times as many instructions at 1600 nodes as at 320, and no
+                                                input takes a device's core more than a tenth of a refresh interval;
+                                                else 1, with each that does. A run's output is in <out dir>/<nodes>.txt,
+                                                its events in <nodes>.events
 """
 import subprocess
 import sys
@@ -25,8 +25,8 @@ POLL_MS = 1000
 
 
 def run(simulate, out, k):
-    """(how many nodes, ({an input's kind: (its instructions at the most, the device)}, the longest on a device's core,
-    ms), or None when nothing was counted)"""
+    """Runs one simulation: the number of nodes, and ({kind of input: (most instructions of one, the device)}, the
+    longest that one takes a device's core, in ms), or None if nothing was counted."""
     nodes = 320 * k
     args = [simulate, "--stages", "20", "--shards-per-stage", "16", "--replication", str(k),
             "--extra-nodes", "0", "--shards-per-node", "5",

@@ -1,6 +1,5 @@
 // Tests of what a node asks for (protocol/exchange/missing_values.h): the ranges its storage pulls, what its headers
-// lack, and what the run's missing inputs need. The missing values that are updated in place always equal those
-// computed from scratch.
+// lack, and what the run's missing inputs need.
 #include <cstdint>
 #include <format>
 #include <set>
@@ -37,9 +36,7 @@ std::vector<ValueName> names(const std::vector<MissingValue> &missing_values)
 
 }  // namespace
 
-// The first copy of the weights of the node's shard is pulled with two ranges from each provider and takes that many
-// slots. An extra copy has the lowest priority and takes no slots, and while something more urgent is fetched, only the
-// ranges already asked for go on.
+// An extra copy takes no slots. While something more urgent is fetched, only its ranges already asked for go on.
 TEST(missing_values_have_two_ranges_for_each_provider)
 {
 	const Layout layout = make_block_layout(2, 1, 5, 1);
@@ -76,9 +73,8 @@ TEST(missing_values_have_two_ranges_for_each_provider)
 		from_two.missing_values.size());
 }
 
-// What a header lacks is asked from the node that said it has it, while that node answers. The request itself comes
-// first, then its tokens from the first missing one up to what that node has. At most max_header_names are asked for at
-// once, and none that the run is fetching. Once the header has caught up, the entry is dropped.
+// At most max_header_names are asked for at once, and none that the run is fetching. Once the header has caught up, the
+// entry is dropped.
 TEST(missing_values_of_a_header_are_asked_from_the_node_that_reported_them)
 {
 	using namespace peers_fixture;
@@ -100,7 +96,7 @@ TEST(missing_values_of_a_header_are_asked_from_the_node_that_reported_them)
 		first[0].only_from_likely_holder && first[0].priority == Priority::background &&
 		first[0].blocked_since == BlockedSince::not_blocking);
 	node.store_request();  // the prompt is one step: tokens are missing from step 1 on
-	const int32_t first_missing = node.headers.first_missing_token_step(node.request);
+	const int32_t first_missing = node.headers.first_missing_token_step(node.request).value();
 	const std::vector<MissingValue> tokens = find_header_values_to_fetch(
 		world.membership.peer_records, node.headers, request_holders.sources(), nullptr, now);
 	CHECK(tokens.size() == (size_t)max_header_names && tokens[0].name == token_name(node.request, first_missing) &&
@@ -120,9 +116,6 @@ TEST(missing_values_of_a_header_are_asked_from_the_node_that_reported_them)
 	CHECK(request_holders.sources().empty());
 }
 
-// Which values are asked for each missing input. The request itself is asked from the node said to have it. A value is
-// asked for unless the lane has it. The log backfill comes last: it asks nodes of the same stage, blocks nothing, and
-// leaves out what a log here already has.
 TEST(missing_values_follow_from_the_run_inputs)
 {
 	OneLane node(1);
@@ -174,10 +167,8 @@ TEST(missing_values_follow_from_the_run_inputs)
 		find_log_backfill(node.env, node.lane, no_step, 0).empty());
 }
 
-// An all-reduce that is being fetched is updated value by value. Whatever values are stored and dropped, in any order,
-// its missing values equal those computed from scratch. This includes the head, which gathers partial sums of other
-// stages, and all-reduces in slices. While the sum is missing it is asked only from a holder, and each missing partial
-// sum is asked for.
+// Values are stored and dropped at random for three all-reduces of one step: two of the node's own stage, in slices or
+// whole, and the head's, which gathers partial sums of stage 1.
 TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 {
 	uint32_t random_state = 12345;
@@ -185,7 +176,7 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 		return (random_state = random_state * 1103515245u + 12345u) / 65536u % limit;
 	};
 	int done_count = 0,
-	    missing_sum_count = 0;  // how often an all-reduce was done, and how often its sum was missing
+	    missing_sum_count = 0;  // how often an all-reduce lacked nothing, and how often its sum was missing
 	for (const bool is_sliced : { false, true }) {
 		// two stages of four shards, two nodes each; node 1 is on shard 1
 		const Layout layout = make_block_layout(2, 4, 16, 1);
@@ -242,8 +233,8 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 				CHECK(false, std::format("after {} changes, in slices {}", change, is_sliced));
 				return;
 			}
-			for (const RunInputTable::InputEntry &entry : missing_value_table.inputs())
-				done_count += entry.allreduce->is_done;
+			for (const RunInput &input : inputs)
+				done_count += find_missing_values(run_context, { input }).empty();
 			// once this shard's own partial sum of the head is here, the ones it gathers are not needed;
 			// nothing that is here is asked for
 			for (const MissingValue &missing_value : fetch_table.missing_values())

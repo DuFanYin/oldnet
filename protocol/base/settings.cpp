@@ -162,7 +162,6 @@ double step_uplink_bytes(int P, const GroupConfig &group_config, int stage, int 
 	const size_t other_stages = group_config.model.stages.size() - 1;
 	const bool is_last_stage = (size_t)stage == other_stages;
 	if (is_last_stage) {
-		// the head's input, the last token's part of the stage output, goes to a node of each other stage
 		const double head_input_bytes = wire_bytes(stage_shape.output_bytes_per_token);
 		return uplink_bytes + (double)other_stages * head_input_bytes;
 	}

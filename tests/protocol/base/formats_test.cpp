@@ -1,5 +1,4 @@
-// Tests of the byte formats (protocol/base/formats.h): each value decodes to what was encoded, and malformed bytes are
-// rejected.
+// Tests of the byte formats (protocol/base/formats.h).
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -18,7 +17,7 @@ TEST(formats_request_decodes_to_what_was_encoded)
 	const Request no_prompt{ .id = { 640, 8 }, .n_gen = 1, .chunk_len = 8, .prompt = {} };
 	CHECK(encode_request(no_prompt).size() == 20);
 	CHECK(decode_request(encode_request(no_prompt)) == no_prompt);
-	// a prompt length that does not match the bytes, either way, or is negative
+	// no fields; a prompt length that does not match the bytes, either way; a negative one
 	CHECK(!decode_request({}));
 	CHECK(!decode_request(std::vector<char>(bytes.begin(), bytes.end() - 1)));
 	std::vector<char> longer = bytes;

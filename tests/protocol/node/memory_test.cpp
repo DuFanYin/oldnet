@@ -48,7 +48,6 @@ MemoryBudget budget(const Settings &settings = {}, const Layout &on_layout = lay
 
 }  // namespace
 
-// The values of the request it computes.
 TEST(memory_counts_the_values_of_the_request_computed)
 {
 	const BytesPerToken bytes_per_token = value_bytes();
@@ -88,15 +87,13 @@ TEST(memory_counts_the_values_of_the_request_computed)
 		steps * (chunk * 2 * bytes_per_token.stage_output + 4 + 6 * value_overhead_bytes));
 }
 
-// What it holds for others.
 TEST(memory_counts_what_is_held_for_other_nodes)
 {
 	// What it reads from its storage for others: six ranges of weights (three for a first copy, three for an extra
 	// copy), and as many bytes again from its logs (three for what a step waits for, three for a backfill).
 	const uint64_t reads = 12 * (range + value_overhead_bytes);
 	CHECK(LocalValues::max_read_bytes(make_group_config({}, {})) == reads);
-	// That, and the windows that wait for its uplink: one for each other shard of its stage, each shard of the next
-	// stage, and a node that pulls.
+	// That, and the windows that wait for its uplink.
 	const uint64_t for_peers = budget().for_peers;
 	CHECK(for_peers > reads + 9 * window);
 	// twice the uplink: windows twice as large
@@ -150,8 +147,7 @@ TEST(memory_for_peers_counts_no_bytes_of_table_rows)
 	}
 }
 
-// Its tables grow with the number of nodes, with its uplink (the pieces it sent within a failure timeout) and with the
-// length of a request.
+// The uplink counts by the pieces that a node sent within a failure timeout.
 TEST(memory_of_the_tables_grows_with_nodes_uplink_and_request_length)
 {
 	const uint64_t tables = budget().bookkeeping;
@@ -160,8 +156,8 @@ TEST(memory_of_the_tables_grows_with_nodes_uplink_and_request_length)
 	// A position of a request takes a token as received, a token as read, and its place in the header. Each
 	// requester it keeps takes an entry.
 	const uint64_t n_ctx = Settings{}.n_ctx, bytes_per_position = 2 * 4 + RequestHeaders::bytes_per_token;
-	const uint64_t arriving_bytes_per_position =
-		4;  // in the pieces of a request that is arriving, one from each requester
+	// in the pieces of a request that is arriving, one from each requester
+	const uint64_t arriving_bytes_per_position = 4;
 	CHECK(budget({ .n_ctx = 2 * (int)n_ctx }).bookkeeping - tables ==
 		n_ctx * (bytes_per_position + Settings{}.max_requesters * arriving_bytes_per_position));
 	CHECK(RequestHeaders::max_memory_bytes((int)n_ctx, 3) ==

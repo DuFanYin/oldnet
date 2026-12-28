@@ -11,8 +11,7 @@
 
 namespace protocol {
 
-// A request's headers are stored as a log with no stage: the request and its tokens, by name. What the node says of the
-// request is stored apart, as its mark (RequestMark).
+// A request's headers are stored as a log with no stage: the request and its tokens, by name.
 inline LogId header_log_id(const RequestId &request) { return LogId{ .request = request, .stage = no_stage }; }
 inline bool is_header_log(const LogId &id) { return id.stage == no_stage; }
 
@@ -22,30 +21,29 @@ struct StoredLog {
 	std::vector<ValueName> names;
 };
 
-// What waits for a request to the storage. The storage is given to the requests in this order, the first tier first.
+// What waits for an access to the storage. The storage serves the accesses in this order, the first tier first.
 enum class StorageTier : uint8_t {
-	// A step waits for it: table rows, for this node or for another one.
+	// A step waits for it, of this node or of another one: table rows, or a logged value that this node's step
+	// needs.
 	step = 0,
 	// The next step waits for it: a value or a mark written, a log dropped. A node begins no step while the writes
-	// of its log are behind (max_unwritten_steps in serving/log.h). These writes are few and short, so what they go
-	// before hardly waits.
+	// of its log are behind (max_unwritten_steps in protocol/serving/log.h).
 	log = 1,
 	// Another node waits for it, or a load: a range of weights or a logged value read for another node, a shard
-	// loaded. What is read for others goes no faster than the uplink sends it. So a load beside it takes little
-	// longer.
+	// loaded.
 	others = 2,
 	// Nothing waits for it soon: any other write.
 	write = 3,
 };
 inline constexpr bool is_write(StorageTier tier) { return tier == StorageTier::log || tier == StorageTier::write; }
-// Whether requests of this tier have one piece each in turn. A load takes long, and what is read for others would wait
-// for all of it. Requests of the other tiers are done in the order they were asked: so a value put later is never in
+// Whether the accesses of this tier have one part each in turn, so that a load does not hold up what is read for
+// others. The accesses of the other tiers are done in the order they were asked: so a value put later is never in
 // storage without the values put before it, wherever the writes stop.
 inline constexpr bool takes_turns(StorageTier tier) { return tier == StorageTier::others; }
 
 // A node's storage: weights and tables, and the requests' logs and marks. What is written outlives the process. Reads
 // and writes happen off the node's loop. Their results come later as StorageAnswer inputs, never from within the call.
-// The default implementation keeps nothing.
+// The default implementation keeps nothing and answers nothing.
 struct NodeStorage {
 	virtual ~NodeStorage() = default;
 
@@ -59,8 +57,8 @@ struct NodeStorage {
 	// ---- weights and tables
 	// All in ranges. offset: where the range begins in the whole object. read_range reads a range for another node
 	// and answers `range_read`. write_range writes a fetched range and answers `range_written`. mark_object_stored
-	// is called once every range of an object is written (whole: its range 0). From then on the storage holds the
-	// object, across restarts.
+	// is called once every range of an object is written (whole: its range 0). Once that is written too, the
+	// storage holds the object across restarts.
 	virtual void read_range(const ValueName & /*range*/, uint64_t /*offset*/, size_t /*bytes*/) {}
 	virtual void write_range(const ValueName & /*range*/, uint64_t /*offset*/, std::vector<char> &&) {}
 	virtual void mark_object_stored(const ValueName & /*whole*/) {}
@@ -75,22 +73,21 @@ struct NodeStorage {
 	// ---- the requests' logs and marks
 	// Appends a value to a log. Values are written in the order they were appended. A name appended again is not
 	// written again. The bytes are shared, not copied: they stay alive until written, whatever the node drops
-	// meanwhile. Answers `log_written` for each value, unless its log is dropped before it is written.
+	// meanwhile. Answers `log_written` for each value written; there is none if the log is dropped first.
 	virtual void append_log(const LogId &, const ValueName &, std::shared_ptr<const std::vector<char>>) {}
 	// Reads a value of a log and answers `log_read`. A value not yet written is served from memory. is_for_step: a
 	// step of this node waits for it (false: another node does).
 	virtual void read_log(const LogId &, const ValueName &, bool /*is_for_step*/) {}
-	// Drops the whole log, written or not. What is appended to it afterwards begins a new log.
+	// Drops the whole log, written or not. What is appended to it afterwards begins an empty one.
 	virtual void drop_log(const LogId &) {}
-	// Writes a mark. It is written after every value and mark put before it, and before any log dropped after it
-	// takes effect. Answers `mark_written` for each, in order.
+	// Writes a mark. It is written after every value and mark put before it, and before a log dropped after it is
+	// gone. Answers `mark_written` for each, in order.
 	virtual void write_mark(const RequestMark &) {}
 
 	// ---- what cannot be read
 	// A value that a log holds could not be read: the storage is corrupt, and nothing in it is trusted. The host
-	// must wipe it and restart the process, which then comes back like any node with a wiped storage. This may
-	// happen at once, without the call returning, or later: nothing the process does from here on counts. A storage
-	// that cannot write what it is given does the same by itself.
+	// must wipe it and restart the process. This may happen at once, without the call returning, or later: nothing
+	// the process does from here on counts. A storage that cannot write what it is given does the same by itself.
 	virtual void wipe_and_restart() {}
 };
 

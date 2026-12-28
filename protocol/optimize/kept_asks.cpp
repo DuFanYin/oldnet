@@ -71,10 +71,9 @@ KeptAskFetcher::ProducerRank KeptAskFetcher::rank_by_record(int32_t node, const 
 										    : ProducerRank::not_producer;
 }
 
-// A node that has not answered counts only if it is the counterpart. The layout's own ranks as `soon`: when a request
-// starts nobody has heard anybody, and all askers would otherwise go to the few nodes they have heard. One that stands
-// in for a failed node is `unconfirmed`: only the roster says where it is, so any node that answers and will produce
-// the value comes first.
+// Only the counterpart counts. The one that the layout gives ranks as `soon`: when a request starts nobody has heard
+// anybody, and all askers would otherwise go to the few nodes they have heard. One that stands in for a failed node is
+// `unconfirmed`: any node that answers and will produce the value comes first.
 KeptAskFetcher::ProducerRank KeptAskFetcher::rank_of_silent_node(
 	int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
@@ -85,11 +84,8 @@ KeptAskFetcher::ProducerRank KeptAskFetcher::rank_of_silent_node(
 	return fetcher_.holders().is_stand_in(missing_value, node) ? ProducerRank::unconfirmed : ProducerRank::soon;
 }
 
-// What a node is as the one to leave an ask with, for a value that no node is known to hold.
-//
-// A node that answers is judged by its record. But a record from before the value went missing
-// (FetchState::missing_since) says less than the node has done by now. So the counterpart ranks as `soon` until a newer
-// record says `later`.
+// A node that answers is judged by its record. A record from before the value went missing (FetchState::missing_since)
+// says less than the node has done since. So the counterpart ranks as `soon` until a later record says `later`.
 KeptAskFetcher::ProducerRank KeptAskFetcher::rank_to_leave_ask_with(
 	int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
@@ -106,7 +102,8 @@ KeptAskFetcher::ProducerRank KeptAskFetcher::rank_to_leave_ask_with(
 	if (is_of_its_request_alone && computes_another && !is_outdated)
 		return ProducerRank::not_producer;
 	const ProducerRank rank = rank_by_record(node, missing_value.name, now);
-	if (rank == ProducerRank::later && is_counterpart && missing_value.name.request && is_outdated)
+	const bool may_have_advanced = is_outdated && missing_value.name.request;
+	if (is_counterpart && may_have_advanced && rank == ProducerRank::later)
 		return ProducerRank::soon;
 	return rank;
 }
@@ -157,7 +154,7 @@ FetchHook::ProducerChoice KeptAskFetcher::choose_producer(
 	const bool will_ask_next_candidate = producer.node == no_node &&
 		!(missing_value.can_be_summed_here && fetcher_.find_table(store)->are_partial_sums_expected(fetch));
 	const bool is_with_producer = is_ask_kept && producer.node != no_node && producer.node == fetch.asked_node();
-	// The ask went to another node since, or does so now.
+	// The ask is with another node than the one that said it keeps it, or goes to one in this attempt.
 	if (!is_ask_kept || will_ask_next_candidate)
 		kept_ask.kept_answer = {};
 
@@ -193,22 +190,23 @@ void KeptAskFetcher::on_nodes_changed(const std::vector<int32_t> &nodes)
 			record_produced(peer->node_record.shard, peer->lane.record.kv_cache_step);
 }
 
-// The farthest step known to be computed on a stage: by what the nodes said, or by the last generated token, for which
-// every stage computed its step. The prompt's tokens are there from the start and prove nothing.
+// By what the nodes said, or by the last generated token: every stage computed its step. The prompt's tokens are there
+// from the start and prove nothing.
 int32_t KeptAskFetcher::last_produced_step(int stage) const
 {
 	if (stage == no_stage)
 		return before_first_step;
 	const RequestHeaders::LoadedRequest *loaded_request = lane_.loaded_request();
-	const int32_t first_missing_token_step = request_headers_.first_missing_token_step(lane_.request());
-	const bool is_token_made =
-		loaded_request && first_missing_token_step >= loaded_request->steps.prompt_step_count();
+	const std::optional<int32_t> first_missing_token_step =
+		request_headers_.first_missing_token_step(lane_.request());
+	const bool is_token_made = loaded_request && first_missing_token_step &&
+		*first_missing_token_step >= loaded_request->steps.prompt_step_count();
 	return std::max(
-		produced_through_[(size_t)stage], is_token_made ? first_missing_token_step - 1 : before_first_step);
+		produced_through_[(size_t)stage], is_token_made ? *first_missing_token_step - 1 : before_first_step);
 }
 
-// Whether the ask's node is behind its stage by more than one step (its record may be one step old), or nothing fresh
-// is known of it. Then others likely have the value, even if their records do not show it.
+// Whether the node that the ask is left with is behind its stage by more than one step (its record may be one step
+// old), or nothing fresh is known of it. Then others likely have the value, even if their records do not show it.
 bool KeptAskFetcher::is_producer_behind(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
 	if (!fetch.is_ask_left_with_producer())
@@ -231,11 +229,10 @@ static bool start_search_if_due(uint64_t &searched_at, uint64_t since, uint64_t 
 	return true;
 }
 
-// Other holders are looked for only once the value blocks a step. If the ask's node is behind, the search starts at
-// once (if nothing fresh is known of the node: after a retry interval, when its answer would have come), and the next
-// candidate is asked at every retry interval. If the node is not behind, nobody has the value yet. The other producers
-// will have it at about the same moment, and asking them just then would bring the whole value twice. So the search
-// then runs once per refresh interval.
+// Other holders are looked for only once the value blocks a step. If the node that the ask is left with is behind, the
+// search starts at once, or after a retry interval if nothing fresh is known of that node, and the next candidate is
+// asked at every retry interval. If the node is not behind, the search runs once per refresh interval: the other
+// producers have the value at about the same moment, and asking them just then would bring it twice.
 FetchHook::ExtraSearch KeptAskFetcher::choose_extra_search(
 	LocalStore store, const MissingValue &missing_value, const FetchState &fetch, uint64_t now)
 {
@@ -250,7 +247,7 @@ FetchHook::ExtraSearch KeptAskFetcher::choose_extra_search(
 	// Since when the value blocks the step.
 	uint64_t since = fetch.missing_since();
 	if (missing_value.blocked_since == BlockedSince::compute_stopped && lane_.run())
-		since = std::max(since, lane_.run()->kv_cache.idle_since);
+		since = std::max(since, lane_.run()->kv_cache.idle_since.value_or(since));
 	uint64_t wait = refresh_interval;
 	if (is_behind)
 		wait = has_fresh_record ? 0 : retry_interval;
@@ -267,8 +264,8 @@ FetchHook::ExtraSearch KeptAskFetcher::choose_extra_search(
 // ---- the fetching side: repeating kept asks
 
 // When the refresh interval of this ask is over, the other asks its node keeps are repeated with it, and their
-// intervals start again now. From then on they go together, and so do their answers. An ask whose pieces are arriving
-// is left out: the pieces make it ask again.
+// intervals start again with it, so that from then on they are due together. An ask whose pieces are arriving is left
+// out: the pieces make it due.
 std::vector<Ask> KeptAskFetcher::take_asks_to_repeat(LocalStore store, const MissingValue &missing_value,
 	const FetchState &fetch, bool says_something_new, uint64_t now)
 {
@@ -356,9 +353,9 @@ void KeptAskFetcher::on_answer(const KeptAskRefresh::Answer &answer, const Answe
 				kept_ask.kept_answer.echo = std::max(kept_ask.kept_answer.echo, source.echo);
 }
 
-// A piece of the value shows that it is no longer waiting to be produced. The first piece shows more: whatever its node
-// produced earlier (Graph::is_produced_before), and was asked for at the same priority, it sent before this one. A
-// datagram arrives at most a jitter span before one sent ahead of it. So what is still missing by then was lost.
+// A piece of the value shows that it does not wait to be produced any more. The first piece shows more: whatever its
+// node produced earlier (Graph::is_produced_before), and was asked for at the same priority, it sent before this one.
+// What is still missing of that one jitter span later was lost (Link::jitter_ns).
 std::vector<FetchHook::Deadline> KeptAskFetcher::on_piece(
 	LocalStore store, const ValueName &name, const FetchTable::PieceResult &result, int32_t sender, uint64_t now)
 {
@@ -378,8 +375,8 @@ std::vector<FetchHook::Deadline> KeptAskFetcher::on_piece(
 	return deadlines;
 }
 
-// What is produced together with this value (Graph::are_produced_at_same_point) exists by now too. If it is still
-// missing after a retry interval, it is late.
+// What is produced together with this value (Graph::are_produced_at_same_point) exists too. If it is still missing
+// after a retry interval, it is late.
 std::vector<FetchHook::Deadline> KeptAskFetcher::on_value_stored(const ValueName &name, uint64_t now)
 {
 	std::vector<Deadline> deadlines;
