@@ -12,7 +12,7 @@ static constexpr uint64_t sample_interval_ns = 100000000;
 
 namespace {
 
-// How many pairs there are of each age, in buckets of 25 ms. The last bucket takes all older ages.
+// Pairs by age. The last bucket takes all older ages.
 struct Histogram {
 	static constexpr uint64_t bucket_ns = 25000000;
 	std::vector<size_t> pairs = std::vector<size_t>(1024);

@@ -1,6 +1,4 @@
-// Tests of the cluster (simulator/cluster/simulated_cluster.h): whether its nodes can compute a request with what their
-// storages hold; requesters that stop, go away or ask again, and what the oracle asks then; and the maxima that a run
-// is checked by.
+// Tests of the cluster (simulator/cluster/simulated_cluster.h).
 #include <algorithm>
 #include <format>
 #include <memory>
@@ -28,7 +26,7 @@ SimulateOptions asked(const char *fault, bool two)
 	return options;
 }
 
-// The most that any node had, looked at from outside after each input of each node.
+// The most that any node had after an input.
 struct MaxSeen : ClusterWatcher {
 	explicit MaxSeen(const SimulatedCluster &cluster)
 		: cluster(cluster)
@@ -49,9 +47,9 @@ struct MaxSeen : ClusterWatcher {
 
 }  // namespace
 
-// Two stages of one shard, with three nodes each (0, 2, 4 and 1, 3, 5). Each storage holds the shard of its own node. A
-// request takes two nodes, one per shard. Nodes 1 and 3 are killed while node 5 is stopped. Then a node of shard 0 goes
-// to shard 1, and once node 5 is back it pulls the weights from there, the only storage that has them.
+// Two stages of one shard, with three nodes each (0, 2, 4 and 1, 3, 5). Each storage holds the shard of its own node.
+// Nodes 1 and 3 are killed while node 5 is stopped. Then a node of shard 0 goes to shard 1, and pulls the weights from
+// node 5, the only storage that has them, once that is back.
 TEST(simulated_cluster_is_feasible_by_what_the_storages_hold)
 {
 	SimulateOptions options;
@@ -91,9 +89,8 @@ TEST(simulated_cluster_is_feasible_by_what_the_storages_hold)
 	CHECK(sim->is_feasible(sim->present_nodes()));  // the others of shard 0 hold the tables
 }
 
-// Whether a request can still be computed depends on how something is lost: with its node; with the whole storage of a
-// node that comes back; or only what was not written. There are two stages of one shard, with nodes 0 and 2 on the
-// first and 1 and 3 on the second. Each storage holds its own shard.
+// There are two stages of one shard, with nodes 0 and 2 on the first and 1 and 3 on the second. Each storage holds its
+// own shard.
 TEST(simulated_cluster_can_lose_a_node_or_only_its_storage_or_memory)
 {
 	using Loss = SimulatedCluster::LossKind;
@@ -138,8 +135,7 @@ TEST(simulated_cluster_can_lose_a_node_or_only_its_storage_or_memory)
 	CHECK(cluster->can_lose({ 0, 1, 2 }, Loss::storage));
 }
 
-// Nodes 0 and 2 of the same cluster are on shard 0. One of them can be lost as long as the other is there or will come
-// back.
+// Nodes 0 and 2 of the same cluster are on shard 0.
 TEST(simulated_cluster_can_lose_a_node_while_another_will_come_back)
 {
 	SimulateOptions options;
@@ -180,7 +176,6 @@ TEST(simulated_cluster_requester_stopped_briefly_goes_on_with_its_request)
 	CHECK(sim->moments.count_of(Decision::begin) == 1);
 }
 
-// A requester that is stopped when its request is to start asks once it runs again, and its times count from then.
 TEST(simulated_cluster_requester_stopped_before_its_request_starts_it_later)
 {
 	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@0.5-10", false), 1);
@@ -195,8 +190,8 @@ TEST(simulated_cluster_requester_stopped_before_its_request_starts_it_later)
 	CHECK(requester.started_at() == s_to_ns(10));
 }
 
-// The first requester is stopped before its request starts, and killed while it is. The request never starts, and the
-// second one starts all the same: gap_after_done_s after the first is over, or at its own time.
+// The first requester is stopped before its request starts, and killed while it is. The second request starts
+// gap_after_done_s after the first is over, or at its own time.
 TEST(simulated_cluster_starts_the_next_request_after_one_that_never_started)
 {
 	for (const bool is_at_a_fixed_time : { true, false }) {
@@ -215,8 +210,7 @@ TEST(simulated_cluster_starts_the_next_request_after_one_that_never_started)
 }
 
 // A requester is cut off together with 8 of the 22 nodes, but it counts on 9 to write its request:
-// min(required_writers, S). The 8 write it, and it is not accepted for that. Once the cut heals enough nodes have
-// written it, and it is done.
+// min(required_writers, S).
 TEST(simulated_cluster_requester_is_accepted_only_by_enough_writers)
 {
 	const std::unique_ptr<SimulatedCluster> sim = build(asked("cut:0-7,r0@0.5-20", false), 1);
@@ -235,8 +229,6 @@ TEST(simulated_cluster_requester_is_accepted_only_by_enough_writers)
 	CHECK(requester.has_all_tokens());
 }
 
-// One requester asks a second request once it has every token of the first. It keeps its endpoint and takes a number
-// past those it has used.
 TEST(simulated_cluster_requester_asks_a_second_request_under_a_new_number)
 {
 	SimulateOptions options;
@@ -263,8 +255,7 @@ TEST(simulated_cluster_requester_asks_a_second_request_under_a_new_number)
 	CHECK(sim->moments.count_of(Decision::begin) == 2);
 }
 
-// The second request begins before the first is done, so the first is given up. It gets no more tokens, and what is
-// sent to the endpoint goes to the process that asks the second.
+// The second request begins before the first is done.
 TEST(simulated_cluster_requester_gives_up_the_first_request_for_the_second)
 {
 	SimulateOptions options = small_layout(20);
@@ -285,8 +276,8 @@ TEST(simulated_cluster_requester_gives_up_the_first_request_for_the_second)
 	CHECK(first.tokens().tokens.size() <= had + 1);
 }
 
-// A requester is killed 10 ms after its first words left, while they are on their way. They arrive: a node that takes
-// them knows its address from then on.
+// A requester is killed 10 ms after its first words left, while they are on their way. A node that takes them knows its
+// address from then on.
 TEST(simulated_cluster_hears_the_last_words_of_a_requester_that_is_gone)
 {
 	const std::unique_ptr<SimulatedCluster> sim = build(asked("kill:r0@1.01", false), 1);
@@ -301,8 +292,8 @@ TEST(simulated_cluster_hears_the_last_words_of_a_requester_that_is_gone)
 	CHECK(count_that_know_it() > 0);
 }
 
-// A requester goes away for good in the middle of its request. The nodes compute that request to its last token, keep
-// it, and go on to the next one. The oracle asks for no end of a request that nobody will report as ended.
+// The nodes compute that request to its last token, keep it, and go on to the next one. The oracle asks for no end of a
+// request that nobody will report as ended.
 TEST(simulated_cluster_finishes_the_request_of_a_requester_that_is_killed)
 {
 	const SimulateOptions options = asked("kill:r0@10", true);
@@ -329,7 +320,7 @@ TEST(simulated_cluster_finishes_the_request_of_a_requester_that_is_killed)
 }
 
 // A run is held to its budget by this maximum and the next (run.cpp). If one were not kept, that check would always
-// pass. Each is the most that any node had at any time, not what is there at the end.
+// pass.
 TEST(simulated_cluster_keeps_the_max_of_names_a_node_asked_for)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = build(asked("kill:4@10", false), 1);

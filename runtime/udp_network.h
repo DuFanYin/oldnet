@@ -21,8 +21,8 @@ namespace runtime {
 
 class UdpNetwork final : public protocol::NodeNetwork {
 public:
-	// The most datagrams read in one pass of the loop. A choice: a busy socket then keeps neither the loop's calls
-	// nor the process's other events waiting.
+	// The most datagrams read in one pass of the loop, so that a busy socket does not keep the loop's calls and its
+	// other events waiting.
 	static constexpr int max_reads_per_pass = 256;
 
 	// Endpoint `id` of the plan's run, at its own address. What comes goes through the gate.
@@ -42,8 +42,7 @@ public:
 	void start(std::function<void(int, std::vector<char> &&)> deliver);
 
 	// Datagrams in and out, with their bytes. lost: those that did not go out. lost_at_buffer: those of them that
-	// found no room to go. in_unknown: those that came from no endpoint it knows. Each is named once, here, and
-	// each() gives every one with its name.
+	// found no room to go. in_unknown: those that came from no endpoint it knows.
 #define UDP_NETWORK_COUNTS(X) X(in_udp) X(in_bytes) X(out_udp) X(out_bytes) X(lost) X(lost_at_buffer) X(in_unknown)
 	struct Counts {
 #define X(n) uint64_t n = 0;
@@ -57,7 +56,7 @@ public:
 		}
 	};
 	const Counts &counts() const { return counts_; }
-	std::string counts_line() const;  // its counts line (common/line.h)
+	std::string counts_line() const;  // (common/line.h)
 
 private:
 	std::optional<sockaddr_in> find_address(int endpoint) const;

@@ -42,7 +42,7 @@ std::string str(const RecoveryPace &pace)
 	return out;
 }
 
-// How a run is watched: for how long at most, and with rates that may be faster than the real ones.
+// For how long at most a run is watched, and with rates how much faster than the real ones.
 struct Watching {
 	double seconds = 150;
 	double links_faster = 1;  // of the links and the storages
@@ -146,7 +146,7 @@ struct ByHand {
 	std::unique_ptr<SimulatedCluster> sim;
 	GroundTruth truth;
 	RecoveryPace pace;
-	std::set<uint32_t> unfinished_requests{ 1 };  // the requests that should make progress
+	std::set<uint32_t> unfinished_requests{ 1 };  // that should make progress
 
 	explicit ByHand(const RecoveryRates &rates = round_rates())
 		: sim(build(one_token_a_step(), 1)),
@@ -204,7 +204,7 @@ struct ByHand {
 		sim->env.layout.assigned_shards_by_node[(size_t)node] = shards;
 		stores(node, shards);
 	}
-	// These nodes' KV caches of request 1 come to be at this step, all at once.
+	// These nodes' KV caches of request 1, all at once.
 	void reach_step(const std::vector<int> &nodes, int32_t step)
 	{
 		const RequestId id{ .requester = sim->env.layout.N, .number = 1 };
@@ -253,8 +253,8 @@ struct ByHand {
 // ---- whole runs
 
 // Shard 4 loses its nodes, and the other two shards of its stage all but one. A node of another stage moves there and
-// pulls the weights from the two nodes left that have them (12 and 14): 32.7 MB at 5 MB/s. Each part is measured once.
-// If links and storages are taken to be ten times as fast, only the pull is slow.
+// pulls the weights from the two nodes left that have them (12 and 14): 32.7 MB at 5 MB/s. If links and storages are
+// taken to be ten times as fast, only the pull is slow.
 TEST(recovery_pace_times_each_part_of_a_recovery)
 {
 	const SimulateOptions options = with({ "kill:3-5,13,21@10" });
@@ -285,8 +285,7 @@ TEST(recovery_pace_times_each_part_of_a_recovery)
 	CHECK(!fast.oracle.verify().problems.empty());
 }
 
-// All six nodes of a shard are killed, and one node moves there. Alone, it sends its values five times instead of once,
-// as when every shard has as many nodes. The step is due that much later, by its stage's uplink time.
+// All six nodes of a shard are killed, and one node moves there. Alone, it sends its values five times instead of once.
 TEST(recovery_pace_allows_a_step_more_time_when_one_node_sends_for_its_shard)
 {
 	SimulateOptions options;
@@ -309,9 +308,8 @@ TEST(recovery_pace_allows_a_step_more_time_when_one_node_sends_for_its_shard)
 	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
 }
 
-// Without a failure, the steps are one walk from the first token to the last, in the time they are due. If a node is
-// lost and its shard has another, the walk is cut in two, and the wait until the node is missed belongs to neither. No
-// recovery is measured.
+// If a node is lost and its shard has another, the steady steps are cut in two, and the wait until the node is missed
+// belongs to neither.
 TEST(recovery_pace_times_steady_steps_when_no_shard_is_lost)
 {
 	const Paced without_faults(with({}));
@@ -330,9 +328,8 @@ TEST(recovery_pace_times_steady_steps_when_no_shard_is_lost)
 		one_lost.str());
 }
 
-// One slow node on a shard delays nobody: the other node's values are there first. If both nodes of a shard are slow,
-// their stage takes three times as long to compute, and so do their rows of the head. The other stages take as long as
-// before.
+// One slow node on a shard delays nobody: the other node's values are there first. If both are slow, their stage takes
+// three times as long to compute, and so do their rows of the head.
 TEST(recovery_pace_allows_steps_more_time_only_when_a_whole_shard_is_slow)
 {
 	struct Slow {
@@ -358,8 +355,8 @@ TEST(recovery_pace_allows_steps_more_time_only_when_a_whole_shard_is_slow)
 	}
 }
 
-// Each node is measured by its own device. The node that moves to shard 4 has a storage half as fast as the others',
-// and is due to load its shard in twice the time. Of which kind the other nodes are makes no difference.
+// The node that moves to shard 4 has a storage half as fast as the others', and is due to load its shard in twice the
+// time. Of which kind the other nodes are makes no difference.
 TEST(recovery_pace_times_a_load_by_the_nodes_own_storage)
 {
 	const Paced alike(with({ "kill:4,13@10" }));
@@ -383,8 +380,8 @@ TEST(recovery_pace_times_a_load_by_the_nodes_own_storage)
 	}
 }
 
-// If memory is half as fast, a step waits twice as long for its weights to be read, and no longer: its other work, and
-// each further token, take the same time. The plan's conditions and the oracle's rates agree on that.
+// If memory is half as fast, a step's weights take twice as long to read. Its other work, and each further token, take
+// the same time. The plan's conditions and the oracle's rates agree on that.
 TEST(recovery_pace_allows_a_slower_memory_only_its_longer_reads)
 {
 	SimulateOptions options = with({});
@@ -414,9 +411,7 @@ TEST(recovery_pace_allows_a_slower_memory_only_its_longer_reads)
 }
 
 // A node's storage was wiped and takes its three shards in again, while the request goes on with the other node on its
-// shard. What its core does then counts for the recovery, not for the request. The shards come from the other nodes of
-// its stage, with what the request leaves of their uplinks. If links and storages are taken to be three times as fast,
-// this is slow.
+// shard. What its core does then counts for the recovery, not for the request.
 TEST(recovery_pace_times_a_refill_beside_a_request)
 {
 	const SimulateOptions options = with({ "wipe:4@10-11" });
@@ -445,9 +440,8 @@ TEST(recovery_pace_times_a_refill_beside_a_request)
 	CHECK(fast.reports_slow({ "node 4", "(refilled)" }), fast.str());
 }
 
-// The same node is killed two seconds later, or stopped for longer than the weights take. Its storage is not timed any
-// more and nothing is reported, however long the request goes on. The stopped node is timed anew when it runs again,
-// for what it lacks then.
+// The same node is killed two seconds later, or stopped for longer than the weights take. The stopped node is timed
+// anew when it runs again, for what it lacks then.
 TEST(recovery_pace_drops_a_refill_when_its_node_fails_or_is_stopped)
 {
 	const auto describe_run = [](const Paced &run) {
@@ -468,8 +462,8 @@ TEST(recovery_pace_drops_a_refill_when_its_node_fails_or_is_stopped)
 	CHECK(stopped.oracle.pace.find_slow_parts().empty(), describe_run(stopped));
 }
 
-// Storages of 0.2 MB/s take 2.4 s for a piece of a copy, which is longer than a step, and the logs of two steps are
-// written after each piece. If every storage with the tables gives copies, each step's table rows wait for a piece.
+// Storages of 0.2 MB/s take 2.4 s for a turn of a copy, which is longer than a step, and the logs of two steps are
+// written after each turn. If every storage with the tables gives copies, each step's table rows wait for a turn.
 TEST(recovery_pace_allows_steps_more_time_while_a_slow_storage_is_refilled)
 {
 	struct Filled {
@@ -494,9 +488,7 @@ TEST(recovery_pace_allows_steps_more_time_while_a_slow_storage_is_refilled)
 }
 
 // Two requests, and one node left on each shard of the last stage. One of these two moves to the other shard and its
-// storage is wiped. When the first request ends, that shard has no log of the second and makes its steps again. This is
-// a catch-up, not a walk. It takes less than the time due, because the nodes ahead already have the sums of those
-// steps. If steps are taken to be five times as fast, it is slow.
+// storage is wiped. When the first request ends, that shard has no log of the second and makes its steps again.
 TEST(recovery_pace_times_a_stage_that_repeats_its_steps_as_a_catch_up)
 {
 	SimulateOptions options;
@@ -526,10 +518,9 @@ TEST(recovery_pace_times_a_stage_that_repeats_its_steps_as_a_catch_up)
 	CHECK(fast.reports_slow({ "request 2: ", "(caught-up)" }), fast.str());
 }
 
-// A pull that was under way while timing was stopped is not measured, but it still reads from storages. A node that
-// loads its shard later, and is one of the two that give this pull, gets that much more time. (Node 20's two partners
-// on shard 2 are killed two seconds before the others. If all were killed together, node 20 might take the nodes of
-// shard 1 as failed first and move there, depending on whom it heard last.)
+// A pull that was under way while timing was stopped still reads from storages. Node 20 is one of the two that give it,
+// and loads its shard later. (Node 20's two partners on shard 2 are killed two seconds before the others. If all were
+// killed together, node 20 might take the nodes of shard 1 as failed first and move there.)
 TEST(recovery_pace_allows_a_load_more_time_beside_a_pull_that_is_not_timed)
 {
 	SimulateOptions options = with({ "kill:2,11@8", "kill:0-1,9-10,19@10", "cut:3|4@16-18", "restart:20@19-19.5" });
@@ -542,7 +533,6 @@ TEST(recovery_pace_allows_a_load_more_time_beside_a_pull_that_is_not_timed)
 	CHECK(load_of_node_20->ratio_to_expected() > 0.7 && load_of_node_20->ratio_to_expected() < 1.2, run.str());
 }
 
-// Nothing is due from nodes that do not all reach each other, nor from one that was stopped and runs again.
 TEST(recovery_pace_times_nothing_during_a_cut_or_after_a_stop)
 {
 	const Paced cut(with({ "kill:4,13@10", "cut:0|1@9-140" }));
@@ -556,9 +546,8 @@ TEST(recovery_pace_times_nothing_during_a_cut_or_after_a_stop)
 
 // ---- set by hand
 
-// A shard with no node is slow after 1.25 times the time in which one is due to come: a failure timeout, twice the
-// spread of news and an answer, 6.5 s. If another node fails meanwhile, that one has to be missed too, and the time
-// counts from then.
+// A node is due to come in 6.5 s: a failure timeout, twice the spread of news and an answer. The shard is slow after
+// 1.25 times that. If another node fails meanwhile, the time counts from then.
 TEST(recovery_pace_reports_a_vacant_shard_that_no_node_moves_to)
 {
 	ByHand one_failure;
@@ -645,8 +634,8 @@ TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 	CHECK(beside_load.measured_once(RecoveryPart::pulled, 17, 100.0 / 6 + 0.5), beside_load.str());
 }
 
-// Two nodes that pull different shards from one node get half its uplink each. If two pull the same shard, the recovery
-// only waits for the first. That one gets the whole uplink, and the other pull is not measured.
+// Two nodes that pull different shards get half the uplink each. If two pull the same shard, the recovery only waits
+// for the first. That one gets the whole uplink, and the other pull is not measured.
 TEST(recovery_pace_times_two_pulls_from_one_provider)
 {
 	ByHand two_shards;
@@ -715,9 +704,9 @@ TEST(recovery_pace_reports_a_slow_pull_under_way)
 	CHECK(cluster.only_slow_is("(pulled), and has not all"), cluster.str());
 }
 
-// An wiped storage takes its three shards in from two others, as many as its downlink takes at once: 300 bytes at 20
-// a second. The time in which its node catches up on a request does not count. When the node restarts, it is timed
-// anew. It is slow after 2.75 times the time due.
+// A wiped storage takes its three shards in from two others, as many as its downlink takes at once: 300 bytes at 20 a
+// second. The time in which its node catches up on a request does not count. When the node restarts, it is timed anew.
+// It is slow after 2.75 times the time due.
 TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 {
 	const std::set<int> all{ 3, 4, 5 };
@@ -904,8 +893,7 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 	CHECK(late.only_slow_is("request 1: caught up last in 33.0 s, to take 13.0 s"), late.str());
 	CHECK(late.only_slow_is("(caught-up), and has not yet"), late.str());
 
-	// A storage takes in copies, a piece in 6 s. A log's write waits for a piece, and two steps go by for each
-	// piece.
+	// A storage takes in copies, a turn in 6 s. A log's write waits for a turn, and two steps go by for each.
 	RecoveryRates slow_turns = round_rates();
 	slow_turns.max_storage_turn_s = 6;
 	ByHand beside_copies(slow_turns);
@@ -945,8 +933,8 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 	CHECK(not_waited_for.pace.measured_parts.empty(), not_waited_for.str());
 }
 
-// Five or more steps in a row are a walk. Each is due in a second on each of three stages. If two requests should make
-// progress, each has half the nodes' time. Fewer steps are not measured, nor is a core in less than 5 s.
+// Each step is due in a second on each of three stages. If two requests should make progress, each has half the nodes'
+// time. Fewer steps are not measured, nor is a core in less than 5 s.
 TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 {
 	const auto walk = [](ByHand &cluster, int steps) {
@@ -974,8 +962,7 @@ TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 	walk(started_again, 4);
 	CHECK(started_again.measured(RecoveryPart::core_steady).empty(), started_again.str());
 
-	// Every storage with the first stage's tables takes in a copy, a piece in 6 s, so each step's rows wait for
-	// one.
+	// Every storage with the first stage's tables takes in a copy, a turn in 6 s, so each step's rows wait for one.
 	RecoveryRates slow_turns = round_rates();
 	slow_turns.max_storage_turn_s = 6;
 	ByHand rows_wait(slow_turns);
@@ -991,9 +978,8 @@ TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 	CHECK(two.measured_once(RecoveryPart::steady, 5, 2 * 5 * 3), two.str());
 }
 
-// Nothing is due any more, and what is under way is not timed any more, once a running node cannot be reached or the
-// nodes cannot compute a request. That goes for a shard with no node and for a load. A shard whose nodes were stopped
-// and run again waits for no other node.
+// A shard with no node, and a load, while a running node cannot be reached or the nodes cannot compute a request. A
+// shard whose nodes were stopped and run again waits for no other node.
 TEST(recovery_pace_times_nothing_while_no_request_can_be_computed)
 {
 	ByHand cut;

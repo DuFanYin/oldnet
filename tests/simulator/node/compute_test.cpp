@@ -1,6 +1,5 @@
-// Tests of the made-up compute side (simulator/node/compute.h): the time of a step, as the profile gives it; that a
-// stage's output is given before the step ends; the bytes that it produces; and that it reports every breach of the
-// contract of ComputeSide (protocol/io/compute.h) once. If it stopped looking for breaches, no run would show it.
+// Tests of the made-up compute side (simulator/node/compute.h). If it stopped looking for breaches of the contract of
+// ComputeSide (protocol/io/compute.h), no run would show it.
 #include <format>
 #include <functional>
 #include <memory>
@@ -17,9 +16,8 @@ using namespace simulator;
 
 namespace {
 
-// The compute sides of a small cluster, asked by hand in the protocol's place. There are 2 stages of 2 shards, node N
-// is alone on shard N, and every shard is loaded. Request 1 is the cluster's own, which its requester asks only long
-// after the test is over.
+// The compute sides of a small cluster, asked by hand in the protocol's place. There are 2 stages of 2 shards, and node
+// N is alone on shard N. Request 1 is the cluster's own, which its requester asks only long after the test is over.
 struct DrivenCompute {
 	static constexpr uint32_t run_number = 77;
 	static constexpr uint32_t request = 1;
@@ -108,8 +106,6 @@ struct DrivenCompute {
 
 // ---- what it reports of the protocol
 
-// Step 0 of the request to its end, with the partial sums that the stage's nodes would produce. There is nothing to
-// report.
 TEST(compute_reports_nothing_for_a_correct_step)
 {
 	DrivenCompute driven;
@@ -155,7 +151,7 @@ TEST(compute_reports_a_step_past_the_last)
 	DrivenCompute driven;
 	const int32_t past_the_last = driven.cluster->env.references.at(DrivenCompute::request).last_step() + 1;
 	StepJob job = driven.make_job(past_the_last);
-	// This is where the KV cache is. Another position would be a second breach.
+	// Where the KV cache is. Another position would be a second breach.
 	job.first_position = 0;
 	driven.node(0).compute.compute_step(std::move(job));
 	driven.check_reported(std::format(
@@ -246,8 +242,8 @@ TEST(compute_reports_slices_of_two_sizes)
 
 // ---- what it produces
 
-// What the nodes' logs hold of step 2, the prompt's last, and of step 3. A run checks its nodes against the reference,
-// which produces its values with the same functions. These numbers depend on neither.
+// What the nodes' logs hold of step 2, the prompt's last, and of step 3. A run checks its nodes only against the
+// reference, which uses the same functions.
 TEST(compute_produces_the_values_written_down)
 {
 	SimulateOptions options;
@@ -299,9 +295,8 @@ TEST(compute_produces_the_values_written_down)
 
 // ---- how long it takes
 
-// The time of a step on a stage is that of reading its weights, its ops beyond that, and each further token, as the
-// profile gives them. The last stage computes its head rows at the same time as the other shards do, not before them.
-// So with head rows of 200 ms a token takes 200 ms more than with none, not 400.
+// The last stage computes its head rows at the same time as the other shards do, not before them. So with head rows of
+// 200 ms a token takes 200 ms more than with none, not 400.
 TEST(compute_takes_the_time_the_profile_gives_a_step)
 {
 	SimulateOptions options;
@@ -329,10 +324,8 @@ TEST(compute_takes_the_time_the_profile_gives_a_step)
 	CHECK(more > 190 && more < 230);
 }
 
-// A stage after the first reads the tables, as on a layout with few layers a stage. A step there needs its table rows
-// and the sum of the handoff before it computes, whichever comes last. If it began with one of them alone, its KV cache
-// would not be the reference's. Both stages read tables here, and node 2 has lost those of its own stage: its report
-// says so, and it takes the rows of another node.
+// Whichever of the two comes last. If a step began with one of them alone, its KV cache would not be the reference's.
+// Both stages read tables here, and node 2 has lost those of its own stage and takes the rows of another node.
 TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 {
 	SimulateOptions options;
@@ -359,9 +352,8 @@ TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 	}
 }
 
-// A stage gives its output as soon as it is produced and computes its partial sum of the handoff after that. The next
-// stage has the output in the meantime, so a token comes sooner, by at most the time that computing took. With one
-// shard a stage there is no handoff, and nothing changes.
+// The next stage has the output while the partial sum of the handoff is computed, so a token comes sooner, by at most
+// the time that this takes. With one shard a stage there is no handoff, and nothing changes.
 TEST(compute_gives_the_stage_output_before_the_step_ends)
 {
 	const auto token_ms = [](int P, double tail_ms) {

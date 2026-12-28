@@ -24,7 +24,7 @@ using namespace device;
 using namespace model;
 using namespace runtime;
 
-// the duo256m (device/spec.h) with its CPU emulated: 21.4 times the host's, both kinds of op
+// The compute node (device/spec.h) with its CPU emulated: 21.4 ns more for each ns of the host's, both kinds of work.
 inline DeviceSpec duo()
 {
 	DeviceSpec d = make_duo256m();
@@ -45,7 +45,7 @@ struct SmallDevice {
 	}
 };
 
-// the products' costs measured for these weights, for steps of up to cols tokens choosing n_used experts each
+// The products' costs measured for these weights, for steps of up to cols tokens choosing n_used experts each.
 inline MatmulCosts measured(const Weights &weights, ggml_backend_t backend, int cols, int n_used)
 {
 	std::vector<const ggml_tensor *> tensors;
@@ -55,7 +55,7 @@ inline MatmulCosts measured(const Weights &weights, ggml_backend_t backend, int 
 	return measure_matmul_costs(backend, tensors, cols, n_used);
 }
 
-// this thread retiring n instructions in user mode (and up to some thousands more)
+// This thread retires n instructions in user mode, and up to some thousands more.
 inline void retire(uint64_t n)
 {
 	volatile uint64_t x = 0;
@@ -65,7 +65,7 @@ inline void retire(uint64_t n)
 			x = x + i;
 }
 
-// "op <kind>" and x for each of 8 tokens
+// "op <kind>" and x for each of 8 tokens.
 inline std::string op_line(const std::string &kind, double x)
 {
 	std::string l = "op " + kind;
@@ -74,8 +74,8 @@ inline std::string op_line(const std::string &kind, double x)
 	return l;
 }
 
-// a made-up table of the other ops' costs, for steps of up to 8 tokens: 1 ns an instruction outside graphs (a
-// million instructions: 1 ms of the host's), over instructions of an op alone, and the op lines given
+// A made-up table of the other ops' costs, for steps of up to 8 tokens: 1 ns an instruction outside graphs (a million
+// instructions take 1 ms of the host's), `over` instructions of an op alone, and the op lines given.
 inline OpCosts made_up_ops(const std::vector<std::string> &ops, uint64_t over = 0)
 {
 	std::vector<std::string> ls = { "ops 8 " + std::to_string(over) + " 1" };
@@ -98,7 +98,7 @@ struct NotedNetwork final : protocol::NodeNetwork {
 	void send(int to, std::vector<char> &&bytes) override { sent.push_back({ device_ns(), to, std::move(bytes) }); }
 };
 
-// ADD, SILU, a reshape (nothing to do) and SCALE of [4096, 8]
+// ADD, SILU, a reshape (nothing to do) and SCALE of [4096, 8].
 inline ggml_cgraph *four_ops(ggml_context *ctx, ggml_tensor **c)
 {
 	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 8),

@@ -1,6 +1,5 @@
-// The host's CPU as ggml's backend, with a pool of threads that is made once and kept. Without one ggml makes a pool
-// for every graph, and a step that is computed op by op (runtime/emulated/compute_device.h) computes a graph an op. One
-// graph at a time is computed on a backend. Between graphs the pool's threads sleep.
+// The host's CPU as ggml's backend, with a pool of threads of its own: ggml would make a pool for each graph. The
+// threads sleep between two graphs. A backend computes one graph at a time.
 #pragma once
 #include "ggml-backend.h"
 #include "ggml-cpu.h"

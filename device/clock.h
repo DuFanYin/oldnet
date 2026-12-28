@@ -1,5 +1,5 @@
-// Clocks: the device's clock, which the runtime goes by (device_ns); the host's monotonic clock, which it is made of; a
-// thread's CPU time, and the instructions that it retired; and a sleep of the device's time.
+// The clocks of a run: the device's, which the runtime goes by (device_ns), the host's monotonic clock that it is made
+// from, and a thread's CPU time and retired instructions.
 #pragma once
 #include <linux/perf_event.h>
 #include <sys/syscall.h>
@@ -21,12 +21,9 @@ inline uint64_t thread_cpu_ns()
 	return (uint64_t)time.tv_sec * 1000000000ull + time.tv_nsec;
 }
 
-// The instructions and the cycles that the calling thread retired in user mode, from the host's counters
-// (perf_event_open). They are opened at the thread's first use and closed when it ends. Each is read by a system call:
-// read in user mode instead (rdpmc), the same op counted tens of instructions more now and then, and more of them the
-// busier the host was, which these counts are meant not to show. A counter that the host does not give reads 0
-// (kernel.perf_event_paranoid above 2 and no CAP_PERFMON). Unlike CPU time, the instructions are not more when the host
-// is busy (the core's other hardware thread, the memory). The cycles are.
+// The instructions and the cycles that the calling thread has retired in user mode, from the host's counters
+// (perf_event_open). A counter that the host does not give (kernel.perf_event_paranoid above 2 and no CAP_PERFMON)
+// reads 0. The cycles are more when the host is busy, the instructions are not.
 class ThreadCounters {
 public:
 	struct Reading {
@@ -69,6 +66,7 @@ private:
 				::close(fd);
 			fd = -1;
 		}
+		// By a system call: a read in user mode (rdpmc) counts some instructions more when the host is busy.
 		uint64_t read() const
 		{
 			uint64_t count = 0;
@@ -80,17 +78,17 @@ private:
 	Counter instructions_, cycles_;
 };
 
-// The calling thread's counters.
+// The calling thread's, opened at its first use and closed when it ends.
 inline const ThreadCounters &thread_counters()
 {
 	thread_local ThreadCounters counters;
 	return counters;
 }
 
-// How many instructions the calling thread has retired in user mode so far (0: the host gives no counter).
+// 0: the host gives no counter.
 inline uint64_t thread_instructions() { return thread_counters().instructions(); }
 
-// CLOCK_MONOTONIC, ns. It is the host's, and every process of the host shares it.
+// CLOCK_MONOTONIC, ns, which every process of the host shares.
 inline uint64_t host_ns()
 {
 	timespec time;
@@ -98,12 +96,9 @@ inline uint64_t host_ns()
 	return (uint64_t)time.tv_sec * 1000000000ull + time.tv_nsec;
 }
 
-// The run's clock. A process of a run that goes `dilation` times slower than its devices keeps the device's time: its
-// clock runs that many times slower than the host's from the run's origin (the plan's log_t0, one for every process of
-// the run). So every time that it reads, waits for or reports is the device's, and nothing that reads the clock knows
-// of the dilation. It is set once, before the process starts a thread (dilate). At a dilation of 1 the device's
-// clock is the host's, and every conversion below is the identity. A time is converted only where it crosses into the
-// host's kernel: a wait's length, an absolute deadline, a time that the kernel stamped.
+// The device's time goes `dilation` times slower than the host's from origin_ns on (the plan's log_t0, the same in
+// every process of the run). A time is converted only where it crosses into the host's kernel. dilate is called before
+// the process starts a thread.
 struct RunClock {
 	uint64_t origin_ns = 0;
 	double dilation = 1;
@@ -111,8 +106,7 @@ struct RunClock {
 inline RunClock run_clock;
 inline void dilate(uint64_t origin_ns, double dilation) { run_clock = { origin_ns, dilation }; }
 
-// How long the host takes for a length of the device's time, and how much of the device's time passes in a length of
-// the host's. ns; either may be below 0.
+// A length of one clock's time as the other clock measures it, ns. It may be below 0.
 inline int64_t host_duration(int64_t device_duration_ns)
 {
 	return run_clock.dilation == 1 ? device_duration_ns
@@ -133,7 +127,7 @@ inline uint64_t device_at(uint64_t host_time_ns)
 	return run_clock.origin_ns + (uint64_t)device_duration((int64_t)(host_time_ns - run_clock.origin_ns));
 }
 
-// The device's clock, ns. It is one clock for every process of the run.
+// ns, the same in every process of the run.
 inline uint64_t device_ns() { return device_at(host_ns()); }
 
 // Waits ns of the device's time. A signal does not end the wait.

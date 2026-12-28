@@ -1,7 +1,6 @@
-// The kinds of device that a run's nodes are besides the nominal one, as each --kind gives them:
-// NAME:NODES:WHAT=VALUE[,WHAT=VALUE..], the nodes as 0-3,21. They are read here alone, for the simulation (simulate)
-// and for a run of real nodes (experiments.run, by model-info --kinds), and here is refused what no run could go by. A
-// kind is as the nominal device in all that it does not say.
+// The kinds of device that a run's nodes are of besides the nominal one, as each --kind gives them:
+// NAME:NODES:WHAT=VALUE[,WHAT=VALUE..], the nodes as 0-3,21. The simulation (simulate) and the runs of real nodes
+// (model-info --kinds) read them here. A kind is as the nominal device in all that it does not say.
 #pragma once
 #include <algorithm>
 #include <charconv>
@@ -20,8 +19,8 @@
 namespace device {
 
 // What an option says of a device: its memory, MiB, and its bandwidth, GB/s; its storage's MB/s, ms an access and GB,
-// each of which may be 0 (no limit, no wait, not said). The last says how many times slower the CPU, the memory and the
-// core all are. Only an emulated node's plan can say that, of the host that the node runs on, so it sets nothing here.
+// each of which may be 0 (no limit, no wait, not said). "slow" says how many times slower the CPU, the memory and the
+// core all are. Only an emulated node's plan can say that, so it sets nothing here.
 struct DeviceOption {
 	std::string_view name;
 	bool may_be_zero;
@@ -36,7 +35,7 @@ inline constexpr DeviceOption device_options[] = {
 	{ "slow", false, nullptr },
 };
 
-// The option of that name (null: there is none).
+// Null: there is none.
 inline const DeviceOption *find_device_option(std::string_view name)
 {
 	const auto found = std::ranges::find(device_options, name, &DeviceOption::name);
@@ -54,12 +53,12 @@ inline std::string value_refusal(const DeviceOption &option, double value)
 // A --kind.
 struct KindOption {
 	std::string given, name;
-	std::vector<int> nodes;                                        // which are of it, ascending
+	std::vector<int> nodes;                                        // ascending, each once
 	std::vector<std::pair<const DeviceOption *, double>> options;  // what it has other than the nominal device
 };
 
-// Reads one --kind of a run of N nodes, a part of it in each function. may_be_slow: the kind may be said to be slow.
-// Throws a std::invalid_argument that says what is wrong, after the --kind as it was given.
+// Reads one --kind of a run of N nodes. may_be_slow: the option "slow" is allowed. Throws a std::invalid_argument that
+// says what is wrong, after the --kind as it was given.
 class KindOptionReader {
 public:
 	KindOptionReader(const std::string &given, int N, bool may_be_slow)
@@ -96,7 +95,7 @@ private:
 			refuse_form();
 		return number;
 	}
-	// The items of a list with commas between. An empty list has one, which is empty.
+	// An empty list has one item, which is empty.
 	static std::vector<std::string_view> split_list(std::string_view list)
 	{
 		std::vector<std::string_view> items;
@@ -162,7 +161,7 @@ private:
 	const bool may_be_slow_;
 };
 
-// Whether a kind may have the name: one word that begins with a letter, and not the nominal device's.
+// One word that begins with a letter, and not the nominal device's name.
 inline bool is_kind_name(std::string_view name)
 {
 	const auto is_letter = [](char c) { return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'); };

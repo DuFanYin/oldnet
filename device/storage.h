@@ -1,14 +1,11 @@
-// The device's storage does one job at a time. All jobs are in one queue, whoever asks.
+// The order in which the device's storage does its jobs, one at a time.
 //
-// The queue gives the storage to the job of the lowest priority number. A job holds the storage for a turn at
-// a time, which lasts at most as long as the largest job that the storage takes. Then the queue chooses again. So a
-// job waits at most one turn for a job of a higher number.
+// The storage goes to the job of the lowest priority number, for one turn, which is at most as long as the largest job
+// that the storage takes. Then the queue chooses again: a job waits at most one turn for a job of a higher number. Jobs
+// of one priority are done in the order they were added, or, if they take turns, one turn each.
 //
-// Jobs of one priority are done in the order they were asked. If they take turns, each has one turn, and then the
-// next of them has one.
-//
-// The queue only decides. What runs it is the runtime's StorageThread and the simulator's SimulatedDevice. Times are ns
-// on one clock, the clock of the core's times (core.h).
+// The queue only decides. Whoever runs it (the runtime's StorageThread, the simulator's SimulatedDevice) gives the
+// times, ns on one clock.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -20,11 +17,10 @@
 
 namespace device {
 
-// The most that one job to the storage carries: Linux's SD host driver (sdhci) caps a job at 512 KiB.
+// Linux's SD host driver (sdhci) caps a job at 512 KiB.
 inline constexpr uint64_t max_storage_turn_bytes = 512 << 10;
 
-// How long the longest turn of a read or a write lasts: the largest job, at the storage's rate (0: the storage has
-// no rate, and nothing is cut).
+// 0: the storage has no rate, and no job is cut into turns.
 inline uint64_t max_storage_turn_ns(const StorageSpec &spec) { return spec.duration_ns(0, max_storage_turn_bytes); }
 
 class StorageQueue {
@@ -34,29 +30,27 @@ public:
 	{
 	}
 
-	// Adds a job that may start at `ready_at`: an asker's time may run ahead of the clock. Returns the job's
-	// id. How long it takes is said when it first has the storage (begin).
+	// Adds a job that may start at `ready_at`, which may be later than now. Returns the job's id. How long it takes
+	// is said when it first has the storage (begin).
 	uint64_t push(int priority, bool takes_turns, uint64_t ready_at)
 	{
 		jobs_[++last_id_] = Job{ priority, takes_turns, ready_at, next_queue_order_++ };
 		return last_id_;
 	}
-	// Nothing more of the job is done, or of any job. A turn that is under way ends.
+	// A turn of it that is under way ends.
 	void cancel(uint64_t id) { jobs_.erase(id); }
 	void clear() { jobs_.clear(); }
 	bool is_pending(uint64_t id) const { return jobs_.contains(id); }
 
-	// The turn that goes next.
 	struct NextTurn {
 		uint64_t id = 0;  // its job
-		// Once the storage is free and the job may start. It is the device's time, not the time when what
-		// runs the queue gets to it.
+		// When the storage is free and the job may start, by the times given, not when whoever runs the queue
+		// gets to it.
 		uint64_t starts_at = 0;
 		bool has_begun = false;  // its job has had a turn
 	};
-	// What goes next at `now`, when the storage is free from `free_at` on. If any job may start by then, it
-	// is the one of the lowest priority number whose turn it is. Else it is the one that may start first. None:
-	// nothing is asked.
+	// What goes next at `now`, the storage free from `free_at` on: of the jobs that may start by the later of the
+	// two, the one of the lowest priority number whose turn it is. If none may, the one that may start first.
 	std::optional<NextTurn> find_next_turn(uint64_t now, uint64_t free_at) const
 	{
 		std::optional<uint64_t> ready, later;  // ids
@@ -72,7 +66,7 @@ public:
 		const Job &job = jobs_.at(*chosen);
 		return NextTurn{ *chosen, std::max(free_at, job.ready_at), job.has_begun };
 	}
-	// The job has the storage for the first time. total_ns: how much of its time it takes in all.
+	// The job has the storage for the first time. total_ns: how long all its turns take.
 	void begin(uint64_t id, uint64_t total_ns)
 	{
 		if (const auto job = jobs_.find(id); job != jobs_.end()) {
@@ -82,17 +76,16 @@ public:
 	}
 	struct Turn {
 		uint64_t ends_at = 0;
-		bool is_last = false;  // the job is done with it, and is no longer in the queue
+		bool is_last = false;  // the job is done, and is no longer in the queue
 	};
-	// Takes the job's next turn, which starts at `starts_at`.
+	// The job has begun (begin).
 	Turn take_turn(uint64_t id, uint64_t starts_at)
 	{
 		Job &job = jobs_.at(id);
 		const uint64_t turn_ns = max_turn_ns_ ? std::min(job.left_ns, max_turn_ns_) : job.left_ns;
 		job.left_ns -= turn_ns;
 		if (job.takes_turns)
-			job.queue_order =
-				next_queue_order_++;  // the others of its priority have one each before its next
+			job.queue_order = next_queue_order_++;  // the others of its priority go before its next turn
 		counts_.turns += turn_ns > 0;
 		const Turn turn{ starts_at + turn_ns, job.left_ns == 0 };
 		if (turn.is_last) {
@@ -101,7 +94,7 @@ public:
 		}
 		return turn;
 	}
-	// How many turns there were, and how many ns the jobs waited for one another's.
+	// How many turns there were, and how long the jobs waited for one another.
 	struct Counts {
 		uint64_t turns = 0, waited_ns = 0;
 	};

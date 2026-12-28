@@ -13,7 +13,6 @@ using protocol::StorageTier;
 
 namespace {
 
-// Adds a job of a tier as whoever runs the queue does.
 uint64_t push(StorageQueue &queue, StorageTier tier, uint64_t ready_at)
 {
 	return queue.push((int)tier, protocol::takes_turns(tier), ready_at);
@@ -29,8 +28,7 @@ uint64_t next_at(const StorageQueue &queue, uint64_t now)
 
 }  // namespace
 
-// Turns of 10 ns. A step's read that is asked for while a read for another node is under way goes before that one's
-// next turn.
+// Turns of 10 ns.
 TEST(storage_queue_chooses_the_most_urgent_job_again_after_each_turn)
 {
 	StorageQueue queue(10);
@@ -53,8 +51,7 @@ TEST(storage_queue_chooses_the_most_urgent_job_again_after_each_turn)
 	CHECK(turn.ends_at == 19 && turn.is_last);
 }
 
-// A log's values go before ranges of weights, once the turn of a range that is under way has ended. The write that has
-// begun goes on before another begins, for what was put after it is written after it.
+// What has begun goes on before another of its tier begins: what was added after it is written after it.
 TEST(storage_queue_does_jobs_of_one_tier_in_the_order_they_were_added)
 {
 	StorageQueue queue(10);
@@ -72,7 +69,7 @@ TEST(storage_queue_does_jobs_of_one_tier_in_the_order_they_were_added)
 	CHECK(!queue.find_next_turn(10, 10));
 }
 
-// A shard is loaded, and two ranges are asked for meanwhile for other nodes.
+// A load, and two ranges for other nodes that are asked for meanwhile.
 TEST(storage_queue_gives_the_jobs_that_take_turns_one_turn_each)
 {
 	StorageQueue queue(10);
@@ -93,8 +90,7 @@ TEST(storage_queue_gives_the_jobs_that_take_turns_one_turn_each)
 	CHECK(now == 80 && queue.is_pending(load) && !queue.is_pending(range) && !queue.is_pending(other_range));
 }
 
-// A job that may not start yet does not hold up one that may, however urgent it is. It starts when it may, or when
-// the storage is free, not when whoever runs the queue gets to it.
+// However urgent it is. It starts when it may, or when the storage is free, not when whoever runs the queue gets to it.
 TEST(storage_queue_starts_no_job_before_it_may_start)
 {
 	StorageQueue queue(10);
@@ -110,7 +106,7 @@ TEST(storage_queue_starts_no_job_before_it_may_start)
 	CHECK(next && next->id == sooner && next->starts_at == 70);
 }
 
-// The storage is busy until 20, and the step's read may start at 10: it may by the time that the storage is free.
+// The storage is busy until 20, and the step's read may start at 10.
 TEST(storage_queue_chooses_among_all_that_may_start_when_the_storage_is_free)
 {
 	StorageQueue queue(10);

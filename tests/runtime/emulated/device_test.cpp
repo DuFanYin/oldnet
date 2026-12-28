@@ -19,7 +19,7 @@
 
 namespace {
 
-// a plan of a node for each kind of device named (empty: the nominal one), with these lines
+// A plan of a node for each kind of device named (empty: the nominal one), with these lines.
 RunPlan planned(const std::string &lines, const std::vector<std::string> &kinds = { "" })
 {
 	const std::string path = plan_with(lines, kinds);

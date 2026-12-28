@@ -14,8 +14,7 @@ using Nodes = std::vector<int>;
 
 // ---- the nodes together
 
-// The running nodes, grouped so that no cut separates two nodes of a group. The nodes of a group reach the same others,
-// so one node stands for its group below.
+// The running nodes, grouped so that the nodes of a group reach the same others. One node stands for its group below.
 static std::vector<Nodes> running_nodes_by_side(const SimulatedCluster &cluster)
 {
 	const std::vector<int> side_of = cluster.network.side_number_by_endpoint();
@@ -29,14 +28,12 @@ static std::vector<Nodes> running_nodes_by_side(const SimulatedCluster &cluster)
 	return sides;
 }
 
-// The sides that a path connects to `from`, directly or over other sides, in at least one direction. `from` comes
-// first.
+// The sides that a path connects to `from`, directly or over other sides, in at least one direction.
 static std::vector<size_t> sides_linked_either_way(const Network &network, const std::vector<Nodes> &sides, size_t from)
 {
 	std::vector<bool> is_linked(sides.size());
 	is_linked[from] = true;
 	std::vector<size_t> linked{ from };
-	// The list grows while the loop runs.
 	for (size_t next = 0; next < linked.size(); next++) {
 		const int node = sides[linked[next]].front();
 		for (size_t side = 0; side < sides.size(); side++) {
@@ -98,7 +95,7 @@ int GroundTruth::loaded_shard(int node) const
 	return computes ? compute.shard : no_shard;
 }
 
-// The last step in a KV cache that holds this many token positions.
+// The last step in a KV cache of this many positions.
 static int32_t step_ending_at(const RequestSteps &steps, int32_t positions)
 {
 	if (positions > steps.prompt_tokens)
@@ -117,7 +114,6 @@ int32_t GroundTruth::kv_cache_step(int node, uint32_t request) const
 	return before_first_step;
 }
 
-// The mark in the node's storage of the latest request it knows of this requester's (nullopt: it knows of none).
 static std::optional<RequestMark> find_latest_mark(const SimulatedCluster &cluster, int node, int32_t requester)
 {
 	for (const RequestMark &mark : cluster.nodes[(size_t)node].storage.marks.latest_marks())
@@ -201,7 +197,6 @@ bool GroundTruth::is_known_to(uint32_t request, const std::vector<int> &nodes) c
 
 namespace {
 
-// Which logs of a request are searched for its last step.
 enum class SearchedLogs { header, header_and_last_stage };
 
 }  // namespace

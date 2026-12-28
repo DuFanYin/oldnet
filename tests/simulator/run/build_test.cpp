@@ -1,6 +1,4 @@
-// Tests of building a run (simulator/run/build.h): its settings; its plan with model data, which can refuse it as a
-// real node's plan does; the failure timeout when none is given; when a request is due; its devices; and a node that
-// takes more memory than it has.
+// Tests of building a run (simulator/run/build.h).
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -31,8 +29,7 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 	options.device.memory_bytes = 1000;
 	CHECK(build(options, 1)->env.settings.chunk_len == options.settings.chunk_len);
 	options.device.memory_bytes = 0;
-	// A made-up model's data of this layout, which fits into the compute node's own memory. The settings are the
-	// options'.
+	// A made-up model's data of this layout, which fits into the compute node's own memory.
 	planning::ModelData model_data = make_made_up_data(4, 7);
 	model_data.S = 4;
 	model_data.n_ctx = options.settings.n_ctx;
@@ -40,8 +37,7 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 	options.model_data = std::make_shared<const planning::ModelData>(model_data);
 	const Settings settings = build(options, 1)->env.settings;
 	CHECK(settings.n_ctx == options.settings.n_ctx && settings.chunk_len == options.settings.chunk_len);
-	// The budget is the one the planning makes for this layout, network and device: with exactly the memory it
-	// needs the run is built, and with a byte less it is refused.
+	// With exactly the memory it needs the run is built, and with a byte less it is refused.
 	const Layout layout = make_block_layout(2, 2, 5, 1);
 	device::DeviceSpec device_spec = options.device;
 	device_spec.socket_limits = device::compute_node.socket_limits;
@@ -65,7 +61,7 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 	options.device.memory_bytes = peak - 1;
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
 	// One kind of device has a byte less than the heaviest node needs. Any node may come to be the heaviest, so the
-	// run is refused, and the reason names the nodes of that kind. With just enough it is built.
+	// run is refused.
 	options.device.memory_bytes = peak + 1000;
 	const auto small = [](uint64_t bytes) {
 		return std::format("small:3-4:mem-mb={:.17g}", (double)bytes / 1048576);
@@ -82,7 +78,7 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 	options.kinds = { small(peak) };
 	CHECK(build(options, 1)->env.settings.chunk_len == settings.chunk_len);
 	options.kinds.clear();
-	// A plan that does not fit is refused, and so is data of another layout.
+	// Data of another layout is refused too.
 	options.device.memory_bytes = 1000;
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
 	options.device.memory_bytes = 0;
@@ -90,7 +86,6 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
 }
 
-// A layout of one shard is refused, as a real node's plan refuses it.
 TEST(build_refuses_a_layout_of_one_shard)
 {
 	SimulateOptions options;
@@ -103,8 +98,7 @@ TEST(build_refuses_a_layout_of_one_shard)
 	CHECK(build(options, 1)->env.layout.N == 2);
 }
 
-// The rates of a recovery are worked out from the same conditions as the plan's numbers (planning/numbers.h). If
-// nothing is lost on the way, the times that both have are the same.
+// If nothing is lost on the way, the times that both have are the same.
 TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 {
 	SimulateOptions options = small_layout(16);
@@ -133,9 +127,8 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 			conditions.step_s));
 }
 
-// At the end of a range, what is missing is asked for again until it has come. Pieces lost in a burst are one loss, and
-// late pieces are as many as they are: a range has 586 pieces, and some 58 of them are late if a tenth is. So bursts of
-// loss make the wait shorter only for what is lost, and never shorter than what is late takes by itself.
+// Bursts of loss make the wait at the end of a range shorter only for what is lost, and never shorter than what is late
+// takes by itself: a range has 586 pieces, and some 58 of them are late if a tenth is.
 TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
 {
 	const auto wait_s = [](double loss, double burst_ms, double late_probability) {
@@ -156,8 +149,7 @@ TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
 	CHECK(both_in_bursts > late && both_in_bursts < both, text);
 }
 
-// For the target layout, the plan made from the model's data and the simulator's profile agree on each stage's
-// all-reduces: on how many there are, on their bytes, and on the handoff.
+// For the target layout.
 TEST(build_plans_the_same_allreduces_as_the_profile)
 {
 	const std::filesystem::path profiles =
@@ -181,8 +173,7 @@ TEST(build_plans_the_same_allreduces_as_the_profile)
 	}
 }
 
-// If no failure timeout is given, a run gets one that its layout can go by, even the largest: the settings' own if that
-// is enough, else the least that the layout allows, here when nodes gossip half as often.
+// The settings' own if that is enough, else the least that the layout allows, here when nodes gossip half as often.
 TEST(build_chooses_a_failure_timeout_that_the_layout_allows)
 {
 	SimulateOptions options;  // 20 stages of 16 shards, five nodes on each and one more
@@ -206,7 +197,6 @@ TEST(build_chooses_a_failure_timeout_that_the_layout_allows)
 }
 
 // The prompt's steps take one node past its memory. It goes off and stays off, and the request is finished without it.
-// The run fails, and says which node and when. With as much memory as the others, it passes.
 TEST(build_limits_each_node_to_its_devices_memory)
 {
 	const auto with = [](const char *memory) {
@@ -223,8 +213,8 @@ TEST(build_limits_each_node_to_its_devices_memory)
 		small.problems[0]);
 }
 
-// When a request is due follows the run's pace. If nothing is lost it is made in that time, but not in a third of it.
-// With kept asks off it takes longer, and is still made in time. Twice the tokens get more time.
+// A request is made in that time, but not in a third of it. With kept asks off it takes longer, and is still made in
+// time.
 TEST(build_max_run_s_follows_the_pace_of_the_run)
 {
 	const SimulateOptions options = small_layout(16);
@@ -248,8 +238,7 @@ TEST(build_max_run_s_follows_the_pace_of_the_run)
 	CHECK(longest_unharmed_request_s(twice_the_tokens) > 1.5 * max_s);
 }
 
-// Nodes of other kinds of device (--kind) differ from the others only in what their options say. A slow node (--slow)
-// takes three times as long to compute, and is like the others in everything else.
+// Nodes of other kinds of device (--kind, --slow) are like the others in all that their options do not say.
 TEST(build_gives_each_node_the_device_of_its_kind)
 {
 	SimulateOptions options;
@@ -291,8 +280,8 @@ TEST(build_gives_each_node_the_device_of_its_kind)
 		CHECK(!parse(options, bad), bad[0]);
 }
 
-// The time limit follows the slowest node. If every node's memory is 25 times as slow, the request is still finished,
-// later than a run on the nominal device may take.
+// If every node's memory is 25 times as slow, the request is still finished, later than a run on the nominal device may
+// take.
 TEST(build_gives_a_run_of_slow_nodes_more_time)
 {
 	SimulateOptions options;
@@ -306,7 +295,6 @@ TEST(build_gives_a_run_of_slow_nodes_more_time)
 			result.last_request_completed_at_s, nominal / 1e9));
 }
 
-// A fault that is not valid stops the run before it begins. The error names the fault and the part of it that is wrong.
 TEST(build_says_which_fault_is_not_valid_and_what_is_wrong_with_it)
 {
 	const std::vector<std::pair<std::string, std::string>> refused = {

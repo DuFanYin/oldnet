@@ -1,5 +1,5 @@
-"""Ctrl-C, SIGTERM and SIGHUP: a block they do not cut short (held()): bringing the emulator up or down, stopping
-processes; and otherwise, the way experiments end on them (end_on()): through every finally."""
+"""Ctrl-C, SIGTERM and SIGHUP: how experiments end on them (end_on), and a block that they do not cut short
+(deferred_signals), as when the emulator is brought up or down."""
 import os
 import signal
 import threading
@@ -11,10 +11,9 @@ _is_deferring = False
 
 @contextmanager
 def deferred_signals():
-    """Run the block with SIGINT, SIGTERM and SIGHUP deferred: one that comes meanwhile is recorded, and once the
-    block is over (however it ends) the handlers it had are back and the first one recorded is raised again, so that
-    they act on it then. Only in the main thread (where Python runs its handlers); a block inside another holds
-    nothing of its own."""
+    """Defers SIGINT, SIGTERM and SIGHUP while the block runs. Once it is over, however it ends, the first that came is
+    raised again for the handlers that were there before. In a thread other than the main one it does nothing: Python
+    runs its handlers in the main thread."""
     global _is_deferring
     if _is_deferring or threading.current_thread() is not threading.main_thread():
         yield
@@ -37,9 +36,8 @@ def deferred_signals():
 
 
 def end_on(prog):
-    """From now on Ctrl-C, SIGTERM and SIGHUP raise SystemExit(128 + the signal) in the main thread, so that prog
-    leaves through every finally (what it started stopped, the emulator brought down): the first says so on
-    stderr; later ones are ignored, so that a second Ctrl-C does not cut that short. Every experiment's policy."""
+    """From here on the first Ctrl-C, SIGTERM or SIGHUP raises SystemExit(128 + the signal) in the main thread, so that
+    prog leaves through every finally. Later ones are ignored: a second Ctrl-C does not cut that short."""
     def ended_by(sig, frame):
         for s in ENDING:
             signal.signal(s, signal.SIG_IGN)

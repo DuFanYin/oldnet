@@ -1,6 +1,4 @@
-// Tests of a run's events (simulator/base/record.h, --events). The file says what the run is, everything that happened,
-// once each, and the result with the verdict of every check. A node did as many steps as its compute side computed and
-// as it began, except those that a fault cut short.
+// Tests of a run's events (simulator/base/record.h, --events).
 #include <algorithm>
 #include <filesystem>
 #include <format>
@@ -17,7 +15,7 @@ namespace simulator {
 
 namespace {
 
-// A run of the small layout with these arguments added, and its events as the file has them.
+// A run of the small layout, and its events as the file has them.
 struct Ran {
 	RunResult result;
 	std::vector<std::string> lines;
@@ -32,7 +30,7 @@ struct Ran {
 			lines.push_back(line);
 		std::filesystem::remove(options.events);
 	}
-	// How many lines are of this kind, said by `who` (empty: by anyone) and with `with` in them.
+	// Lines of this kind, said by `who` (empty: by anyone) and with `text` in them.
 	size_t count(const std::string &kind, const std::string &who = "", const std::string &text = "") const
 	{
 		size_t matches = 0;
@@ -42,7 +40,7 @@ struct Ran {
 				(who.empty() || line.find(" " + who + ": ") == 10);
 		return matches;
 	}
-	// The number after `name=` on node n's `counts steps` line.
+	// On the node's `counts steps` line.
 	uint64_t counted(int node, const std::string &name) const
 	{
 		for (const std::string &line : lines)
@@ -55,8 +53,7 @@ struct Ran {
 
 }  // namespace
 
-// Shard 4's two nodes are killed: a node moves, and all tokens are produced. Each of these is an event, as often as
-// counted.
+// Shard 4's two nodes are killed, and a node moves there.
 TEST(events_match_the_counts_when_a_shard_is_lost)
 {
 	const Ran ran({ "--fault", "kill:4,13@10" });
@@ -93,8 +90,8 @@ TEST(events_match_the_counts_when_a_shard_is_lost)
 
 namespace {
 
-// What a node's core did in a step that was done, from its events: from when to when the node was at the step, how long
-// its core computed for it, and the longest time in one go in which it did not. In seconds.
+// From when to when the node was at the step, how long its core computed for it, and the longest time in one go in
+// which it did not. In seconds.
 struct StepActivity {
 	int step = -1;
 	double from = 0, to = 0, computed = 0, idle = 0;
@@ -143,9 +140,9 @@ std::vector<StepActivity> step_activities(const Ran &ran, int node)
 
 }  // namespace
 
-// Whether a node computes or waits within a step. If nothing happens, its core computes in every step at least as long
-// as the model says, but not all the time, as it waits for its stage at each all-reduce. If a shard of the stage is
-// lost, the nodes on the others stay in a step with an idle core until another node has come.
+// If nothing happens, a core computes in every step at least as long as the model says, but not all the time, as it
+// waits for its stage at each all-reduce. If a shard of the stage is lost, the nodes on the others stay in a step with
+// an idle core until another node has come.
 TEST(events_show_when_a_core_computes_and_when_it_waits)
 {
 	const Ran without_faults({});
@@ -174,8 +171,8 @@ TEST(events_show_when_a_core_computes_and_when_it_waits)
 	}
 }
 
-// If nothing happens, the three numbers are equal for every node. The one exception is a node still at the last step
-// when the request ends, because another node on its shard produced the last token first.
+// The steps done, computed and begun are equally many for every node. The one exception is a node still at the last
+// step when the request ends, because another node on its shard produced the last token first.
 TEST(events_match_the_counts_when_nothing_happens)
 {
 	const Ran ran({});
@@ -195,9 +192,8 @@ TEST(events_match_the_counts_when_nothing_happens)
 		std::format("{} steps gone through, {} cut short at the end", steps, unfinished_steps));
 }
 
-// Nodes 5 and 6 are cut from all others for good, but not from each other. The others finish the request, and these two
-// never learn that it ended. That is found only after the run, while it runs on. The result says so all the same, at
-// the time when the request was done.
+// Nodes 5 and 6 are cut from all others for good. The others finish the request, and these two never learn that it
+// ended. That is found only after the run, while it runs on.
 TEST(events_end_with_the_verdict_of_the_checks_made_after_the_run)
 {
 	const Ran ran({ "--fault", "cut:5,6|0-4,7-21,r0@after-token#2" });

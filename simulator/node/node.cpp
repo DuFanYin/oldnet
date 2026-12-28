@@ -11,7 +11,7 @@ namespace simulator {
 
 namespace {
 
-// Each use of the seed for a node's power epochs has its own stream.
+// Streams of the seed (rng.h).
 constexpr uint64_t boot_stream = 0x626f6f74;
 constexpr uint64_t nonce_stream = 0x64726177;
 
@@ -71,7 +71,7 @@ void SimulatedNode::start()
 	device.incarnation++;
 	const uint64_t power_epoch = ++device.power_epoch;
 	device.power = Power::running;
-	// Its device boots. The clock starts at 1 to 5 s, whatever it was before.
+	// The clock starts at 1 to 5 s, whatever it was before.
 	device.booted_at = env_.queue.now;
 	device.clock_at_boot = s_to_ns(1) + draw(boot_stream, device.incarnation) % s_to_ns(4);
 	drop_process_state();
@@ -81,7 +81,6 @@ void SimulatedNode::start()
 	device.node = std::make_unique<Node>(
 		env_.layout, env_.model.shape, env_.settings, device.id, *device.io, compute, storage);
 	WorkMeter::ProtocolSection section(device.meter, WorkMeter::Input::answer);
-	// The nonce is drawn from the seed, so that the same seed gives the same run.
 	const Incarnation incarnation{ .number = device.incarnation,
 		.nonce = (uint32_t)draw(nonce_stream, power_epoch) };
 	device.node->start(device.local_time(), incarnation, storage.shards, storage.tables);

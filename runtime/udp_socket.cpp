@@ -46,8 +46,8 @@ std::string host_limit(const char *name)
 }
 
 // Gives the socket a buffer of so many bytes, as the kernel counts them: twice what it is asked for. It is forced where
-// the process may, but it is never larger than the device's limit (0: unknown). Returns "", or why the socket has not
-// got it.
+// the process may, but it is never larger than the device's limit (0: unknown). Returns why the socket has not got it
+// (empty: it has).
 std::string set_buffer(int socket, const BufferKind &kind, int64_t bytes, int64_t device_limit)
 {
 	const int asked = (int)std::min<int64_t>(bytes / 2, INT32_MAX);

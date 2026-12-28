@@ -1,12 +1,11 @@
 // Random numbers (splitmix64). Each use has its own stream, seeded from the run's seed, so that one more draw for one
-// use does not change the others. mix64 combines two numbers into one: the seed of a stream, or a hash of the made-up
-// model.
+// use does not change the others.
 #pragma once
 #include <cstdint>
 
 namespace simulator {
 
-// The last steps of splitmix64: each bit of z changes about half the bits of the result.
+// The last steps of splitmix64.
 inline uint64_t mix_bits(uint64_t z)
 {
 	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -14,6 +13,7 @@ inline uint64_t mix_bits(uint64_t z)
 	return z ^ (z >> 31);
 }
 
+// Two numbers in one: the seed of a stream, or a hash.
 inline uint64_t mix64(uint64_t a, uint64_t b)
 {
 	return mix_bits(a ^ (b + 0x9e3779b97f4a7c15ULL + (a << 6) + (a >> 2)));

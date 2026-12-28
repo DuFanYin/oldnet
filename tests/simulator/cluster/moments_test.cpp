@@ -1,5 +1,4 @@
-// Tests of the moments that a fault can be aimed at (simulator/cluster/moments.h): they are the decisions that the
-// nodes count, each with the node that made it.
+// Tests of the moments that a fault can be aimed at (simulator/cluster/moments.h).
 #include <format>
 #include <set>
 #include <string>
@@ -35,8 +34,8 @@ TEST(moments_match_the_decisions_after_a_shard_is_lost)
 	CHECK(back[0].at > left[0].at);
 }
 
-// Two requests with the same number, each computed by one half of the nodes. Once the halves hear each other, the nodes
-// of one half go to the other half's request, which comes first by its requester. This is seen once.
+// Once the halves hear each other, the nodes of one half go to the other half's request, which comes first by its
+// requester.
 TEST(moments_see_one_request_put_off_when_two_halves_meet)
 {
 	Run run(two_halves);
@@ -53,7 +52,6 @@ TEST(moments_see_one_request_put_off_when_two_halves_meet)
 	CHECK(put_off[0].at > s_to_ns(10));
 }
 
-// The moments that come at a node name it, and those that come at a requester name none.
 TEST(moments_name_a_node_only_where_a_node_decides)
 {
 	std::set<DecisionPoint> of_a_node, of_a_requester;
@@ -70,7 +68,6 @@ TEST(moments_name_a_node_only_where_a_node_decides)
 	CHECK(of_a_requester.size() == 4, std::format("{}", of_a_requester.size()));
 }
 
-// Every decision has an `after`; two of them also have a `before`. No other name is valid.
 TEST(moments_parse_only_the_names_of_decisions)
 {
 	const std::vector<std::pair<std::string, DecisionPoint>> named = {
@@ -92,8 +89,7 @@ TEST(moments_parse_only_the_names_of_decisions)
 		CHECK(!Moment::parse_moment_name(name), name);
 }
 
-// Every token that a requester gets is a moment, even if several come at once. The last token and the one before it are
-// also moments of `done`.
+// Several tokens may come at once. The last one and the one before it are also moments of `done`.
 TEST(moments_come_for_every_token_and_for_the_end_of_a_request)
 {
 	const auto seen = [](std::vector<size_t> had, size_t all) {

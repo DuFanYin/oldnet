@@ -1,5 +1,4 @@
-// The options of simulate: the layout, network, devices, model, faults and checks of a run, and the modes that run many
-// (--suite, --random).
+// The options of simulate.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -32,7 +31,7 @@ struct SimulateOptions {
 	int requests = 1;
 	int n_gen = 16;
 	int prompt = 20;
-	double first_start_s = 1;       // when the first request starts, in seconds
+	double first_start_s = 1;       // the first request starts
 	double gap_after_done_s = 2;    // each next one starts this long after the one before is done
 	double gap_after_start_s = -1;  // 0 or more: this long after the one before started instead, done or not
 	// One requester asks all of them. It gives up a request that is not done when it asks the next.
@@ -41,77 +40,67 @@ struct SimulateOptions {
 
 	// ---- the network and the devices
 	NetworkConfig network;
-	// The nodes' device, but for nodes of another kind (memory 0: not checked).
+	// The nominal device (memory 0: not checked).
 	device::DeviceSpec device = device::make_duo256m();
-	// --kind, each as given: these nodes are of a device kind with that name (device/kinds.h).
-	std::vector<std::string> kinds;
-	std::vector<int> slow_nodes;  // --slow N: node N's memory and CPU take three times as long
+	std::vector<std::string> kinds;  // --kind, each as given (device/kinds.h)
+	std::vector<int> slow_nodes;     // --slow (slow_node_times, build.cpp)
 
 	// ---- the settings and the model
 	protocol::Settings settings;
 	SimulationConfig config;
-	// --model-data FILE: the planning's data of the model on this layout, as model-info --model-data writes it
-	// (planning/model_data.h). With it, a run whose plan does not fit its nodes is refused, as a real node refuses
-	// it (plan_of).
+	// --model-data FILE: the planning's data of the model on this layout, as model-info --model-data writes it.
+	// With it, a run whose plan does not fit its nodes is refused.
 	std::shared_ptr<const planning::ModelData> model_data;
 
 	// ---- the run
 	uint64_t seed = 1;
 	double time_limit_s = 0;  // the longest the run may take (0: latest_end_at)
 	std::vector<std::string> faults;
-	bool is_run_twice = false;  // --twice: run again with the same seed, which must give the same events
-	// --other-seed: run again with this seed, which must give the same tokens (0: do not).
-	uint64_t other_seed = 0;
+	bool is_run_twice = false;  // --twice: again with the same seed, which must give the same events
+	uint64_t other_seed = 0;    // again with this seed, which must give the same tokens (0: do not)
 
 	// ---- the modes that run many
 	bool suite = false;
 	std::string only;                   // --suite: the scenarios whose names begin with this (empty: all)
 	int random = 0;                     // --random N: N runs with random faults
 	int first_seed = 0;                 // the first of their seeds
-	bool prints_long_pauses = false;    // print those with a long pause
-	bool has_harsh_conditions = false;  // more loss and jitter, and two slow nodes
-	bool is_longer_run = false;         // more tokens and more faults
-	bool has_long_prompt = false;       // a prompt of 256 tokens
-	// The same prompt in chunks of 64 tokens, whose values have many pieces. Half the seeds lose datagrams (with
-	// has_harsh_conditions, all of them).
+	bool prints_long_pauses = false;    // --each
+	bool has_harsh_conditions = false;  // --hard: more loss and jitter, and two slow nodes
+	bool is_longer_run = false;         // --long: more tokens and more faults
+	bool has_long_prompt = false;       // --prefill: a prompt of 256 tokens
+	// --chunks: the same prompt in chunks of 64 tokens, whose values have many pieces. Half the seeds lose
+	// datagrams (with --hard, all of them).
 	bool has_long_chunks = false;
 
 	// ---- what is printed of the run
 	bool verbose = false;
-	// --moments: with --verbose, the moments that a fault can be aimed at (cluster/moments.h), and whom each fault
-	// strikes.
+	// With --verbose, the moments that a fault can be aimed at (cluster/moments.h), and whom each fault strikes.
 	bool moments = false;
-	bool account = false;  // --account: where the time of each step goes (account.h)
-	// --account-node N FROM TO: with --account, node N's datagrams between second FROM and second TO. Asks get a
-	// line for each datagram. The pieces of a value to or from one peer share a line.
+	bool account = false;  // account.h
+	// --account-node N FROM TO: with --account, node N's datagrams between second FROM and second TO.
 	int account_node = protocol::no_node;
 	double account_from = 0;
 	double account_to = 0;
-	// --roster-convergence: how long the nodes take to know where each other is (roster_convergence.h).
-	bool roster_convergence = false;
-	// --liveness-ages: how long ago the nodes knew each other alive, second by second (liveness_ages.h).
-	bool liveness_ages = false;
-	// --events FILE: the run's events are written there as they happen (base/record.h). For a single run only.
-	std::string events;
-	// --pace FILE: the parts of each recovery are appended there, a line each (append_pace_lines, report.h).
-	std::string pace;
-	// --protocol-cost PCT: the protocol's own work is counted and printed. If it takes more than PCT% of a device's
-	// core on average, that is a problem (0: only printed; below 0: not counted).
+	bool roster_convergence = false;  // roster_convergence.h
+	bool liveness_ages = false;       // liveness_ages.h
+	std::string events;               // the file for the run's events (base/record.h); for a single run only
+	std::string pace;                 // the file for the parts of each recovery (append_pace_lines, report.h)
+	// The protocol's own work is counted and printed. If it takes more than this percentage of a device's core on
+	// average, that is a problem (0: only printed; below 0: not counted).
 	double protocol_cost = -1;
 
 	// ---- what was given
-	std::set<std::string> given;    // the names of the options given: a mode does not overrule them
-	std::vector<std::string> args;  // the arguments in order, for the run event's command
+	std::set<std::string> given;    // by name, "set NAME" for a setting; a mode does not overrule them
+	std::vector<std::string> args;  // in order, for the run event's command
 };
 
-// The layout of the scenarios and of most tests: 3 stages of 3 shards, two nodes on each shard and four more (22
-// nodes), and three shards in each storage.
+// Of the scenarios and of most tests: 3 stages of 3 shards, two nodes on each shard and four more (22 nodes), and three
+// shards in each storage.
 void use_small_layout(SimulateOptions &options, int n_gen = 40);
 SimulateOptions small_layout(int n_gen = 40);
 
 // False: they are not valid options. The reason is printed on stderr.
 bool parse(SimulateOptions &options, const std::vector<std::string> &args);
-// The options as one line of text, for reports.
 std::string describe(const SimulateOptions &options);
 
 }  // namespace simulator

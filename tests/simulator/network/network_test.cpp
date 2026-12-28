@@ -1,6 +1,4 @@
 // Tests of the simulated network (simulator/network/network.h). The datagrams are sent by hand and no protocol runs.
-// They cover the queues of the links, the loss of single packets and in bursts, duplicated and late datagrams, cuts,
-// and endpoints whose power goes off.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -23,8 +21,7 @@ struct Got {
 	uint64_t at;
 };
 
-// 8 nodes on the default links (20 Mbit/s up, 100 down, 20 ms one way). No node is started, so nothing is sent but what
-// a test sends.
+// 8 nodes on the default links (20 Mbit/s up, 100 down, 20 ms one way). Only what a test sends is sent.
 struct NetworkBench : EndpointHost {
 	Layout layout = make_block_layout(1, 4, 8, 1);
 	EventQueue events;
@@ -39,8 +36,7 @@ struct NetworkBench : EndpointHost {
 		: network(layout, config, events, *this, 1)
 	{
 	}
-	// Every node has a process that runs, except those that are off. A datagram that arrives is recorded by the tag
-	// in its first bytes.
+	// Every node has a process that runs, except those that are off.
 	bool has_process(int node) const override { return !off.contains(node); }
 	bool is_running(int node) const override { return !off.contains(node); }
 	bool can_take_datagrams(int) const override { return true; }
@@ -143,9 +139,9 @@ struct NetworkBench : EndpointHost {
 
 TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 {
-	// A downlink takes datagrams in the order they reach it, not in the order they were sent. Node 0 sends node 1 a
-	// megabyte, which keeps its uplink busy for 400 ms, and then sends node 2 a small message X. 1 ms later node 3
-	// sends node 2 a small message Y. Y reaches the downlink long before X and must not wait for it.
+	// A downlink takes datagrams in the order they reach it, not in the order they were sent. A megabyte to node 1
+	// keeps node 0's uplink busy for 400 ms, and message X to node 2 waits behind it. Message Y, which node 3 sends
+	// node 2 a millisecond later, reaches the downlink long before X.
 	{
 		NetworkBench bench(0);
 		bench.send(0, 0, 1, 1, 1000000);
@@ -160,9 +156,8 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 				    "(Y at {:.2f} ms, before X at {:.2f} ms; Y before 100 ms)",
 				message_y ? message_y->at / 1e6 : -1.0, message_x ? message_x->at / 1e6 : -1.0));
 	}
-	// Node 0 sends node 1 a value of 100 pieces of 1200 bytes. Each piece is one packet. It leaves the uplink (20
-	// Mbit/s) after the one before, takes 20 ms, and passes the downlink (100 Mbit/s) as it comes. So the first
-	// arrives after one packet's time up, 20 ms and one packet's time down, and the last 99 packets' time up later.
+	// 100 pieces of one packet each. The first arrives after one packet's time up, 20 ms and one packet's time
+	// down; the last 99 packets' time up later.
 	{
 		NetworkBench bench(0);
 		bench.pieces(0, 0, 1, 1, 100, 1200);
@@ -182,7 +177,7 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 				expected_first, expected_last, bench.got.size(),
 				is_in_order ? "in order" : "NOT in order", times, first, last));
 	}
-	// 2000 pieces, with 5% of the packets lost. Each piece is one packet and is lost independently.
+	// 2000 pieces of one packet each, with 5% of the packets lost independently.
 	{
 		NetworkBench bench(0, 0.05);
 		bench.pieces(0, 0, 1, 1, 2000, 1200);
@@ -216,9 +211,8 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 			std::format("a node that sends once a second: {:.3f} lost, {} one after another at the most",
 				alone, seldom.longest));
 	}
-	// 2000 datagrams, 10 ms apart. If one in ten is duplicated, every datagram comes, and some come twice, the
-	// second time later by less than the way takes. If one in ten is late, every datagram comes once, and the late
-	// ones come up to 5 s later, after others that were sent after them.
+	// 2000 datagrams, 10 ms apart. A copy comes later than the first by less than the way takes. A late one comes
+	// up to 5 s later, after others that were sent after it.
 	{
 		NetworkConfig doubled = NetworkBench::config(0, 0, 0), late = doubled;
 		doubled.duplicate_probability = 0.1;
@@ -255,8 +249,6 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 			std::format("{} came, {} of them late, by {:.2f} s at the most", behind.got.size(), late_count,
 				max_late_ns / 1e9));
 	}
-	// If node 0 is cut from node 1 one way, a datagram from 1 to 0 comes and one from 0 to 1 does not. If node 0 is
-	// cut from the rest it reaches nobody, and once healed it reaches everyone again.
 	{
 		NetworkBench bench(0);
 		const int one = bench.network.add_cut({ 0 }, { 1 }, { .is_oneway = true });
@@ -280,8 +272,8 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 	}
 }
 
-// A datagram that has left arrives, whatever becomes of its sender. It takes 0.05 ms on the uplink, 20 ms on the way
-// and some on the downlink. One that is late arrives long after its sender is gone.
+// A datagram takes 0.05 ms on the uplink and 20 ms on the way, so it is still on its way when its sender goes off after
+// 1 ms. One that is late arrives long after its sender is gone.
 TEST(network_delivers_what_was_sent_before_its_sender_went_off)
 {
 	NetworkBench bench(0);
@@ -306,8 +298,8 @@ TEST(network_delivers_what_was_sent_before_its_sender_went_off)
 	CHECK(late.got.back().at > s_to_ns(3));
 }
 
-// What still waits for the uplink when the power goes off is lost, and the uplink is free for the next process. Node 0
-// sends 100 pieces, which take 49 ms on its uplink. It is off after 20 ms, and on again after 30.
+// Node 0 sends 100 pieces, which take 49 ms on its uplink. It is off after 20 ms and on again after 30, and its uplink
+// is free then.
 TEST(network_loses_what_had_not_left_when_its_sender_went_off)
 {
 	NetworkBench bench(0);
@@ -325,7 +317,6 @@ TEST(network_loses_what_had_not_left_when_its_sender_went_off)
 	CHECK(bench.of(200)->at < ms_to_ns(51), std::format("{} ns", bench.of(200)->at));
 }
 
-// A receiver that is off gets nothing, whether it went off before or after the datagram was sent.
 TEST(network_delivers_nothing_to_an_endpoint_that_is_off)
 {
 	NetworkBench bench(0);
@@ -337,7 +328,6 @@ TEST(network_delivers_nothing_to_an_endpoint_that_is_off)
 	CHECK(bench.network.lost_count == 2);
 }
 
-// A datagram to an endpoint that does not exist, or to its own sender, is reported and not sent.
 TEST(network_reports_a_datagram_to_an_endpoint_that_does_not_exist)
 {
 	SimulateOptions options;

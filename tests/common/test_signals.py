@@ -1,7 +1,4 @@
-"""common.signals: the signals deferred while a block runs.
-
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
-"""
+"""Tests of the signals deferred while a block runs (common.signals)."""
 import signal
 import unittest
 

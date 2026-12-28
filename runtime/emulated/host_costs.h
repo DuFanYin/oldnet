@@ -62,14 +62,13 @@ struct MatmulCosts {
 // The other ops, and the work outside graphs: ns an instruction that they retire in user mode
 // (device::thread_instructions). By the kind of op, and by how many tokens its step has.
 struct OpCosts {
-	int max_tokens = 0;                                  // measured: tokens of a step (0: nothing was)
-	uint64_t single_op_instructions = 0;                 // to run one op alone
-	double outside_ns = 0;                               // an instruction of the work outside graphs
-	std::map<std::string, std::vector<double>> kinds;    // [tokens - 1]: ns an instruction
-	static std::string kind_of(const ggml_tensor *op);   // e.g. "UNARY.SILU:f32:f32"
-	double instruction_ns(                               // throws if it was not measured
-		const std::string &kind, int tokens) const;  // not in the table: it dies (nothing is guessed)
-	std::string summary() const;                         // for a log
+	int max_tokens = 0;                                 // measured: tokens of a step (0: nothing was)
+	uint64_t single_op_instructions = 0;                // to run one op alone
+	double outside_ns = 0;                              // an instruction of the work outside graphs
+	std::map<std::string, std::vector<double>> kinds;   // [tokens - 1]: ns an instruction
+	static std::string kind_of(const ggml_tensor *op);  // e.g. "UNARY.SILU:f32:f32"
+	double instruction_ns(const std::string &kind, int tokens) const;  // throws if it was not measured
+	std::string summary() const;                                       // for a log
 	// "ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>", then a line a kind:
 	// "op <kind>" and its ns an instruction, by tokens from 1.
 	std::vector<std::string> plan_lines() const;

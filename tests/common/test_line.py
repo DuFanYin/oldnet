@@ -1,8 +1,4 @@
-"""common.line: the lines of a process's output that programs read, read and written (common/line.h has the
-form). What the C++ writes, as its own test has it (tests/common/line_test.cpp), is read back here.
-
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
-"""
+"""Tests of common.line. What the C++ writes, by its own test (tests/common/line_test.cpp), is read here."""
 import re
 import tempfile
 import unittest
@@ -25,7 +21,6 @@ class Read(unittest.TestCase):
         self.assertEqual(list(x.values.items()), [("in_udp", 9578), ("in_bytes", 46398024), ("lost", 0)])
 
     def test_each_type_of_value_as_the_cpp_writes_it(self):
-        """the lines of tests/common/line_test.cpp, after a time and whose they are"""
         def values(said):
             return line.read("     1.000 node 0: " + said).values
 
@@ -54,7 +49,6 @@ class Read(unittest.TestCase):
             self.assertIsNone(line.read(said), said)
 
     def test_the_version_is_the_cpps(self):
-        """VERSION against the events_version of common/line.h"""
         header = (ROOT / "common" / "line.h").read_text()
         self.assertEqual(re.findall(r"\bevents_version = (\d+);", header), [str(line.VERSION)])
 
@@ -66,7 +60,6 @@ class Read(unittest.TestCase):
 
 class Write(unittest.TestCase):
     def test_what_is_written_reads_back(self):
-        """every type of value, a text with blanks, an equals sign, quotes, brackets, a backslash and a line's end"""
         values = {"node": 3, "wiped": True, "s": 2.125, "a": (0, 1, 2), "b": [],
                   "text": 'cut 1 = [2,3] "said" \\ and\nmore'}
         said = line.write(12.3456, "run", "cut", **values)

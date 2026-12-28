@@ -12,7 +12,7 @@ using namespace runtime;
 
 namespace {
 
-// The clock at this slowdown from now on, until the end of the test.
+// The device's clock goes so many times slower than the host's until the end of the test.
 struct DilatedClock {
 	explicit DilatedClock(double dilation)
 		: origin_ns(host_ns())
@@ -38,7 +38,7 @@ TEST(clock_of_a_run_at_half_speed_takes_two_of_the_hosts_ns_for_one)
 	CHECK(host_duration(10 * ms) == 20 * ms && host_duration(-10 * (int64_t)ms) == -20 * (int64_t)ms);
 }
 
-// Exact also for a time that a double does not hold to the ns.
+// Also for a time that a double does not hold to the ns.
 TEST(clock_of_a_run_at_full_speed_is_the_hosts)
 {
 	const uint64_t time = (1ull << 60) + 1;

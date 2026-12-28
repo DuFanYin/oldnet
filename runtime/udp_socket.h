@@ -17,8 +17,8 @@ std::optional<sockaddr_in> make_socket_address(const std::string &ip, int port);
 // A socket bound to ip:port, with these buffers. Throws if it cannot be had.
 int bind_udp(const std::string &ip, int port, const planning::UdpBuffers &buffers);
 
-// "" if the host gives a socket these buffers, else why not: then the host does not meet the device's spec. The kernel
-// cuts a buffer to its net.core.rmem_max (or wmem_max), unless the process may force it (CAP_NET_ADMIN).
+// Why the host does not give a socket these buffers (empty: it does). The kernel cuts a buffer to its net.core.rmem_max
+// (or wmem_max), unless the process may force it (CAP_NET_ADMIN).
 std::string host_buffers_refusal(const planning::UdpBuffers &buffers);
 
 // The kernel stamps each datagram as it reaches the socket (ReceivedDatagram::arrived_at). It takes the kernel a moment

@@ -1,5 +1,4 @@
-// The graphs that a Runner keeps to run again, and which ones those are. The choice goes by each graph's bytes alone,
-// so its tests need no model.
+// The graphs that a Runner keeps to run again, and which ones those are, by their bytes alone.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -77,7 +76,7 @@ struct GraphCache final : KvCacheWatch {
 	GraphStats stats;
 	std::map<GraphKey, std::unique_ptr<BuiltGraph>> graphs;
 
-	struct KvCacheEntry {  // a KV cache's
+	struct KvCacheEntry {
 		KvCache *kv = nullptr;
 		StepShape shape;   // of its last step, and so of its graphs
 		size_t bytes = 0;  // of its graphs

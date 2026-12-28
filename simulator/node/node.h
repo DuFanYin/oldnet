@@ -1,6 +1,5 @@
 // A simulated node, put together as runtime/node/node.cpp puts together a real one: its device, its storage, its
-// compute side and its way out to the network. It also carries out what happens to the process: start, power off, stop,
-// resume, and the wipe of its storage. A new process keeps nothing that an earlier one held in memory.
+// compute side and its way out to the network. It also carries out what happens to the process.
 #pragma once
 #include <vector>
 
@@ -32,14 +31,12 @@ struct SimulatedNode {
 	FakeStorage storage;
 	FakeCompute compute;
 
-	void start();                      // its process starts with an empty memory and loads its home shard
-	void power_off();                  // its power goes, and its process with it
+	void start();  // a new process, with an empty memory
+	void power_off();
 	void stop();                       // its process does not run; its kernel still queues what arrives
 	void freeze();                     // its kernel does not run either: what arrives is lost
-	void resume(EndpointHost &hosts);  // it runs again and takes, through hosts, what its kernel queued
-	void wipe();                       // only while off: wipes its storage, incarnation included
-	// Gives its process a datagram, in turn on the core. While it is stopped its kernel holds the datagram, or
-	// loses it if frozen.
+	void resume(EndpointHost &hosts);  // it takes, through hosts, what its kernel queued
+	void wipe();                       // only while off: its storage, incarnation included
 	void receive(int from, std::vector<char> &&datagram);
 	// The storage report that its own steps go by: the tables count as they were when its weights were loaded
 	// (HostedShard::storage_diff_for_steps).
@@ -47,7 +44,7 @@ struct SimulatedNode {
 
 private:
 	SimulationEnvironment &env_;
-	void drop_process_state();  // drops what the process held and what it asked of the device
+	void drop_process_state();  // what the process held, and what it asked of the device
 };
 
 }  // namespace simulator

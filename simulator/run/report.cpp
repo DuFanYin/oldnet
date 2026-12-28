@@ -37,8 +37,6 @@ NodeTotals node_totals(const SimulatedCluster &cluster)
 
 ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, int requests, uint64_t seed)
 {
-	// What is left at the end: the present nodes, the weights that none of them stores, and the most shards in one
-	// storage.
 	const Layout &layout = cluster.env.layout;
 	const std::set<int> present_nodes = cluster.present_nodes();
 	size_t max_stored_shards = 0;
@@ -68,7 +66,6 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		{ "pieces_unused", std::to_string(counts.pieces_unused) },
 		{ "forgotten_answers", std::to_string(totals.dropped_step_answer_count) },
 		{ "optimization_words", std::to_string(counts.optimization_words) } };
-	// Printed only when there is any.
 	if (result.storage_blocked_count) {
 		line.emplace_back("steps_blocked_by_storage", std::to_string(result.storage_blocked_count));
 		line.emplace_back("steps_unwritten", std::to_string(result.max_unwritten_steps));
@@ -77,7 +74,6 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		line.emplace_back("storage_waited_s", std::format("{:.3f}", totals.storage_wait_ns / 1e9));
 	if (totals.remote_row_count)
 		line.emplace_back("rows_remote", std::to_string(totals.remote_row_count));
-	// What nodes could not send to a requester because they did not know its address yet.
 	if (cluster.network.unknown_address_count)
 		line.emplace_back("to_unknown", std::to_string(cluster.network.unknown_address_count));
 	if (cluster.wiped_storage_count) {
@@ -103,10 +99,10 @@ void report(const Oracle &oracle, const RunResult &result, const ResultLine &lin
 // A line for each part: its name, its ratio to the due time, the time it took and was due to take (s), when it ended,
 // the node, the shard, the request, and then the run (its seed, options and faults).
 //
-// Then a `copies` line for all nodes together (FetchTable::DuplicateCounts). It begins with the pieces that came again
-// from a provider that was switched away from, over the most there may be: the pieces such providers still had to send,
-// and the datagrams that the network duplicated. Then come both numbers, when the run ended, the number of switches,
-// the pieces that came again from any other node, and the datagrams duplicated.
+// Then a `copies` line for all nodes together (FetchTable::DuplicateCounts): a ratio and its two numbers, when the run
+// ended, the number of switches, the pieces that came again from any other node, and the datagrams that the network
+// duplicated. The ratio is of the pieces that came again from a provider that was switched away from, to the pieces
+// that such providers still had to send and the datagrams duplicated. Nothing ensures that it stays below 1.
 void append_pace_lines(
 	const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed)
 {

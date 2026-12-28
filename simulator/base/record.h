@@ -1,9 +1,8 @@
-// What a run records. Every tick and every datagram that a node or a requester takes is mixed into a hash (FNV-1a),
-// which tells whether two runs were the same.
-// A run also writes two kinds of output, which are no part of the hash:
+// What a run records:
+// - a hash of every tick and datagram that a node or a requester takes, which tells whether two runs were the same;
 // - events (common/line.h), lines that programs read: to the screen with --verbose, to a file with --events;
-// - the oracle's notes, sentences for a person: to the screen with --verbose.
-// record_failed_check() writes a failed check as an event and keeps it for the run's verdict.
+// - notes, sentences for a person: to the screen with --verbose;
+// - the failed checks.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -28,10 +27,10 @@ struct RunRecord {
 	{
 	}
 	uint64_t hash = fnv_offset;
-	std::vector<std::string> failed_checks;  // the failed checks, each "<who>: WRONG: <what>"
+	std::vector<std::string> failed_checks;  // each "<who>: WRONG: <what>"
 	bool verbose = false;
-	std::FILE *events_file = nullptr;  // --events: the file the events go to (null: none)
-	uint64_t written_event_count = 0;  // how many events went there
+	std::FILE *events_file = nullptr;  // --events (null: none)
+	uint64_t written_event_count = 0;  // to events_file
 	void mix_into_hash(uint64_t value)
 	{
 		for (int i = 0; i < 8; i++) {
@@ -39,9 +38,9 @@ struct RunRecord {
 			hash *= fnv_prime;
 		}
 	}
-	// Whether anyone reads the events. A caller with many events asks first and builds none if nobody does.
+	// Whether anyone reads the events. A caller that writes many asks first, and builds none if nobody does.
 	bool has_reader() const { return verbose || events_file; }
-	// Writes an event at the current time. who: "node 3", "requester 20", or "run" for the simulation itself.
+	// who: "node 3", "requester 20", or "run" for the simulation itself.
 	void write_event(std::string_view who, const common::Line &line) { write_event_at(queue_.now, who, line); }
 	// Writes an event of an earlier time, for what is known only later.
 	void write_event_at(uint64_t at, std::string_view who, const common::Line &line)
@@ -56,13 +55,12 @@ struct RunRecord {
 		if (verbose)
 			std::println("{}", text);
 	}
-	// Records a failed check that `who` caused.
+	// It is an event too.
 	void record_failed_check(std::string_view who, const std::string &what)
 	{
 		failed_checks.push_back(std::format("{}: WRONG: {}", who, what));
 		write_event(who, common::Line("wrong").put("text", what));
 	}
-	// Writes a note of the oracle's. It is not an event.
 	void write_note(const std::string &line) const
 	{
 		if (verbose)

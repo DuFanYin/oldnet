@@ -202,8 +202,8 @@ TEST(compute_device_finds_weights_used_again_in_its_cache)
 		CHECK(trace[0].is_product && trace[0].bytes == ggml_nbytes(matrix));
 		CHECK(trace[0].cold_bytes ==
 			ggml_nbytes(matrix) + ggml_nbytes(input) + ggml_nbytes(product));  // all of it, cold
-		CHECK(trace[1].cold_bytes == ggml_nbytes(sum));                            // y in the cache
-		CHECK(trace[2].cold_bytes == ggml_nbytes(scaled_input));                   // x in the cache
+		CHECK(trace[1].cold_bytes == ggml_nbytes(sum));           // the product is in the cache
+		CHECK(trace[2].cold_bytes == ggml_nbytes(scaled_input));  // the input is in the cache
 		CHECK(trace[3].is_product &&
 			trace[3].cold_bytes == ggml_nbytes(second_product));  // weights in the cache
 		CHECK(counts.cold_ops == 4 &&

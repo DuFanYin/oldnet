@@ -113,7 +113,7 @@ void StorageThread::do_turn(const StorageQueue::NextTurn &next, std::unique_lock
 	if (queue_.is_pending(next.id)) {  // (it may have been cancelled meanwhile)
 		const StorageQueue::Turn turn = queue_.take_turn(next.id, next.starts_at);
 		free_at_ = turn.ends_at;
-		// The piece lasts until then. Nobody waits for it once its request is cancelled.
+		// The turn lasts until then. Nobody waits for it once its job is cancelled.
 		while (!stopping_ && device_ns() < turn.ends_at && jobs_.count(next.id))
 			changed_.wait_for(lock, std::chrono::nanoseconds(host_duration(turn.ends_at - device_ns())));
 		if (const auto job = jobs_.find(next.id); turn.is_last && job != jobs_.end()) {

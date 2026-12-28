@@ -14,7 +14,7 @@ using namespace protocol;
 
 namespace runtime {
 
-// the model's handoff, as the protocol numbers it
+// The model's handoff has the number that the protocol gives it.
 static_assert(model::handoff_number == protocol::handoff_allreduce);
 
 static std::vector<char> bytes_of(const std::vector<float> &values)
@@ -23,9 +23,8 @@ static std::vector<char> bytes_of(const std::vector<float> &values)
 	return { begin, begin + values.size() * sizeof(float) };
 }
 
-// An event as who holds the CPU changes: the step it computes for, its own node's or, with the head's rows, another's.
-// The node's own events say which step it is at, but not whether it computes or waits for others. (A slice added while
-// its step waits is not said: some tens of us.)
+// An event as the holder of the CPU changes: the step that is computed, this node's or, with the head's rows, another's
+// (-1: none). A slice added while its step waits is not said.
 class RealCompute::CoreEvents {
 public:
 	explicit CoreEvents(int32_t step)

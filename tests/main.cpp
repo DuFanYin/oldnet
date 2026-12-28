@@ -1,5 +1,4 @@
-// The main of every test program under tests/ (tests/CMakeLists.txt): it runs the tests its files registered
-// (tests/check.h).
+// The main of every test program (tests/CMakeLists.txt): it runs the tests that its files registered (tests/check.h).
 #include <string>
 
 #include "tests/check.h"

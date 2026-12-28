@@ -42,7 +42,7 @@ public:
 		loop_.post([this, input = std::move(input)]() mutable { run(std::move(input)); });
 	}
 
-	// Called after each input, outside of it: what the process does on what the protocol then says.
+	// Called after each input, outside of it.
 	std::function<void()> after_input;
 
 protected:

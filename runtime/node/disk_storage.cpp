@@ -223,7 +223,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 		throw std::runtime_error(std::format("cannot empty {}", dir_));
 	incarnation_ = begin_incarnation();
 	if (std::ifstream shards(dir_ + "/stores"); shards) {
-		std::ifstream tables(dir_ + "/tables");  // (an wiped storage has none)
+		std::ifstream tables(dir_ + "/tables");  // (a wiped storage has none)
 		stored_shards_ = read_numbers(shards);
 		stored_tables_ = read_numbers(tables);
 	} else {

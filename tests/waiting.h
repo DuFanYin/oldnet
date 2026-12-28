@@ -1,5 +1,5 @@
 // How a test waits for another thread, and bounds from above what a run takes, on a host that may be busy with other
-// work. No test takes for granted how far another thread comes in some time, or how soon its own goes on.
+// work.
 #pragma once
 #include <unistd.h>
 
@@ -26,8 +26,8 @@ template <class Condition> bool wait_until(Condition &&holds)
 	return true;
 }
 
-// Whether a thread of this process sleeps, as the kernel says: it waits for a lock, a condition or a time. One that
-// only has no CPU does not sleep.
+// Whether a thread of this process waits for a lock, a condition or a time, as the kernel says. One that only has no
+// CPU does not.
 inline bool is_asleep(pid_t thread)
 {
 	std::ifstream file("/proc/self/task/" + std::to_string(thread) + "/stat");
@@ -51,7 +51,7 @@ public:
 	WaitingThread(const WaitingThread &) = delete;
 	WaitingThread &operator=(const WaitingThread &) = delete;
 
-	// Returns once it waits. False: it ended, and did not wait.
+	// False: it ended, and did not wait.
 	bool comes_to_wait() const
 	{
 		return wait_until([&] { return has_ended_ || (id_ && is_asleep(id_)); }) && !has_ended_;
@@ -64,9 +64,8 @@ private:
 	std::thread thread_;
 };
 
-// Whether a run comes out, once in many, as on a host with nothing else to do. run() does it once, and says whether it
-// did. A busy host only adds to what a run takes, in time or in instructions. So what takes too much by itself never
-// comes out so.
+// Whether run() returns true once in many runs. A busy host only adds to what a run takes, in time or in instructions,
+// so one that takes too much by itself never does.
 template <class Run> bool is_once_undisturbed(Run &&run)
 {
 	for (int i = 0; i < 200; i++)

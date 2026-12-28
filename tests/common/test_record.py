@@ -1,7 +1,4 @@
-"""common.record: the run directories.
-
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
-"""
+"""Tests of the run directories (common.record)."""
 import tempfile
 import time
 import unittest

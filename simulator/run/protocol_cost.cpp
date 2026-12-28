@@ -41,9 +41,9 @@ namespace {
 struct KindWork {
 	double instructions = 0;
 	double input_count = 0;
-	double sent_piece_count = 0;  // pieces sent in them, each alone in its datagram
-	double max_instructions = 0;  // the most one input took
-	int max_at_device = no_node;  // the device where that was
+	double sent_piece_count = 0;  // sent in them, each alone in its datagram
+	double max_instructions = 0;  // of one input
+	int max_at_device = no_node;
 };
 
 struct MeasuredWork {
@@ -51,8 +51,7 @@ struct MeasuredWork {
 	const KindWork &for_kind(InputKind kind) const { return by_kind[(size_t)kind]; }
 	double instructions = 0;
 	double cycles = 0;
-	// Shares of a device's core over the run: of the work counted, the sum over the devices and the largest; of the
-	// work charged, the sum.
+	// Shares of a device's core over the run, by the work as counted; the last by the work as charged.
 	double core_share_sum = 0;
 	double max_core_share = 0;
 	int busiest_device = no_node;
@@ -101,8 +100,7 @@ static MeasuredWork measured_work(const SimulatedCluster &cluster)
 	return all;
 }
 
-// Averages are given in the form a profile has them (InputInstructions). Cycles are counted on the host, at the
-// device's clock. These numbers are no part of the run's record: they depend on the host.
+// The averages are what a profile takes (InputInstructions). These numbers depend on the host.
 static void print_totals(const SimulatedCluster &cluster, const MeasuredWork &work)
 {
 	const double run_s = (double)cluster.env.queue.now / 1e9;
@@ -111,7 +109,7 @@ static void print_totals(const SimulatedCluster &cluster, const MeasuredWork &wo
 	for (const auto &[request, reference] : cluster.env.references)
 		steps += reference.last_step() + 1;
 	// The calls for the uplink only send pieces, so they give the cost of sending one. The averages of the other
-	// kinds leave out the pieces that were sent in them.
+	// kinds leave out the cost of the pieces that were sent in them.
 	const KindWork &link = work.for_kind(InputKind::link);
 	const double a_piece_given = link.sent_piece_count > 0 ? link.instructions / link.sent_piece_count : 0;
 	const auto mean = [&](InputKind kind) {
@@ -148,8 +146,7 @@ static void print_totals(const SimulatedCluster &cluster, const MeasuredWork &wo
 		at_most, work.max_input_ms);
 }
 
-// How the instructions of a kind's inputs are spread (WorkMeter::work_by_octave): for each octave, the share of the
-// inputs and of the instructions. Two humps show that a kind has two sorts of input.
+// WorkMeter::work_by_octave. Two humps show that a kind has two sorts of input.
 static void print_spread(const SimulatedCluster &cluster, int kind)
 {
 	struct Octave {
@@ -190,8 +187,7 @@ static uint64_t received_datagram_count(const SimulatedCluster::WorkSample &work
 	return messages;
 }
 
-// The share of the nominal device's core that the work took (as counted, not as charged), the messages, and the tokens
-// so far. This shows where in a request the work falls.
+// The shares of the core are of the nominal device's, by the work as counted.
 static void print_by_second(const SimulatedCluster &cluster)
 {
 	const std::vector<SimulatedCluster::WorkSample> &seconds = cluster.work_so_far_by_second;
@@ -216,7 +212,7 @@ namespace {
 
 struct Average {
 	double instructions = 0;  // per input
-	bool is_enough = false;   // false: too few inputs to judge by
+	bool is_enough = false;   // enough inputs to judge by
 };
 
 }  // namespace
@@ -232,7 +228,6 @@ static Average average_between(const WorkMeter::WorkTotals &from, const WorkMete
 
 namespace {
 
-// How the instructions of a kind's inputs change as a request goes on.
 struct KindGrowth {
 	int kind = 0;
 	Average first;  // over the first eighth of the requests' tokens
@@ -241,7 +236,7 @@ struct KindGrowth {
 
 }  // namespace
 
-// By kind of input, for the kinds that came at all. Empty if there are too few tokens to compare.
+// Only of the kinds that came at all. Empty if there are too few tokens to compare.
 static std::vector<KindGrowth> growth_by_kind(const SimulatedCluster &cluster)
 {
 	const std::vector<SimulatedCluster::WorkSample> &seconds = cluster.work_so_far_by_second;
@@ -249,7 +244,6 @@ static std::vector<KindGrowth> growth_by_kind(const SimulatedCluster &cluster)
 	if (seconds.empty() || seconds.back().tokens < min_tokens)
 		return {};
 	const size_t tokens = seconds.back().tokens;
-	// The first second in which the requesters had this many tokens.
 	const auto with_tokens = [&](size_t count) -> const SimulatedCluster::WorkSample & {
 		return *std::find_if(seconds.begin(), seconds.end(),
 			[&](const SimulatedCluster::WorkSample &second) { return second.tokens >= count; });
@@ -283,8 +277,7 @@ static void print_growth(const SimulatedCluster &cluster)
 	std::println("{}", line);
 }
 
-// An input must not take more as a request goes on. Returns the kinds that grew by more than a quarter, and by how much
-// ("": none).
+// "": none.
 static std::string grown_input_kinds(const SimulatedCluster &cluster)
 {
 	std::string grown;

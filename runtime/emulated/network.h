@@ -13,9 +13,8 @@ namespace runtime {
 
 class EmulatedNetwork final : public protocol::NodeNetwork {
 public:
-	// A datagram goes on at once if the core has sent it within this from now. One of later waits until this
-	// before then. A choice: a timer for each datagram would cost the loop more than the core's time it is early
-	// by.
+	// A datagram goes on at once if the core has sent it within this from now. A later one waits until this before
+	// then: a timer for each datagram would cost the loop more.
 	static constexpr uint64_t release_early = 500000;
 
 	// network: where the datagrams go on to

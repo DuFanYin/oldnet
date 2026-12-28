@@ -36,7 +36,7 @@ void Network::add_requester()
 	requester_count_++;
 	uplink_free_at_.push_back(0);
 	downlink_free_at_.push_back(0);
-	// A requester added after a cut is on neither side of it.
+	// No cut so far names the new requester.
 	for (auto &[id, cut] : cuts_) {
 		cut.first_side.push_back(0);
 		cut.second_side.push_back(0);
@@ -50,9 +50,8 @@ Rng &Network::stream(std::vector<Rng> &streams, uint64_t use, int endpoint)
 	return streams[(size_t)endpoint];
 }
 
-// With burst_ms, the uplink is in a good or a bad state (Gilbert's model). The bad state loses every packet, the good
-// one none. Their lengths are exponential: burst_ms on average for the bad one, and for the good one what makes the
-// link bad for `loss` of the time.
+// In bursts, the uplink is in a good or a bad state, whose lengths are exponential: burst_ms on average for the bad
+// one, and for the good one what makes the uplink bad for `loss` of the time.
 bool Network::draw_packet_loss(int from, uint64_t at)
 {
 	if (config.loss <= 0)
@@ -70,7 +69,6 @@ bool Network::draw_packet_loss(int from, uint64_t at)
 			link.is_bad ? config.burst_ms : config.burst_ms * (1 - config.loss) / config.loss;
 		return 1 + (uint64_t)(-std::log(1 - random.uniform()) * average_ms * 1e6);
 	};
-	// The first state.
 	if (link.until == 0) {
 		link.is_bad = random.uniform() < config.loss;
 		link.until = draw_duration();
@@ -134,7 +132,7 @@ std::vector<int> Network::side_number_by_endpoint() const
 	for (size_t endpoint = 0; endpoint < (size_t)endpoint_count(); endpoint++) {
 		std::vector<char> side_by_cut;
 		for (const auto &[id, cut] : cuts_) {
-			// 0: neither; 1: a; 2: b; 3: both.
+			// 0: neither; 1: the first; 2: the second; 3: both.
 			const int side = cut.first_side[endpoint] + 2 * cut.second_side[endpoint];
 			side_by_cut.push_back((char)side);
 		}
@@ -152,7 +150,7 @@ uint64_t Network::link_ns(size_t bytes, double mbit)
 	return (uint64_t)((double)datagram_wire_bytes(bytes) * 8.0 / (mbit * 1e6) * 1e9);
 }
 
-// Rounded once, at the end. The sum of link_ns() and the delay would be rounded several times.
+// Rounded once: a sum of link_ns() and the delay would be rounded several times.
 uint64_t Network::unloaded_latency_ns(size_t bytes) const
 {
 	const double bits = (double)datagram_wire_bytes(bytes) * 8.0;
@@ -269,7 +267,7 @@ void Network::leave_downlink(uint32_t id) { arrive(take_out(id)); }
 void Network::arrive(Flight &&flight)
 {
 	const int from = flight.sender, to = flight.receiver;
-	// The path may have broken while the datagram was in flight. What became of the sender does not matter.
+	// The path may have broken while the datagram was in flight.
 	if (!is_path_open(from, to, Counted::every_cut) || !hosts_.has_process(to) || !hosts_.can_take_datagrams(to)) {
 		lost_count++;
 		return;

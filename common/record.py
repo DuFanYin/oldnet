@@ -1,6 +1,5 @@
-"""What the programs leave under runs/: directories made and left to the repository's owner (the container runs as
-root), the code's version, and an experiment's record (ExperimentRecord: its directory, the lines it printed, the host's
-noise, what goes to summary.json; ExperimentTest: an emulator check's or a baseline's, under runs/<base>/)."""
+"""What the programs leave under runs/: their directories, which belong to the repository's owner though the container
+runs as root, the code's version, and an experiment's record."""
 import json
 import os
 import subprocess
@@ -11,8 +10,7 @@ from common import ROOT
 
 
 def give_back(*paths):
-    """Run as root, leave paths (directories with all they hold) to the repository's owner, so that
-    the host user can change and remove them; nothing otherwise."""
+    """Gives the paths, directories with all they hold, to the repository's owner. Does nothing unless run as root."""
     if os.geteuid() != 0:
         return
     owner = ROOT.stat()
@@ -22,8 +20,7 @@ def give_back(*paths):
 
 
 def runs_dir(path):
-    """path, a directory, made with whatever parents it lacks; run as root, every directory made here is left to
-    the repository's owner (not those that were there before). Returns path."""
+    """Makes a directory and the parents it lacks, and gives those it made to the repository's owner. Returns path."""
     path = Path(path)
     made, p = [], path
     while not p.exists():
@@ -39,8 +36,8 @@ def runs_dir(path):
 
 
 def new_run_dir(parent, pattern):
-    """A new directory under parent (made with runs_dir), named time.strftime(pattern) for now; when that name is
-    taken (a run started in the same second as another), the next second's. Left to the repository's owner."""
+    """Makes a new directory under parent, named time.strftime(pattern), and gives it to the repository's owner. If that
+    name is taken, waits for the next second's."""
     runs_dir(parent)
     while True:
         d = Path(parent) / time.strftime(pattern)
@@ -54,19 +51,18 @@ def new_run_dir(parent, pattern):
 
 
 def git_version(repo, dirty=True):
-    """The commit of a git tree: `git describe` (a tag if there is one, the commit's 7 hex digits, -dirty if it has
-    uncommitted changes), or with dirty False the commit's 7 hex digits alone; None if git cannot tell. Run as root
-    on a tree owned by the host user, hence safe.directory."""
+    """The commit of a git tree, as `git describe` says it, with -dirty if there are uncommitted changes. dirty False:
+    the commit's 7 hex digits alone. None if git cannot tell."""
+    # safe.directory: root in the container does not own the tree.
     args = ["describe", "--always", "--dirty", "--abbrev=7"] if dirty else ["rev-parse", "--short=7", "HEAD"]
     p = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(repo), *args], capture_output=True, text=True)
     return p.stdout.strip() or None
 
 
 class ExperimentRecord:
-    """What an experiment keeps as it goes: its directory (out), the lines it printed (lines; with log, each also
-    appended to out/<log> at once, and so is a line a program reads, which is not printed: keep()), the host's noise
-    (noise: HostNoise's records) and what goes to summary.json (data). What up() and HostNoise use of an
-    experiment."""
+    """What an experiment keeps as it goes: its directory (out), the lines that it printed (lines), the host's noise
+    (noise, HostNoise's records) and what goes to summary.json (data). log: the file in out that each line is appended
+    to at once."""
 
     def __init__(self, out, log=None):
         self.out = Path(out)
@@ -81,7 +77,7 @@ class ExperimentRecord:
             self._log.flush()
 
     def keep(self, s):
-        """a line for a program (common.line), to out/<log> alone: not printed, not among lines"""
+        """Writes a line for a program (common.line) to the log alone: it is not printed. There must be a log."""
         self._log.write(s + "\n")
         self._log.flush()
 
@@ -92,13 +88,13 @@ class ExperimentRecord:
 
 
 class ExperimentTest(ExperimentRecord):
-    """an emulator check or a baseline: runs/<base>/<name>-<time>/, its summary.txt the lines it printed"""
+    """The record of an emulator check or of a baseline, in runs/<base>/<name>-<time>/."""
 
     def __init__(self, name, base, quick=False):
         super().__init__(new_run_dir(ROOT / "runs" / base, name.replace("%", "%%") + "-%Y%m%d-%H%M%S"))
         self.name, self.quick = name, quick
-        self.cpus = None                    # a check's nodes on other CPUs than its own (--cpus)
-        self.git = git_version(ROOT)        # the code this run used, recorded in summary.json
+        self.cpus = None                    # those of a check's nodes, if not its own (--cpus)
+        self.git = git_version(ROOT)
 
     def dur(self, normal, quick):
         return quick if self.quick else normal

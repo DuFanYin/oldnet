@@ -1,6 +1,5 @@
-// --roster-convergence: how long the nodes take to know where each other is. At every tick it looks at the nodes that
-// run and are not cut off: whether each has every other on the shard it is really on (Placement, which decides whom it
-// asks), and whether all their rosters are equal. At the end it prints the spans of time in which either was not so.
+// --roster-convergence: the spans of time in which some node that runs and is not cut off had another on a shard that
+// it is not on (Placement), and those in which not all their rosters were equal.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -17,7 +16,6 @@ public:
 	void print() const;
 
 private:
-	// The spans of time in which something was not settled.
 	class UnsettledSpans {
 	public:
 		void sample(bool is_unsettled, uint64_t now);

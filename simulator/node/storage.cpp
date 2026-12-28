@@ -9,7 +9,7 @@ namespace simulator {
 
 namespace {
 
-// The value of that name in that log. nullptr: none.
+// nullptr: none.
 template <class Value>
 const Value *find_value(const std::map<LogId, std::map<ValueName, Value>> &logs, const LogId &id, const ValueName &name)
 {
@@ -68,8 +68,7 @@ void FakeStorage::drop_unwritten()
 	unwritten_tables.clear();
 	unwritten_logs.clear();
 	lost_log_version++;
-	// The deletes that the process asked for go with it. The next process finds these logs written and drops them
-	// again.
+	// The deletes that the process asked for go with it: the next process finds these logs.
 	for (auto &[id, values] : dropping_logs)
 		logs[id].merge(values);
 	dropping_logs.clear();
@@ -90,7 +89,7 @@ void FakeStorage::wipe()
 void FakeStorage::lose_logs()
 {
 	logs.clear();
-	// The writes under way will find nothing here and do nothing.
+	// The writes under way find nothing here and do nothing.
 	unwritten_logs.clear();
 	lost_log_version++;
 }
@@ -116,7 +115,6 @@ void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes
 	put.job_id = add_access_job(StorageTier::log, size, [this, id, name] { on_log_written(id, name); });
 }
 
-// The write of a value has ended.
 void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
 {
 	const auto log = unwritten_logs.find(id);
@@ -132,13 +130,11 @@ void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
 	log->second.erase(put);
 	if (log->second.empty())
 		unwritten_logs.erase(log);
-	// The node only notes this answer, which costs less than another.
 	device_.give_noted_answer(
 		[this, id, name] { device_.node->input(device_.local_time(), StorageAnswer::log_written(id, name)); });
 }
 
-// A value that is not written yet is read from memory: at once, but not inside this call. A written one is read in its
-// turn.
+// A value that is not written yet is read from memory.
 void FakeStorage::read_log(const LogId &id, const ValueName &name, bool is_for_step)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
@@ -148,7 +144,7 @@ void FakeStorage::read_log(const LogId &id, const ValueName &name, bool is_for_s
 		return;
 	}
 	const auto read_ns = [this, id, name] {
-		const Bytes bytes = written_value(id, name);  // as the storage has it when the read begins
+		const Bytes bytes = written_value(id, name);
 		return device_.spec.storage.duration_ns(1, bytes ? bytes->size() : 0);
 	};
 	device_.add_storage_job(is_for_step ? StorageTier::step : StorageTier::others, read_ns, [this, id, name] {
@@ -169,7 +165,6 @@ void FakeStorage::give_log_value(const LogId &id, const ValueName &name, const B
 	});
 }
 
-// The first value read after the fault sets the step that can no longer be read. That read fails too.
 void FakeStorage::pick_unreadable_step(const LogStep &read)
 {
 	if (!will_fail_next_log_read_)
@@ -184,7 +179,6 @@ void FakeStorage::pick_unreadable_step(const LogStep &read)
 	env_.record.write_event("run", line);
 }
 
-// For the process the log is gone at once. The storage deletes it in its turn.
 void FakeStorage::drop_log(const LogId &id)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
@@ -204,7 +198,7 @@ void FakeStorage::drop_log(const LogId &id)
 	}
 }
 
-// Adds a line to the file of the marks, or writes the file anew when that is due.
+// Takes the time of one more line in the file of the marks, or of the whole file when it is written anew.
 void FakeStorage::write_mark(const RequestMark &mark)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
@@ -220,7 +214,7 @@ void FakeStorage::write_mark(const RequestMark &mark)
 
 // ---- the weights and the tables
 
-// The rows that a step's tokens need, one read per row. Every node that holds the tables provides the same bytes.
+// One read per row. Every node that holds the tables gives the same bytes.
 void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::vector<int32_t> &&)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
@@ -236,7 +230,6 @@ void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 	});
 }
 
-// The range counts as held if the storage holds its object when the read ends.
 void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
@@ -261,7 +254,6 @@ void FakeStorage::write_range(const ValueName &range, uint64_t, std::vector<char
 	});
 }
 
-// For the process the object is held at once. It outlives the process only once this write has ended.
 void FakeStorage::record_object_stored(const ValueName &object)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
@@ -276,7 +268,6 @@ void FakeStorage::record_object_stored(const ValueName &object)
 
 // ---- the node's process
 
-// The next start counts on from this incarnation, once it is written.
 void FakeStorage::raise_incarnation(uint32_t incarnation)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
@@ -284,7 +275,6 @@ void FakeStorage::raise_incarnation(uint32_t incarnation)
 	add_access_job(StorageTier::write, 0, [this, incarnation] { device_.incarnation = incarnation; });
 }
 
-// Not inside this call: like the storage's answers, it comes later. The cluster restarts the node.
 void FakeStorage::wipe_and_restart()
 {
 	WorkMeter::OutsideSection outside(device_.meter);

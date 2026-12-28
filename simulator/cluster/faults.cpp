@@ -1,5 +1,3 @@
-// The faults of a run (faults.h has their syntax): a spec is parsed, its targets are chosen when it falls, and it is
-// applied.
 #include <algorithm>
 #include <expected>
 #include <format>
@@ -26,13 +24,11 @@ using LossKind = SimulatedCluster::LossKind;
 
 // ---- a parsed fault
 
-// The endpoints a fault strikes: those it names, and those that are chosen when it falls.
 struct FaultTargets {
 	std::set<int> named;
 	std::set<int> shards;         // sQ: the nodes then on these shards
 	int drawn = 0;                // ~K: how many nodes are drawn
 	std::set<std::string> aimed;  // self, mate, mates, holder, holders
-	// Nothing is chosen when it falls.
 	bool is_all_named() const { return shards.empty() && drawn == 0 && aimed.empty(); }
 	bool is_empty() const { return named.empty() && is_all_named(); }
 };
@@ -43,25 +39,23 @@ struct FaultInterval {
 	int nth = 1;  // which occurrence of the moment, from 1
 	double begins_s = 0;
 	double ends_s = -1;
-	bool has_end = false;  // an end was given
+	bool has_end = false;
 };
 
 struct Fault {
 	std::string spec;
 	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, hang, forget, unread, cut, oneway };
 	Kind kind = kill;
-	FaultTargets first_side = {};   // the targets
-	FaultTargets second_side = {};  // a cut: the other side (none: everything else)
+	FaultTargets first_side = {};   // NODES, or the first SET of a cut
+	FaultTargets second_side = {};  // of a cut (none: everything else)
 	FaultInterval when = {};
 	bool is_feasible_only = false;  // NODES/feasible
 
 	bool is_cut() const { return kind == cut || kind == oneway; }
-	// A node's fault that lasts: the node is off or stopped until its end.
+	// The node is off or stopped until the fault ends.
 	bool is_absence() const { return kind == restart || kind == wipe || kind == stop || kind == freeze; }
-	// An absence must have an end. A cut may have one (none: the cut is permanent). No other fault has one.
+	// An absence must have an end, a cut may have one, no other fault has one.
 	bool has_a_valid_end() const { return is_cut() || when.has_end == is_absence(); }
-	// What a struck node loses, as can_lose() asks: itself, or, if it comes back, its storage or what it had not
-	// written yet.
 	LossKind loss() const
 	{
 		switch (kind) {
@@ -82,7 +76,6 @@ template <class Number> struct NumberPair {
 	Number first{};
 	Number last{};
 };
-// Two numbers with a dash between them, and nothing else.
 template <class Number> std::optional<NumberPair<Number>> number_pair(const std::string &text)
 {
 	// A dash may be part of a number (1e-3), so each dash is tried.
@@ -95,7 +88,6 @@ template <class Number> std::optional<NumberPair<Number>> number_pair(const std:
 	return std::nullopt;
 }
 
-// Parses one item of a set into `targets`. moment: what the fault is aimed at, for the names that need a moment.
 bool parse_item(const SimulatedCluster &cluster, const std::string &item, const std::optional<DecisionPoint> &moment,
 	FaultTargets &targets)
 {
@@ -155,7 +147,7 @@ std::optional<FaultTargets> parse_whom(
 	return are_all_there && !targets.is_empty() ? std::optional(targets) : std::nullopt;
 }
 
-// Parses "after-leave" or "after-leave#2".
+// "after-leave" or "after-leave#2".
 bool parse_moment(const std::string &text, FaultInterval &interval)
 {
 	const size_t count = text.find('#');
@@ -169,7 +161,7 @@ bool parse_moment(const std::string &text, FaultInterval &interval)
 	return interval.nth >= 1;
 }
 
-// Parses SECONDS or SECONDS-SECONDS. Neither may be negative, and the second must be the later one.
+// T or T1-T2.
 bool parse_times(const std::string &text, FaultInterval &interval)
 {
 	if (const std::optional<double> begins_s = protocol::parse_number<double>(text)) {
@@ -201,7 +193,7 @@ std::optional<FaultInterval> parse_when(const std::string &text)
 	return parse_times(times, interval) ? std::optional(interval) : std::nullopt;
 }
 
-// Parses the two sides of a cut: SET or SET|SET.
+// SET or SET|SET.
 bool parse_sides(const SimulatedCluster &cluster, const std::string &text, Fault &fault)
 {
 	const std::optional<DecisionPoint> &moment = fault.when.moment;
@@ -219,7 +211,6 @@ bool parse_sides(const SimulatedCluster &cluster, const std::string &text, Fault
 	return true;
 }
 
-// Parses the targets of a fault of nodes. Only kill and stop may name requesters.
 bool parse_nodes(const SimulatedCluster &cluster, const std::string &text, Fault &fault)
 {
 	const std::optional<FaultTargets> nodes = parse_whom(cluster, text, fault.when.moment);
@@ -231,7 +222,7 @@ bool parse_nodes(const SimulatedCluster &cluster, const std::string &text, Fault
 	return !names_a_requester || may_be_a_requesters;
 }
 
-// Parses the share of the nodes that killrand draws, 0 to 1.
+// Of killrand.
 bool parse_share(const SimulatedCluster &cluster, const std::string &text, Fault &fault)
 {
 	const std::optional<double> share = protocol::parse_number<double>(text);
@@ -241,7 +232,6 @@ bool parse_share(const SimulatedCluster &cluster, const std::string &text, Fault
 	return true;
 }
 
-// What WHOM is for a fault of this kind.
 const char *describe_whom(Fault::Kind kind)
 {
 	switch (kind) {
@@ -259,7 +249,6 @@ const char *describe_whom(Fault::Kind kind)
 	}
 }
 
-// Parses KIND:WHOM@WHEN. The error says which part is wrong.
 std::expected<Fault, std::string> parse_fault(const SimulatedCluster &cluster, const std::string &spec)
 {
 	static const std::map<std::string, Fault::Kind> kinds = {
@@ -312,7 +301,7 @@ std::expected<Fault, std::string> parse_fault(const SimulatedCluster &cluster, c
 
 // ---- choosing the targets when a fault falls
 
-// The nodes that are not off and satisfy `is`.
+// Only nodes that are not off.
 template <class Matches> std::vector<int> nodes_that(const SimulatedCluster &cluster, Matches &&matches)
 {
 	std::vector<int> nodes;
@@ -322,13 +311,12 @@ template <class Matches> std::vector<int> nodes_that(const SimulatedCluster &clu
 	return nodes;
 }
 
-// A node that has not started yet is on no shard.
 bool is_on_shard(const SimulatedNode &node, int shard)
 {
 	return node.device.node && node.device.node->current_shard() == shard;
 }
 
-// The nodes that self, mate, mates, holder or holders (faults.h) name at this moment.
+// name: self, mate, mates, holder or holders.
 std::vector<int> aimed_at(SimulatedCluster &cluster, const std::string &name, const Moment &moment)
 {
 	if (name == "self")
@@ -346,14 +334,12 @@ std::vector<int> aimed_at(SimulatedCluster &cluster, const std::string &name, co
 	return nodes;
 }
 
-// What a side of a fault comes to when the fault falls.
 struct Chosen {
-	std::set<int> named;   // the endpoints it names then, and for ~K those drawn
+	std::set<int> named;   // for ~K, those drawn
 	std::set<int> struck;  // of these, all but those spared
 };
 
-// The endpoints a fault strikes. With `spared_loss`, an endpoint is struck only if the cluster can lose it along with
-// those struck before it.
+// With spared_loss, an endpoint is struck only if the cluster can lose it along with those struck before it.
 Chosen choose(SimulatedCluster &cluster, const FaultTargets &targets, const Moment &moment,
 	std::optional<LossKind> spared_loss)
 {
@@ -374,7 +360,6 @@ Chosen choose(SimulatedCluster &cluster, const FaultTargets &targets, const Mome
 
 	if (!targets.aimed.empty()) {
 		Moment aimed_from = moment;
-		// A moment that belongs to no shard is given a random one.
 		if (moment.shard == no_shard) {
 			const int drawn = (int)(cluster.rng_fault.next() % (uint64_t)cluster.env.layout.S);
 			aimed_from.shard = drawn;
@@ -399,11 +384,11 @@ Chosen choose(SimulatedCluster &cluster, const FaultTargets &targets, const Mome
 
 // ---- applying a fault
 
-// The endpoints a fault struck, kept from its beginning to its end.
+// Kept from the beginning of a fault to its end.
 struct StruckEndpoints {
 	std::set<int> first_side;
 	std::set<int> second_side;
-	std::optional<int> cut;  // the id of the cut it made
+	std::optional<int> cut;  // its id
 };
 
 void begin_cut(SimulatedCluster &cluster, const Fault &fault, StruckEndpoints &struck)
@@ -414,7 +399,6 @@ void begin_cut(SimulatedCluster &cluster, const Fault &fault, StruckEndpoints &s
 		std::inserter(on_the_second_alone, on_the_second_alone.end()));
 	const bool is_from_the_rest = fault.second_side.is_empty();
 	const bool strikes_nobody = first_side.empty() || (!is_from_the_rest && on_the_second_alone.empty());
-	// No endpoint matched: there is nothing to cut.
 	if (strikes_nobody)
 		return;
 	// If all endpoints were named, one named on both sides stays on both. If some were chosen only now, one on both
@@ -449,7 +433,6 @@ void begin_fault(SimulatedCluster &cluster, const Fault &fault, StruckEndpoints 
 		case Fault::freeze:
 			cluster.freeze(endpoint);
 			break;
-		// These three break a node without telling it. The run's checks must report them.
 		case Fault::corrupt:
 			cluster.corrupt_node(endpoint);
 			break;
@@ -459,7 +442,6 @@ void begin_fault(SimulatedCluster &cluster, const Fault &fault, StruckEndpoints 
 		case Fault::forget:
 			cluster.lose_logs(endpoint);
 			break;
-		// The next read of a logged value fails (FakeStorage::fail_next_log_read).
 		case Fault::unread:
 			cluster.nodes[(size_t)endpoint].storage.fail_next_log_read();
 			break;
@@ -486,7 +468,7 @@ void end_fault(SimulatedCluster &cluster, const Fault &fault, const StruckEndpoi
 	}
 }
 
-// Queues the beginning and the end of a fault, counted from `from`. The targets are chosen when it begins.
+// The times of the fault count from `from`.
 void put_on_queue(SimulatedCluster *cluster, const Fault &fault, uint64_t from, const Moment &moment)
 {
 	const auto struck = std::make_shared<StruckEndpoints>();

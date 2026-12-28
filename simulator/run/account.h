@@ -1,5 +1,4 @@
-// --account: where the time of each step goes, and what each endpoint sent. Collected as the run goes, printed at its
-// end.
+// --account: where the time of each step goes, and what each endpoint sent.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -17,9 +16,8 @@
 
 namespace simulator {
 
-// The pieces sent, by the kind of value and by whether the sender is the receiver's counterpart for it among the
-// present nodes (Placement::counterpart). When every value comes from the counterpart, each uplink carries the share of
-// one asker. A whole sum has no counterpart.
+// By the kind of value, and by whether the sender is the receiver's counterpart for it among the present nodes
+// (Placement::counterpart). A whole sum has no counterpart.
 enum class PieceClass {
 	partial_sum_from_counterpart,
 	partial_sum_from_another,
@@ -33,7 +31,6 @@ enum class PieceClass {
 constexpr size_t piece_classes = 8;
 constexpr size_t kind_count = 9;  // by protocol::ValueKind, which starts at 1
 
-// What one endpoint sent, and what was sent to it.
 struct EndpointTraffic {
 	std::array<uint64_t, piece_classes> piece_bytes{};  // by PieceClass
 	uint64_t sent_datagrams = 0;
@@ -41,21 +38,21 @@ struct EndpointTraffic {
 	uint64_t sent_wants_answer = 0;
 	uint64_t sent_ask_datagrams = 0;
 	std::array<uint64_t, kind_count> sent_asks{};  // by ValueKind
-	// The same for the datagrams sent to it.
+	// The datagrams sent to it, lost on the way or not.
 	uint64_t received_datagrams = 0;
 	uint64_t received_wants_answer = 0;
 	uint64_t received_ask_datagrams = 0;
 	std::array<uint64_t, kind_count> received_asks{};
 };
 
-// The datagrams of one node in a span of time (--account-node). Each datagram with asks is kept as it is. The pieces of
-// a value to or from one peer are kept together.
+// The datagrams of one node in a span of time (--account-node). The pieces of a value to or from one peer are kept
+// together.
 struct WatchedTraffic {
 	int node = protocol::no_node;
 	uint64_t from = 0;
 	uint64_t to = 0;
 	struct PiecesKey {
-		bool is_sent;  // by the node; otherwise it is sent to it
+		bool is_sent;  // by the node; otherwise to it
 		int peer;
 		protocol::ValueName value;
 		auto operator<=>(const PiecesKey &) const = default;
@@ -79,7 +76,7 @@ struct WatchedTraffic {
 
 class Account {
 public:
-	// Begins to collect: the times of each step, and each datagram as it is sent (Network::on_send).
+	// Begins to collect. The account must outlive the cluster's run.
 	void attach(SimulatedCluster &cluster, const SimulateOptions &options);
 	void print(const SimulatedCluster &cluster) const;
 
@@ -98,10 +95,9 @@ private:
 	std::vector<EndpointTraffic> by_endpoint_;
 	std::map<std::pair<int, int>, uint64_t> bytes_between_;  // by (sender, receiver)
 	uint64_t unread_ = 0;                                    // datagrams that could not be decoded
-	// Where the nodes really are, not where any of them believes the others to be. Updated for a node when it
-	// sends.
+	// Where the nodes really are, by the last datagram each sent.
 	std::optional<protocol::Placement> true_placement_;
-	std::vector<int32_t> last_shard_;  // by node: its shard in true_placement_, at first its home
+	std::vector<int32_t> last_shard_;  // by node: its shard in true_placement_
 	WatchedTraffic watched_;
 };
 

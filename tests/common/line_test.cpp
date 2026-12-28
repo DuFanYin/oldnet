@@ -1,5 +1,4 @@
-// Tests of the lines a program reads of a process's output (common/line.h): each type of value as it is written, a
-// struct's counts, an event given as its kind and what it carries, and a line after its time and whose it is.
+// Tests of the lines of a process's output that programs read (common/line.h).
 #include <cstdint>
 #include <set>
 #include <string>
@@ -24,7 +23,7 @@ struct Counts {
 	}
 };
 
-// an event as the protocol gives one (protocol::NodeEvent)
+// As protocol::NodeEvent.
 struct Event {
 	std::string_view kind;
 	std::vector<std::pair<std::string_view, std::variant<int64_t, std::vector<int32_t>>>> values;
@@ -40,10 +39,9 @@ TEST(line_writes_a_value_by_its_type)
 	CHECK(Line("loaded").put("shard", 5).put("s", 2.1254).str() == "loaded shard=5 s=2.125");
 	CHECK(Line("n").put("most", UINT64_MAX).put("least", INT64_MIN).str() ==
 		"n most=18446744073709551615 least=-9223372036854775808");
-	// a list: of a vector, of a set; of none
 	CHECK(Line("storage").put("shards", std::vector<int32_t>{ 3, 7 }).str() == "storage shards=[3,7]");
 	CHECK(Line("cut").put("a", std::set<int>{ 2, 0, 1 }).put("b", std::set<int>{}).str() == "cut a=[0,1,2] b=[]");
-	// a text: whatever is in it, the two characters that would end it or escape escaped, a line's end too
+	// The two characters that would end a text or escape are escaped, and a line's end too.
 	CHECK(Line("wrong").put("text", "step 3: 2 = [1,1] ok").str() == R"(wrong text="step 3: 2 = [1,1] ok")");
 	CHECK(Line("run").put("command", std::string(R"(--set a="b c" \d)")).put("n", 1).str() ==
 		R"(run command="--set a=\"b c\" \\d" n=1)");
@@ -51,7 +49,6 @@ TEST(line_writes_a_value_by_its_type)
 	CHECK(Line("wrong").put("text", "").str() == R"(wrong text="")");
 }
 
-// The counts have the names and the order of the struct, and a prefix before each if one is given.
 TEST(line_of_counts_has_each_count_of_a_struct)
 {
 	CHECK(Line("counts net").add(Counts{}, "x_").put("y", (uint64_t)3).str() == "counts net x_in=1 x_lost=9 y=3");

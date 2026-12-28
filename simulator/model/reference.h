@@ -1,5 +1,5 @@
-// A request computed on one device that holds every shard: its tokens, and the KV cache of every shard after each
-// step. The runs' nodes and requesters are checked against it.
+// A request computed as on one device that holds every shard: its tokens, and the KV cache of every shard after each
+// step. A run's nodes and requesters are checked against it.
 #pragma once
 #include <cstdint>
 #include <vector>

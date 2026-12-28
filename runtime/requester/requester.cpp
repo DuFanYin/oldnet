@@ -121,8 +121,8 @@ try {
 	Requester requester(plan.layout, plan.shape, plan.settings, network, id, prompt, n_gen);
 	if (plan.settings.kept_asks)
 		requester.set_producer_forecast(will_produce_token);
-	// Each token is an event as it comes: token (requester, request, n), its n-th of the request of that number.
-	// The last one is one more: done (requester, request, tokens).
+	// An event as each token comes: token (requester, request, n), its n-th of that request. With the last comes
+	// one more: done (requester, request, tokens).
 	network.start([&requester, id, n_gen](int sender, std::vector<char> &&bytes) {
 		const size_t before = requester.tokens().tokens.size();
 		requester.receive_datagram(device_ns(), sender, std::move(bytes));

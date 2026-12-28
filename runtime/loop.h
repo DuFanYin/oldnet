@@ -16,8 +16,8 @@ namespace runtime {
 
 class Loop {
 public:
-	// An event or a tick that holds the loop's thread this long is logged. Nothing else that comes to the process
-	// is looked at meanwhile, so the other nodes may take this one for failed.
+	// An event or a tick that holds the loop's thread for this long is logged: meanwhile the other nodes may take
+	// this one for failed.
 	static constexpr uint64_t slow_event_ns = 300000000;
 
 	Loop();
@@ -25,8 +25,8 @@ public:
 	Loop(const Loop &) = delete;
 	Loop &operator=(const Loop &) = delete;
 
-	// From any thread: `function` runs on the loop's thread, in the next pass. All else here is for the loop's own
-	// thread.
+	// From any thread: `function` runs on the loop's thread, in the next pass. All else here is called on the
+	// loop's own thread.
 	void post(std::move_only_function<void()> function);
 
 	// Runs until stop(). It ticks once every tick_interval ns, counted from the end of the tick before.
@@ -67,7 +67,7 @@ private:
 
 	std::mutex posted_mutex_;
 	std::vector<std::move_only_function<void()>> posted_;
-	std::atomic<bool> has_posted_{ false };                 // posted_ is not empty, read without the lock
+	std::atomic<bool> has_posted_{ false };                 // posted_ is not empty (read without the lock)
 	std::vector<std::move_only_function<void()>> running_;  // what a pass took of posted_
 };
 

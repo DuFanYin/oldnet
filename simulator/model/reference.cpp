@@ -10,8 +10,8 @@ namespace simulator {
 
 namespace {
 
-// What a step takes from the sum at one of its all-reduces (digest_of_sum). It is worked out from the KV caches,
-// without producing the bytes of the partial sums. The compute side does produce them, so this checks it.
+// What a step takes from the sum at one of its all-reduces (digest_of_sum), worked out from the KV caches without
+// producing the bytes of the partial sums.
 uint64_t digest_from_partial_sums(const Layout &layout, int stage, const std::vector<uint64_t> &kv_caches,
 	uint64_t running_hash, int allreduce, const AllreduceBytes &bytes_per_token, int token_count)
 {

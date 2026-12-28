@@ -1,6 +1,5 @@
 // The event queue and its virtual clock. Events are handled in order of time; events of the same time, in the order
-// they were pushed. An event is a small record of fixed size. Rare ones (a fault, the start of a run) carry a callback,
-// which is stored apart (put_callback).
+// they were pushed.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -10,16 +9,16 @@
 
 namespace simulator {
 
+// Each kind says which of an event's fields it uses. An event of a device is dropped if the device has another power
+// epoch by then.
 enum class EventKind : uint8_t {
-	callback,         // callback_slot: the callback
-	device_callback,  // subject: device; power_epoch: its power epoch; callback_slot: the callback, dropped after
-			  // that epoch
-	tick,             // subject: device; power_epoch: its power epoch
-	requester_tick,   // subject: the request's index, from 0
-	core_turn,  // the core is free, and an input that waits for it has its turn; subject: device; power_epoch: its
-		    // power epoch
-	datagram_at_downlink,  // subject: a datagram in flight, which reaches the receiver's downlink
-	datagram_delivered,    // subject: a datagram in flight, delivered to the receiver
+	callback,              // callback_slot
+	device_callback,       // subject: the device; power_epoch; callback_slot
+	tick,                  // subject: the device; power_epoch
+	requester_tick,        // subject: the request's index, from 0
+	core_turn,             // the core is free for the next input. subject: the device; power_epoch
+	datagram_at_downlink,  // subject: a datagram in flight
+	datagram_delivered,    // subject: a datagram in flight
 };
 
 struct Event {
@@ -66,7 +65,7 @@ public:
 	{
 		push(at, EventKind::callback, 0, 0, put_callback(std::move(callback)));
 	}
-	// Removes and returns the next event due by `until`, and sets `now` to its time. nullopt: none is due.
+	// Removes the next event due by `until` and sets `now` to its time. nullopt: none is due.
 	std::optional<Event> take_next(uint64_t until)
 	{
 		if (heap_.empty() || heap_[0].at > until)

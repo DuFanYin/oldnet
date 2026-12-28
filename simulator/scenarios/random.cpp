@@ -1,20 +1,12 @@
-// Runs with random faults (--random N). The prediction for every one of them: the request is finished with the
-// reference's tokens, no move leaves a shard without a node except after a failure, and nothing of a request is kept
-// once it is over (oracle.h).
-//
-// Each seed draws switches: datagrams duplicated and late, late and stale answers of the compute side, a memory limit,
-// packets lost in bursts, a slow storage, one request or two. An option that was given holds for every seed instead.
-// Each seed also draws a few faults, half of them of each of these two sorts:
+// Each seed draws conditions and a few faults. An option that was given holds for every seed instead. A fault is of one
+// of two sorts, each as likely:
 // - anywhere: it falls when a requester has its k-th token. k is even over the run, its start and the time after its
-//   end included. So faults are as frequent at the end of a request as at its start, however long the recoveries
-//   between take.
+//   end included, however long the recoveries between take.
 // - aimed: it falls from a millisecond to a failure timeout after a moment that is just before or just after a decision
-//   that nothing takes back (cluster/moments.h). It strikes the node that decides, the others on its shard, the nodes
-//   that store what it needs, or any. At a requester's moment no node decides, so one node is drawn instead. If nothing
-//   brings the decision about by itself, a cause is added (Cause).
-// Both sorts fall only at moments that can come in the run: a run of one request has no second start.
-// A fault only takes away what a request can still be computed without. That is checked when it falls (NODES/feasible,
-// faults.h).
+//   that nothing takes back (cluster/moments.h). If nothing brings the decision about by itself, a cause is added
+//   (DecisionCause).
+// Both sorts fall only at moments that can come in the run. A fault only takes away what a request can still be
+// computed without: that is checked when it falls (NODES/feasible, faults.h).
 //
 // What a seed means depends on the order of the draws. One draw more or less, or two exchanged, makes every seed
 // another run. So two draws are never arguments of the same call, because C++ does not fix the order in which those are
@@ -86,13 +78,12 @@ public:
 private:
 	int draw_below(int count) { return (int)(rng_.next() % (uint64_t)count); }
 	bool one_in(double count) { return rng_.uniform() * count < 1; }
-	// Every octave is equally likely.
 	double log_uniform(double min, double max) { return min * std::pow(max / min, rng_.uniform()); }
 	std::string draw_requester() { return std::format("r{}", draw_below(options_.requesters())); }
 	std::string draw_shard() { return std::format("s{}", draw_below(shards_)); }
 	std::string some_nodes(int max) { return std::format("~{}", 1 + draw_below(std::max(1, max))); }
-	// How many requests end with all their tokens. One requester gives up a request that is not done when it asks
-	// the next.
+	// Requests that surely end with all their tokens. One requester gives up a request that is not done when it
+	// asks the next.
 	int done_request_count() const
 	{
 		return options_.one_requester && options_.gap_after_start_s >= 0 ? 1 : options_.requests;
@@ -138,8 +129,8 @@ void FaultDraw::draw_all()
 			draw_anywhere();
 }
 
-// Whether the run has a second request that waits behind the first and has a requester of its own, or a seed may give
-// it one. The options that were given may rule it out.
+// Whether the run has a second request that waits behind the first and has a requester of its own, or the draws may
+// still give it one.
 bool FaultDraw::can_have_a_waiting_request() const
 {
 	if (options_.one_requester)
@@ -147,9 +138,9 @@ bool FaultDraw::can_have_a_waiting_request() const
 	return !options_.given.contains("requests") || (options_.requests > 1 && options_.gap_after_start_s >= 0);
 }
 
-// Two seeds in five have two requests: one after the other, or the second while the first goes on, so that it waits.
-// They have two requesters, or one that gives up the first request for the second. second_has_to_wait: a drawn fault
-// needs a second request that waits and has a requester of its own.
+// The two requests come one after the other, or the second while the first goes on, so that it waits. They have two
+// requesters, or one that gives up the first request for the second. second_has_to_wait: a drawn fault needs a second
+// request that waits and has a requester of its own.
 void FaultDraw::draw_second_request(bool second_has_to_wait)
 {
 	const bool has_two = one_in(2.5);
@@ -182,8 +173,8 @@ int FaultDraw::max_moment_count(Decision decision) const
 	}
 }
 
-// A time in the first `share` of the run's tokens, its start included. Past the last token, it is after the run's end.
-// The tokens are those that surely come.
+// In the first `share` of the tokens that surely come, the run's start included. Past the last token, it is after the
+// run's end.
 FaultTime FaultDraw::draw_time(double share)
 {
 	const int tokens = done_request_count() * options_.n_gen;
@@ -199,7 +190,7 @@ void FaultDraw::draw_anywhere()
 {
 	const FaultTime time = draw_time();
 	const double what = rng_.uniform();
-	if (what < 0.15)  // a large part of the nodes at once, down to the fewest that can do
+	if (what < 0.15)  // down to the fewest that can do
 		add_fault(std::format("killrand:{:.3f}/feasible", uniform_between(rng_, 0.3, 1)), time);
 	else if (what < 0.25)
 		strike_requester(draw_requester(), time);
@@ -266,7 +257,6 @@ void FaultDraw::draw_cause(DecisionCause cause)
 	}
 }
 
-// One fault on `whom`, of any kind that a node can have.
 void FaultDraw::strike(const std::string &whom, const FaultTime &time)
 {
 	const double kind = rng_.uniform();
@@ -284,8 +274,7 @@ void FaultDraw::strike(const std::string &whom, const FaultTime &time)
 		cut(whom, time);
 }
 
-// A cut from everything or from some others, both ways or one way. Each requester falls on either side. One node may be
-// cut off for good. Of several nodes drawn, up to half of all are cut.
+// Each requester falls on either side. Of several nodes drawn, up to half of all are cut.
 void FaultDraw::cut(const std::string &whom, const FaultTime &time)
 {
 	const bool is_one_node = whom == "~1" || whom == "self" || whom == "mate" || whom == "holder";
@@ -309,7 +298,7 @@ void FaultDraw::cut(const std::string &whom, const FaultTime &time)
 		add_fault("oneway:" + other_side + "|" + side, time, lasts_s);
 }
 
-// A requester is away for a while and comes back. /feasible is for nodes, so it does not apply.
+// /feasible is for nodes, so it does not apply to a requester. It always comes back.
 void FaultDraw::strike_requester(const std::string &requester, const FaultTime &time, double min_s)
 {
 	const double lasts_s = min_s > 0 ? min_s + uniform_between(rng_, 1, 15) : log_uniform(0.5, 25);
@@ -329,7 +318,7 @@ void FaultDraw::add_fault(const std::string &what, const FaultTime &time, double
 
 // ---- the switches
 
-// Sets the options that a seed draws, except those that were given.
+// Sets no option that was given.
 class ConditionDraw {
 public:
 	ConditionDraw(SimulateOptions &options, const SimulateOptions &base, uint64_t seed)
@@ -352,8 +341,8 @@ private:
 			field = value;
 	}
 	Rng source(uint64_t salt) const { return Rng(mix64(seed_, salt)); }
-	// With this chance a value between `least` and `most`, else 0. Both numbers are always drawn, even if the
-	// option was given, so that the later draws do not depend on it.
+	// With this chance a value between `min` and `max`, else 0. Both numbers are always drawn, so that the later
+	// draws do not depend on the first.
 	static double draw_condition(Rng &rng, double chance, double min, double max)
 	{
 		const bool is_on = rng.uniform() < chance;
@@ -366,7 +355,6 @@ private:
 	const uint64_t seed_;
 };
 
-// The small layout, except for what was given.
 void ConditionDraw::set_shape()
 {
 	const SimulateOptions small = small_layout(base_.is_longer_run ? 160 : 40);
@@ -404,20 +392,18 @@ void ConditionDraw::draw_conditions()
 	const double dropped_step_answer = draw_condition(conditions, 0.5, 0.2, 1);
 	const double cb_ms = uniform_between(conditions, 0, 5);
 	const bool has_memory_bound = conditions.uniform() < 0.5;
-	// A third of the seeds lose packets in bursts of 20 to 300 ms on average (NetworkConfig::burst_ms), as when a
-	// queue is full or a signal fades. Anything longer is a cut.
+	// In bursts, as when a queue is full or a signal fades. Anything longer is a cut.
 	const double burst_ms = draw_condition(conditions, 0.3, 20, 300);
 	set("dup", options_.network.duplicate_probability, dup);
 	set("late", options_.network.late_probability, late);
 	set("late-cb", options_.config.bugs.dropped_step_answer_probability, dropped_step_answer);
 	set("cb-ms", options_.config.model.max_callback_delay_ms, cb_ms);
-	// A node's 200 MiB. Not with chunks of 64 tokens: such a step takes more.
+	// Not with chunks of 64 tokens: such a step takes more.
 	set("mem-mb", options_.device.memory_bytes, has_memory_bound && !base_.has_long_chunks ? 200u << 20 : 0);
 	set("burst-ms", options_.network.burst_ms, burst_ms);
 }
 
-// Sometimes a slow storage: logs are written seconds late, or are lost with their process. It has a random source of
-// its own, so that the draws above do not depend on it. So do the two below.
+// With a slow storage, logs are written seconds late, or are lost with their process.
 void ConditionDraw::draw_storage()
 {
 	Rng storage = source(0x7374);
@@ -425,7 +411,6 @@ void ConditionDraw::draw_storage()
 		set("storage-mbs", options_.device.storage.rate_mbs, mbs);
 }
 
-// --hard: every seed loses 5% of the IP packets. --chunks without it: half the seeds lose 0.5 to 3%.
 void ConditionDraw::draw_loss()
 {
 	Rng losses = source(0x6c73);
@@ -435,8 +420,8 @@ void ConditionDraw::draw_loss()
 		set("loss", options_.network.loss, draw_condition(losses, 0.5, 0.005, 0.03));
 }
 
-// In half the seeds, the first 512 bytes of each partial sum are the node's own share of a value that is put together,
-// not added up, as for the inputs of the model's mixer and FFN. So such sums and their slices meet the faults too.
+// The first bytes of a partial sum are then the node's own share of a value that is put together, not added up, as for
+// the inputs of the model's mixer and FFN.
 void ConditionDraw::draw_own_bytes()
 {
 	Rng own = source(0x6f77);
@@ -465,7 +450,6 @@ SimulateOptions random_options(const SimulateOptions &base, int seed)
 
 namespace {
 
-// The results of all runs, added up.
 class RunTotals {
 public:
 	void add(const SimulateOptions &base, const SimulateOptions &options, const RunResult &result);
@@ -543,7 +527,7 @@ void RunTotals::print(const SimulateOptions &base) const
 	std::println("  runs with each fault and switch:{}", with);
 }
 
-// For a seed with a problem: the options that give the run again, and its first problems.
+// With the options that give the run again.
 static void print_problems(int seed, const SimulateOptions &options, const RunResult &result)
 {
 	std::string arguments;

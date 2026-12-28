@@ -1,6 +1,4 @@
-// Tests of GroundTruth (simulator/oracle/ground_truth.h) on runs that are stopped midway: how far the request and each
-// KV cache are, and which things show it; which nodes are connected under which cuts; and which request is to be
-// computed.
+// Tests of GroundTruth (simulator/oracle/ground_truth.h) on runs that are stopped midway.
 #include <format>
 #include <memory>
 #include <vector>
@@ -62,8 +60,7 @@ TEST(ground_truth_follows_a_request_as_it_is_computed)
 	CHECK(truth.last_step_replayable(1, {}) == no_step);
 }
 
-// Only one node is left, on the last stage. Each thing it has shows on its own how far the request is made: its KV
-// cache; its stage's log, but only to last_step_replayable; and a token in the header's log, written or being written.
+// Only one node counts here, on the last stage.
 TEST(ground_truth_finds_the_last_step_from_each_source_alone)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
@@ -87,8 +84,6 @@ TEST(ground_truth_finds_the_last_step_from_each_source_alone)
 	CHECK(truth.last_produced_step(1, { 6 }) == 5);
 }
 
-// The connected nodes: all; the larger side of a cut; all but one that is stopped; and none, when two running nodes are
-// cut from each other but both reach the rest.
 TEST(ground_truth_connects_nodes_by_cuts_and_stops)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
@@ -114,7 +109,6 @@ TEST(ground_truth_connects_nodes_by_cuts_and_stops)
 	CHECK(truth.connected_nodes().size() == 22);
 }
 
-// An endpoint is connected to nodes only if they reach each other both ways.
 TEST(ground_truth_connects_only_what_reaches_each_other_both_ways)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
@@ -129,8 +123,6 @@ TEST(ground_truth_connects_only_what_reaches_each_other_both_ways)
 	CHECK(!truth.is_connected_to(22, { 0, 1 }));
 }
 
-// Nothing is to be computed before a storage has the request. Then it is that request, until a node has every token.
-// Then it is nothing again, and once the requester has the tokens too, every storage says that the request ended.
 TEST(ground_truth_next_request_lasts_until_a_node_has_every_token)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(4);
@@ -151,8 +143,7 @@ TEST(ground_truth_next_request_lasts_until_a_node_has_every_token)
 	CHECK(!truth.is_known_to(1, truth.connected_nodes()));
 }
 
-// A requester's latest request counts, whichever storage knows of it. It is to be computed if one of them has the
-// request itself, even if another has only its number.
+// It is to be computed if one of the storages has the request itself, even if another has only its number.
 TEST(ground_truth_next_request_goes_by_the_latest_mark_in_any_storage)
 {
 	SimulateOptions options = small_layout();

@@ -1,7 +1,6 @@
-// A run: the cluster is built, an oracle is attached, and it runs until every request is over or its time is up. What
-// is reported of it is taken then. After that it runs on for a while, to check that the nodes let go of what they kept
-// (Oracle::find_unreleased_state). The verdict is given last, when every check is done. With --events, the first event
-// says what the run is and the last gives the result.
+// A run goes on until every request is over or its time is up. What is reported of it is taken then. After that it runs
+// on for a while, to check that the nodes let go of what they kept (Oracle::find_unreleased_state). So the verdict
+// comes last.
 #include <algorithm>
 #include <cstdio>
 #include <format>
@@ -49,7 +48,7 @@ static EventsFile open_events(const std::string &path)
 	return file;
 }
 
-// The run's first event: what the run is. The command leaves out where the output goes.
+// The command leaves out where the output goes.
 static void write_run_event(SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed)
 {
 	if (!cluster.env.record.has_reader())
@@ -79,9 +78,8 @@ static void write_run_event(SimulatedCluster &cluster, const SimulateOptions &op
 			.put("command", command));
 }
 
-// Checks the settings against the run's conditions (planning/numbers.h), whether the run prints or not. If one that was
-// not given by hand breaks a rule there, this throws and nothing runs, as a real node refuses such a plan. One given by
-// hand is used all the same, so that a run can show what it does, and is returned.
+// If a setting that was not given by hand breaks a premise of the run's conditions (planning/numbers.h), this throws,
+// as a real node refuses such a plan. One given by hand is used all the same, and is returned.
 static std::vector<UnsuitableSetting> unsuitable_settings_or_throw(
 	const SimulatedCluster &cluster, const SimulateOptions &options, bool prints)
 {
@@ -106,8 +104,6 @@ static std::vector<UnsuitableSetting> unsuitable_settings_or_throw(
 	return unsuitable;
 }
 
-// Tells the pace what goes on each uplink ahead of weights or beside them: every datagram but the pieces of weights and
-// tables.
 static void report_bytes_ahead_of_weights(SimulatedCluster &cluster, RecoveryPace &pace)
 {
 	cluster.network.on_send = [&pace, group_id = cluster.env.model.group_id,
@@ -126,7 +122,6 @@ static void report_bytes_ahead_of_weights(SimulatedCluster &cluster, RecoveryPac
 
 namespace {
 
-// What is sampled as the run goes and printed at its end.
 struct Samples {
 	RosterConvergence roster_convergence;
 	LivenessAges liveness_ages;
@@ -134,7 +129,7 @@ struct Samples {
 
 }  // namespace
 
-// Runs until every request is over, looking at every tick, or until the time limit. Returns whether they are all over.
+// Until every request is over, or until the time limit. Returns whether they are all over.
 static bool run_to_its_end(
 	SimulatedCluster &cluster, const SimulateOptions &options, const Oracle &oracle, Samples &samples)
 {
@@ -156,7 +151,7 @@ static bool run_to_its_end(
 		if (options.liveness_ages)
 			samples.liveness_ages.sample(cluster);
 	};
-	// Looks at most once a tick, and takes the samples then.
+	// At most once a tick.
 	const auto is_to_stop = [&] {
 		if (cluster.env.queue.now < next)
 			return false;
@@ -164,14 +159,13 @@ static bool run_to_its_end(
 		take_samples();
 		return are_all_over();
 	};
-	// The limit moves later when a fault aimed at a moment falls due, so it is read again.
+	// The limit moves later when a fault aimed at a moment falls due.
 	do
 		cluster.run_until(limit(), is_to_stop);
 	while (!are_all_over() && cluster.env.queue.now < limit());
 	return are_all_over();
 }
 
-// At the run's end: how far the KV cache and the log of each node with a request are.
 static void print_where_nodes_stand(const SimulatedCluster &cluster)
 {
 	for (const SimulatedNode &simulated_node : cluster.nodes) {
@@ -188,8 +182,7 @@ static void print_where_nodes_stand(const SimulatedCluster &cluster)
 
 // ---- judged
 
-// What a node's memory budget counts on must hold in every run: the most steps whose values wait for its storage, and
-// the most names asked for at once (Fetcher::max_asked_names).
+// What a node's memory budget counts on must hold in every run.
 static std::vector<std::string> budget_problems(const SimulatedCluster &cluster)
 {
 	const Settings &settings = cluster.env.settings;
@@ -207,8 +200,8 @@ static std::vector<std::string> budget_problems(const SimulatedCluster &cluster)
 	return problems;
 }
 
-// An optimization that is off must leave nothing in what the nodes say. With kept asks and parity both off, there must
-// be no such words at all. (Only the total shows the word that a piece is lost: it belongs to both.)
+// An optimization that is off must leave nothing in what the nodes say. (Only the total shows the word that a piece is
+// lost: it belongs to both optimizations.)
 static std::vector<std::string> disabled_mechanism_problems(const SimulatedCluster &cluster)
 {
 	const Settings &settings = cluster.env.settings;
@@ -234,9 +227,9 @@ static void judge(RunResult &result, const SimulatedCluster &cluster, const Orac
 	std::ranges::move(disabled_mechanism_problems(cluster), std::back_inserter(result.problems));
 }
 
-// Runs on until every node must have learned that the requests ended, and have dropped them. That is two failure
-// timeouts and four refresh intervals after the run's end, and somewhat more after the last fault, so that a node that
-// was cut off or stopped is reached again. Returns what is still kept. What the nodes do meanwhile is not reported.
+// Runs on for a time in which every node should have learned that the requests ended, and have dropped them. It counts
+// from the run's end, and longer from the last fault, so that a node that was cut off or stopped is reached again. No
+// formula gives the numbers. Returns what is still kept. What the nodes do meanwhile is not reported.
 static std::vector<std::string> run_on_and_find_unreleased(SimulatedCluster &cluster, const Oracle &oracle)
 {
 	cluster.env.record.verbose = false;
@@ -273,7 +266,6 @@ static void fill_counts(RunResult &result, const SimulatedCluster &cluster, cons
 	result.max_unwritten_steps = cluster.max_unwritten_steps;
 }
 
-// When the tokens were produced; and for each request, when its requester had each token, from when it asked.
 static void fill_times(RunResult &result, const SimulatedCluster &cluster, const Oracle &oracle)
 {
 	result.end_s = cluster.env.queue.now / 1e9;
@@ -300,7 +292,7 @@ static void fill_times(RunResult &result, const SimulatedCluster &cluster, const
 	}
 }
 
-// Each node gives its count of computed steps, as a real node does when it ends.
+// As a real node does when it ends.
 static void write_last_counts(SimulatedCluster &cluster)
 {
 	RunRecord &record = cluster.env.record;
@@ -317,7 +309,7 @@ static void write_last_counts(SimulatedCluster &cluster)
 
 namespace {
 
-// What is said of the run in the end, taken when its requests are over and before it runs on.
+// Taken when the requests are over and before the run goes on.
 struct RunEnd {
 	uint64_t at = 0;
 	ResultLine line;
@@ -327,8 +319,8 @@ struct RunEnd {
 
 }  // namespace
 
-// The run's last event, at the time when its requests were over. It has the result line, each value as the text printed
-// there, and how often a KV cache went back: experiments/playback/timeline.py counts the same from the events.
+// The run's last event: the result line, and how often a KV cache went back, which experiments/playback/timeline.py
+// also counts from the events.
 static void write_end_event(RunRecord &record, const RunEnd &run_end)
 {
 	common::Line event("end");
@@ -345,7 +337,7 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 {
 	if (prints && options.model_data)
 		print_plan(options);
-	// It must outlive the cluster, which writes to it.
+	// The cluster writes to it, so it must outlive the cluster.
 	EventsFile events(nullptr, std::fclose);
 	const auto write_events_from_now = [&](RunRecord &record) {
 		record.events_file = events.get();
@@ -419,7 +411,7 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 	}
 	if (events)
 		std::println(stderr, "events: {} in {}", cluster.env.record.written_event_count, options.events);
-	// By now every fault that ends has ended.
+	// Every fault that ends has ended.
 	result.is_feasible = cluster.is_feasible(cluster.present_nodes());
 	result.extra_node_count = (int)cluster.present_nodes().size() - cluster.env.layout.S;
 	return result;

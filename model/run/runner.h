@@ -36,9 +36,8 @@ struct CpuTurn {
 };
 
 struct StepInput {
-	const int32_t *tokens = nullptr;  // token_count of them; for the shards that read a table
-	const float *hidden_state =
-		nullptr;  // from the stage before (stage_output_floats a token); null in the first stage
+	const int32_t *tokens = nullptr;      // token_count of them; for the shards that read a table
+	const float *hidden_state = nullptr;  // the stage before's, stage_output_floats a token; null in the first
 	int token_count = 0;
 	bool wants_all_positions = false;      // the head's input of every position, not of the last one alone
 	bool skips_head = false;               // no head's input: a chunk of the prompt before the last
@@ -98,16 +97,16 @@ struct Communicator {
 // The handoff's number among a step's all-reduces, as the protocol numbers it (protocol/base/names.h).
 constexpr uint32_t handoff_number = 254;
 
-// Of the metadata of a graph as it is built.
+// The bytes of a graph's metadata while it is built.
 size_t graph_meta_bytes();
 
 // Told of each step as it goes, for checking: the experts that the router chose for each token of a layer, and the
-// step's output. If it wants probes, it is given the named intermediate tensors too, and no graph is kept.
+// step's output. If it wants tensors, it is given the named intermediate ones too, and no graph is kept.
 struct StepWatch {
 	virtual bool wants_tensors() const { return false; }
-	virtual void on_tensor(WatchedTensor && /*probe*/) {}
+	virtual void on_tensor(WatchedTensor && /*tensor*/) {}
 	virtual void on_routed(int /*il*/, const std::vector<int32_t> & /*experts*/) {}
-	virtual void on_ended(const std::vector<float> & /*hidden*/) {}
+	virtual void on_ended(const std::vector<float> & /*hidden_state*/) {}
 
 protected:
 	~StepWatch() = default;

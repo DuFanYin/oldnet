@@ -1,5 +1,4 @@
-// Tests of the made-up model on a layout (simulator/model/model_on_layout.h): a profile gives each stage its own times
-// and values; one with a number that is not valid, or with another number of stages than the layout, is refused.
+// Tests of the made-up model on a layout (simulator/model/model_on_layout.h) and of reading a profile.
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -14,9 +13,7 @@
 using namespace protocol;
 using namespace simulator;
 
-// From the profile, each stage has its own all-reduces and its own time for a step. That time is the read of the
-// weights and the ops, spread evenly over the step's stretches: one before each all-reduce, the handoff's included, and
-// one more.
+// Stage 0 has four stretches: one before each of its two all-reduces, one before the handoff's, and one more.
 TEST(model_on_layout_takes_each_stages_times_and_values_from_the_profile)
 {
 	const std::string path =
@@ -38,8 +35,6 @@ TEST(model_on_layout_takes_each_stages_times_and_values_from_the_profile)
 		near(model.compute_stretch_ns(0, 3) * 4, 126e6));
 }
 
-// The stretches of a step take the time of the step together, however many shards a stage has. With one, a step has no
-// all-reduce and is one stretch.
 TEST(model_on_layout_divides_the_time_of_a_step_among_its_stretches)
 {
 	for (const int P : { 1, 2, 4 }) {
@@ -55,7 +50,6 @@ TEST(model_on_layout_divides_the_time_of_a_step_among_its_stretches)
 	}
 }
 
-// The whole text of a number must be a number that its field can hold.
 TEST(model_on_layout_refuses_a_profile_with_an_invalid_number)
 {
 	const std::string path =
@@ -105,7 +99,7 @@ TEST(model_on_layout_refuses_a_profile_of_another_number_of_stages)
 	options.G = 2;
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
 
-	// Each list of times by stage alone.
+	// Each list of times by itself.
 	for (std::vector<double> FakeModel::*const times : { &FakeModel::stage_read_ms, &FakeModel::stage_ops_ms,
 		     &FakeModel::stage_token_ms, &FakeModel::stage_after_output_ms }) {
 		options.config.model = {};

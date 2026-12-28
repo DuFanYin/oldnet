@@ -1,5 +1,4 @@
-// Tests of the faults of a run (simulator/cluster/faults.h): whom each spec names and when it begins and ends, what
-// each kind does, faults aimed at a moment, faults that must leave a request possible, and specs that are refused.
+// Tests of the faults of a run (simulator/cluster/faults.h).
 #include <algorithm>
 #include <format>
 #include <memory>
@@ -24,7 +23,7 @@ std::unique_ptr<SimulatedCluster> cluster_of_two_requesters()
 	return build(options, 1);
 }
 
-// The endpoints that are off after this fault has fallen, at 2 s.
+// The fault falls at 2 s.
 std::set<int> off_after(const std::string &fault)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
@@ -37,7 +36,6 @@ std::set<int> off_after(const std::string &fault)
 	return off;
 }
 
-// None of these is a valid fault.
 void are_refused(const std::vector<std::string> &faults)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
@@ -47,8 +45,6 @@ void are_refused(const std::vector<std::string> &faults)
 
 }  // namespace
 
-// The targets: nodes, ranges of nodes, requesters, the nodes on a shard, and nodes drawn at random. Each is struck
-// once.
 TEST(faults_strike_whom_their_spec_names)
 {
 	const std::vector<std::pair<std::string, std::set<int>>> named = {
@@ -81,7 +77,6 @@ TEST(faults_strike_whom_their_spec_names)
 	CHECK(off_after("kill:20,~3").contains(20));
 }
 
-// The faults of a node that last: what the node is before, during and after them.
 TEST(faults_of_a_node_last_from_their_begin_to_their_end)
 {
 	for (const std::string kind : { "restart", "wipe", "stop", "freeze" }) {
@@ -108,7 +103,6 @@ TEST(faults_of_a_node_last_from_their_begin_to_their_end)
 	}
 }
 
-// A cut separates the endpoints it names and no others, one way or both, until its end or for good.
 TEST(faults_cut_separates_only_the_endpoints_it_names)
 {
 	const auto during = [](const std::string &fault) {
@@ -146,8 +140,6 @@ TEST(faults_cut_separates_only_the_endpoints_it_names)
 	CHECK(!for_good->network.is_cut_off(1));
 }
 
-// "#k" means the k-th moment of its kind, and without it the first. The fault falls so long after the moment, or at
-// once.
 TEST(faults_fall_at_the_nth_moment_their_spec_counts)
 {
 	Run run({ "--fault", "kill:20@after-token", "--fault", "kill:19@after-token#3+0.5" });
@@ -158,7 +150,7 @@ TEST(faults_fall_at_the_nth_moment_their_spec_counts)
 	CHECK(run.sim->died_at[19] == tokens[2].at + s_to_ns(0.5));
 }
 
-// One fault for each moment that a node decides. It stops the deciding node 10 ms after the moment.
+// Each fault stops the deciding node 10 ms after the moment.
 TEST(faults_fall_right_after_the_moment_they_are_aimed_at)
 {
 	const std::vector<std::pair<std::string, const std::vector<std::string> *>> worlds = {
@@ -186,8 +178,7 @@ TEST(faults_fall_right_after_the_moment_they_are_aimed_at)
 	}
 }
 
-// As a fault falls, the cluster tells whom it names and whom of these it strikes. Shard 4 has nodes 4 and 13, and
-// endpoint 22 is the requester.
+// Shard 4 has nodes 4 and 13, and endpoint 22 is the requester.
 TEST(faults_tell_whom_they_name_and_whom_they_strike)
 {
 	Run run({ "--fault", "kill:4@2", "--fault", "kill:s4,r0@3", "--fault", "kill:~22/feasible@4", "--fault",
@@ -206,7 +197,6 @@ TEST(faults_tell_whom_they_name_and_whom_they_strike)
 	CHECK(fallen[3].str() == "fault stop:s4@5-6: names nobody", fallen[3].str());
 }
 
-// mates: the other nodes on the shard that was left. holder: one of the nodes that store the shard moved to.
 TEST(faults_aimed_at_a_leave_strike_its_shard_peers_or_a_holder)
 {
 	Run run({ "--fault", "kill:4,13@10", "--fault", "kill:mates@after-leave+0.2", "--fault",
@@ -285,9 +275,8 @@ TEST(faults_marked_feasible_leave_enough_nodes_to_compute)
 	CHECK(off_after("kill:s0@10") == 3);
 }
 
-// /feasible spares nodes according to what the fault takes. There are two stages of one shard with two nodes each, and
-// every storage holds both shards. `kill` leaves as many nodes as there are shards, `wipe` leaves one storage, and
-// `restart` spares none.
+// There are two stages of one shard with two nodes each, and every storage holds both shards. `kill` leaves as many
+// nodes as there are shards, `wipe` leaves one storage, and `restart` spares none.
 TEST(faults_marked_feasible_spare_nodes_by_what_the_fault_takes)
 {
 	const auto after = [](const std::string &fault) {
@@ -306,7 +295,6 @@ TEST(faults_marked_feasible_spare_nodes_by_what_the_fault_takes)
 	CHECK(count(*after("restart:~4/feasible@10-10.2"), is_off) == 4);
 }
 
-// A frozen device loses what arrives. A stopped process gets it when it runs again.
 TEST(faults_freeze_loses_what_arrives_and_stop_keeps_it)
 {
 	Run stopped({ "--fault", "stop:4@10-14" });
@@ -321,15 +309,11 @@ TEST(faults_freeze_loses_what_arrives_and_stop_keeps_it)
 	CHECK(frozen.sim->process_of_request(1)->has_all_tokens());
 }
 
-// A read of a node's storage that fails (`unread`). There are two stages of one shard; nodes 1 and 3 are on stage 1.
-// Node 3 is off from 8 s to 12 s, so its log is shorter than node 1's. It asks node 1 for what it lacks, and node 1
-// reads that from its log. The first such read fails. Node 1's storage is wiped and its process restarted at
-// once, as after a wipe, and it pulls its shard from node 3. The request is done all the same.
-// Meanwhile node 1 fills its log from node 3. It gets the outputs of stage 0, but none of its own: it has no weights to
-// make them.
-// The fault falls at 11.5 s and not earlier. When node 3 stops at 8 s, a node of stage 0 that had asked it for the
-// head's input asks node 1 instead, and node 1 may have to read it from its log. That read must not be the one that
-// fails.
+// There are two stages of one shard; nodes 1 and 3 are on stage 1. Node 3 is off from 8 s to 12 s and then asks node 1
+// for what its log lacks. Node 1's first read for it fails, so node 1 wipes its storage, starts anew and pulls its
+// shard from node 3. Meanwhile it fills its log from node 3 with the outputs of stage 0. It has none of its own: it has
+// no weights to make them. The fault does not fall earlier, because node 1 may have to read its log for a node of stage
+// 0 when node 3 goes off.
 TEST(faults_unread_empties_the_storage_and_the_request_is_still_done)
 {
 	Run run({ "--stages", "2", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "1",
@@ -364,7 +348,6 @@ TEST(faults_unread_empties_the_storage_and_the_request_is_still_done)
 	CHECK(cluster.wiped_storage_count == 1);
 }
 
-// A spec that is not valid is refused as a whole, even if a part of it is valid.
 TEST(faults_refuse_a_spec_with_any_invalid_part)
 {
 	SimulateOptions options = small_layout(16);
@@ -449,29 +432,24 @@ TEST(faults_refuse_a_spec_with_any_invalid_part)
 		CHECK(schedule_fault(cluster.get(), fault), fault);
 }
 
-// Refused: an end that is not later than the beginning.
 TEST(faults_refuse_an_end_not_after_the_begin)
 {
 	are_refused({ "cut:3@5-2", "cut:3@5-5", "oneway:3|4@5-2", "cut:3@after-leave+5-2", "stop:3@5-2" });
 }
 
-// Refused: a time with anything after it.
 TEST(faults_refuse_text_after_a_time)
 {
 	are_refused(
 		{ "kill:3@2junk", "kill:3@2-", "kill:3@after-leave+1x", "stop:3@2-3junk", "stop:3@2-3-4", "cut:3@2-" });
 }
 
-// Refused: a negative number of a requester.
 TEST(faults_refuse_a_negative_requester) { are_refused({ "kill:r-1@2", "stop:r-1@2-3", "cut:r-2@2-3" }); }
 
-// Refused: a share that is not a number.
 TEST(faults_refuse_a_share_that_is_not_a_number)
 {
 	are_refused({ "killrand:abc@2", "killrand:@2", "killrand@2", "killrand:0.5x@2", "killrand:x/feasible@2" });
 }
 
-// Refused: a share below 0 or above 1. Both 0 and 1 are valid.
 TEST(faults_refuse_a_share_outside_0_to_1)
 {
 	are_refused({ "killrand:1.5@2", "killrand:-0.5@2", "killrand:22@2", "killrand:2/feasible@2" });
@@ -480,33 +458,30 @@ TEST(faults_refuse_a_share_outside_0_to_1)
 	CHECK(schedule_fault(cluster.get(), "killrand:1@2"));
 }
 
-// Refused: a number after a space or a sign, and nan and inf.
 TEST(faults_refuse_a_number_after_a_space_or_a_sign)
 {
 	are_refused({ "kill: 3@2", "kill:+3@2", "kill:0- 3@2", "kill:~ 3@2", "kill:s+4@2", "kill:3@ 2", "kill:3@+2",
 		"stop:3@2- 3", "kill:3@after-leave#+1", "kill:3@nan", "kill:3@inf", "stop:3@2-inf" });
 }
 
-// Refused: an empty item in a set.
 TEST(faults_refuse_an_empty_item_in_a_set)
 {
 	are_refused({ "kill:3,@10", "kill:3,,4@10", "kill:self,@after-leave", "cut:3,|4@2-3", "cut:3|4,@2-3" });
 }
 
-// Refused: a negative time.
 TEST(faults_refuse_a_negative_time)
 {
 	are_refused({ "kill:3@-1", "stop:3@-1-2", "cut:3@-2--1", "kill:3@after-leave+-1", "stop:3@after-leave+-1-2" });
 }
 
-// Refused: two ~K in one set. Each side of a cut may have one.
+// Each side of a cut may have one.
 TEST(faults_refuse_two_drawn_items_in_one_set)
 {
 	are_refused({ "kill:~2,~3@2", "cut:~2,~3@2-3", "cut:4|~2,5,~3@2-3" });
 	CHECK(schedule_fault(cluster_of_two_requesters().get(), "cut:~2,r0|~3@2-3"));
 }
 
-// A time may have an exponent. The dash in it does not separate two times.
+// The dash in it does not separate two times.
 TEST(faults_accept_a_time_with_an_exponent)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
@@ -516,7 +491,6 @@ TEST(faults_accept_a_time_with_an_exponent)
 	CHECK(cluster->stopped_at[4] == s_to_ns(0.5));
 }
 
-// Refused: an end for a fault that has none.
 TEST(faults_refuse_an_end_for_a_kind_that_has_none)
 {
 	for (const std::string kind : { "kill:3", "killrand:0.5", "corrupt:3", "hang:3", "forget:3", "unread:3" }) {
@@ -525,8 +499,7 @@ TEST(faults_refuse_an_end_for_a_kind_that_has_none)
 	}
 }
 
-// The nodes start one by one within 100 ms. A node that is off by then does not start by itself. If it was killed it
-// never starts; if it is restarted it starts once, at that time.
+// The nodes start one by one within 100 ms.
 TEST(faults_that_power_off_a_node_before_its_start_keep_it_off)
 {
 	const std::unique_ptr<SimulatedCluster> killed = cluster_of_two_requesters();
@@ -550,7 +523,6 @@ TEST(faults_that_power_off_a_node_before_its_start_keep_it_off)
 	}
 }
 
-// A node that is stopped before it has started starts when it resumes.
 TEST(faults_that_stop_a_node_before_its_start_delay_it_to_the_resume)
 {
 	for (const std::string fault : { "stop:0-21@0-0.15", "freeze:0-21@0-0.15" }) {
@@ -568,7 +540,6 @@ TEST(faults_that_stop_a_node_before_its_start_delay_it_to_the_resume)
 	}
 }
 
-// A node that has not started yet is on no shard, so a fault of a shard does not strike it.
 TEST(faults_of_a_shard_do_not_strike_nodes_not_yet_started)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();

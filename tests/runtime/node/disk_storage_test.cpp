@@ -236,8 +236,8 @@ TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 	CHECK(device_ns() - t >= 300000000);
 }
 
-// A storage that ends does not wait for a read, nor for the piece of it that is under way, and tells of nothing. The
-// log stays as it was. The device takes more than 100 s for the piece here.
+// A storage that ends does not wait for a read, nor for the turn of it that is under way, and tells of nothing. The log
+// stays as it was. The device takes more than 100 s for the turn here.
 TEST(disk_storage_that_ends_waits_for_no_read)
 {
 	const RunDir run;
@@ -477,10 +477,9 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 }
 
 // A mark is written after what was put before it, and the marks are told of in their order. As the storage starts it
-// finds the last mark of each requester. If a kill cut the last line of the file short, that line goes, and the next
-// ones come in its place. Once the file is at least 64 lines long, and twice as many as there are requesters, it is
-// written again with their last marks alone. A request's header is found with its values. An wiped storage has no
-// mark.
+// finds the last mark of each requester. If a kill cut the last mark of the file short, that mark goes, and the next
+// ones come in its place. Once the file has at least 64 marks, and twice as many as there are requesters, it is written
+// again with their last marks alone. A wiped storage has no mark.
 TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 {
 	const RunDir run;

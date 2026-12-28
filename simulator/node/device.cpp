@@ -11,8 +11,7 @@ namespace {
 
 constexpr uint64_t answer_stream = 0x636200000000ULL;
 
-// The average work of the protocol on an input of this kind, in instructions. A `link` input is charged by the pieces
-// it sends instead (SimulatedDevice::charge_send).
+// In instructions. A `link` input is charged by the pieces it sends instead (SimulatedDevice::charge_send).
 uint64_t average_work(const InputInstructions &instructions, WorkMeter::Input kind)
 {
 	switch (kind) {
@@ -95,7 +94,6 @@ void SimulatedDevice::drop_storage_jobs()
 	storage_wakeup_at_ = 0;
 }
 
-// Starts the next turn, if the storage is free. The queue says of which job, and when it may start.
 void SimulatedDevice::start_storage_turn()
 {
 	if (is_storage_running_)
@@ -132,7 +130,7 @@ void SimulatedDevice::start_storage_turn()
 	call_after(left, std::move(turn_ended));
 }
 
-// Looks for the next turn at that time, unless it is already going to look sooner.
+// Unless it is already going to look for the next turn sooner.
 void SimulatedDevice::wake_storage_at(uint64_t at)
 {
 	if (storage_wakeup_at_ && storage_wakeup_at_ <= at)
@@ -175,7 +173,6 @@ void SimulatedDevice::schedule_core_turn()
 	env.queue.push(std::max(env.queue.now, core.free_at()), EventKind::core_turn, id, power_epoch);
 }
 
-// Runs the waiting inputs while the core is free, then asks for another turn when it will be free again.
 void SimulatedDevice::on_core_turn(uint64_t at_power_epoch)
 {
 	if (power_epoch != at_power_epoch)
@@ -193,7 +190,7 @@ void SimulatedDevice::on_core_turn(uint64_t at_power_epoch)
 	schedule_core_turn();
 }
 
-// A tick takes its turn on the core like any input. Ticks go on while the node is stopped, but give it no input.
+// Ticks go on while the node is stopped, but give it no input.
 void SimulatedDevice::on_tick(uint64_t at_power_epoch)
 {
 	if (power_epoch != at_power_epoch || power == Power::off)
@@ -210,7 +207,6 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 	case WorkMeter::Input::message:
 	case WorkMeter::Input::piece:
 	case WorkMeter::Input::bulk_piece: {
-		// The kernel's work on the datagram.
 		charge_core(spec.core.datagram_in_ns);
 		charge_instructions(work);
 		env.record.mix_into_hash(
@@ -234,7 +230,6 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 		break;
 	}
 	case WorkMeter::Input::link: {
-		// From here on the node can ask for another call (schedule_link_wakeup).
 		link_wakeup_at_ = 0;
 		WorkMeter::ProtocolSection section(meter, input.kind);
 		node->input(local_time(), WakeupInput::link);
@@ -248,7 +243,7 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 
 void SimulatedDevice::schedule_link_wakeup()
 {
-	const uint64_t free_at = node ? node->next_link_wakeup_at() : 0;  // 0: it asks for no call
+	const uint64_t free_at = node ? node->next_link_wakeup_at() : 0;  // of its clock (0: it asks for no call)
 	if (!free_at)
 		return;
 	const uint64_t at = std::max(world_time(free_at), env.queue.now);

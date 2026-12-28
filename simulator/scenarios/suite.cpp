@@ -18,69 +18,55 @@ using namespace protocol;
 
 namespace simulator {
 
-// Each scenario says what must come of it. That was written down before the first run. The broken scenarios damage
-// something on purpose and name the problem that must be reported, so that a check that no longer sees anything is
-// found out.
+// Each scenario says what must come of it. The broken scenarios damage something on purpose and name the problem that
+// must be reported, so that a check that no longer sees anything is found out.
 //
 // The layout, unless a scenario changes it: 3 stages of 3 shards and 22 nodes. Node n starts on shard n % 9, so shards
 // 0 to 3 have three nodes each (n, n + 9, n + 18), and shards 4 to 8 have two (n, n + 9). A storage has the three
 // shards of its node's stage. The nodes that store stage 0 also have the tables. The prompt has 20 tokens in three
-// chunks (steps 0 to 2), and 40 tokens are produced (up to step 41). Faults fall at 10 s, some ten tokens in. Requester
-// i (ri in a fault) sends to the nodes from node i on, as many as it relies on, and to the next one if one does not
-// answer. The nodes tell each other of its request. Every node computes the requests one at a time, in the order of
-// their numbers.
+// chunks (steps 0 to 2), and 40 tokens are produced (up to step 41). Faults fall at 10 s, some ten tokens in. Every
+// node computes the requests one at a time, in the order of their numbers.
 //
 // What follows from the protocol:
 // - If a killed node's shard has another node, nobody moves. Others only have to ask elsewhere for its values.
-// - If every node of a shard fails, each other node takes the shard as lost a failure timeout after it last heard of
-//   them. One node that can leave its own shard moves there (decide_move), at once, and first of all one whose storage
-//   has that shard.
+// - If every node of a shard fails, one node that can leave its own shard moves there (decide_move), first of all one
+//   whose storage has that shard.
 // - The node that moved starts from the empty KV cache. What its steps take is in the logs of the nodes that produced
 //   or took it. If the node comes from the same stage, that includes its own log, which it replays. So no other node's
 //   KV cache goes back.
 // - A node that lost its KV cache replays its own log. No other node has to go back for it.
-// A pause is measured and printed. It is predicted only where the scenario is about a wait (Prediction::min_pause_s).
 //
-// Some faults must fall after a request is made, or before. Their times follow from the run's own pace (Deadlines):
-// from when the first request's last token is due at the latest (longest_unharmed_request_s, run/build.h). A fixed time
-// would only suit the default settings.
+// Some faults must fall after a request is made, or before. A fixed time would only suit the default settings, so their
+// times follow from the run's own pace (Deadlines).
 namespace {
 
-// By when the last token is to be produced, and what else of a scenario follows from the run's pace. In seconds of the
-// run.
+// What follows from the run's pace. In seconds of the run.
 struct Deadlines {
 	double last_token_by_s = 0;          // as Prediction::last_token_by_s
 	double last_token_from_s = 0;        // not before then (0: not predicted)
 	std::vector<std::string> args = {};  // added to the scenario's arguments
 };
 
-// What must come of a scenario. The defaults predict for every one that no node goes from a request to an earlier one,
-// that no step takes table rows from another node, and that no storage makes a step wait.
+// What must come of a scenario. The defaults are predictions too.
 struct Prediction {
-	int move_count = 0;  // nodes that moved to a vacant shard
-	// A node on stage 0 gets a step's table rows from another node, because its own storage lacks the tables.
-	bool has_remote_rows = false;
-	// The last token of all is produced by then, whether or not a requester is there to take it. In seconds of the
-	// run (0: not predicted).
+	int move_count = 0;            // nodes that moved to a vacant shard
+	bool has_remote_rows = false;  // some step takes its table rows from another node (false: none does)
+	// The last token of all is produced by then, whether or not a requester is there to take it (0: not predicted).
 	double last_token_by_s = 0;
-	// The first request's last token is produced by then. In seconds of the run (0: not predicted). For a scenario
-	// whose fault has a fixed time and must fall after that request is made.
+	// The first request's last token is produced by then (0: not predicted). For a scenario whose fault has a fixed
+	// time and must fall after that request is made.
 	double first_request_by_s = 0;
-	// The longest time between two tokens of a request is at least so long, in seconds (0: not predicted).
-	double min_pause_s = 0;
-	// The least number of steps that nodes replay from their own logs.
+	double min_pause_s = 0;  // RunResult::max_pause_s is at least this
 	std::optional<int> min_replayed_steps = std::nullopt;
-	// KV caches that go back while their process stays on its request.
-	std::optional<int> kv_cache_rollback_count = std::nullopt;
-	// Storages wiped because their own process asked for it.
-	std::optional<int> self_emptied_storage_count = std::nullopt;
+	std::optional<int> kv_cache_rollback_count = std::nullopt;     // while their process stays on its request
+	std::optional<int> self_emptied_storage_count = std::nullopt;  // wiped because their own process asked for it
 	bool is_blocked_by_storage = false;  // some step waits for a storage (false: none does)
 	// Times that nodes go from a request to an earlier one (nullopt: not predicted).
 	std::optional<int> put_off_count = 0;
-	// What follows from the run's pace (nullptr: nothing). first_request_due_s: the second of the run by which the
-	// first request's last token is due. first_request_takes_s: the same, counted from the request's start.
+	// nullptr: nothing follows from the run's pace. first_request_due_s: by when the first request's last token is
+	// due (longest_unharmed_request_s, run/build.h). first_request_takes_s: the same, from the request's start.
 	Deadlines (*deadlines_from_pace)(double first_request_due_s, double first_request_takes_s) = nullptr;
-	// Run with this many seeds, from the given one on. The prediction is for each of them.
+	// From the given seed on. The prediction is for each of them.
 	int seed_count = 1;
 };
 
@@ -103,8 +89,8 @@ struct BrokenScenario {
 
 // ---- the scenarios
 
-// Every process restarts once the first request is surely made (0-21: all nodes of the scenarios' layout). Its
-// requester is stopped until 20 s after that, and then has 3 s to take the tokens.
+// Every process restarts once the first request is surely made. Its requester is stopped until 20 s after that, and
+// then has 3 s to take the tokens.
 static Deadlines deadlines_after_full_restart(double first_request_due_s, double)
 {
 	const double due_s = first_request_due_s;
@@ -121,8 +107,7 @@ static Deadlines deadlines_by_step_time(double first_request_due_s, double first
 			first_request_takes_s / max_ratio_of(RecoveryPart::steady) };
 }
 
-// As many shards as in the target layout, two nodes on each, and 5% of the datagrams lost. A hundred shards go down to
-// one node, and shard 5 loses both of its nodes. 8 steps.
+// As many shards as in the target layout.
 static Scenario with_target_shard_count()
 {
 	Scenario scenario{ "q  320 shards, 5% loss, 100 shards down to one node, a shard lost",
@@ -145,63 +130,50 @@ static std::vector<Scenario> scenarios()
 			{ .move_count = 0 } },
 		{ "b3 a node of shard 0 killed", { "--fault", "kill:0@10" }, "the same: shard 0 is not special",
 			{ .move_count = 0 } },
-		// Nearly the fewest nodes that can do. Of 19 nodes, two are on each shard and one more on shard 0. Node
-		// 4 restarts at 10 s, replays its log and is level with node 13 again. At 30 s one node of every
-		// other shard is killed, and at 45 s node 18. Ten nodes are left: one on each shard, and both on shard
-		// 4. No shard is vacant, so node 4 stays where it is.
+		// Of 19 nodes, two are on each shard and one more on shard 0. Node 4 is level with node 13 again when
+		// one node of every other shard is killed. Ten nodes are left: one on each shard, and both on shard 4.
+		// No shard is vacant, so node 4 stays where it is.
 		{ "b6 ten nodes left, the node that started again stays",
 			{ "--extra-nodes", "1", "--n-gen", "60", "--fault", "restart:4@10-11", "--fault", "kill:9@30",
 				"--fault", "kill:10@30", "--fault", "kill:11@30", "--fault", "kill:12@30", "--fault",
 				"kill:14@30", "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30",
 				"--fault", "kill:18@45" },
 			"no move; node 4 stays on shard 4", { .move_count = 0 } },
-		// Two stages of one shard: nodes 0 and 2 are on shard 0, nodes 1 and 3 on shard 1. A step of stage 0
-		// takes only tokens, which are kept for as long as the request. Node 2 restarts without a KV cache
-		// and computes from the first step. Node 0 is killed 3 s later, when the request is at about step 42
-		// and node 2 at about step 4. Nobody else is on shard 0, so stage 1 waits until node 2 has computed
-		// the steps between. It computes not quite four steps a second, so the request pauses for some 11 s.
-		// (That is faster than the request goes on. A kill at 100 s finds node 2 level again, and the pause is
-		// 0.8 s.) With --set kept_asks=0 the request is slower and has fewer steps by then, so the pause is
-		// some 9 s.
+		// Nodes 0 and 2 are on shard 0, nodes 1 and 3 on shard 1. A step of stage 0 takes only tokens, which
+		// are kept for as long as the request. Node 2 restarts without a KV cache and computes from the first
+		// step. It is far behind when node 0 is killed. Nobody else is on shard 0, so stage 1 waits until node
+		// 2 has computed the steps between.
 		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
 			{ "--stages", "2", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "0",
 				"--shards-per-node", "1", "--n-gen", "200", "--fault", "restart:2@24-25", "--fault",
 				"kill:0@28" },
 			"no move: node 2 comes up by computing, and stage 1 waits for it, 4 s at least",
 			{ .move_count = 0, .min_pause_s = 4 } },
-		// Node 13 restarts at 11 s. Its storage has what each of its steps took from other nodes. It reads
-		// its log ahead of the step it computes, and asks nobody. After the end of its log it takes the steps
-		// that the others produced since, from the logs that have them.
+		// Node 13's storage has what each of its steps took from other nodes. After the end of its log it takes
+		// the steps that the others produced since, from the logs that have them.
 		{ "b8 a node of shard 4 started again: it replays its log", { "--fault", "restart:13@10-11" },
 			"no move: node 13 replays the steps its log holds; no other node's KV cache goes back",
 			{ .move_count = 0, .min_replayed_steps = 5, .kv_cache_rollback_count = 0 } },
-		// The same for the only node on its shard: every other node waits for it.
 		{ "b9 the only node of shard 4 started again: it replays its log",
 			{ "--fault", "kill:13@5", "--fault", "restart:4@10-11" },
 			"no move: node 4 replays the steps its log holds while the others wait for it",
 			{ .move_count = 0, .min_replayed_steps = 5, .kv_cache_rollback_count = 0 } },
-		// A node fills its log from its stage's other nodes. Two stages of two shards, with one node on each
-		// shard and two more. Node 3, the only one on shard 3, is killed at 8 s. Node 4 moves there from stage
-		// 0, so it has no log of stage 1. While it pulls and loads the weights, it asks node 2, on the other
-		// shard of stage 1, for what the steps in node 2's log took. (The output of stage 0 is in its own log
-		// already.) Then it replays those steps from its own storage, and asks nobody. The one KV cache that
-		// goes back is its own, of shard 0.
+		// Node 4 comes from stage 0, so it has no log of stage 1. While it pulls and loads the weights, it asks
+		// node 2, on the other shard of stage 1, for what the steps in node 2's log took. (The output of stage
+		// 0 is in its own log already.) Then it replays those steps from its own storage.
 		{ "b10 a shard's only node killed, a node of another stage goes to it: it fills its log of its stage's other shard",
 			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "1", "--extra-nodes", "2",
 				"--shards-per-node", "2", "--n-gen", "40", "--set", "verify=1", "--fault", "kill:3@8" },
 			"one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0",
 			{ .move_count = 1, .min_replayed_steps = 5, .kv_cache_rollback_count = 1 } },
-		// The same for a node that is back late. Node 13 is off from 10 s to 20 s, so its log ends ten seconds
-		// of steps before those of its stage's other nodes. It replays its own log, and meanwhile fills in the
-		// rest from theirs.
+		// Node 13's log ends ten seconds of steps before those of its stage's other nodes.
 		{ "b11 a node of shard 4 started again late: it fills its log of its stage's nodes",
 			{ "--fault", "restart:13@10-20" },
 			"no move: node 13 replays its own log and what it filled of the others'; no other node's KV cache goes back",
 			{ .move_count = 0, .min_replayed_steps = 12, .kv_cache_rollback_count = 0 } },
-		// The storages write 0.5 MB/s, which is slower than the steps produce values. Stage 0 has the whole
-		// prompt of 64 chunks from the start. A node begins no step while two earlier ones are not written yet
-		// (max_unwritten_steps). So its memory never holds more of them than its budget counts, and the steps
-		// go as fast as the storages write.
+		// Stage 0 has the whole prompt from the start. A node begins no step while two earlier ones are not
+		// written yet, so its memory never holds more of them than its budget counts, and the steps go as fast
+		// as the storages write.
 		{ "b12 a prompt of 64 chunks, storages slower than the steps: the steps wait for them",
 			{ "--prompt", "512", "--n-gen", "8", "--storage-mbs", "0.5", "--set", "verify=1", "--seconds",
 				"600" },
@@ -211,16 +183,13 @@ static std::vector<Scenario> scenarios()
 			"one move onto shard 4 (a node that stores it: 3, 12, 5 or 14), of shard 4's stage: it replays that stage's log in its "
 			"own storage",
 			{ .move_count = 1 } },
-		// Node 13 is stopped from 5 s, at about step 3. Node 4 goes on, and is killed at 39 s. Node 13 runs
-		// again at 40 s, with its KV cache of step 3. What its next steps take is in no memory any more, but in
-		// the logs of the stage before and of its own stage. It takes that from their storages and catches up
-		// step by step, and the others wait for it.
+		// Node 13 runs again with its KV cache of step 3. What its next steps take is in no memory any more,
+		// but in the logs of the stage before and of its own stage.
 		{ "c4 a node stopped in a step, its shard's other killed",
 			{ "--fault", "stop:13@5-40", "--fault", "kill:4@39" },
 			"no move: node 13 computes up from step 3, what its steps take given of the others' logs",
 			{ .move_count = 0 } },
-		// A prompt of 320 tokens (40 chunks). Shard 4's nodes are killed at 1 s, before stage 1's first step.
-		// Every value is kept, so the node that moves there can start from the empty KV cache.
+		// Shard 4's nodes are killed before stage 1's first step.
 		{ "c5 a shard lost at the start of a long prompt",
 			{ "--prompt", "320", "--fault", "kill:4@1", "--fault", "kill:13@1" },
 			"the node moved takes the empty KV cache, every value after it kept", { .move_count = 1 } },
@@ -231,41 +200,38 @@ static std::vector<Scenario> scenarios()
 		// The cut is shorter than the failure timeout, so no node is taken as failed.
 		{ "e1 cut in halves for 3 s", { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-13" },
 			"nothing changes but the pause: both halves have every shard", { .move_count = 0 } },
-		// Each half has every shard. So both go on, and no shard is vacant.
+		// Each half has every shard, so none is vacant.
 		{ "e2 cut in halves for 13 s", { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-23" }, "no move",
 			{ .move_count = 0 } },
-		// Nodes 0 to 8 and 13 are cut off from everything else. The requester's side lacks shard 4, whose nodes
-		// 4 and 13 are both on the other side, with one node of every other shard. Node 21, one of two on shard
-		// 3 on the requester's side, stores shard 4 and moves there. Every value is kept, so nothing is lost.
+		// Shard 4's nodes are both on the other side, with one node of every other shard. Node 21, one of two
+		// on shard 3 on the requester's side, stores shard 4 and moves there.
 		{ "e4 the requester's side lacks shard 4 for 26 s", { "--fault", "cut:0-8,13@10-36" }, "one move",
 			{ .move_count = 1 } },
-		// Shard 3's nodes cannot reach stage 0. They ask other nodes for their input, such as those on the
-		// other shards of stage 1, which took it too, or they wait until the cut heals. Nothing is lost.
+		// Shard 3's nodes ask other nodes for their input, such as those on the other shards of stage 1, which
+		// took it too, or they wait until the cut heals.
 		{ "f  shard 3's nodes severed from stage 0's for 18 s", { "--fault", "cut:3,12|0-2,9-11,18-20@10-28" },
 			"no move", { .move_count = 0 } },
 		{ "g  a node of shard 0 killed, then a shard lost",
 			{ "--fault", "kill:0@10", "--fault", "kill:5@10.2", "--fault", "kill:14@10.2" }, "as c",
 			{ .move_count = 1 } },
-		// Ten nodes are left. Shard 7 has none. Shards 0 and 3 have two each, the others one. One of the two
-		// nodes that can leave moves to shard 7. It has to pull the weights, from nodes 6 and 8: only the nodes
-		// of stage 2 store them.
+		// Shard 7 has no node left, and the others but 0 and 3 have one. One of the two nodes that can leave
+		// moves to shard 7, and has to pull the weights from nodes 6 and 8: only the nodes of stage 2 store
+		// them.
 		{ "h  ten nodes left, two each on shards 0 and 3",
 			{ "--fault", "kill:7@10", "--fault", "kill:10@10", "--fault", "kill:11@10", "--fault",
 				"kill:12@10", "--fault", "kill:13@10", "--fault", "kill:14@10", "--fault", "kill:15@10",
 				"--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10", "--fault",
 				"kill:19@10", "--fault", "kill:20@10" },
 			"one move onto shard 7, its weights pulled", { .move_count = 1 } },
-		// Shard 0 is lost, and with it every node of stage 0 that could leave its shard. So a node of stage 1
-		// or 2 moves to shard 0. It stores no shard of stage 0 and no tables. It pulls the weights from nodes 1
-		// and 2, and takes each step's table rows from them.
+		// With shard 0 every node of stage 0 is lost that could leave its shard. So a node of stage 1 or 2
+		// moves there. It stores no shard of stage 0 and no tables.
 		{ "j  shard 0 lost, the node moved without the tables",
 			{ "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10", "--fault",
 				"kill:10@10", "--fault", "kill:19@10", "--fault", "kill:11@10", "--fault",
 				"kill:20@10" },
 			"as h: its weights pulled; then every step of shard 0 with its rows from another node",
 			{ .move_count = 1, .has_remote_rows = true } },
-		// Node 21 does not hear shard 4's two nodes. The others do, and tell each other so. So no node moves to
-		// shard 4.
+		// The other nodes hear shard 4's two nodes, and tell node 21 so.
 		{ "i  node 21 cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|21@10-28" }, "no move",
 			{ .move_count = 0 } },
 		{ "k  two requests, no fault", { "--requests", "2" }, "both done, one after the other",
@@ -282,10 +248,9 @@ static std::vector<Scenario> scenarios()
 			"the other node of the shard computes the same chunks", { .move_count = 0 } },
 		{ "p3 a shard lost in the prompt", { "--prompt", "320", "--fault", "kill:4@5", "--fault", "kill:13@5" },
 			"one move onto shard 4, which computes the prompt from its start", { .move_count = 1 } },
-		// Node 16 is killed, so node 7 is alone on shard 7. Then what node 7 sends to nine nodes is lost: to
-		// those it needs values from, and to node 21. What they send arrives. Other nodes, such as 6 and 15 of
-		// its stage, still hear it and say so, so nobody moves to shard 7. The nine get its values from the
-		// nodes that hear it.
+		// Node 7 is alone on shard 7. What it sends to nine nodes is lost: to those it needs values from, and
+		// to node 21. What they send arrives. Other nodes, such as 6 and 15 of its stage, still hear it and say
+		// so. The nine get its values from the nodes that hear it.
 		{ "r  one way: shard 7's only node's messages lost",
 			{ "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, "no move",
 			{ .move_count = 0 } },
@@ -301,97 +266,81 @@ static std::vector<Scenario> scenarios()
 			{ "--requests", "2", "--every", "0", "--fault", "kill:4@10", "--fault", "kill:13@10" },
 			"one move onto shard 4, which serves the second request too",
 			{ .move_count = 1, .put_off_count = std::nullopt } },
-		// The first request's requester is not heard from 10 s to 60 s. That changes nothing for the nodes:
-		// they compute its request to the last token, and then the second. It takes the tokens when it is heard
-		// again.
 		{ "u8 a requester cut off for 50 s, another request queued behind its own",
 			{ "--requests", "2", "--every", "5", "--fault", "cut:r0@10-60" },
 			"both done, the first computed first: no node leaves it for the second", { .move_count = 0 } },
 		// The cut comes before the requests. Each half has every shard and one of the two requesters. Each
-		// requester takes number 1, and its half computes its request. When the cut heals at 20 s, all nodes
-		// have the same queue: first the request of the first requester, then the other. The half that computed
-		// the second one goes to the first, whose logs the other half has. When that is over, all go back to
-		// the second and use its logs.
+		// requester takes number 1, and its half computes its request. When the cut heals, all nodes have the
+		// same queue. The half that computed the second request goes to the first, whose logs the other half
+		// has. When that is over, all go back to the second and use its logs.
 		{ "u10 two requests, each come to one half of the nodes while they are cut in halves",
 			{ "--requests", "2", "--every", "0", "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-20" },
 			"both done; the odd half puts the second request off for the first",
 			{ .move_count = 0, .put_off_count = 1 } },
-		// The same, but when the cut heals the first request already has every token, and its requester is
+		// As u10, but when the cut heals the first request already has every token, and its requester is
 		// stopped. The other half is in the middle of the second request. It takes over the tokens and goes on
-		// with what it computes. (If the first request were not made by then, it would be right to go to it.
+		// with what it computes. (If the first request were not made by then, it would be right to go to it:
 		// first_request_by_s tells such a run apart.)
 		{ "u11 one half done with a request nobody takes, the other in the midst of the next",
 			{ "--requests", "2", "--every", "18", "--n-gen", "16", "--fault",
 				"cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-32", "--fault", "stop:r0@8-60" },
 			"both done; no node leaves the second request",
 			{ .move_count = 0, .last_token_by_s = 60, .first_request_by_s = 32, .seed_count = 20 } },
-		// Both requesters take number 1 at the same time. In the queue, requester 22's request comes first. The
-		// nodes that hear of requester 23's first begin it, and go to the other when they hear of that. When it
-		// is done, they go back to the second and replay their logs of it.
+		// In the queue, requester 22's request comes first. The nodes that hear of requester 23's first begin
+		// it, and go to the other when they hear of that. When it is done, they go back to the second and
+		// replay their logs of it.
 		{ "u12 two requesters take the same number at once",
 			{ "--requests", "2", "--every", "0", "--n-gen", "20" },
 			"both done; the nodes that began the second go to the first (one switch, of seven nodes), then back",
 			{ .move_count = 0, .put_off_count = 1 } },
-		// Node 4 is cut off during the first request and heard again during the third. It drops what it kept of
-		// the first when it hears of the third.
+		// Node 4 is heard again during the third request, and drops what it kept of the first when it hears of
+		// the third.
 		{ "u9 a node cut off until the next request but one", { "--requests", "3", "--fault", "cut:4@40-125" },
 			"all done, nothing left on node 4", { .move_count = 0 } },
-		// The first request's requester goes away for good in the middle of it. Nobody can tell the nodes that.
-		// They compute its request to the last token, and then the second.
+		// Nobody can tell the nodes that the first request's requester is gone for good.
 		{ "v1 a requester gone, another request queued behind its own",
 			{ "--requests", "2", "--every", "5", "--fault", "kill:r0@10" },
 			"the first request computed to its end, then the second", { .move_count = 0 } },
-		// The same, but the requester is only stopped, for longer than a failure timeout. When it runs again,
-		// it finds the tokens that were produced meanwhile.
+		// The requester is stopped for longer than a failure timeout.
 		{ "v2 a requester stopped for 10 s, another request queued behind its own",
 			{ "--requests", "2", "--every", "5", "--fault", "stop:r0@10-20" },
 			"both done, the first computed first", { .move_count = 0 } },
-		// The only requester is stopped until every token is produced, and every process restarts meanwhile.
 		// Each storage has the request and every token. So none is produced again, and the requester has them
-		// all as soon as it runs. The times are in deadlines_after_full_restart.
+		// all as soon as it runs.
 		{ "v3 the requester stopped while the rest is computed, then every process started again",
 			{ "--n-gen", "16" },
 			"done at once as the requester runs again; the last token made before every process is started again",
 			{ .move_count = 0, .deadlines_from_pace = deadlines_after_full_restart } },
-		// The requester is stopped while a shard is lost. The nodes do not wait for it: one moves to the shard,
-		// and they produce every token. The requester takes them when it runs again.
 		{ "v4 the requester stopped while a shard is lost and the rest computed",
 			{ "--n-gen", "16", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" },
 			"one move, and the last token made before the requester runs again at 50 s",
 			{ .move_count = 1, .last_token_by_s = 50 } },
 		// A wiped storage has no log, no weights and no tables. Its node says so (NodeRecord::storage_diff). It
-		// pulls the weights of its own shard first, and then the rest of what the layout assigns to it. Node 4,
-		// back at 12 s, pulls shard 4 while node 13 goes on.
+		// pulls the weights of its own shard first, and then the rest of what the layout assigns to it.
 		{ "w1 a node's storage wiped: it pulls its shard again", { "--fault", "wipe:4@10-12" },
 			"nothing moved: node 13 goes on while node 4 pulls shard 4", { .move_count = 0 } },
-		// Six nodes store shards 6 to 8. Five of them are wiped, among them both nodes of shard 6 and both of
-		// shard 7. Only node 17 still has those weights, and all five pull theirs from it. Every value is kept,
-		// so they compute from the first step.
+		// Six nodes store shards 6 to 8. The five that are wiped include both nodes of shard 6 and both of
+		// shard 7.
 		{ "w3 five of a block's six storages wiped: all pull of the one left",
 			{ "--fault", "wipe:6,7,8,15,16@5-8" }, "done: the weights of shards 6 to 8 come of node 17",
 			{ .move_count = 0 } },
-		// Both nodes of shard 4 come back with nothing: no KV cache, no log, no weights. They pull the weights
-		// and compute from the first step. What the steps take comes from the logs of the nodes that produced
-		// or took it, read from their storages.
 		{ "w4 both nodes of a shard wiped at once: they compute up of the others' logs",
 			{ "--shards-per-node", "5", "--fault", "wipe:4,13@12-12.1" },
 			"no move: shard 4's nodes pull its weights and compute from the first step, the others' logs read for them",
 			{ .move_count = 0 } },
-		// A storage keeps what it pulled, wherever its node goes. The roster says what each storage has, so
-		// others can find it. Eight stages of one shard, with 20 nodes. Nodes 3 and 11 are killed and node 19
-		// is stopped, so node 16 moves to shard 3, and pulls the weights from node 19 once that runs again.
-		// Then nodes 0, 8 and 19 are killed and node 16 restarts. It is alone on its home, shard 0, and
-		// stays there. Node 18 moves to shard 3, whose last weights are with node 16.
+		// A storage keeps what it pulled, wherever its node goes, and the roster says what each storage has.
+		// Shard 3 has no node left that runs, so node 16 moves there, and pulls the weights from node 19 once
+		// that runs again. Then nodes 0, 8 and 19 are killed and node 16 restarts. It is alone on its home,
+		// shard 0, and stays there. Node 18 moves to shard 3, whose last weights are with node 16.
 		{ "w5 a shard's last weights with a node that pulled them and left, unheard of",
 			{ "--stages", "8", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "4",
 				"--shards-per-node", "1", "--start", "160", "--fault", "kill:3,11@10", "--fault",
 				"stop:19@10-30", "--fault", "kill:0,8,19@60", "--fault", "restart:16@60-60.5" },
 			"node 18 pulls shard 3 of node 16", { .move_count = 2 } },
-		// The same, but node 16 stores three shards besides its own, and says all of them (StorageDiff). It
-		// moves to shard 3, then to 2, then to 1. Each time the shard has no node left but one that is stopped
-		// for a while (19, 18, 17), and node 16 pulls the weights from that one once it runs again. On shard 1
-		// it is the lowest node, so it stays. When node 3 is killed, node 17 moves to shard 3, and has to pull
-		// the weights from node 16.
+		// As w5, but node 16 stores three shards besides its own, and says all of them (StorageDiff). It moves
+		// to shard 3, then to 2, then to 1. Each time the shard has no node left but one that is stopped for a
+		// while (19, 18, 17), and node 16 pulls the weights from that one once it runs again. On shard 1 it is
+		// the lowest node, so it stays. When node 3 is killed, node 17 moves to shard 3.
 		{ "w6 a shard's last weights with a node that pulled two shards more since",
 			{ "--stages", "8", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "4",
 				"--shards-per-node", "1", "--start", "290", "--fault", "kill:9,10,11,12,13,14,15@10",
@@ -400,10 +349,9 @@ static std::vector<Scenario> scenarios()
 				"restart:3@10-60", "--fault", "kill:19@65", "--fault", "restart:2@80-130", "--fault",
 				"kill:18@160", "--fault", "kill:1@175", "--fault", "kill:3@230" },
 			"node 17 pulls shard 3 of node 16", { .move_count = 4 } },
-		// Node 0 is wiped and pulls shard 0 from node 1. Node 1 is wiped halfway through and is back in 0.1 s,
-		// before it counts as unresponsive. The other nodes of shard 0, 4 and 8, are killed, so the request
-		// waits for node 0. Nodes 5 and 9 have the rest of the weights (Holders::choose_holder,
-		// protocol/exchange/holders.h).
+		// Node 0 pulls shard 0 from node 1. Node 1 is wiped halfway through and is back before it counts as
+		// unresponsive. The other nodes of shard 0, 4 and 8, are killed, so the request waits for node 0. Nodes
+		// 5 and 9 have the rest of the weights (Holders::choose_holder, protocol/exchange/holders.h).
 		{ "w8 a node wiped as it gives a shard's weights, and back at once",
 			{ "--stages", "4", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "2",
 				"--shards-per-node", "2", "--fault", "wipe:0@6-7", "--fault", "wipe:1@8.6-8.7",
@@ -411,19 +359,17 @@ static std::vector<Scenario> scenarios()
 			"node 0 pulls the rest of the others that hold it, and its first steps "
 			"take their rows of another node",
 			{ .move_count = 0, .has_remote_rows = true } },
-		// A read of a log fails while the process runs. Two stages of one shard: nodes 0, 2 and 4 are on stage
-		// 0, nodes 1 and 3 on stage 1. Node 3 is off from 8 s to 12 s. Its log is then shorter than node 1's,
-		// and it fills it from node 1 before its weights are loaded. By then node 1 has those steps only in its
-		// log, and its first read fails. A storage that fails is not used any further: it is wiped whole, and
-		// the process restarts at once. Then node 1 pulls shard 1 from node 3. Node 3 replays its log, and
-		// takes what later steps need from stage 0's nodes.
+		// Nodes 0, 2 and 4 are on stage 0, nodes 1 and 3 on stage 1. When node 3 is back, its log is shorter
+		// than node 1's, and it fills it from node 1 before its weights are loaded. By then node 1 has those
+		// steps only in its log, and its first read fails. A storage that fails is not used any further: it is
+		// wiped whole, and the process restarts at once. Node 3 replays its log, and takes what later steps
+		// need from stage 0's nodes.
 		{ "w9 a read of a log fails: the storage emptied, the process started again",
 			{ "--stages", "2", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "1",
 				"--shards-per-node", "1", "--fault", "restart:3@8-12", "--fault", "unread:1@8" },
 			"node 1 comes back with an empty storage and pulls shard 1, node 3 goes on",
 			{ .move_count = 0, .self_emptied_storage_count = 1 } },
-		// A third of the nodes compute half as fast and have a storage half as fast. Shard 3 loses its three
-		// nodes. Shard 4 has only slow nodes, so they set the pace of stage 1.
+		// Shard 4 has only slow nodes, so they set the pace of stage 1.
 		{ "y1 a third of the nodes of a slower kind, a shard lost",
 			{ "--kind", "old:0,4,5,10,13,17,20:mem-gbs=0.25,storage-mbs=10", "--fault", "kill:3,12,21@10" },
 			"one move onto shard 3, by as much slower as its stage's nodes are: the last token no sooner than its steps take on them",
@@ -438,20 +384,17 @@ static std::vector<BrokenScenario> broken_scenarios()
 	return {
 		{ "x2 a node's KV caches changed", { "--fault", "corrupt:4@10" },
 			"its KV caches are not the reference's", "WRONG" },
-		// The failure timeout is longer than the run. The killed nodes are believed to have what they had, and
-		// nobody ever finds shard 4 lost.
+		// The failure timeout is longer than the run.
 		{ "x4 a fault never found",
 			{ "--seconds", "120", "--set", "failure_timeout_ms=1e9", "--fault", "kill:4@10", "--fault",
 				"kill:13@10" },
 			"shard 4 lost, never found: no progress", "no progress" },
-		// Node 4's storage loses its logs at 10 s, and the node is not told. Its record says that its stage's
-		// log is written up to a step whose values are neither in its memory nor in its storage.
+		// Node 4 is not told, so its record says that its stage's log is written up to a step whose values are
+		// neither in its memory nor in its storage.
 		{ "x6 a log lost by the storage", { "--fault", "forget:4@10" },
 			"node 4 says it has values of its log it has not", "says it has" },
-		// Both nodes of shard 4 answer as ever but compute nothing from 10 s on. The protocol has no fault to
-		// find, and no further step is made. Meanwhile node 5 is wiped every 20 s and pulls its shard again,
-		// and the requester is stopped. Neither is why the request stands still, and neither may hide that it
-		// does.
+		// Both nodes of shard 4 answer as ever but compute nothing. The protocol has no fault to find. Node 5's
+		// wipes and the stopped requester are not why the request stands still, and may not hide that it does.
 		{ "x7 a shard that computes nothing more",
 			{ "--seconds", "400", "--fault", "hang:4,13@10", "--fault", "stop:r0@11-390", "--fault",
 				"wipe:5@20-22", "--fault", "wipe:5@40-42", "--fault", "wipe:5@60-62", "--fault",
@@ -479,7 +422,6 @@ static SimulateOptions options_of(const SimulateOptions &base, const std::vector
 
 namespace {
 
-// The run of one seed, held against the prediction.
 struct SeedRun {
 	uint64_t seed;
 	RunResult result;
@@ -496,7 +438,7 @@ struct SeedRun {
 
 }  // namespace
 
-// Works out the deadlines from the run's pace, and adds the arguments that follow from them to the options.
+// Adds the arguments that follow from the deadlines to the options.
 static Deadlines derive_deadlines(SimulateOptions &options, const Prediction &predicted)
 {
 	const double first_request_takes_s = longest_unharmed_request_s(options);
@@ -569,7 +511,6 @@ static std::vector<std::string> misses_of(
 	return misses;
 }
 
-// What the run came to in everything that is predicted of it.
 static std::string measured(const Prediction &predicted, const Deadlines &deadlines, const RunResult &result)
 {
 	std::string text =
@@ -600,7 +541,6 @@ static void print_one_seed(const Scenario &scenario, const Deadlines &deadlines,
 	std::println("      measured: {}", measured(scenario.prediction, deadlines, run.result));
 }
 
-// How many seeds missed and which, then a line for each seed.
 static void print_seeds(const Scenario &scenario, const Deadlines &deadlines, const std::vector<SeedRun> &runs)
 {
 	size_t missed = 0;

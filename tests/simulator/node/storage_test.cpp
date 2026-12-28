@@ -1,5 +1,4 @@
-// Tests of the made-up storage (simulator/node/storage.h): the requests' logs, headers and marks, the order of its
-// requests, and the time they take.
+// Tests of the made-up storage (simulator/node/storage.h).
 #include <algorithm>
 #include <format>
 #include <memory>
@@ -28,13 +27,10 @@ bool holds(const FakeStorage &storage, const LogId &id, const std::vector<ValueN
 
 }  // namespace
 
-// What becomes of a logged value. Writing it takes one access and its bytes at the storage's rate (100 KB at 20 MB/s
-// and 0.5 ms: 5.5 ms), and until then it is read from memory. A name that is put again is not written again. What is
-// written outlives the process, and what is not goes with it.
-// A dropped log can no longer be read. It leaves the storage only once it is deleted. If the process goes before that,
-// the log is back, and the next process drops it as it starts, because it has no header of the request.
-// A write or a delete waits at most one piece (26 ms) for the shard that a process loads as it starts (1.5 s). A wipe
-// leaves no log.
+// A write of 100 KB takes 5.5 ms (20 MB/s and 0.5 ms).
+// If the process goes before a dropped log is deleted, the log is back, and the next process drops it as it starts,
+// because it has no header of the request.
+// A write or a delete waits at most one turn (26 ms) for the shard that a process loads as it starts (1.5 s).
 TEST(storage_keeps_the_logged_values_it_has_written)
 {
 	SimulateOptions options;
@@ -91,9 +87,6 @@ TEST(storage_keeps_the_logged_values_it_has_written)
 	CHECK(holds(storage, id, {}));
 }
 
-// The marks are written in their turn, one line each, after what was put before them. What is written outlives the
-// process: the last mark of each requester. Once the file has twice as many lines as requesters, and at least 64, it is
-// written anew with only the last marks.
 TEST(storage_keeps_the_last_written_mark_of_each_requester)
 {
 	SimulateOptions options;
@@ -114,7 +107,7 @@ TEST(storage_keeps_the_last_written_mark_of_each_requester)
 	CHECK(storage.written_value(header_log_id(request), request_name(request)) && storage.stored_marks().empty());
 	wait(500000);
 	CHECK(storage.stored_marks() == std::vector<RequestMark>({ { request, 0, 4 } }));
-	node.power_off();  // q's is not written yet
+	node.power_off();  // the other mark is not written yet
 	CHECK(storage.stored_marks().size() == 1);
 	node.start();
 	CHECK(storage.stored_logs().size() == 1 &&
@@ -132,8 +125,7 @@ TEST(storage_keeps_the_last_written_mark_of_each_requester)
 	CHECK(storage.stored_marks().empty());
 }
 
-// A logged value goes before the ranges of weights that wait to be written, except for the piece under way (512 KiB at
-// 20 MB/s: 26 ms). So does a mark. Among themselves they are written in the order they were put.
+// Except for the turn under way (512 KiB at 20 MB/s: 26 ms). So does a mark, after what was put before it.
 TEST(storage_writes_logged_values_before_weights)
 {
 	SimulateOptions options;
@@ -159,7 +151,7 @@ TEST(storage_writes_logged_values_before_weights)
 	CHECK(storage.stored_marks().size() == 1);
 }
 
-// The storage goes on with a request while its node is stopped, but the request is done only when the node runs again.
+// But a job is done only when the node runs again.
 TEST(storage_goes_on_while_its_node_is_stopped)
 {
 	SimulateOptions options;
@@ -180,9 +172,7 @@ TEST(storage_goes_on_while_its_node_is_stopped)
 	CHECK(done_at == s_to_ns(2), std::format("{:.3f} s", done_at / 1e9));
 }
 
-// A node loads its shard (30 MB: 1.5 s), and a range is read for another node meanwhile. The two have one piece each in
-// turn. The range is two pieces (1 MB: 26 ms each, and the access), each after one of the load's. The load takes longer
-// by the time of that read.
+// The load takes 1.5 s by itself (30 MB). The range is two turns of 26 ms (1 MiB), each after one of the load's.
 TEST(storage_takes_turns_between_a_load_and_a_read_for_another_node)
 {
 	SimulateOptions options;
@@ -208,7 +198,7 @@ TEST(storage_takes_turns_between_a_load_and_a_read_for_another_node)
 }
 
 // A wiped node has loaded its shard and computes while it pulls the other shard that its storage is to hold. A range is
-// written in two pieces (52 ms). A logged value waits for at most one of them, and for the few values before it.
+// written in two turns (52 ms). A logged value waits for at most one of them, and for the few values before it.
 TEST(storage_writes_logged_values_soon_while_weights_are_pulled)
 {
 	SimulateOptions options;
@@ -233,9 +223,8 @@ TEST(storage_writes_logged_values_soon_while_weights_are_pulled)
 	CHECK(counts.max_log_unwritten_ns < ms_to_ns(52), std::format("{:.1f} ms", counts.max_log_unwritten_ns / 1e6));
 }
 
-// One request on the small layout, without a fault. While it goes on, every node has its header with the request and
-// all tokens but at most the latest, and also the log of the stage it is on. Once a storage has the whole header, the
-// log goes and the node computes nothing. Once every node hears that the request has ended, the headers go too.
+// While the request goes on, every node has its header with all tokens but at most the latest, and the log of its
+// stage. Once every node hears that the request has ended, the headers go too.
 TEST(storage_drops_a_requests_log_once_all_its_tokens_are_written)
 {
 	const SimulateOptions options = small_layout(16);
@@ -286,8 +275,7 @@ TEST(storage_drops_a_requests_log_once_all_its_tokens_are_written)
 	CHECK(every(empty));
 }
 
-// Each node has the storage of its own device. One that is half as fast writes a value in twice the time (100 KB at 10
-// MB/s and 1 ms: 11 ms).
+// 100 KB take 5.5 ms at 20 MB/s and 0.5 ms, and 11 ms at 10 MB/s and 1 ms.
 TEST(storage_has_the_speed_of_its_own_device)
 {
 	SimulateOptions options;
@@ -313,7 +301,6 @@ TEST(storage_has_the_speed_of_its_own_device)
 	CHECK(held(1));
 }
 
-// The nodes' logs hold the same bytes under one name only once. Other bytes under the same name are kept apart.
 TEST(storage_shares_logged_values_of_the_same_bytes)
 {
 	LogValuePool logged;

@@ -25,8 +25,8 @@ using namespace model;
 using namespace runtime;
 using device::device_ns;
 
-// A step's rows are each in their table, from the first to the last; one that is not is the program's fault, not a read
-// that failed. A table this node does not read is not looked at
+// A step's rows are each in their table, from the first to the last. One that is not is the program's fault, not a read
+// that failed. A table that this node does not read is not looked at.
 TEST(shard_rows_are_in_their_tables)
 {
 	TableInfo tables[tab_n];

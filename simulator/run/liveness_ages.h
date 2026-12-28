@@ -1,6 +1,6 @@
 // --liveness-ages: how long ago each running node last knew each other node alive (Liveness::last_known_alive, by its
 // own clock). An age counts at most from when the node started, or began to hear others again
-// (Liveness::connected_since). Sampled ten times a second. For each second it gives the maximum of each of these:
+// (Liveness::connected_since). For each second it gives the maximum over its samples of each of these:
 // - among nodes that run and are not cut off: the oldest age, the median, the age that one pair in a thousand reaches,
 //   and how many pairs wrongly take the other as failed;
 // - for nodes that do not run or are cut off: how many pairs do not take them as failed yet.

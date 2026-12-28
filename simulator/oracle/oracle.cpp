@@ -14,7 +14,7 @@ using namespace protocol;
 
 namespace simulator {
 
-// With more false records than this, no further ones are looked for: the first ones say what is broken.
+// With more than this, no further ones are looked for: the first ones say what is broken.
 static constexpr size_t max_false_records = 20;
 
 // ---- the start of a message
@@ -52,13 +52,12 @@ void Oracle::on_input_handled(int node, const NodeState &before)
 	if (request && shard != no_shard && lane_record.computing_step != no_step && is_another_step)
 		check_step_start(node);
 	if (has_lost_log || lane_record != before.lane_record || !is_same_request) {
-		// What was checked of the log stays checked, unless this may be another log or the storage lost values.
 		const bool is_same_log = !has_lost_log && is_same_request && shard == before.shard;
 		check_record(node, is_same_log ? before.lane_record.log_progress : LogProgress{});
 	}
 	if (request && lane_record.kv_cache_step > before.lane_record.kv_cache_step)
 		record_last_token_time(node);
-	// Only a move counts. A node that restarted is back on its home shard because of the fault.
+	// A node that restarted is back on its home shard because of the fault.
 	if (!has_restarted && before.shard != no_shard && shard != before.shard)
 		check_shard_left(node, before.shard);
 	pace.on_input_handled(node, lane_record.kv_cache_step != before.lane_record.kv_cache_step);
@@ -95,7 +94,6 @@ void Oracle::check_step_start(int node)
 				at_node(node), process_of(node).lane().record().computing_step, request));
 }
 
-// What a step takes from other nodes: its input, its table rows and the sums of its all-reduces.
 static std::vector<ValueName> inputs_from_peers(const StepInputsOutputs &inputs_outputs)
 {
 	std::vector<ValueName> names;
@@ -108,8 +106,7 @@ static std::vector<ValueName> inputs_from_peers(const StepInputsOutputs &inputs_
 	return names;
 }
 
-// Whether the log of the node's stage already holds everything the current step takes from other nodes. Only values
-// that the log records count (is_logged), and there must be at least one.
+// Only values that the log records count (is_logged), and there must be at least one.
 bool Oracle::is_replayed_step(int node) const
 {
 	const Node &process = process_of(node);
@@ -138,9 +135,7 @@ void Oracle::record_last_token_time(int node)
 
 // ---- after an input: what its record claims
 
-// Checks that the node has what its record says it has: the request, its last token, the values of the current step,
-// and the logged values. Only log steps after `already_checked` are checked. Earlier ones were checked when the record
-// first covered them, and are checked again when the storage loses values (on_input_handled).
+// already_checked: log steps up to there were checked when the record first covered them.
 void Oracle::check_record(int node, const LogProgress &already_checked)
 {
 	const Lane &lane = process_of(node).lane();
@@ -163,7 +158,7 @@ void Oracle::check_record(int node, const LogProgress &already_checked)
 }
 
 // If the record says that the node holds this value (Graph::holds, the rule every node uses), the node must be able to
-// provide it (Provider::answer_ask): from its memory or from its storage.
+// provide it from its memory or from its storage.
 void Oracle::check_claim(int node, const ValueName &name)
 {
 	const Node &process = process_of(node);
@@ -183,9 +178,8 @@ bool Oracle::is_in_any_log(int node, const ValueName &name) const
 	return storage.any_value(header_log_id(request), name) != nullptr;
 }
 
-// Checks that the storage has every value of this part of the stage's log, from step `from` to the step the record
-// claims (LaneRecord::log_progress). A value being written counts. A value that is only in memory does not. The record
-// claims no table rows of the log.
+// The storage must have every value of this part of the stage's log, written or being written, from step `from` to the
+// step the record claims (LaneRecord::log_progress). The record claims no table rows.
 void Oracle::check_log(int node, LogPart part, int32_t from)
 {
 	if (false_records.size() > max_false_records)
@@ -214,8 +208,8 @@ void Oracle::check_log(int node, LogPart part, int32_t from)
 	}
 }
 
-// A record says nothing about the logs of other stages by themselves. So for each other stage, on the shard of the same
-// rank, this checks the values of one step: the last one the node's own log covers.
+// For each other stage, on the shard of the same rank: the values of one step, the last one that the node's own log
+// covers.
 void Oracle::check_values_of_other_stages(int node)
 {
 	const Node &process = process_of(node);
@@ -256,8 +250,6 @@ void Oracle::check_values_of_step(int node)
 
 // ---- after an input: the shard it left
 
-// The node moved off this shard. That is fine while another running node is on the shard. Otherwise the shard is empty,
-// and only a failure may cause that.
 void Oracle::check_shard_left(int node, int shard)
 {
 	const Node &process = process_of(node);
@@ -281,15 +273,14 @@ bool Oracle::is_any_node_on(int shard, int except) const
 	return false;
 }
 
-// Whether a failure excuses this move, which left the shard without a node. A node leaves a shard on the word of
-// another node that said it was on the shard (Node::move_confirmed_by). If that node is still up in the same process
-// but not on the shard, it left too, on another node's word, and so on. A node in this chain that failed after its word
-// excuses the move. Nothing excuses it if the chain ends in a node that gave no such word or never left, or runs in a
+// A node leaves a shard on the word of another node that said it was on the shard (Node::move_confirmed_by). If that
+// node is still up in the same process but not on the shard, it left too, on another node's word, and so on. A node in
+// this chain that failed after its word excuses the move. Nothing does if the chain ends without one, or runs in a
 // circle.
 bool Oracle::is_excused_by_failure(const Move &move, int shard) const
 {
 	const Move *current = &move;
-	// Each node counts once, so N steps are enough, and a circle ends.
+	// N steps are enough for every node, and end a circle.
 	for (int i = 0; i < cluster.env.layout.N && current && current->confirmed_by != no_node; i++) {
 		const SimulatedDevice &speaker = cluster.nodes[(size_t)current->confirmed_by].device;
 		const bool has_failed = speaker.power != Power::running || !speaker.node ||
@@ -307,8 +298,8 @@ bool Oracle::is_excused_by_failure(const Move &move, int shard) const
 
 // ---- every second: idle nodes
 
-// Counts a second in which the node could begin its next step and does not: its shard is loaded, its core is free, it
-// computes no step, and its memory has the next step's input and table rows.
+// The node could begin its next step and does not: its shard is loaded, its core is free, it computes no step, and its
+// memory has the next step's input and table rows.
 void Oracle::check_not_idle(int node)
 {
 	const SimulatedNode &simulated_node = cluster.nodes[(size_t)node];
@@ -324,10 +315,8 @@ void Oracle::check_not_idle(int node)
 	const uint32_t request = request_of(node);
 	const RequestSteps &steps = cluster.env.references.at(request).steps;
 	const int32_t next = lane_record.kv_cache_step + 1;
-	// A node that waits for its storage to write earlier steps is not idle.
 	if (next >= steps.step_count() || lane.is_blocked_by_storage())
 		return;
-	// By what the storage held when the shard was loaded, as in the node's own steps.
 	const StepInputsOutputs inputs_outputs = graph.step_inputs_outputs(
 		lane.request(), steps, shard, node, simulated_node.storage_diff_at_load(), next);
 	const auto is_here = [&](const std::optional<ValueName> &name) { return !name || lane.is_in_memory(*name); };
@@ -375,10 +364,9 @@ std::vector<Oracle::NodePosition> Oracle::positions_for(uint32_t request, const 
 	return positions;
 }
 
-// Whether the request lost something it stood on. Either a node failed or is no longer connected, and no other node on
-// its shard is as far as it was, or one step less. (The nodes of a shard are often a step apart, so one step less is no
-// loss.) Or a node moved, and its shard has no node now. (Moving is the protocol's own decision: only a shard left
-// empty is a loss.)
+// The request lost something it stood on: a node failed or is no longer connected, and no other node on its shard is as
+// far as it was, or one step less (the nodes of a shard are often a step apart); or a node moved, and its shard has no
+// node now.
 bool Oracle::is_position_lost(const std::vector<NodePosition> &before, const std::vector<NodePosition> &now) const
 {
 	for (size_t node = 0; node < before.size(); node++) {
@@ -397,9 +385,8 @@ bool Oracle::is_position_lost(const std::vector<NodePosition> &before, const std
 	return false;
 }
 
-// Checks once a second whether each request should make progress, and for how long it has not. The count starts again
-// only when the request makes progress or loses something it stood on. Nothing else excuses it: not a fault elsewhere,
-// and not data that is still on its way.
+// A request's count of seconds without progress starts again only when it makes progress or loses something it stood
+// on. Nothing else excuses it: not a fault elsewhere, and not data that is still on its way.
 void Oracle::on_second()
 {
 	for (int node = 0; node < cluster.env.layout.N; node++)
@@ -427,7 +414,7 @@ void Oracle::on_second()
 	pace.on_second(connected_nodes, feasible, requests_to_progress);
 }
 
-// The pulls still to come: one for each node whose storage lacks its shard's weights, and one for each vacant shard.
+// One for each node whose storage lacks its shard's weights, and one for each vacant shard.
 int Oracle::pulls_to_come(const std::vector<int> &connected_nodes) const
 {
 	std::set<int> served;
@@ -442,7 +429,6 @@ int Oracle::pulls_to_come(const std::vector<int> &connected_nodes) const
 	return missing_shards + cluster.env.layout.S - (int)served.size();
 }
 
-// Updates how far the request is and what it stands on. Starts its count again if it lost something or made progress.
 void Oracle::update_progress(uint32_t request, const std::vector<int> &connected_nodes, WatchedRequest &watched) const
 {
 	Progress &progress = watched.progress;
@@ -460,10 +446,9 @@ void Oracle::update_progress(uint32_t request, const std::vector<int> &connected
 			.token_count = had };
 }
 
-// Whether the request should make progress, given that these nodes can compute a request. If its last step is made, it
-// should when its requester is connected to them, to get a further token. Before that, it must be its turn: it is the
-// request to compute now (`to_compute`), or there is none yet (0). And the nodes must have it, or its requester must be
-// connected to them.
+// These nodes can compute a request. If its last step is made, it should when its requester is connected to them, to
+// get a further token. Before that, it must be its turn: it is the request to compute now (`to_compute`), or there is
+// none yet (0). And the nodes must have it, or its requester must be connected to them.
 bool Oracle::should_progress(
 	uint32_t request, const std::vector<int> &connected_nodes, uint32_t to_compute, const Progress &progress) const
 {
@@ -475,8 +460,7 @@ bool Oracle::should_progress(
 	return is_in_turn && (has_requester || truth.is_known_to(request, connected_nodes));
 }
 
-// The last step of the shard furthest behind. Each shard counts by its most advanced node (before_first_step: that
-// shard has no node, or no step).
+// Each shard counts by its most advanced node (before_first_step: some shard has no node, or no step).
 int32_t Oracle::slowest_shard_step(const std::vector<NodePosition> &positions) const
 {
 	std::vector<int32_t> farthest((size_t)cluster.env.layout.S, before_first_step);  // by shard
@@ -511,8 +495,7 @@ void Oracle::check_not_stalled(uint32_t request, WatchedRequest &watched)
 	cluster.env.record.write_note(stalled_requests.back());
 	if (!cluster.env.record.verbose)
 		return;
-	// With --verbose, every node says what it waits for. The node that holds the request up is often another than
-	// the one named above.
+	// The node that holds the request up is often another than the one named above.
 	for (const SimulatedNode &simulated_node : cluster.nodes)
 		if (simulated_node.device.node)
 			cluster.env.record.write_note("  " + simulated_node.device.node->describe_waiting());
@@ -529,8 +512,8 @@ static std::string describe_step(int32_t step)
 	return std::to_string(step);
 }
 
-// What the request waits at after `last_step`, its last step made: the shard furthest behind, that shard's nodes, and
-// what the most advanced of them waits for.
+// last_step: the last one made. It names the shard furthest behind, that shard's nodes, and what the most advanced of
+// them waits for.
 std::string Oracle::describe_stall(
 	uint32_t request, const std::vector<NodePosition> &positions, int32_t last_step) const
 {
@@ -567,8 +550,7 @@ std::string Oracle::describe_stall(
 		slowest_node == no_node ? "" : "; " + process_of(slowest_node).describe_waiting());
 }
 
-// A line for each unfinished request, then what each node waits for. The nodes are the connected ones, or all that run
-// if there are none.
+// The nodes are the connected ones, or all that run if there are none.
 std::vector<std::string> Oracle::describe_waiting(size_t max_nodes) const
 {
 	std::vector<int> nodes = truth.connected_nodes();
@@ -619,7 +601,6 @@ Oracle::Verdict Oracle::verify() const
 		problems.push_back(std::format("a node idle with its next step's inputs, {} times seen; the first {}",
 			idle_count, first_idle));
 	append_first(problems, describe_emptied_shards());
-	// Every request must have come to its end, with the reference's tokens at its requester and in every storage.
 	for (const auto &[request, reference] : cluster.env.references) {
 		const Requester *requester = cluster.process_of_request(request);
 		if (!requester || !requester->has_started()) {
@@ -648,7 +629,7 @@ std::vector<std::string> Oracle::describe_emptied_shards() const
 	return lines;
 }
 
-// The reference's token at this index (nullopt: it has none there).
+// nullopt: the reference has no token there.
 static std::optional<int32_t> token_at(const Reference &reference, int64_t place)
 {
 	if (place < 0 || place >= (int64_t)reference.tokens.size())
@@ -699,9 +680,9 @@ void Oracle::check_node_tokens(uint32_t request, std::vector<std::string> &probl
 		}
 }
 
-// NothingKeptOnceOver (spec/decisions/log-replay): once the requester has every token or asks its next request, every
-// node that takes part must know that the request ended, and keep no KV cache, no log and no header of it. A request
-// whose requester is gone or cut off for good is skipped: nobody can tell the nodes that it ended.
+// NothingKeptOnceOver (spec/decisions/log-replay/LogReplay.tla): once the requester has every token or asks its next
+// request, every node of the group must know that the request ended, and keep no KV cache, no log and no header of it.
+// If the requester is gone or cut off, nobody can tell the nodes that it ended.
 std::vector<std::string> Oracle::find_unreleased_state() const
 {
 	std::vector<std::string> lines;

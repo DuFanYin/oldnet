@@ -1,7 +1,6 @@
 // A plan's budget on the plan's model: how the model's layers are divided over the stages and split over a stage's
 // shards, and what a node's memory holds, item by item. The planning reckons it (planning/budget.h) from the model's
-// data (model/costs/layer_costs.h). A plan whose heaviest node does not fit its memory is refused before anything
-// starts (model-info --budget, experiments/run).
+// data (model/costs/layer_costs.h).
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -41,11 +40,10 @@ ModelBudget plan_budget(const RunPlan &plan);
 ModelBudget plan_budget(const model::GgufModel &gguf, const RunPlan &plan);
 
 // The lines of a plan that say what its budget settles: the stages whose layers read a table, how many tokens the model
-// has, and the model's shape. Every process runs by these as the plan says them, since a requester has no model to
-// reckon a budget by, and they are a part of the group's identity. Whoever makes the plan adds them to it (model-info
-// --budget prints them).
+// has, and the model's shape. The plan has to say them, since a requester has no model to reckon a budget by. Whoever
+// makes the plan adds them to it (model-info --budget prints them).
 std::vector<std::string> budget_lines(const ModelBudget &budget);
-// How the plan says other than its budget settles, or nothing. Such a plan is refused.
+// How the plan says other than its budget settles (nothing: it does not). Such a plan is refused.
 std::optional<std::string> difference_from_plan(const RunPlan &plan, const ModelBudget &budget);
 
 }  // namespace runtime

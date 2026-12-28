@@ -14,13 +14,13 @@ namespace simulator {
 
 namespace {
 
-// Each use of random numbers has its own stream.
+// Streams of the seed (rng.h).
 constexpr uint64_t start_stream = 0x7374617274ULL;
 constexpr uint64_t fault_stream = 0x6661756c74ULL;
 // Marks a requester's tick in the run's hash.
 constexpr uint64_t requester_tick_mark = 0xc1;
 
-const uint64_t starts_within = ms_to_ns(100);  // each node starts at a random time within this
+const uint64_t starts_within = ms_to_ns(100);  // each node, at a random time
 const uint64_t memory_looked_at_every = ms_to_ns(100);
 
 }  // namespace
@@ -98,7 +98,6 @@ void SimulatedCluster::add_request(RequestPlan plan)
 		env.queue.call_at(request.starts_at, [this, request_index] { start_request(request_index); });
 }
 
-// If the requester is stopped, the request starts once it runs again. If it is gone, the request is over.
 void SimulatedCluster::start_request(int request_index)
 {
 	SimulatedRequest &request = requests[(size_t)request_index];
@@ -266,8 +265,7 @@ void SimulatedCluster::check_memory()
 
 // ---- a node's process
 
-// A node's first start, at the random time drawn for it. A node that a fault turned off before then starts only when it
-// is restarted, which may already have happened. A stopped node starts when it resumes.
+// A node that a fault turned off before then starts only when it is restarted, which may already have happened.
 void SimulatedCluster::start_at_drawn_time(int node)
 {
 	SimulatedDevice &device = nodes[(size_t)node].device;
@@ -280,7 +278,7 @@ void SimulatedCluster::start_at_drawn_time(int node)
 		start_node(node);
 }
 
-// Starts the node's process (SimulatedNode::start). Its first tick comes at a random time within one tick interval.
+// The first tick comes at a random time within one tick interval.
 void SimulatedCluster::start_node(int node)
 {
 	SimulatedNode &started = nodes[(size_t)node];
@@ -299,8 +297,6 @@ void SimulatedCluster::start_node(int node)
 	env.queue.push(first_tick, EventKind::tick, node, device.power_epoch);
 }
 
-// Runs after each input of a node. It gives the state before the input to the watcher and to the moments, and writes
-// the events between the two states.
 void SimulatedCluster::on_input_handled(SimulatedDevice &device)
 {
 	if (!device.node)
@@ -384,8 +380,6 @@ void SimulatedCluster::record_address(int node, int requester)
 	nodes[(size_t)node].device.known_requesters.insert(requester);
 }
 
-// The only way into a process. A requester takes a datagram at once, a node when its core gets to it. While a node is
-// stopped its kernel holds the datagram, unless the kernel is frozen too.
 void SimulatedCluster::deliver(int to, int from, std::vector<char> &&bytes)
 {
 	delivered_count++;
@@ -396,7 +390,6 @@ void SimulatedCluster::deliver(int to, int from, std::vector<char> &&bytes)
 		deliver_to_requester(to, from, std::move(bytes));
 }
 
-// A stopped requester also holds what arrives until it runs again.
 void SimulatedCluster::deliver_to_requester(int endpoint, int from, std::vector<char> &&datagram)
 {
 	env.record.mix_into_hash((uint64_t)endpoint << 32 ^ (uint64_t)(uint32_t)from << 8 ^ datagram.size());
@@ -606,8 +599,8 @@ bool SimulatedCluster::will_be_there(int node) const
 
 bool SimulatedCluster::can_lose(const std::set<int> &lost, LossKind loss) const
 {
-	std::set<int> remaining_nodes;                // the nodes that are there then
-	std::map<int, StoredObjects> stored_instead;  // and what the storages of the lost ones then hold
+	std::set<int> remaining_nodes;
+	std::map<int, StoredObjects> stored_instead;
 	for (int node = 0; node < env.layout.N; node++) {
 		const bool is_lost = lost.contains(node);
 		const bool is_node_lost = is_lost && loss == LossKind::node;

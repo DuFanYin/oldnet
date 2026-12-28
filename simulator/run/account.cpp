@@ -31,7 +31,7 @@ void Account::attach(SimulatedCluster &cluster, const SimulateOptions &options)
 	};
 }
 
-// nullptr: not a node, or powered off.
+// nullptr: not a node, or off.
 static const Node *find_process(const SimulatedCluster &cluster, int endpoint)
 {
 	if (!cluster.env.layout.is_node(endpoint) || !cluster.has_process(endpoint))
@@ -111,8 +111,7 @@ void Account::count_piece(const SimulatedCluster &cluster, int from, int to, con
 {
 	const Node *receiver = find_process(cluster, to);
 	const int32_t shard = receiver ? receiver->current_shard() : no_shard;
-	// The counterpart depends on which nodes are present: those on the receiver's shard, and those on the shard
-	// that produces the value.
+	// The counterpart depends on which nodes of these two shards are present.
 	if (receiver)
 		for (int32_t of : { shard, true_placement_->graph.producer_shard_for(piece.name, shard) })
 			for (int32_t node : true_placement_->listed_nodes(of))
@@ -146,15 +145,13 @@ void WatchedTraffic::record_piece(int sender, int receiver, uint64_t now, const 
 }
 
 // ---- where a request's time goes
-// On each stage this goes by the node whose step ended last (SimulatedStepTimes::StageStepTimes). With one node on each
-// shard, all others wait for that step.
+// On each stage this goes by the node whose step ended last (SimulatedStepTimes).
 //
 // A decode step is a chain: stage 0 starts from the token of the step before, and each other stage from the stage
 // before it. Its time on a stage has four parts: from the end of what it starts from until the compute side is asked
 // for the step; the wait for the handoff's sum; the waits at its own all-reduces, the head's included; and the rest,
-// computing or waiting for the core. The model's own time is printed beside the rest.
-//
-// The prompt's steps overlap from stage to stage, so they are averaged for one step on one stage.
+// computing or waiting for the core. The prompt's steps overlap from stage to stage, so they are averaged for one step
+// on one stage.
 
 namespace {
 
@@ -168,7 +165,7 @@ struct AccountedRequest {
 	const size_t stages = (size_t)cluster.env.layout.G;
 	const int32_t prompt_steps = reference.steps.prompt_step_count();
 
-	const StageTimes *ended_step(int32_t step) const;  // (nullptr: it did not end on every stage)
+	const StageTimes *ended_step(int32_t step) const;  // nullptr: it did not end on every stage
 	double model_ms(size_t stage, int32_t step) const
 	{
 		return cluster.env.config.model.step_duration_ms((int)stage, reference.steps.token_count(step));
@@ -182,7 +179,7 @@ struct StepSums {
 	double before_start_s = 0;  // since the end of what it starts from
 	double handoff_wait_s = 0;
 	double allreduce_wait_s = 0;
-	double allreduce_wait_count = 0;  // how many waits
+	double allreduce_wait_count = 0;
 	double rest_s = 0;
 	double model_s = 0;
 
@@ -219,14 +216,14 @@ void StepSums::add(const SimulatedStepTimes::StageStepTimes &times, uint64_t fro
 	model_s += model_ms / 1e3;
 }
 
-// When that ended which a decode step starts from on this stage: the stage before, or, on the first stage, the last
-// stage of the step before.
+// What a decode step starts from on this stage: the stage before, or, on the first stage, the last stage of the step
+// before.
 static uint64_t previous_end(const StageTimes &times, const StageTimes &step_before, size_t stage)
 {
 	return stage > 0 ? times[stage - 1].ended_at : step_before.back().ended_at;
 }
 
-// The longest decode step by stage, with the steps before and after it: they show where a wait began.
+// With the steps before and after it: they show where a wait began.
 static void print_longest_step(const AccountedRequest &request, int32_t longest)
 {
 	for (int32_t step = longest - 1; step <= longest + 1; step++) {
@@ -284,14 +281,13 @@ static void print_decode_steps(const AccountedRequest &request)
 		request.request, steps, period_s / steps, request.stages, sums.before_start_s / steps,
 		sums.handoff_wait_s / steps, sums.allreduce_wait_s / steps, sums.allreduce_wait_count / steps,
 		sums.rest_s / steps, sums.model_s / steps);
-	// Each step as step:seconds, to show where a pause is.
+	// This shows where a pause is.
 	std::println("account: request {}, each decode step, s from the step before's end to its own:{}",
 		request.request, each);
 	if (longest != no_step)
 		print_longest_step(request, longest);
 }
 
-// The prompt's steps on average.
 static void print_prompt_average(const AccountedRequest &request)
 {
 	StepSums sums;
@@ -301,8 +297,7 @@ static void print_prompt_average(const AccountedRequest &request)
 		if (!times)
 			continue;
 		for (size_t stage = 0; stage < request.stages; stage++) {
-			// It starts from two things, the stage before and the step before on its own stage. The later
-			// one counts.
+			// It starts from the stage before and from the step before on its own stage. The later counts.
 			const uint64_t stage_before = stage > 0 ? (*times)[stage - 1].ended_at : request.started_at();
 			const uint64_t step_before = before ? (*before)[stage].ended_at : 0;
 			sums.add((*times)[stage], std::max(stage_before, step_before), request.model_ms(stage, step));
@@ -324,7 +319,7 @@ static void print_prompt_average(const AccountedRequest &request)
 		sums.model_s / sums.step_count);
 }
 
-// When each prompt step ends on the first stage and on the last: this shows where the pipeline is delayed.
+// This shows where the pipeline is delayed.
 static void print_each_prompt_step(const AccountedRequest &request)
 {
 	std::string each;
@@ -338,7 +333,7 @@ static void print_each_prompt_step(const AccountedRequest &request)
 			request.request, each);
 }
 
-// The prompt's steps by stage: a pipeline goes at the pace of its slowest stage.
+// A pipeline goes at the pace of its slowest stage.
 static void print_prompt_by_stage(const AccountedRequest &request)
 {
 	std::string stages;
@@ -369,7 +364,6 @@ static void print_prompt_by_stage(const AccountedRequest &request)
 
 static double run_ns(const SimulatedCluster &cluster) { return (double)std::max<uint64_t>(cluster.env.queue.now, 1); }
 
-// The share of the run in which a node's uplink was busy.
 static double uplink_busy_share(const SimulatedCluster &cluster, int node)
 {
 	return (size_t)node < cluster.network.uplink_busy_ns.size()
@@ -377,7 +371,7 @@ static double uplink_busy_share(const SimulatedCluster &cluster, int node)
 		: 0;
 }
 
-// At the run's end (no_shard, no_stage: on no shard, or powered off).
+// At the run's end. A node that is off counts on the shard it was on.
 static int32_t shard_of(const SimulatedCluster &cluster, int node)
 {
 	const Node *process = cluster.nodes[(size_t)node].device.node.get();
@@ -389,7 +383,7 @@ static int stage_of(const SimulatedCluster &cluster, int node)
 	return shard != no_shard ? cluster.env.layout.stage(shard) : no_stage;
 }
 
-// The uplinks of a stage's nodes: their busy share on average, and the busiest node's ("": the stage has no node).
+// "": the stage has no node.
 static std::string describe_uplinks(const SimulatedCluster &cluster, int stage)
 {
 	double sum = 0;
@@ -413,7 +407,6 @@ static std::string describe_uplinks(const SimulatedCluster &cluster, int stage)
 	return std::format("; {}: {:.1f}%, node {} {:.1f}%", place, 100 * sum / nodes, busiest, 100 * max_busy);
 }
 
-// The uplinks by stage. A node counts for the stage it is on at the end. Those on no shard are taken together.
 static void print_uplinks(const SimulatedCluster &cluster)
 {
 	std::string links = describe_uplinks(cluster, no_stage);
@@ -428,8 +421,8 @@ static bool is_not_from_counterpart(PieceClass piece_class)
 		piece_class == PieceClass::whole_sum || piece_class == PieceClass::stage_output_from_another;
 }
 
-// The pieces sent, by class. The model of a step's time assumes that every value comes from the asker's counterpart.
-// The bytes by stage are those for which that is not so.
+// The model of a step's time assumes that every value comes from the asker's counterpart. The bytes by stage are those
+// for which that is not so.
 void Account::print_pieces(const SimulatedCluster &cluster) const
 {
 	struct StageBytes {
@@ -465,7 +458,7 @@ void Account::print_pieces(const SimulatedCluster &cluster) const
 		classes, unread_, stages);
 }
 
-// What the three nodes with the busiest uplinks sent and to whom, and every node on no shard.
+// Those with the busiest uplinks, and every node on no shard.
 void Account::print_busiest_nodes(const SimulatedCluster &cluster) const
 {
 	const int nodes = cluster.env.layout.N;
@@ -504,7 +497,7 @@ static std::string describe_pieces(const EndpointTraffic &traffic)
 
 namespace {
 
-// The bytes a node sent, by where the receivers are.
+// Bytes, by where the receivers are.
 struct SentTo {
 	double all = 0;
 	double own_shard = 0;
@@ -560,9 +553,8 @@ void Account::print_node(const SimulatedCluster &cluster, int node) const
 		(size_t)node < by_endpoint_.size() ? by_endpoint_[(size_t)node] : EndpointTraffic{};
 	const Node::Counts counts = process ? process->counts() : Node::Counts{};
 	const double run_s = run_ns(cluster) / 1e9;
-	const double waited_ms = device.core_wait_count
-		? (double)device.core_wait_ns / (double)device.core_wait_count / 1e6
-		: 0;  // on average
+	const double waited_ms =
+		device.core_wait_count ? (double)device.core_wait_ns / (double)device.core_wait_count / 1e6 : 0;
 	std::println(
 		"account: node {} ({}), its link up busy {:.1f}% of the run: {:.1f} MiB sent to {} others: {:.1f} to its shard's, {:.1f} to "
 		"its stage's other, {:.1f} to the stage after's, {:.1f} to the stage before's, {:.1f} to the rest; its pieces, MiB: {}; "
@@ -580,7 +572,6 @@ void Account::print_node(const SimulatedCluster &cluster, int node) const
 		waited_ms, (double)device.max_core_wait_ns / 1e6);
 }
 
-// In the order they began.
 void Account::print_watched_node() const
 {
 	if (watched_.node == no_node)

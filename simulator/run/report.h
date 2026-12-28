@@ -1,5 +1,4 @@
-// What a run found and how it is printed: its result line, the counts behind it, and the parts of its recoveries
-// (--pace).
+// What a run found and how it is printed.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -13,8 +12,7 @@
 
 namespace simulator {
 
-// A setting given by hand (--set) that does not suit the run's conditions (planning/numbers.h). The run goes on with
-// it. When a setting that was not given by hand does not suit them, nothing runs.
+// A setting given by hand (--set) that does not suit the run's conditions (planning/numbers.h).
 struct UnsuitableSetting {
 	std::string setting;
 	std::string reason;
@@ -28,29 +26,27 @@ struct RunResult {
 	bool is_ok = false;
 	bool is_done = false;
 	std::vector<std::string> problems;
-	size_t wrong_count = 0;  // failed checks of steps, and wrong tokens (Oracle::Verdict)
+	size_t wrong_count = 0;  // Oracle::Verdict
 
 	// ---- the tokens, and when they came
 	std::map<uint32_t, std::vector<int32_t>> tokens;  // by request: those its requester has
-	// The largest over the requests, in seconds: from its start to its first token, to its last, and between two
-	// tokens.
+	// The largest over the requests: from its start to its first token, to its last, and between two tokens.
 	double max_first_token_s = 0;
 	double max_last_token_s = 0;
 	double max_pause_s = 0;
-	double end_s = 0;                         // when the run ended
-	double last_request_completed_at_s = 0;   // when the last token of the last request was produced
-	double first_request_completed_at_s = 0;  // when the first request's last token was produced (0: it was not)
+	double end_s = 0;
+	double last_request_completed_at_s = 0;   // the last token of the last request was produced
+	double first_request_completed_at_s = 0;  // the first request's last token was produced (0: it was not)
 
 	// ---- what the nodes did
 	uint64_t move_count = 0;
-	// Times that nodes went from a request to an earlier one. The nodes that follow the first do not count again.
-	uint64_t put_off_count = 0;
-	uint64_t replayed_step_count = 0;         // steps replayed from a node's own log (Oracle)
-	uint64_t kv_cache_rollback_count = 0;     // KV caches that went back (Oracle)
+	uint64_t put_off_count = 0;               // Decision::put_off
+	uint64_t replayed_step_count = 0;         // Oracle
+	uint64_t kv_cache_rollback_count = 0;     // Oracle
 	uint64_t remote_row_count = 0;            // steps with table rows from another node
 	uint64_t self_emptied_storage_count = 0;  // wiped because their own process asked for it
 	uint64_t storage_blocked_count = 0;       // steps that had to wait for their node's storage
-	int max_unwritten_steps = 0;              // the most steps a node held that its storage had not written
+	int max_unwritten_steps = 0;              // of any node at any time
 
 	// ---- what the simulation counted
 	uint64_t delivered_count = 0;  // datagrams
@@ -58,8 +54,8 @@ struct RunResult {
 	uint64_t hash = 0;  // of the run's events (RunRecord::hash)
 
 	// ---- what is left at its end
-	bool is_feasible = false;  // the nodes left can compute a request (SimulatedCluster::is_feasible)
-	int extra_node_count = 0;  // how many nodes are left beyond one for each shard
+	bool is_feasible = false;  // the nodes left can compute a request
+	int extra_node_count = 0;  // the nodes left beyond one for each shard
 };
 
 // Added up over all nodes and all their power epochs.
@@ -75,12 +71,10 @@ NodeTotals node_totals(const SimulatedCluster &cluster);
 using ResultLine = std::vector<std::pair<std::string, std::string>>;
 // All but the verdict, which comes only once every check is done.
 ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, int requests, uint64_t seed);
-// Prints where the run waits if it did not finish, its problems, and its result line (simulation-result: name=value
-// ...).
+// Where the run waits if it did not finish, its problems, and its result line.
 void report(const Oracle &oracle, const RunResult &result, const ResultLine &line);
 
-// For the runs of a batch, which print nothing themselves: prints each unsuitable setting once, after the first run
-// that has it.
+// For the runs of a batch, which print nothing themselves: each unsuitable setting once.
 class UnsuitableSettingPrinter {
 public:
 	void print_new(const RunResult &result);
@@ -89,7 +83,7 @@ private:
 	std::set<std::string> printed_settings_;
 };
 
-// --pace: appends the parts of the run's recoveries to the file, and what switching providers cost in duplicate pieces.
+// --pace: the parts of the run's recoveries, and what switching providers cost in duplicate pieces.
 void append_pace_lines(
 	const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed);
 

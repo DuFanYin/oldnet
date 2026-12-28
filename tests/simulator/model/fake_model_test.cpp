@@ -1,10 +1,8 @@
-// Tests of the made-up model's values (simulator/model/fake_values.h). The reference works out digests without
-// producing the bytes. They must be the digests of the bytes that the nodes' compute side produces, whatever the size
-// of a value or a slice. In a slice of 9 to 15 bytes the last word that is read begins inside the hash.
+// Tests of the made-up model's values (simulator/model/fake_values.h).
 //
-// The compute side is checked against the reference, but both produce their values with these functions. If a function
-// were weakened, for example a digest that reads less of a value, they would still agree and no run would show it. So
-// some results are written down here. They change only when the made-up model is changed on purpose.
+// The compute side and the reference both use these functions. If one were weakened, for example a digest that reads
+// less of a value, they would still agree and no run would show it. So some results are written down here. They change
+// only when the made-up model is changed on purpose.
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -21,8 +19,8 @@ TEST(fake_model_digest_of_value_is_that_of_the_made_value)
 			CHECK(digest_of_value(hash, size) == digest(make_value(hash, size)));
 }
 
-// What the reference says of a slice (digest_of_slice) is the digest of that slice of make_partial_sum's bytes, for
-// slices of all sizes up to five words and more.
+// For slices of all sizes up to five words and more. In one of 9 to 15 bytes the last word that is read begins inside
+// the hash.
 TEST(fake_model_digest_of_slice_is_that_of_the_made_slice)
 {
 	for (int P : { 1, 3, 16 })

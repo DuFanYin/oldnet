@@ -1,4 +1,4 @@
-// The plan of a run, one file that every node and every requester of the run reads. experiments/run/ writes it. Each
+// The plan of a run: one file that every node and every requester of the run reads, and experiments/run/ writes. Each
 // line is a setting: its name, then its values. A requester is not in the plan: the nodes learn its address from its
 // datagrams (udp_network.h).
 #pragma once
@@ -38,7 +38,7 @@ struct RunPlan {
 
 	// stage <g> weights <bytes> tables <bytes> history <tokens> handoff <own> <added> handed <bytes> allreduces
 	// [<own> <added>]..: the model's shape at stage g (StageShape; all 0). It follows from the model, which a
-	// requester does not open. So the plan says it (budget_lines)
+	// requester does not open (budget_lines).
 	protocol::ModelShape shape;
 	// vocab <n>: how many tokens the model has, numbered from 0 (0: the plan does not say)
 	int n_vocab = 0;
@@ -54,16 +54,14 @@ struct RunPlan {
 
 	// The devices that the nodes stand for (device/spec.h). These lines say the nominal one. `device <name> <one of
 	// these lines>` says what a kind of that name has other than it, a line each, anywhere in the plan.
-	// - pad <ops> <sw> <GB/s>: its CPU and its memory's bandwidth. cache_kib <n>: a core's cache. A CPU needs both
+	// - pad <ops> <sw> <GB/s>: its CPU and its memory's bandwidth. cache_kib <n>: a core's cache. A CPU needs both.
 	// - core <in> <out> <instruction_ps> <message_instructions>: its core's high work (device/core.h). It needs a
-	// pad
-	//   line
-	// - storage_mbs <x>, storage_ms <x>, storage_gb <x>: its storage's rate, latency and size
-	// - memory <MiB>, socket_max <rmem> <wmem>: a plan whose budget needs more is refused before anything starts
+	//   pad line.
+	// - storage_mbs <x>, storage_ms <x>, storage_gb <x>: its storage's rate, latency and size.
+	// - memory <MiB>, socket_max <rmem> <wmem>: a plan whose budget needs more is refused before anything starts.
 	device::Devices devices;
-	// products, product, ops and op lines: what the host takes for the work that the devices are charged by. They
-	// are measured once for a run (calibrate), and read by HostCosts::parse (runtime/emulated/host_costs.h). A pad
-	// line needs them
+	// products, product, ops and op lines: what the host takes for the work that the devices are charged by,
+	// measured once for a run (HostCosts::parse, runtime/emulated/host_costs.h). A pad line needs them.
 	std::vector<std::string> cost_lines;
 	// calibrated <text>: where and how they were measured, for the log
 	std::string calibrated;

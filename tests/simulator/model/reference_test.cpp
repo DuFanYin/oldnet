@@ -1,6 +1,5 @@
-// Tests of the reference (simulator/model/reference.h): a request's tokens and KV caches are the numbers written down
-// here. Every run compares its nodes with the reference, but both produce their values with the made-up model's
-// functions. A change of both at once shows only here.
+// Tests of the reference (simulator/model/reference.h). A run's nodes and the reference use the same functions for
+// their values. A change of both at once shows only in the numbers written down here.
 #include <cstdint>
 #include <vector>
 
@@ -44,7 +43,7 @@ TEST(reference_of_two_stages_of_two_shards_is_as_written_down)
 			0x88d9e406b88a0e04ULL, 0xe51a3ad6f2c90840ULL, 0x353ea7f19924f9d2ULL, 0x8124e3aeeef24e0dULL }));
 }
 
-// With one shard a stage there is no all-reduce, and a stage gives only its output.
+// With one shard a stage there is no all-reduce.
 TEST(reference_of_two_stages_of_one_shard_is_as_written_down)
 {
 	const Reference reference = reference_on(2, 1);

@@ -1,5 +1,4 @@
-// What the tests of the moments and of the faults aimed at them share: the suite's cluster with every moment recorded,
-// and arguments that make each decision happen.
+// What the tests of the moments and of the faults aimed at them share.
 #pragma once
 #include <memory>
 #include <string>
@@ -44,8 +43,8 @@ struct Run {
 	bool is_off_node(int node) const { return sim->nodes[(size_t)node].device.power == Power::off; }
 };
 
-// shard_lost: both nodes of a shard are killed. two_halves: there are two requests, and while the nodes are cut into
-// two halves each request reaches one half.
+// Arguments that make each decision happen. shard_lost: both nodes of a shard are killed. two_halves: there are two
+// requests, and while the nodes are cut into two halves each request reaches one half.
 inline const std::vector<std::string> shard_lost = { "--fault", "kill:4,13@10" };
 inline const std::vector<std::string> two_halves = { "--requests", "2", "--every", "0", "--fault",
 	"cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-10" };

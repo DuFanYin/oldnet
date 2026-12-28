@@ -1,6 +1,4 @@
-// Tests of the settings of a batch (--random N, --suite) against its runs' conditions (planning/numbers.h). If one does
-// not suit them, the batch is refused as a single run is. If that one was given by hand, the batch runs and says so
-// once. Options that a batch's runs set themselves are refused too.
+// Tests of the options of a batch (--random N, --suite).
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -60,7 +58,7 @@ const std::vector<std::string> two_seeds{ "--random", "2", "--stages", "2", "--s
 	"2", "--extra-nodes", "1", "--shards-per-node", "1", "--n-gen", "4" };
 const std::vector<std::string> two_scenarios{ "--suite", "--only", "l" };
 
-// An answer takes 1.8 s. That is longer than the refresh interval, which is a second if none is given.
+// An answer takes 1.8 s, longer than the refresh interval, which is a second if none is given.
 const std::vector<std::string> slow_network{ "--delay-ms", "900" };
 
 }  // namespace

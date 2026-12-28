@@ -79,7 +79,7 @@ std::map<std::string, Field> fields_by_key(FakeModel &model)
 	};
 }
 
-// "allreduce STAGE OWN ADDED" adds the next all-reduce of a stage.
+// "allreduce STAGE OWN ADDED": the next all-reduce of a stage.
 bool add_allreduce(FakeModel &model, const std::vector<std::string> &values)
 {
 	if (values.size() != 3)
@@ -93,7 +93,7 @@ bool add_allreduce(FakeModel &model, const std::vector<std::string> &values)
 	return true;
 }
 
-// Reads one line of a profile. False: not a key of the model with a valid value.
+// False: not a key of the model with a valid value.
 bool read_line(FakeModel &model, const std::map<std::string, Field> &fields, const std::string &key,
 	const std::vector<std::string> &values)
 {

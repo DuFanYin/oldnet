@@ -22,7 +22,7 @@ Layout layout_of(const SimulateOptions &options)
 	return make_block_layout(options.G, options.P, nodes, options.shards_per_node);
 }
 
-// --slow: these nodes get a kind of their own, whose memory and CPU take this many times as long.
+// --slow: how many times as long memory and CPU take. No formula gives it.
 static constexpr double slow_node_times = 3;
 
 static void add_slow_nodes(
@@ -44,8 +44,7 @@ static void add_slow_nodes(
 }
 
 // A message costs a core what the model counts for it (InputInstructions), so that the plan and the conditions reckon
-// with what the nodes are charged. The model's times are for the nominal device. Another device takes longer by as much
-// as its memory and its CPU are slower (Devices::slower).
+// with what the nodes are charged.
 device::Devices devices_of(const SimulateOptions &options)
 {
 	device::DeviceSpec nominal = options.device;
@@ -90,9 +89,8 @@ Settings run_settings(const SimulateOptions &options)
 	return settings;
 }
 
-// As a real node's plan is made (planning/budget.h). A device without a memory limit of its own (--mem-mb) gets what
-// the compute node may use (device/spec.h). Socket limits that are not given, and the limit on the graphs, are the
-// compute node's too.
+// As a real node's plan is made (planning/budget.h). The memory (--mem-mb) and the socket limits that are not given,
+// and the limit on the graphs, are the compute node's (device/spec.h).
 planning::Budget plan_of(const SimulateOptions &options, const Layout &layout, const Settings &settings)
 {
 	const device::DeviceFacts &node = device::compute_node;
@@ -122,22 +120,20 @@ static Settings settings_or_throw(const SimulateOptions &options, const Layout &
 
 // ---- how long a step takes
 
-// All compute stretches of a step with this many tokens on a stage. slower: the device against the nominal one.
+// Of a step with this many tokens on a stage, without its waits.
 static double compute_s(
 	const ModelOnLayout &model, int stage, int tokens, const device::DeviceSlowdown &device_slowdown = {})
 {
 	return model.compute_stretch_ns(stage, tokens, device_slowdown) * model.compute_stretch_count(stage) / 1e9;
 }
 
-// The same step with its waits, if its compute takes this long (planning/budget.h).
+// The same step with its waits, if its compute takes compute_s.
 static planning::StageStep stage_step(
 	const ModelOnLayout &model, const device::NetworkSpec &network, int stage, int tokens, double compute_s)
 {
 	return planning::stage_step(model.shape, stage, compute_s, tokens, model.layout.P, network, model.settings);
 }
 
-// How often a step waits on a stage: at each of its all-reduces, for its input, for its table rows, and on the last
-// stage for the head.
 static int waits_per_step(const ModelOnLayout &model, int stage)
 {
 	constexpr int input_wait = 1;
@@ -146,7 +142,6 @@ static int waits_per_step(const ModelOnLayout &model, int stage)
 	return model.stage_allreduce_count(stage) + input_wait + table_rows_wait + head_wait;
 }
 
-// The largest `time_on` over the kinds of device that the nodes are of.
 template <class TimeOn> static double max_over_device_kinds(const device::Devices &devices, int nodes, TimeOn time_on)
 {
 	double max_s = 0;
@@ -155,13 +150,13 @@ template <class TimeOn> static double max_over_device_kinds(const device::Device
 	return max_s;
 }
 
-// What a step with this many tokens adds to a node's log (protocol::is_logged). The table rows are left out: they are
+// What a step with this many tokens adds to a node's log (protocol::is_logged), without its table rows, which are
 // small.
 static double logged_bytes(const ModelOnLayout &model, int stage, int tokens)
 {
 	const std::vector<ModelShape::StageShape> &stages = model.shape.stages;
 	const double stage_output_bytes = (double)(model.output_bytes_per_token() * (size_t)tokens);
-	// The size of an all-reduce's sum, and of a node's partial sum.
+	// Of the sum, and of a node's partial sum.
 	const auto bytes_of = [&](const AllreduceBytes &allreduce) {
 		return (double)((allreduce.own + allreduce.added) * (size_t)tokens);
 	};
@@ -181,8 +176,7 @@ planning::Conditions conditions_of(const SimulateOptions &options, const Layout 
 	const ModelOnLayout model(layout, settings, options.config.model);
 	planning::Demands demands;
 	demands.shape = model.shape;
-	// Counts only the reading of the weights, then only the ops: each is the part of a step that slows down with
-	// the memory or with the CPU.
+	// Only the reading of the weights, then only the ops.
 	for (int stage = 0; stage < layout.G; stage++) {
 		demands.reads_s.push_back(compute_s(model, stage, 1, { .read_ratio = 1, .op_ratio = 0 }));
 		demands.ops_s.push_back(compute_s(model, stage, 1, { .read_ratio = 0, .op_ratio = 1 }));
@@ -194,7 +188,6 @@ planning::Conditions conditions_of(const SimulateOptions &options, const Layout 
 
 namespace {
 
-// What the times of a run are worked out from.
 struct RunFacts {
 	const SimulateOptions &options;
 	const Layout &layout;
@@ -214,9 +207,9 @@ struct RunFacts {
 		  devices(devices_of(options))
 	{
 	}
-	// The share of datagrams that are lost, or so late that they are asked for again. It stays below 1, because
-	// times are divided by the share that arrives.
+	// Times are divided by the share that arrives, so lost_share() must stay below 1. No formula gives the 0.9.
 	static constexpr double max_lost_share = 0.9;
+	// The share of datagrams that are lost, or so late that they are asked for again.
 	double lost_share() const
 	{
 		return std::min(max_lost_share, options.network.loss + options.network.late_probability);
@@ -226,7 +219,7 @@ struct RunFacts {
 
 }  // namespace
 
-// The time to write and then read the values of a stage's step, on the slowest storage of the nodes.
+// Of the values of a stage's step, on the slowest storage of the nodes.
 static double write_and_read_s(const RunFacts &facts, int waits, double bytes)
 {
 	double max_s = 0;
@@ -236,12 +229,12 @@ static double write_and_read_s(const RunFacts &facts, int waits, double bytes)
 	return max_s;
 }
 
-// A step on the slowest stage, as the bound on a recovery counts it (recovery_bound_of).
+// On the slowest stage, as recovery_bound_of explains.
 static double recovery_step_s(const RunFacts &facts, int tokens)
 {
 	const SimulateOptions &options = facts.options;
 	const int nodes = facts.layout.N;
-	// That an ask or its answer is lost. (retry_s uses a product for this, and the last bit may differ.)
+	// An ask or its answer is lost. (asking_again_s multiplies instead, and the last bit may differ.)
 	const double ask_lost = 1 - std::pow(1 - facts.lost_share(), 2);
 	double max_s = 0;
 	for (int stage = 0; stage < facts.layout.G; stage++) {
@@ -250,8 +243,8 @@ static double recovery_step_s(const RunFacts &facts, int tokens)
 			return compute_s(facts.model, stage, tokens, device_slowdown);
 		});
 		const planning::StageStep step = stage_step(facts.model, facts.network, stage, tokens, computed_s);
-		// The rounds of asking again. After log(pieces) / -log(ask_lost) of them about one piece is still
-		// missing. That one takes ask_lost / (1 - ask_lost) more on average.
+		// After log(pieces) / -log(ask_lost) rounds of asking again about one piece is still missing. That one
+		// takes ask_lost / (1 - ask_lost) more on average.
 		const double pieces = std::max(1.0, step.uplink_bytes / piece_bytes);
 		const double rounds =
 			ask_lost > 0 ? ask_lost / (1 - ask_lost) + std::log(pieces) / -std::log(ask_lost) : 0;
@@ -276,11 +269,11 @@ static double recovery_step_s(const RunFacts &facts, int tokens)
 // Bounds, not estimates:
 // - detect_s: a shard is found lost a failure timeout after its nodes were last heard, and the node that moves to it
 //   needs another node's word. It may leave its own shard with no node, and another has to follow. An unrelated node
-//   may fail meanwhile, and every node has to be heard again. Five timeouts and four refresh intervals are more than
-//   all of this.
-// - pull_s: a single node is left that has the shard, and it provides it to every other node that has to store it. Lost
-//   pieces are sent again. At the end of each range, asking again goes on until its last piece has come. The shard is
-//   written as fast as it is read.
+//   may fail meanwhile, and every node has to be heard again. The numbers of timeouts and refresh intervals are taken
+//   to cover all of this. No formula gives them.
+// - pull_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written as fast as
+// it
+//   is read.
 // - load_s: the shard is read after the read that the storage is at.
 // - token_s, chunk_s: a step on the slowest stage and the slowest device: its compute and its waits; what it sends, to
 //   each node of the shard that takes it; its values written and read; and at each wait, asking again until the last
@@ -309,9 +302,8 @@ RecoveryBound recovery_bound_of(const SimulateOptions &options, const Layout &la
 
 // ---- the rates of a recovery
 
-// The time of asking again until the last missing piece has come, on average. first_loss_chance: how likely it is that
-// any has to be asked for again. missing_count: how many are missing before that. More of them need more rounds, and a
-// round is lost with its ask or its answer.
+// The time of asking again until the last missing piece has come, on average. first_loss_chance: that any piece has to
+// be asked for again. missing_count: how many are missing before that.
 static double asking_again_s(const RunFacts &facts, double first_loss_chance, double missing_count)
 {
 	const double lost = facts.lost_share();
@@ -322,8 +314,7 @@ static double asking_again_s(const RunFacts &facts, double first_loss_chance, do
 	return (first_loss_chance / (1 - ask_lost) + later_rounds) * facts.settings.retry_interval_ms / 1e3;
 }
 
-// How much longer a wait for this many pieces takes on average because some are lost. The first loss costs a round of
-// asking again, unless a parity repairs it (one piece in each group).
+// How much longer a wait for this many pieces takes on average because some are lost. A parity repairs one loss.
 static double retry_s(const RunFacts &facts, double pieces, bool has_parity)
 {
 	const double lost = facts.lost_share();  // a piece is lost
@@ -332,8 +323,8 @@ static double retry_s(const RunFacts &facts, double pieces, bool has_parity)
 	return asking_again_s(facts, 1 - none_lost - (has_parity ? one_lost : 0), pieces * lost);
 }
 
-// At the end of a range, the time of asking again until its last piece has come. Weights are sent without parity. The
-// pieces lost in one burst count as one loss. Each piece is late by itself, in a burst or not.
+// Weights are sent without parity. The pieces lost in one burst count as one loss. Each piece is late by itself, in a
+// burst or not.
 static double range_retry_s(const RunFacts &facts, double range_bytes)
 {
 	const NetworkConfig &network = facts.options.network;
@@ -357,7 +348,7 @@ static std::vector<RecoveryRates::Storage> storage_rates(const RunFacts &facts)
 	return storages;
 }
 
-// What a step with this many tokens takes, by stage. log_bytes_per_s: the slowest storage's (0: no limit).
+// log_bytes_per_s: the slowest storage's (0: no limit).
 static RecoveryRates::Step step_rates(
 	const RunFacts &facts, int tokens, double uplink_bytes_per_s, double log_bytes_per_s)
 {
@@ -405,7 +396,7 @@ RecoveryRates rates_of(const SimulateOptions &options, const Layout &layout, con
 	rates.uplink_bytes_per_s = facts.network.up_mbit * 1e6 / 8;
 	rates.downlink_bytes_per_s = facts.network.down_mbit * 1e6 / 8;
 	rates.storage_by_device_kind = storage_rates(facts);
-	double log_bytes_per_s = 0;  // of the slowest storage, bytes per second (0: no limit)
+	double log_bytes_per_s = 0;  // of the slowest storage (0: no limit)
 	for (const auto &[kind, nodes] : facts.devices.nodes_by_kind(layout.N)) {
 		rates.max_storage_turn_s = std::max(rates.max_storage_turn_s,
 			device::max_storage_turn_ns(facts.devices.kinds[(size_t)kind].spec.storage) / 1e9);
@@ -447,16 +438,12 @@ double longest_unharmed_request_s(const SimulateOptions &options)
 
 // ---- the run
 
-// The oracle is attached later (run.cpp). The same seed gives the same run.
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed)
 {
 	const Layout layout = layout_of(options);
 	const Settings settings = settings_or_throw(options, layout);
 	auto cluster = std::make_unique<SimulatedCluster>(
 		layout, settings, devices_of(options), options.network, options.config, seed);
-	// The first request starts at first_start_s. Each next one starts gap_after_done_s after the one before is
-	// done, or gap_after_start_s after it started. Each has a requester of its own, or one requester asks all of
-	// them.
 	const bool is_regular = options.gap_after_start_s >= 0;
 	for (int request = 0; request < options.requests; request++) {
 		std::vector<int32_t> prompt;
@@ -481,11 +468,11 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t
 	return cluster;
 }
 
-// Generous on purpose. For each request: the gap before it, and six times its steps, each through every stage on the
-// slowest kind of device, with one exchange for each all-reduce and one for the stage output. An exchange takes the
-// link's delay, twice its jitter, one retry and two ticks. For each fault: two failure timeouts, a shard pulled at a
-// fifth of the slower link and read, and the steps of the longest request again. All of this counts from the last
-// fault, which moves later when a fault aimed at a moment falls due.
+// Generous on purpose; no formula gives the margins. For each request: the gap before it, and steps_margin times its
+// steps, each through every stage on the slowest kind of device, with one exchange for each all-reduce and one for the
+// stage output. For each fault: failure timeouts, a shard pulled at a fraction of the slower link and read, and the
+// steps of the longest request again. All of this counts from the last fault, which moves later when a fault aimed at a
+// moment falls due.
 uint64_t latest_end_at(const SimulateOptions &options, const SimulatedCluster &cluster)
 {
 	constexpr int steps_margin = 6;

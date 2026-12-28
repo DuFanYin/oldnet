@@ -359,7 +359,7 @@ void Runner::build_graph(BuiltGraph &graph, void *metadata, size_t metadata_byte
 		ggml_build_forward_expand(graph.gf, t);
 	for (ggml_tensor *t : graph.stores)
 		ggml_build_forward_expand(graph.gf, t);
-	for (const auto &[name, t] : graph.named)  // watch copies of views (ModelOps::watch)
+	for (const auto &[name, t] : graph.named)  // copies of the views that are watched (ModelOps::watch)
 		ggml_build_forward_expand(graph.gf, t);
 }
 
@@ -970,7 +970,7 @@ std::unique_ptr<BuiltGraph> Runner::make_head_graph(int token_count)
 	if (token_count <= 0 || token_count > ubatch)
 		throw std::logic_error(std::format("the head on {} tokens: 1 to {}", token_count, ubatch));
 	auto graph = std::make_unique<BuiltGraph>();
-	constexpr size_t node_count = 16;  // the input, the product, a probe's copy
+	constexpr size_t node_count = 16;  // the input, the product, a watched tensor's copy
 	graph->mem.resize(metadata_bytes(node_count));
 	build_graph(*graph, graph->mem.data(), graph->mem.size(), node_count, token_count, model_.hp,
 		[&](GraphBuilder &builder) {

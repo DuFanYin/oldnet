@@ -1,8 +1,9 @@
 // The number that a requester's process takes for the highest one that the requester used before (Requester::start).
 //
 // It is the time in tenths of a second, given once that tenth is over. So a process that begins after this one has sent
-// anything takes a higher one, however this one ended: on one machine no two requests of a requester have the same
-// number, across restarts too, as long as the clock is not set back. The number has 32 bits, which last for 13 years.
+// anything takes a higher one, however this one ended: the requests of a requester that runs on one machine have
+// numbers of their own across its restarts. That holds until the clock is set back, or passes 2^32 tenths, which it
+// does every 13.6 years.
 #pragma once
 #include <chrono>
 #include <cstdint>

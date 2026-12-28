@@ -1,9 +1,8 @@
-// The values of the made-up model. Each value is a hash of what went into it. So every node that computes a step of a
-// shard gives the same bits, a KV cache that missed anything gives other bits, and the tokens do not depend on timing.
-// The nodes' compute side (node/compute.cpp) and the reference (reference.cpp) both use these functions.
-// A partial sum carries its hash in its own bytes and again in each of the P slices of the rest
-// (protocol/base/reduce.h, slice_range). So the sum has the same bits whether it is added whole or slice by slice. A
-// step's token is the best of the best head rows of all shards.
+// The values of the made-up model. Each is a hash of what went into it, so every node that computes a step of a shard
+// gives the same bits, and a KV cache that missed anything gives other bits. The nodes' compute side (node/compute.cpp)
+// and the reference (reference.cpp) both use these functions.
+// A partial sum carries its hash in its own bytes and again in each of the P slices of the rest. So the sum has the
+// same bits whether it is added whole or slice by slice (protocol/base/reduce.h).
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -15,8 +14,7 @@
 namespace simulator {
 
 // A digest of a value of `size` bytes: its length, the words of its first 64 bytes, one word every 256 bytes after
-// that, and its last word. It changes if the value is cut short, extended, or changed in one of these words.
-// word(offset): the 8 bytes at that offset.
+// that, and its last word. word(offset): the 8 bytes at that offset.
 template <class Word> inline uint64_t digest_words(size_t size, Word word)
 {
 	uint64_t hash = 0x84222325cbf29ce4ULL ^ size;
@@ -44,9 +42,8 @@ inline std::vector<char> make_value(uint64_t hash, size_t size)
 	memcpy(bytes.data(), &hash, 8);
 	return bytes;
 }
-// The 8 bytes at `offset` of a value that begins with the first `hash_bytes` bytes of the hash (at most 8) and is zero
-// after them. With it digest_words() reads a value that was never produced. The last word it reads may begin inside the
-// hash: it does in a value of 9 to 15 bytes.
+// The 8 bytes at `offset` of a value that is the first `hash_bytes` bytes of the hash (at most 8), then zeros. `offset`
+// may lie inside the hash: the last word of a value of 9 to 15 bytes does.
 inline uint64_t word_at(uint64_t hash, size_t hash_bytes, size_t offset)
 {
 	unsigned char bytes[16] = {};
@@ -67,7 +64,7 @@ inline uint64_t empty_kv_cache_hash(int shard, uint32_t request)
 	return mix64(mix64(0x5ea7, (uint64_t)shard), request);
 }
 
-// The hash of a step's input. hidden_digest is 0 at stage 0.
+// hidden_digest: 0 at stage 0.
 inline uint64_t step_input_hash(int32_t first_position, const std::vector<int32_t> &tokens, uint64_t hidden_digest)
 {
 	uint64_t hash = mix64(0x1297, (uint64_t)first_position);
@@ -106,8 +103,8 @@ inline std::vector<char> make_partial_sum(uint64_t hash, size_t size, size_t own
 	}
 	return bytes;
 }
-// The digest of one slice of the added bytes of make_partial_sum(hash, ...), without producing them. added: how many
-// added bytes the partial sum has in all.
+// The digest of one slice of the added bytes of make_partial_sum(hash, ...), without producing them. added: of the
+// whole partial sum.
 inline uint64_t digest_of_slice(uint64_t hash, size_t added, int slice, int P)
 {
 	const protocol::ByteRange slice_range = protocol::slice_range(added, slice, P);
@@ -124,8 +121,7 @@ inline uint64_t hash_of_slice_sum(const std::vector<const char *> &slices, size_
 	return hash;
 }
 // Adds the bytes offset .. offset + size of the partial sums (the added bytes of each, in rank order) and puts the
-// result at `offset` of `out`: a value that carries hash_of_slice_sum() of them. Done for each slice of the added
-// bytes, this gives the whole sum (protocol/base/reduce.h, sum_partial_sums_with).
+// result, which carries hash_of_slice_sum() of them, at `offset` of `out`.
 inline void sum_range(char *out, const std::vector<const char *> &partial_sums, size_t offset, size_t size)
 {
 	std::vector<const char *> slices;
@@ -141,8 +137,8 @@ inline void sum_by_slices(char *out, const std::vector<const char *> &partial_su
 		sum_range(out, partial_sums, slice_range.offset, slice_range.size);
 	}
 }
-// The digest of a sum: of what the own bytes of each of the P shards carry (`own` bytes each), then of what each of the
-// P slices of the rest carries.
+// A digest of the hashes that a sum carries: in the own bytes of each of the P shards (`own` bytes each), then in each
+// of the P slices of the rest.
 inline uint64_t digest_of_sum(const std::vector<char> &sum, size_t own, int P)
 {
 	uint64_t hash = 0;

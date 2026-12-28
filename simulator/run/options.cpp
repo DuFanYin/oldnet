@@ -1,4 +1,4 @@
-// The protocol's settings are given by name, as in a plan file: --set name=value. No option here repeats one of them.
+// The protocol's settings are given by --set name=value. No option here repeats one of them.
 #include <cmath>
 #include <cstdio>
 #include <format>
@@ -202,7 +202,7 @@ void take_model_data(SimulateOptions &options, const std::string &file)
 	}
 }
 
-// The device's one core (CoreCosts). What a message costs it is part of the model.
+// CoreCosts. What a message costs is part of the model.
 void take_core(SimulateOptions &options, const std::string &text)
 {
 	unsigned long long in, out, instruction_ps;
@@ -213,8 +213,7 @@ void take_core(SimulateOptions &options, const std::string &text)
 	options.device.core = { in, out, instruction_ps };
 }
 
-// An option of the nodes' device, by its own name (device/kinds.h). The times a run is given are those of the nominal
-// device, and memory speed only compares other kinds with it. So it cannot be set for all nodes alike.
+// Memory speed only compares other kinds of device with the nominal one, so it cannot be set for all nodes alike.
 void take_device_option(SimulateOptions &options, const DeviceOption &device, const std::string &option, double value)
 {
 	if (device.name == "mem-gbs")
@@ -239,7 +238,7 @@ const DeviceOption *settable_device_option(const std::string &option)
 	return device && device->set ? device : nullptr;
 }
 
-// Applies one option, taking its values from the arguments that follow. False: there is no such option.
+// False: there is no such option.
 bool take(SimulateOptions &options, const std::string &option, Arguments &arguments)
 {
 	if (const FlagOption *flag = find_option(flag_options, option))

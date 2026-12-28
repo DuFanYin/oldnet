@@ -1,6 +1,4 @@
-// Tests of what a seed draws (simulator/scenarios/random.h). The same seed gives the same faults, and each one parses.
-// Those anywhere are spread evenly over the run and past its end, and those aimed reach every decision. They strike
-// somebody when they fall. Whatever falls, the nodes that are left can compute a request.
+// Tests of what a seed draws (simulator/scenarios/random.h).
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -64,9 +62,9 @@ TEST(random_faults_cover_the_run_and_every_decision)
 			with_a_waiting_request));
 }
 
-// No fault is drawn that could strike nobody. One that is aimed at a moment of a requester always falls. One that is
-// aimed at a node's falls if a node comes to decide so in that run. Whom it names is there when it falls, except that a
-// shard may have lost its nodes, or its last node may have no other beside it.
+// A fault aimed at a moment of a requester always falls. One aimed at a node's falls if a node comes to decide so in
+// that run. Whom it names is there when it falls, except that a shard may have lost its nodes, or its last node may
+// have no other beside it.
 TEST(random_faults_strike_somebody)
 {
 	int faults = 0, not_fallen = 0, naming_nobody = 0;
@@ -110,8 +108,7 @@ TEST(random_faults_strike_somebody)
 	CHECK(naming_nobody < faults / 50, std::format("{} of {} named nobody", naming_nobody, faults));
 }
 
-// Some faults need a second request that waits and has a requester of its own. In a run that cannot have one, none of
-// them is drawn.
+// Some faults need a second request that waits and has a requester of its own.
 TEST(random_faults_need_no_request_that_the_options_rule_out)
 {
 	const auto options_with = [](const std::vector<std::string> &args) {
@@ -139,7 +136,6 @@ TEST(random_faults_need_no_request_that_the_options_rule_out)
 	CHECK(with_a_second_requester > 6, std::format("{} runs", with_a_second_requester));
 }
 
-// --hard loses 5% of the packets in every seed, with --chunks too. --chunks alone loses fewer, in half the seeds.
 TEST(random_runs_lose_as_much_as_the_options_say)
 {
 	const auto loss = [](bool is_hard, bool has_chunks, int seed) {

@@ -11,7 +11,7 @@ namespace {
 
 struct DecisionName {
 	const char *name;
-	bool has_before;  // it can be seen from outside before it is made
+	bool has_before;  // it can be seen before it is made
 };
 constexpr std::array<DecisionName, 6> decisions = { {
 	// by Decision
@@ -91,7 +91,6 @@ void Moments::record_node_change(int node, const NodeState &before, const NodeSt
 		record_moment(
 			{ .decision = Decision::replay, .node = node, .shard = now.shard, .shard_to_read = now.shard });
 
-	// The moment belongs to the shard that the node left.
 	if (now.shard != before.shard)
 		record_moment({ .decision = Decision::leave,
 			.node = node,

@@ -1,5 +1,4 @@
-// Tests of a node's simulated device (simulator/node/device.h): what its core is charged for a datagram, by what the
-// datagram carries, and that the compute waits for that work.
+// Tests of a node's simulated device (simulator/node/device.h).
 #include <format>
 #include <memory>
 #include <vector>
@@ -12,9 +11,8 @@
 using namespace protocol;
 using namespace simulator;
 
-// A datagram costs the core the kernel's work and the protocol's. The protocol's work depends on what it carries: a
-// message, a piece of a value that a step takes, or a piece of weights or tables. For a message the run's plan reckons
-// with the same cost that the core is charged.
+// The kernel's work on a datagram is the same for all, the protocol's is not. For a message the run's plan reckons with
+// the cost that the core is charged.
 TEST(device_charges_a_datagram_by_its_content)
 {
 	SimulateOptions options;
@@ -57,8 +55,7 @@ TEST(device_charges_a_datagram_by_its_content)
 	CHECK(devices_of(options).nominal().core.message_in_ns() == 1000 + 500000);
 }
 
-// Work that the core is charged during a step makes the step end that much later. With one shard a stage a step waits
-// for nothing once it has begun, and the core has no other work here.
+// With one shard a stage a step waits for nothing once it has begun, and the core has no other work here.
 TEST(device_ends_a_step_later_by_the_work_charged_during_it)
 {
 	const auto step_ends = [](uint64_t work) {

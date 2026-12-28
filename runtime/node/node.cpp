@@ -89,8 +89,8 @@ private:
 };
 
 // Logs the node's memory each time it has grown by a MiB more than it ever was: how much is resident, and what the
-// items of its budget that change as it runs hold of it (budget.h). A node that takes more memory than it has is
-// killed. The last such line then says what held its memory just before.
+// items of its budget that change as it runs hold of it (budget.h). Of a node that is killed for its memory, the last
+// such line says what held it.
 class PeakMemoryReport {
 public:
 	void check(const Node &node, const RealCompute &compute, size_t waiting_datagram_bytes)
@@ -141,8 +141,7 @@ std::string budget_line(const planning::NodeBudget &node, uint64_t memory)
 }
 
 // Logs the node's budget. Throws if the node cannot run by it: if a node of the plan does not fit its device, if the
-// plan says other than its budget settles, or if this host does not give the node's socket its buffers. Whoever starts
-// a run asks the first two of the plan before (model-info --budget). The node asks them again, for a plan that was not.
+// plan says other than its budget settles, or if this host does not give the node's socket its buffers.
 void check_budget(const RunPlan &plan, int id, const ModelBudget &budget)
 {
 	const planning::KindBudget &kind = budget.kind_of(id);
@@ -331,8 +330,7 @@ void NodeProcess::set_link_wakeup()
 }
 
 // The counts lines: the network's, the protocol's, the CPU that the loop's thread took, what the node holds, the small
-// device's core, the storage and the steps. (experiments' report sets the loop's CPU beside what the core is charged
-// for datagrams in and out, which stands for it.)
+// device's core, the storage and the steps.
 void NodeProcess::log_counts()
 {
 	counts_logged_at_ = device_ns();
@@ -347,8 +345,7 @@ void NodeProcess::log_counts()
 			.put("loop_user_ns", ns(usage.ru_utime))
 			.put("loop_sys_ns", ns(usage.ru_stime))
 			.str());
-	// (held_requests: those that it knows of and that did not end. None is left once every node heard that they
-	// did)
+	// held_requests: those that it knows of and that did not end.
 	log_own(common::Line("counts held")
 			.put("held_requests", (uint64_t)node_.request_headers().held_request_count())
 			.put("held_kv_caches", compute_.count_kv_caches())

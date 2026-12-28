@@ -1,10 +1,4 @@
-"""The lines of a process's output that programs read, in Python: the one reader of them, and the writer for a program
-that is not C++ (experiments.run, of what it does to a run). common/line.h says the form, and writes it in C++:
-
-    <seconds> <who>: <kind> <name>=<value> <name>=<value> ...
-
-An event's kind is one word; a counts line's is "counts" and one word more. A value is a number, a list of numbers
-([3,7]) or a text between double quotes. Any other line is a sentence for a person: read() gives None for it.
+"""The lines of a process's output that programs read, read and written in Python. common/line.h says their form.
 
   uv run -m common.line KIND [NAME=VALUE ...] FILE ...     exit 0 if a file has a line of that kind with those
                                                            values (a text's without its quotes), else 1
@@ -13,7 +7,7 @@ import re
 import sys
 from typing import NamedTuple
 
-VERSION = 2     # common/line.h's events_version: what the events' kinds and names mean
+VERSION = 2     # events_version of common/line.h
 
 VALUE = r'-?\d+(?:\.\d+)?|\[[-\d,]*\]|"(?:[^"\\]|\\.)*"'
 FORM = re.compile(rf"^\s*(-?\d+\.\d{{3}}) ([a-z]+(?: \d+)?): ([a-z_]+(?: [a-z_]+)?)((?: \w+=(?:{VALUE}))+)\s*$")
@@ -28,12 +22,12 @@ class Line(NamedTuple):
 
     @property
     def is_counts(self):
-        """it is a counts line (else an event)"""
+        """False: it is an event."""
         return self.kind.startswith("counts ")
 
     @property
     def number(self):
-        """the speaker's number: the node's, the requester's (None: the run's)"""
+        """The node's or the requester's (None: the speaker is the run)."""
         _, _, number = self.speaker.partition(" ")
         return int(number) if number else None
 
@@ -47,18 +41,18 @@ def value_of(text):
 
 
 def read(line):
-    """a line of a process's output: its Line, or None when it is a sentence"""
+    """The Line that a line of a process's output is, or None if it is a sentence for a person."""
     m = FORM.match(line)
     return Line(float(m[1]), m[2], m[3], {k: value_of(v) for k, v in PAIR.findall(m[4])}) if m else None
 
 
 def read_all(text):
-    """the Lines of a process's output, in its order"""
+    """The Lines of a process's output, in its order."""
     return [x for x in map(read, text.splitlines()) if x]
 
 
 def event(x):
-    """an event's Line as an object: {"t", "e": its kind, what it carries}; a node's with its `node`"""
+    """An event as a dict: its time "t", its kind "e", its "node" if a node wrote it, and what it carries."""
     return {"t": x.time, "e": x.kind} | ({"node": x.number} if x.speaker.startswith("node ") else {}) | x.values
 
 
@@ -75,7 +69,7 @@ def text_of(value):
 
 
 def write(time, speaker, kind, /, **values):
-    """the line: at that time, of that speaker and kind, with those values (at least one, of any name)"""
+    """A line of this form. It needs at least one value."""
     return f"{time:10.3f} {speaker}: {kind}" + "".join(f" {name}={text_of(v)}" for name, v in values.items())
 
 

@@ -43,7 +43,6 @@ void RosterConvergence::sample(const SimulatedCluster &cluster)
 	bool do_rosters_differ = false;
 	for (int node : running_nodes) {
 		const int32_t shard = process_of(node).node_record().shard;
-		// The shard on which the others should have it as a guest.
 		const int32_t guest_on = shard == layout.home_shard(node) ? no_shard : shard;
 		for (int other : running_nodes)
 			if (other != node && process_of(other).membership().placement.guest_shard_of(node) != guest_on)

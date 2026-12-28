@@ -1,4 +1,4 @@
-// Tests of simulate's options (simulator/run/options.h): how a number may be written.
+// Tests of simulate's options (simulator/run/options.h).
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,7 +14,6 @@ static std::optional<SimulateOptions> options_of(const std::vector<std::string> 
 	return parse(options, arguments) ? std::optional(options) : std::nullopt;
 }
 
-// The whole text must be a number: one with something after it is refused, and so is a text that is none.
 TEST(options_refuse_a_value_that_is_not_a_number)
 {
 	const std::vector<std::vector<std::string>> refused = {
@@ -33,7 +32,6 @@ TEST(options_refuse_a_value_that_is_not_a_number)
 		CHECK(!options_of(arguments), arguments[0] + " " + arguments[1]);
 }
 
-// An option that takes a whole number refuses a fraction.
 TEST(options_refuse_a_fraction_where_a_whole_number_is_needed)
 {
 	for (const std::string option : { "--stages", "--n-gen", "--slow", "--seed", "--own-bytes", "--random" }) {

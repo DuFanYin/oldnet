@@ -1,13 +1,11 @@
-// The test framework. TEST(name) defines a test and registers it. The program (tests/main.cpp) runs the files' tests in
-// link order (tests/CMakeLists.txt), and the tests of one file in the order they are defined.
+// The test framework. TEST(name) defines a test and registers it. A program (tests/main.cpp) runs the tests of its
+// files in link order (tests/CMakeLists.txt), and those of one file in the order they are defined.
 //
-// CHECK(c) or CHECK(c, what) counts a check. If c is false it prints the file, the line, c and what, and ends the test,
-// even from inside a helper or a lambda: it throws Failed. Failed is not a std::exception, so the code under test does
-// not take it for one of its own. Use CHECK only on the test's own thread and in its own process. CHECK_THROWS(expr,
-// Type) checks that expr throws a Type.
+// CHECK(c) or CHECK(c, what): if c is false, it prints the file, the line, c and what, and ends the test by throwing
+// Failed, even from inside a helper. Use it only on the test's own thread and in its own process. CHECK_THROWS(expr,
+// Type): expr throws a Type.
 //
-// A test that throws a std::exception has failed too. The other tests still run. The exit status is 1 if any test
-// failed.
+// A test that throws a std::exception has failed too. The other tests still run.
 #pragma once
 #include <cstdio>
 #include <exception>
@@ -36,7 +34,7 @@ struct Register {
 inline int checks = 0;
 inline int failed_checks = 0;  // failed checks, and tests that threw
 
-struct Failed {};  // thrown by a failed check, to end its test
+struct Failed {};  // not a std::exception, so that the code under test does not catch it
 
 inline void failed(const char *file, int line, std::string_view c, const std::string &what = {})
 {
@@ -44,7 +42,7 @@ inline void failed(const char *file, int line, std::string_view c, const std::st
 	std::println("  FAILED {}:{}: {}{}{}", file, line, c, what.empty() ? "" : ": ", what);
 }
 
-// Runs every registered test and prints a line for each. Returns the exit status.
+// Returns the exit status: 1 if a test failed.
 inline int run(const std::string &program)
 {
 	int failed_tests = 0;

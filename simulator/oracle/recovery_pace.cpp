@@ -16,33 +16,23 @@ namespace simulator {
 namespace {
 
 struct PartInfo {
-	const char *name;         // in the output
+	const char *name;
 	const char *description;  // what its node or request did; for a core: during what
-	double max_ratio;         // how many times its due time it may take
+	double max_ratio;
 };
 
-// By RecoveryPart. The comment before each entry gives the largest ratio in the small runs with nothing wrong
-// (tests/sim_small.sh). The limit is set above it.
+// By RecoveryPart. No formula gives max_ratio: each is some way above the largest ratio of the small runs with nothing
+// wrong (tests/sim_small.sh).
 constexpr PartInfo part_infos[] = {
-	// 0.8, with one node on each shard
 	{ .name = "replaced", .description = "was sent there", .max_ratio = 1.25 },
-	// 1.7
 	{ .name = "pulled", .description = "pulled its weights", .max_ratio = 3.5 },
-	// 1.9: a node that moves while it loads its shard. Its new load waits until that read is over.
+	// A node may move while it loads its shard. Its new load waits until that read is over.
 	{ .name = "loaded", .description = "loaded them", .max_ratio = 2.1 },
-	// 1.1
 	{ .name = "caught-up", .description = "caught up last", .max_ratio = 2.5 },
-	// 1.6
 	{ .name = "resumed", .description = "went a step on", .max_ratio = 2 },
-	// 1.3
 	{ .name = "steady", .description = "went on", .max_ratio = 2 },
-	// 1.7, with a twentieth of the datagrams lost. No formula gives this limit. It was set when the largest
-	// ratio seen in the small runs was 2.4, with some room above that.
 	{ .name = "refilled", .description = "took its storage's shards in again", .max_ratio = 2.75 },
-	// 0.11: sending weights at the full uplink rate takes this much of the compute node's core
 	{ .name = "core-steady", .description = "in which a request went on", .max_ratio = 0.15 },
-	// 0.47: receiving weights at the full downlink rate takes 0.38. A node that computes meanwhile needs its core
-	// for that too, no more than when nothing is lost.
 	{ .name = "core-recovery", .description = "in which one recovered", .max_ratio = 0.53 },
 };
 
@@ -192,7 +182,6 @@ void RecoveryPace::on_second(
 		update_refill(node);
 }
 
-// The nodes can no longer be expected to do anything, so what is under way is not timed any more.
 void RecoveryPace::stop_measuring(const std::set<int> &running)
 {
 	connected_nodes_.clear();
@@ -209,11 +198,11 @@ void RecoveryPace::stop_measuring(const std::set<int> &running)
 	running_ = running;
 }
 
-// Takes note of the nodes that failed or were stopped since the last second. Returns the shards they were on, each with
-// the time the last of them left it.
+// Of the nodes that failed or were stopped since the last second. Returns the shards they were on, each with the time
+// the last of them left it.
 std::map<int, uint64_t> RecoveryPace::record_failures(const std::set<int> &running)
 {
-	uint64_t last_failed = 0;  // (0: none)
+	uint64_t last_failed = 0;  // 0: none
 	std::map<int, uint64_t> shards_of_failed;
 	for (int node : running_) {
 		if (running.count(node))
@@ -231,8 +220,7 @@ std::map<int, uint64_t> RecoveryPace::record_failures(const std::set<int> &runni
 	if (last_failed) {
 		for (auto &[shard, vacant_shard] : vacant_shards_)
 			vacant_shard.due_at = std::max(vacant_shard.due_at, replacement_due_at(last_failed));
-		// The steady steps begin again at the next step made: until then the steps wait for the nodes to notice
-		// the loss.
+		// The next step waits for the nodes to notice the loss.
 		for (uint32_t request : requests_to_progress_)
 			end_steady_steps(request);
 	}
@@ -268,7 +256,7 @@ void RecoveryPace::update_node(int node)
 }
 
 // The node is on another shard than before, its process started, or it runs again after a stop. Only a node that moved
-// counts as coming to a vacant shard. One that starts or runs again is back on its own.
+// counts as coming to a vacant shard.
 void RecoveryPace::record_arrival(int node, WatchedNode &state)
 {
 	const SimulatedNode &simulated_node = cluster_.nodes[(size_t)node];
@@ -278,8 +266,6 @@ void RecoveryPace::record_arrival(int node, WatchedNode &state)
 	const bool has_moved = is_same_power_epoch && !before.is_down;
 	const bool has_started_again = !is_same_power_epoch && simulated_node.device.power_epoch > 1;
 	state = { .power_epoch = simulated_node.device.power_epoch, .since = now, .shard = truth_.current_shard(node) };
-	// A node that runs again may be the one to move, and it takes no node as failed before it has listened for a
-	// timeout.
 	if (!has_moved)
 		for (auto &[shard, vacant_shard] : vacant_shards_)
 			vacant_shard.due_at = std::max(vacant_shard.due_at, replacement_due_at(now));
@@ -355,7 +341,6 @@ void RecoveryPace::record_vacant_shard(int shard, uint64_t since)
 
 uint64_t RecoveryPace::replacement_due_at(uint64_t failed) const
 {
-	// The second is for two nodes that moved to the same shard.
 	constexpr int spreads_to_replace = 2;
 	return failed + s_to_ns(rates_.timeout_s + spreads_to_replace * rates_.spread_s + rates_.first_answer_s);
 }
@@ -368,8 +353,8 @@ void RecoveryPace::ExpectedTransfer::advance(double arrived_bytes, double second
 	bytes_not_expected = std::max(0.0, bytes_not_expected - arrived_bytes);
 }
 
-// How long all the bytes were due to take, with the answer before the first of them (0: none could come). If they were
-// there sooner than they could come, the storage held some before, and the rate until then counts for all of them.
+// 0: none could come. If the bytes were there sooner than they could come, the storage held some before, and the rate
+// until then counts for all of them.
 double RecoveryPace::ExpectedTransfer::total_expected_s(double answer_s) const
 {
 	const double arrived_bytes = total_bytes - bytes_not_expected;
@@ -378,8 +363,8 @@ double RecoveryPace::ExpectedTransfer::total_expected_s(double answer_s) const
 
 void RecoveryPace::on_sent_ahead_of_weights(int from, size_t bytes) { queued_uplink_bytes_[from] += (double)bytes; }
 
-// Works out what the links and storages could carry since the last call. A provider divides what it can send among the
-// nodes that pull a first copy from it. Only if there are none, it provides to the nodes that refill from it.
+// What the links and storages could carry since the last call. A provider divides what it can send among the nodes that
+// pull a first copy from it, and if there are none, among those that refill from it.
 void RecoveryPace::advance_transfers()
 {
 	const uint64_t now = cluster_.env.queue.now;
@@ -413,17 +398,16 @@ double RecoveryPace::take_unused_uplink_bytes(int node, double seconds)
 	return unused_bytes;
 }
 
-// Its storage reads the weights of its own shard, for its compute side.
+// Its storage reads the weights of its own shard.
 bool RecoveryPace::is_loading(int node) const
 {
 	const SimulatedNode &simulated_node = cluster_.nodes[(size_t)node];
 	return simulated_node.compute.is_loading && simulated_node.storage.shards.count(simulated_node.compute.shard);
 }
 
-// What each of these takers can get from a node with this much uplink left. The storage has to read it. While it loads
-// its own node's shard, it takes turns between that load and the ranges it reads for others, a few at a time
-// (ReadsForPeers). A taker asks for two ranges at once: while the last pieces of one are asked for again, the other is
-// sent.
+// The provider's storage has to read the bytes. While it loads its own node's shard, it takes turns between that load
+// and the ranges it reads for others, a few at a time (ReadsForPeers). At the end of each range lost pieces are asked
+// for again, and meanwhile the taker's other range is sent (HostedShard::ranges_per_provider).
 double RecoveryPace::bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds) const
 {
 	constexpr double ranges_a_turn = ReadsForPeers::values_per_priority;
@@ -438,10 +422,9 @@ double RecoveryPace::bytes_for_each_taker(int provider, long takers, double upli
 	return seconds * rates_.range_bytes / std::max(range_s, retried_range_s);
 }
 
-// The bytes that arrive at a node to which these are offered. At most this many nodes provide to it at once, and those
-// that offer most are counted. No more arrives than its downlink carries and its storage writes. If it lacks fewer
-// bytes, it takes only those. Which of the nodes it asks is not known here, so each is taken to give a share of what it
-// takes, in proportion to its offer. The storage of each has read that share, and a load there takes that much longer.
+// The bytes that arrive at a node to which these are offered. The max_providers largest offers count, up to what its
+// downlink carries and its storage writes. Which of the nodes it asks is not known here, so each is taken to give a
+// share of what it takes, in proportion to its offer, and a load on that node's storage takes that much longer.
 double RecoveryPace::take_in(
 	int node, std::vector<Offer> offers, size_t max_providers, double missing_bytes, double seconds)
 {
@@ -464,7 +447,6 @@ double RecoveryPace::take_in(
 	return arrived_bytes;
 }
 
-// The time does not count while no node can provide the weights.
 void RecoveryPace::advance_pull(Pull &pull, const BytesByProvider &bytes_by_provider, double seconds)
 {
 	if (!pull.is_first_copy)
@@ -486,9 +468,7 @@ void RecoveryPace::advance_pull(Pull &pull, const BytesByProvider &bytes_by_prov
 		pull.weights.advance(take_in(pull.node, offers, offers.size(), missing_bytes, seconds), seconds);
 }
 
-// The providers that provide most count, as many as its downlink takes at once (Link::max_providers). The time in which
-// they are busy with first copies belongs to the refill. The time in which nobody has what its node is pulling does
-// not. While its node catches up on a request, less may come in, so that time says nothing of what is due.
+// While its node catches up on a request, less may come in, so that time says nothing of what is due.
 void RecoveryPace::advance_refill(int node, Refill &refill, const BytesByProvider &bytes_by_provider, double seconds)
 {
 	const bool has_provider =
@@ -518,8 +498,8 @@ bool RecoveryPace::can_provide(int node, const Pull &pull) const
 		cluster_.nodes[(size_t)node].storage.shards.count(pull.shard);
 }
 
-// Whether the shard waits for this pull: no other running node on the shard has the weights in its storage, and none
-// has a lower id, which would make it the one to pull first.
+// No other running node on the shard has the weights in its storage, and none has a lower id, which would make it the
+// one to pull first.
 bool RecoveryPace::is_first_copy(const Pull &pull) const
 {
 	return std::none_of(cluster_.nodes.begin(), cluster_.nodes.end(), [&](const SimulatedNode &simulated_node) {
@@ -561,7 +541,7 @@ void RecoveryPace::update_refill(int node)
 }
 
 // It is over once nothing is missing. Before that it ends if its node fails or is stopped, gets a first copy to pull,
-// or has something to pull that it did not have before.
+// or lacks something that it did not lack before.
 void RecoveryPace::end_refill_if_over(int node, const std::vector<ValueName> &missing, bool has_first_copy_to_pull)
 {
 	Refill &refill = refills_.at(node);
@@ -649,8 +629,7 @@ double RecoveryPace::bytes_of(const ValueName &object) const
 	return object.kind == ValueKind::weights ? rates_.shard_bytes : rates_.table_bytes;
 }
 
-// The object that its node would be pulling now if all had come as fast as it could. If the node is ahead of that, it
-// is the one the node is pulling.
+// If all had come as fast as it could. If the node is ahead of that, it is the last object missing.
 const ValueName &RecoveryPace::object_expected_now(const Refill &refill) const
 {
 	double arrived_bytes = refill.copies.total_bytes - refill.copies.bytes_not_expected;
@@ -693,8 +672,7 @@ bool RecoveryPace::is_catching_up(int node) const
 
 // ---- a request that some shard is behind
 
-// Looks whether every shard has a node that computes. If not, every request waits for that. Once it is so, each waiting
-// request begins to catch up.
+// While some shard has no node that computes, every request waits. Once each has one, they begin to catch up.
 void RecoveryPace::update_loaded_shards()
 {
 	std::set<int> shards;
@@ -721,9 +699,9 @@ void RecoveryPace::start_catching_up_if_behind(uint32_t request)
 	start_catching_up(request, recovering_[request]);
 }
 
-// Whether the most advanced node of some shard is behind the request by more than the current step, and the request has
-// a step left. One step behind is normal, as the shards of a stage do not end a step at the same time. The last step
-// made is taken from the KV caches and the tokens, not from the logs: a log may hold a value before its step ends.
+// Some shard's most advanced node is behind by more than the current step, and the request has a step left. One step
+// behind is normal, as the shards of a stage do not end a step at the same time. The logs do not count: a log may hold
+// a value before its step ends.
 bool RecoveryPace::is_behind(uint32_t request) const
 {
 	const int32_t last_step = truth_.last_produced_step(request, connected_nodes_);
@@ -732,8 +710,6 @@ bool RecoveryPace::is_behind(uint32_t request) const
 	return std::max(std::ranges::min(farthest_step_by_shard(request)), before_first_step) + 1 < last_step;
 }
 
-// Due: each step from where the shard furthest behind is to the last one made, and one more for each stage after the
-// first.
 void RecoveryPace::start_catching_up(uint32_t request, RecoveringRequest &recovering)
 {
 	recovering = { .phase = RecoveryPhase::catching_up,
@@ -749,7 +725,6 @@ void RecoveryPace::start_catching_up(uint32_t request, RecoveringRequest &recove
 		start_step(request, recovering, false);
 }
 
-// One more step. After a catch-up it also waits for logs to be written.
 void RecoveryPace::start_step(uint32_t request, RecoveringRequest &recovering, bool has_caught_up)
 {
 	const int32_t last_step = std::max(truth_.last_produced_step(request, connected_nodes_), before_first_step);
@@ -765,7 +740,7 @@ void RecoveryPace::start_step(uint32_t request, RecoveringRequest &recovering, b
 			rates_.stage_count * rates_.lone_value_delay_s + logs_s };
 }
 
-// A KV cache of the node is at another step. That may end the catch-up, or be the one more step.
+// A KV cache of the node is at another step.
 void RecoveryPace::record_recovery_step(int node, uint32_t request, RecoveringRequest &recovering)
 {
 	const auto add_part = [&](RecoveryPart part) {
@@ -810,7 +785,7 @@ void RecoveryPace::end_steady_steps(uint32_t request)
 	if (it == steady_steps_.end())
 		return;
 	const SteadySteps &steady = it->second;
-	// Fewer steps say too little about the pace.
+	// Fewer steps say too little about the pace. No formula gives the number.
 	constexpr int min_steady_steps = 5;
 	if (steady.last_step >= steady.first_step + min_steady_steps)
 		add_measured_part({ .part = RecoveryPart::steady,
@@ -831,7 +806,7 @@ std::vector<RecoveryPace::LoadedNode> RecoveryPace::nodes_with_loaded_shard() co
 	return computing;
 }
 
-// By shard: the last step in the KV cache of its most advanced node (no_step: no node on it computes).
+// no_step: no node on the shard computes.
 std::vector<int32_t> RecoveryPace::farthest_step_by_shard(uint32_t request) const
 {
 	std::vector<int32_t> farthest((size_t)cluster_.env.layout.S, no_step);
@@ -847,7 +822,7 @@ const RecoveryRates::Step &RecoveryPace::step_rates(uint32_t request, int32_t st
 										  : rates_.token_step;
 }
 
-// A step through every stage and the head. On each stage it also waits until the nodes have sent their values.
+// On each stage it also waits until the nodes have sent their values.
 double RecoveryPace::all_stages_step_s(uint32_t request, int32_t step) const
 {
 	const RecoveryRates::Step &rates = step_rates(request, step);
@@ -861,7 +836,7 @@ double RecoveryPace::all_stages_step_s(uint32_t request, int32_t step) const
 	double delayed_step_s = 0;
 	if (may_be_delayed) {
 		// The step also reads the table rows of the token before it. If every storage with a stage's tables is
-		// busy with copies, that read waits for a piece too, and only one step goes by for each piece.
+		// busy with copies, that read waits for a turn too, and only one step goes by for each turn.
 		const Copies copies = copies_under_way();
 		const int steps_per_turn = do_table_rows_wait_for(copies) ? 1 : max_unwritten_steps;
 		delayed_step_s = min_step_beside_copies_s(copies, log_s, steps_per_turn);
@@ -890,7 +865,6 @@ double RecoveryPace::with_requests_taking_turns_s(double step_s) const
 	return step_s * (double)std::max<size_t>(1, requests_to_progress_.size());
 }
 
-// By stage: the kind of device whose pace it has now (RecoveryRates::Step::pacing_device_kinds).
 std::vector<int> RecoveryPace::pacing_device_kinds() const
 {
 	std::vector<std::set<int>> kinds((size_t)cluster_.env.layout.S);
@@ -899,9 +873,9 @@ std::vector<int> RecoveryPace::pacing_device_kinds() const
 	return rates_.token_step.pacing_device_kinds(kinds);
 }
 
-// By stage: how many times a node sends each of its values in a step, for the shard whose nodes send most. The nodes of
-// a shard share the sending to every node on the other shards of their stage and on the next stage. With equally many
-// nodes on every shard this is 1, and it is never less.
+// How many times a node sends each of its values in a step, for the shard of the stage whose nodes send most: at least
+// 1, which it is with equally many nodes on every shard. The nodes of a shard share the sending to every node on the
+// other shards of their stage and on the next stage.
 std::vector<double> RecoveryPace::send_count_by_stage() const
 {
 	const Layout &layout = cluster_.env.layout;
@@ -914,7 +888,7 @@ std::vector<double> RecoveryPace::send_count_by_stage() const
 			continue;
 		const int stage = layout.stage(shard);
 		const int end = std::min((stage + 2) * layout.P, layout.S);
-		int shards = 0;  // those it sends to, and the nodes on them
+		int shards = 0;  // that it sends to, and the nodes on them
 		int nodes = 0;
 		for (int to = stage * layout.P; to < end; to++) {
 			if (to == shard)
@@ -930,15 +904,13 @@ std::vector<double> RecoveryPace::send_count_by_stage() const
 	return send_counts;
 }
 
-// The least a step takes while storages take in copies (0: none do). A storage reads or writes one piece at a time, and
-// what a step waits for goes before the next piece. So the write of a log waits for one piece, and this many steps go
-// by for each piece.
+// 0: no storage takes in a copy. A storage takes one turn after another, and what a step waits for goes before the next
+// turn of a copy. So the write of a log waits for one turn, and steps_per_turn steps go by for each.
 double RecoveryPace::min_step_beside_copies_s(const Copies &copies, double log_s, int steps_per_turn) const
 {
 	return copies.takers.empty() ? 0 : rates_.max_storage_turn_s / steps_per_turn + log_s;
 }
 
-// What the storages of running nodes lack of the layout's: written there, and read from the storages that have it.
 RecoveryPace::Copies RecoveryPace::copies_under_way() const
 {
 	Copies copies;
@@ -956,7 +928,7 @@ RecoveryPace::Copies RecoveryPace::copies_under_way() const
 	return copies;
 }
 
-// Whether, for some stage, every storage with its tables takes in or provides a copy.
+// For some stage, every storage with its tables takes in or provides a copy.
 bool RecoveryPace::do_table_rows_wait_for(const Copies &copies) const
 {
 	const auto can_read_at_once = [&](const SimulatedNode &simulated_node, int stage) {
@@ -973,8 +945,7 @@ bool RecoveryPace::do_table_rows_wait_for(const Copies &copies) const
 
 // ---- the cores
 
-// Adds the last second to each node that ran all through it, if a request should make progress. It counts as recovering
-// if something is lost, or if the node's own storage lacks something.
+// The last second, for each node that ran all through it, if a request should make progress.
 void RecoveryPace::count_cores(const std::set<int> &running)
 {
 	const bool is_recovering =
@@ -995,7 +966,7 @@ void RecoveryPace::count_cores(const std::set<int> &running)
 
 void RecoveryPace::add_busiest_core(RecoveryPart part, CoreShare CoreUse::*share)
 {
-	constexpr double min_core_seconds = 5;  // less says too little about the share
+	constexpr double min_core_seconds = 5;  // less says too little; no formula gives the number
 	int busiest = no_node;
 	double max_share = 0;
 	for (const auto &[node, core] : core_uses_) {
