@@ -131,7 +131,15 @@ void Node::input(uint64_t now, ComputeAnswer &&answer)
 		lane_.drop_kv_cache();
 		return true;
 	},
-			[&](ShardLoaded &loaded) { return hosted_shard_.finish_load(loaded.load_epoch, loaded.ok); },
+			// A load fails when the storage has no weights of a shard that the node took it to hold. So
+			// what the node says it holds is not so: the storage counts as lost, as with a read that fails.
+			[&](ShardLoaded &loaded) {
+		if (loaded.ok)
+			return hosted_shard_.finish_load(loaded.load_epoch);
+		if (loaded.load_epoch == hosted_shard_.load_epoch())
+			storage_.wipe_and_restart();
+		return false;
+	},
 		},
 		answer);
 	if (is_taken)

@@ -64,6 +64,9 @@ struct Settings {
 	int required_writers = 33;
 	// weights and tables are fetched in ranges of this many KiB, one storage read each
 	int range_kb = 512;
+	// The threads that every node computes with. A run's plan gives the number; it is no setting by name. A value's
+	// bits follow from it too: the model adds the parts of an attention in an order that its threads set.
+	int compute_threads = 1;
 	// 1: cached results are checked against their rules, and the process aborts on a difference (Verifier). For
 	// tests: it costs what caching saves. 0: off.
 	int verify = 0;
@@ -148,6 +151,8 @@ struct GroupConfig {
 	// The one optimization that all nodes must agree on, because it changes which values exist and who produces
 	// them. It is set only together with kept asks (make_group_config).
 	bool allreduce_slices = true;
+	// The threads a node computes with: with another number, a value of the same name has other bytes.
+	int compute_threads = 1;
 	ModelShape model;  // one entry per stage of the layout
 
 	int32_t count_ranges(uint64_t bytes) const { return (int32_t)((bytes + range_bytes - 1) / range_bytes); }

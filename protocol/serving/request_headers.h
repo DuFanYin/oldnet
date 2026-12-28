@@ -48,9 +48,11 @@ public:
 	// and the logs of every request that is not unfinished.
 	void restore(const std::vector<RequestMark> &marks, const std::vector<StoredLog> &stored);
 	// Merges what an endpoint reports: a node, or a requester of its own request. lowest_free_number: the sender's
-	// Datagram::lowest_free_request_number.
+	// Datagram::lowest_free_request_number. is_latest_word: the sender said nothing later that came already. How
+	// many tokens it holds is taken of such a word alone; the numbers it names are taken of any, since they only
+	// rise.
 	void merge_reports(int32_t sender, std::span<const RequestReport> reports, uint32_t lowest_free_number,
-		const IsAlive &is_alive);
+		bool is_latest_word, const IsAlive &is_alive);
 	// Takes the request itself or one of its tokens. False: it is not of the requester's latest request, it is held
 	// already, it is malformed or does not fit (request_fits), or it is a token and the request itself is not here.
 	bool put_value(const ValueName &name, std::vector<char> &&bytes);
@@ -95,8 +97,9 @@ public:
 	// ---- what the node tells others: only what is written
 	RequestReport report_for(int32_t requester) const;  // number 0: the requester is unknown
 	// The requester whose turn it is after `last` (no_node: there is none). The turns go round the requesters whose
-	// request itself is here, first those with an unwritten token. A complete one has its turn too: the node learns
-	// that a request has ended when it reports it to a node that knows a higher number.
+	// request itself is here, by requester: where one stands does not change as its tokens are written, so none is
+	// passed over. A complete one has its turn too: the node learns that a request has ended when it reports it to
+	// a node that knows a higher number.
 	int32_t next_requester(int32_t last) const;
 
 	// ---- the headers in the storage
@@ -163,16 +166,11 @@ private:
 		bool add_token(int32_t step);             // false: held already, or the step yields no token
 		bool record_token_written(int32_t step);  // false: not held, or written already
 	};
-	// A requester in the order of next_requester: first those with an unwritten token.
-	struct ReportOrder {
-		bool is_complete = false;  // every token is written
-		int32_t requester = no_node;
-		auto operator<=>(const ReportOrder &) const = default;
-	};
 	// bytes_per_requester covers the entry in entries_, those in queue_ and requesters_with_request_, and the one
 	// in HeaderSources.
 	static constexpr uint64_t entry_bytes = sizeof(RequesterEntry) + entry_overhead;
-	static constexpr uint64_t set_entry_bytes = sizeof(RequestId) + sizeof(ReportOrder) + 2 * entry_overhead;
+	static constexpr uint64_t set_entry_bytes =
+		sizeof(RequestId) + sizeof(std::pair<const int32_t, bool>) + 2 * entry_overhead;
 	static constexpr uint64_t holder_entry_bytes = sizeof(RequestReport) + entry_overhead;
 	static_assert(entry_bytes + set_entry_bytes + holder_entry_bytes <= bytes_per_requester);
 
@@ -194,8 +192,9 @@ private:
 	Logs &logs_;
 	NodeStorage &storage_;
 	const int n_ctx_;
-	std::map<int32_t, RequesterEntry> entries_;      // by requester
-	std::set<ReportOrder> requesters_with_request_;  // whose latest request itself is here
+	std::map<int32_t, RequesterEntry> entries_;  // by requester
+	// whose latest request itself is here: whether every token of it is written
+	std::map<int32_t, bool> requesters_with_request_;
 	std::set<RequestId, RequestOrder> queue_;
 	std::optional<LoadedRequest> loaded_;
 	std::vector<ValueName> &arrived_values_;

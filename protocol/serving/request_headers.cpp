@@ -74,14 +74,14 @@ RequestHeaders::RequesterEntry *RequestHeaders::find_latest(const RequestId &req
 
 // ---- what the node hears and receives
 
-void RequestHeaders::merge_reports(
-	int32_t sender, std::span<const RequestReport> reports, uint32_t lowest_free_number, const IsAlive &is_alive)
+void RequestHeaders::merge_reports(int32_t sender, std::span<const RequestReport> reports, uint32_t lowest_free_number,
+	bool is_latest_word, const IsAlive &is_alive)
 {
 	lowest_free_request_number_ = std::max(lowest_free_request_number_, lowest_free_number);
 	for (const RequestReport &report : reports) {
 		switch_to_latest_number(report.request);
 		const auto found = entries_.find(report.request.requester);
-		if (found == entries_.end())
+		if (found == entries_.end() || !is_latest_word)
 			continue;
 		RequesterEntry &entry = found->second;
 		const int32_t tokens = report.request == entry.request ? std::max(report.held_token_count, 0) : 0;
@@ -107,8 +107,7 @@ void RequestHeaders::switch_to_latest_number(const RequestId &request)
 	const RequestId previous = entry.request;
 	const bool was_here = entry.has_request();
 	entry.start_request(request);
-	for (const bool is_complete : { false, true })
-		requesters_with_request_.erase({ .is_complete = is_complete, .requester = request.requester });
+	requesters_with_request_.erase(request.requester);
 	queue_.erase(previous);
 	if (loaded_ && loaded_->id == previous)
 		loaded_.reset();
@@ -178,7 +177,7 @@ bool RequestHeaders::put_token(RequesterEntry &entry, const ValueName &name, con
 
 void RequestHeaders::add_to_queue(const RequesterEntry &entry)
 {
-	requesters_with_request_.insert({ .is_complete = false, .requester = entry.request.requester });
+	requesters_with_request_[entry.request.requester] = false;
 	if (entry.held_tokens.consecutive_count < entry.n_gen)
 		queue_.insert(entry.request);
 }
@@ -197,8 +196,7 @@ bool RequestHeaders::complete_if_all_written(const RequesterEntry &entry)
 {
 	if (!entry.has_request() || entry.written_tokens.consecutive_count < entry.n_gen)
 		return false;
-	requesters_with_request_.erase({ .is_complete = false, .requester = entry.request.requester });
-	requesters_with_request_.insert({ .is_complete = true, .requester = entry.request.requester });
+	requesters_with_request_[entry.request.requester] = true;
 	logs_.drop_logs_through(entry.request, storage_);
 	return true;
 }
@@ -278,8 +276,8 @@ std::optional<RequestId> RequestHeaders::choose_request(
 
 bool RequestHeaders::is_unfinished(const RequestId &request) const
 {
-	return find_latest(request) &&
-		requesters_with_request_.contains({ .is_complete = false, .requester = request.requester });
+	const auto found = requesters_with_request_.find(request.requester);
+	return find_latest(request) && found != requesters_with_request_.end() && !found->second;
 }
 
 int32_t RequestHeaders::consecutive_token_count(const RequestId &request) const
@@ -388,11 +386,10 @@ int32_t RequestHeaders::next_requester(int32_t last) const
 {
 	if (requesters_with_request_.empty())
 		return no_node;
-	const bool was_unfinished = requesters_with_request_.contains({ .is_complete = false, .requester = last });
-	auto next = requesters_with_request_.upper_bound({ .is_complete = !was_unfinished, .requester = last });
+	auto next = requesters_with_request_.upper_bound(last);
 	if (next == requesters_with_request_.end())
 		next = requesters_with_request_.begin();
-	return next->requester;
+	return next->first;
 }
 
 // ---- the headers in the storage

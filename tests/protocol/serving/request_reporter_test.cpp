@@ -33,7 +33,7 @@ struct HeldRequests {
 		for (int32_t requester : requesters) {
 			const RequestId request{ requester, 1 };
 			const RequestReport reports[] = { { request, 0 } };
-			headers.merge_reports(1, reports, 0, [](int32_t) { return true; });
+			headers.merge_reports(1, reports, 0, true, [](int32_t) { return true; });
 			headers.put_value(request_name(request), encode_request(Request{ request, 3, 8, { 5 } }));
 		}
 	}

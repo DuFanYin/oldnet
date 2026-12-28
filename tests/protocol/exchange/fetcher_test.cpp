@@ -297,7 +297,7 @@ TEST(fetcher_counts_the_memory_of_an_arriving_request)
 	const int32_t requester = asker.request.requester;
 	asker.receive_record(requester, before_first_step);
 	const RequestReport reports[] = { { asker.request, 0 } };
-	asker.headers.merge_reports(requester, reports, asker.now, [](int32_t) { return true; });
+	asker.headers.merge_reports(requester, reports, asker.now, true, [](int32_t) { return true; });
 	asker.fetcher.record_report(requester, reports[0]);
 	CHECK(nodes_asked_for(asker.make_asks(), request_name(asker.request)) == std::vector<int32_t>{ requester } &&
 		asker.fetcher.memory_bytes() == 0);

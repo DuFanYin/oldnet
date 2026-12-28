@@ -690,6 +690,7 @@ uint32_t make_group_id(const Layout &layout, const GroupConfig &group_config, co
 	digest.add_number(std::bit_cast<uint64_t>(group_config.link.up_mbit));
 	digest.add_number(std::bit_cast<uint64_t>(group_config.link.down_mbit));
 	digest.add_number((uint64_t)group_config.allreduce_slices);
+	digest.add_number((uint64_t)group_config.compute_threads);
 	digest.add_number(timing.refresh_interval);
 	digest.add_number(timing.failure_timeout);
 	digest.add_number(timing.gossip_interval);

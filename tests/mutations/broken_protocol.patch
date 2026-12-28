@@ -24,7 +24,7 @@ diff --git a/protocol/serving/request_headers.cpp b/protocol/serving/request_hea
 @@ -167,6 +167,13 @@
  void RequestHeaders::add_to_queue(const RequesterEntry &entry)
  {
- 	requesters_with_request_.insert({ .is_complete = false, .requester = entry.request.requester });
+ 	requesters_with_request_[entry.request.requester] = false;
 +	// broken: of one number, the smaller requester's alone is queued
 +	for (const RequestId &q : queue_)
 +		if (q.number == entry.request.number && q.requester < entry.request.requester)

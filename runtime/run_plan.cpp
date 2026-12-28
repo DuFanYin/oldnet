@@ -316,6 +316,7 @@ void PlanReader::fill_in()
 	for (auto &[stage, shape] : stages_)
 		plan_.shape.stages[(size_t)stage] = std::move(shape);
 	plan_.network.core = plan_.devices.nominal().core;
+	plan_.settings.compute_threads = plan_.threads;
 	// The times that follow from the network come before the settings, which may say one of them otherwise.
 	plan_.settings.n_ctx = n_ctx_;
 	set_from_network(plan_.settings, plan_.network);

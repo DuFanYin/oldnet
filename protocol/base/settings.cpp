@@ -78,6 +78,7 @@ GroupConfig make_group_config(const Settings &settings, const ModelShape &model)
 		},
 		// A slice is asked for before it is produced, so slices need kept asks.
 		.allreduce_slices = settings.allreduce_slices != 0 && settings.kept_asks != 0,
+		.compute_threads = settings.compute_threads,
 		.model = model,
 	};
 }

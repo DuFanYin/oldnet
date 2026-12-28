@@ -246,18 +246,18 @@ TEST(datagram_group_id_changes_with_what_all_nodes_agree_on)
 	Layout tables = layout;
 	tables.table_stages = { 0, 7 };
 	check_differs(tables, group_config, timing);
-	for (int setting = 0; setting < 7; setting++) {
+	for (int setting = 0; setting < 8; setting++) {
 		GroupConfig other_config = group_config;
-		int *counts[] = { &other_config.n_ctx, &other_config.max_requesters };
-		if (setting < 2)
+		int *counts[] = { &other_config.n_ctx, &other_config.max_requesters, &other_config.compute_threads };
+		if (setting < 3)
 			*counts[setting] += 1;
-		else if (setting == 2)
-			other_config.range_bytes *= 2;
 		else if (setting == 3)
-			other_config.link.one_way_delay_ns += 1;
+			other_config.range_bytes *= 2;
 		else if (setting == 4)
-			other_config.link.up_mbit = 20.5;
+			other_config.link.one_way_delay_ns += 1;
 		else if (setting == 5)
+			other_config.link.up_mbit = 20.5;
+		else if (setting == 6)
 			other_config.link.max_jitter_ns += 1;
 		else
 			other_config.allreduce_slices = false;

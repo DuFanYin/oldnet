@@ -38,6 +38,8 @@ TEST(plan_says_the_nominal_device)
 	CHECK(refuses("pad 21.4 21.4 0.4 sleep\n" + cache) && refuses("pad 21.4 21.4\n" + cache));
 	CHECK(refuses(pad) && refuses("pad 21.4 21.4 0\n" + cache) && refuses("threads 2\n" + pad + cache));
 	CHECK(!refuses("threads 2\n"));
+	// The threads are part of what the nodes must agree on.
+	CHECK(plan_from("threads 2\n").settings.compute_threads == 2 && plan_from("").settings.compute_threads == 1);
 
 	const device::StorageSpec storage = plan_from("storage_mbs 20\nstorage_ms 0.5\n").devices.at(0).storage;
 	CHECK(storage.rate_mbs == 20 && storage.latency_ms == 0.5);

@@ -200,6 +200,36 @@ TEST(node_ignores_what_a_failed_node_says_of_requests_until_it_echoes)
 	CHECK(fixture.lane.request() == request_b && fixture.lane.run_number() == 2);
 }
 
+// Node 3 says that it has every token of request a, and after that, that it has none. The first word comes after the
+// second: it counts for nothing, since the word that stands is the one said later, not the one that came later.
+TEST(node_ignores_what_a_node_said_of_requests_before_its_latest_word)
+{
+	OneNode fixture;
+	const RequestId request_a{ 5, 1 }, request_b{ 6, 1 };
+	fixture.begin_request(short_request(request_a));
+	fixture.receive_value(stage_output_name(request_a, 0, 0), stage_output_bytes(11, 'a'));
+	fixture.finish_step(33);
+	fixture.begin_request(short_request(request_b, 22));
+	const Datagram said_first = fixture.make_datagram(
+		{ .node = 3, .shard = 1, .is_loaded = false, .request_reports = { { request_a, 4 } } });
+	fixture.hear({ .node = 3, .shard = 1, .is_loaded = false, .request_reports = { { request_a, 0 } } });
+	fixture.receive(said_first);
+	CHECK(fixture.lane.request() == request_a && fixture.lane.run_number() == 1);
+	fixture.hear({ .node = 3, .shard = 1, .is_loaded = false, .request_reports = { { request_a, 4 } } });
+	CHECK(fixture.lane.request() == request_b && fixture.lane.run_number() == 2);
+}
+
+// The compute side says that the storage has no weights of the shard that the node loads. The node took the storage to
+// hold them, so the storage counts as lost. An answer to an earlier load changes nothing.
+TEST(node_wipes_its_storage_and_restarts_when_a_load_fails)
+{
+	OneNode fixture;
+	fixture.node.input(fixture.now, ShardLoaded(fixture.compute.epoch - 1, false));
+	CHECK(fixture.storage.restarts == 0);
+	fixture.node.input(fixture.now, ShardLoaded(fixture.compute.epoch, false));
+	CHECK(fixture.storage.restarts == 1);
+}
+
 // A requester is no node, so its word does not count. When a live node says the same, the node goes to the next
 // request.
 TEST(node_keeps_its_kv_cache_when_only_a_requester_has_every_token)

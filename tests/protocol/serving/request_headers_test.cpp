@@ -160,7 +160,7 @@ struct Node {
 	void receive_reports(std::initializer_list<RequestReport> reports, uint32_t lowest_free_number = 0,
 		int32_t sender = 1, const std::set<int32_t> &live_nodes = { 1, 2, 3 })
 	{
-		headers->merge_reports(sender, std::span(reports.begin(), reports.size()), lowest_free_number,
+		headers->merge_reports(sender, std::span(reports.begin(), reports.size()), lowest_free_number, true,
 			[&](int32_t node) { return live_nodes.count(node) > 0; });
 	}
 	void receive_request(const RequestId &request)  // hears of the request, then the request itself arrives
@@ -452,8 +452,8 @@ TEST(request_headers_hold_only_the_computed_request_in_memory)
 	CHECK(!node.headers->loaded_request(b1) && node.headers->memory_bytes() == 0);
 }
 
-// The turns go to the unfinished requests first, then to the complete ones. When a request ends, the turns of the
-// others go on. A request known only by name has no turn.
+// The turns go round the requesters whose request is here, by requester. When a request ends, the turns of the others
+// go on. A request known only by name has no turn.
 TEST(request_headers_report_news_once_and_requesters_in_turn)
 {
 	Node node;
@@ -479,7 +479,7 @@ TEST(request_headers_report_news_once_and_requesters_in_turn)
 	};
 	CHECK(news(4) == (std::vector<int32_t>{ 2, 3, 1, -101 }));
 	// a node that was told of none yet can start anywhere
-	CHECK(requesters_in_turn(-1, 6) == (std::vector<int32_t>{ 2, 1, 3, 2, 1, 3 }));
+	CHECK(requesters_in_turn(-1, 6) == (std::vector<int32_t>{ 1, 2, 3, 1, 2, 3 }));
 	node.receive_reports({ report_of_end(b1), { a2, 0 } });
 	node.write_all();
 	CHECK(news(3) == (std::vector<int32_t>{ 1, 0, -101 }) && node.own_report(a2) == report_of_name(a2));
@@ -487,6 +487,34 @@ TEST(request_headers_report_news_once_and_requesters_in_turn)
 	node.receive_reports({ report_of_end(c1), report_of_end(d1) });
 	node.write_all();
 	CHECK(requesters_in_turn(d1.requester, 1) == std::vector<int32_t>{ -101 });
+}
+
+// Requester 1's request is complete. Those of requesters 2 and 3 are completed and begun anew by turns, each just after
+// the node told of it. Requester 1 still has its turn: a turn goes by the requester, not by whether its tokens are
+// written.
+TEST(request_headers_pass_no_requester_over_while_others_finish_and_begin_requests)
+{
+	Node node;
+	uint32_t number[] = { 0, 1, 1, 1 };
+	const auto finish = [&](int requester) {
+		const RequestId request = request_of(requester, number[requester]);
+		while (node.headers->consecutive_token_count(request) < n_gen)
+			node.produce_token(request);
+		node.write_all();
+	};
+	for (int requester : { 1, 2, 3 })
+		node.receive_request(request_of(requester, 1));
+	finish(1);
+	finish(2);
+	int32_t last = request_of(3, 1).requester;  // (the node told of requester 3 last)
+	std::vector<int32_t> told;
+	for (int round = 0; round < 4; round++) {
+		const int finishing = round % 2 == 0 ? 3 : 2, beginning = 5 - finishing;
+		finish(finishing);
+		node.receive_request(request_of(beginning, ++number[beginning]));
+		told.push_back((last = node.headers->next_requester(last)) - 100);
+	}
+	CHECK(told == (std::vector<int32_t>{ 1, 2, 3, 1 }));
 }
 
 // After the restart, what the node said is still true, a request that it says is here is here, and no header or log is
@@ -701,7 +729,7 @@ TEST(request_headers_agree_after_random_events_and_faults)
 				if (requester > 0)
 					reports.push_back(from.headers->report_for(requester));
 			to.headers->merge_reports((int32_t)(&from - nodes.data()), reports,
-				from.headers->lowest_free_request_number(), [](int32_t) { return true; });
+				from.headers->lowest_free_request_number(), true, [](int32_t) { return true; });
 			for (const RequestReport &report : reports)
 				if (to.headers->is_behind(report) &&
 					from.headers->is_in_storage(request_name(report.request)))

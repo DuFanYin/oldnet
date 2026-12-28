@@ -109,6 +109,9 @@ public:
 	// The node's record if it has answered something sent after the stamp `since` (0: anything), in the incarnation
 	// it was last heard in. nullptr: not yet. The answer counts however old it is.
 	const PeerRecord *find_answer_after(int32_t node, uint64_t since) const;
+	// Whether the endpoint said this datagram before another of its datagrams that came already. What it says of
+	// things that change is then no longer so: the word said later stands, not the one that came later.
+	bool is_said_before_latest(const Datagram &datagram) const;
 	// Whether it ever sent this endpoint a datagram.
 	bool has_heard_from(int32_t endpoint) const;
 	Stamp echo_to(int32_t endpoint) const;

@@ -74,14 +74,14 @@ struct OneLane {
 	void load_weights()
 	{
 		hosted_shard.start_load(compute);
-		hosted_shard.finish_load(hosted_shard.load_epoch(), true);
+		hosted_shard.finish_load(hosted_shard.load_epoch());
 	}
 	// The lane is told to compute `request`. Only the name of the request is here.
 	void begin_request() { begin_request(request); }
 	void begin_request(const RequestId &request_id)
 	{
 		const RequestReport reports[] = { { request_id, 0 } };
-		headers.merge_reports(4, reports, 0, [](int32_t) { return true; });
+		headers.merge_reports(4, reports, 0, true, [](int32_t) { return true; });
 		lane.switch_request(request_id);
 	}
 	// The request itself arrives: a prompt of one step, and four tokens to produce.

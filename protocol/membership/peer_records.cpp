@@ -92,6 +92,12 @@ const PeerRecord *PeerRecords::find_answer_after(int32_t node, uint64_t since) c
 													      : nullptr;
 }
 
+bool PeerRecords::is_said_before_latest(const Datagram &datagram) const
+{
+	const PeerRecord *peer = find_record(datagram.sender);
+	return peer && datagram.stamp < peer->latest_stamp;
+}
+
 bool PeerRecords::has_heard_from(int32_t endpoint) const
 {
 	const PeerRecord *peer = find_record(endpoint);

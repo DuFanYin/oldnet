@@ -24,14 +24,11 @@ void HostedShard::start_load(ComputeSide &compute)
 	compute.load_shard(current_shard_, ++load_epoch_);
 }
 
-bool HostedShard::finish_load(uint32_t of_epoch, bool ok)
+bool HostedShard::finish_load(uint32_t of_epoch)
 {
 	if (of_epoch != load_epoch_)
 		return false;
-	if (ok)
-		loaded_shard_ = loading_shard_;
-	else
-		storage_version_ += stored_shards_.erase(loading_shard_);
+	loaded_shard_ = loading_shard_;
 	loading_shard_ = no_shard;
 	return true;
 }

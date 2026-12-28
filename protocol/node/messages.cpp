@@ -63,15 +63,17 @@ bool Node::handle_datagram(Datagram &&datagram)
 	// This comes before merge_reports: what the sender says of the requests counts by whether it is alive, and this
 	// very datagram may show that.
 	const RequestId computed_before = request_computed_by(datagram.sender);
+	const bool is_latest_word = !membership_.peer_records().is_said_before_latest(datagram);
 	const bool owes_datagram = membership_.record_datagram(datagram, now_);
 	// It computes another request now: its asks for the steps of the one before are dropped.
 	if (computed_before && request_computed_by(datagram.sender) != computed_before)
 		provider_.drop_step_asks(datagram.sender, computed_before);
 	request_headers_.merge_reports(datagram.sender, datagram.request_reports, datagram.lowest_free_request_number,
-		[this](int32_t node) { return is_alive(node); });
+		is_latest_word, [this](int32_t node) { return is_alive(node); });
 	update_request();
-	for (const RequestReport &report : datagram.request_reports)
-		fetcher_.record_report(datagram.sender, report);
+	if (is_latest_word)
+		for (const RequestReport &report : datagram.request_reports)
+			fetcher_.record_report(datagram.sender, report);
 	if (membership_.raise_incarnation_past_roster())
 		storage_.raise_incarnation(membership_.peer_records().incarnation.number);
 	fetcher_.record_answers(datagram);
