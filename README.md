@@ -1,74 +1,100 @@
-# OldNet
+# Yith
 
-OldNet runs a 35-billion-parameter language model, Qwen4-35B-A3B, on hundreds of tiny computers, none of which can hold more than a sliver of it. The computers can crash, pause, come back, or lose their network, and the model keeps answering. Every token it produces is exactly the same, bit for bit, as the token one big machine would produce.
+**Yith** is a protocol for running a language model that is far larger than any one node, on many nodes that may be destroyed at any time. A request in progress completes, with every token bit for bit what the model computed in one place would give, as long as every part of the model is still held by some surviving node. There is no leader, no quorum, no lease and no special node.
 
-Each computer, or **node**, has 200 MiB of memory, one slow CPU core (0.25 GHz), 0.5 GB/s of memory bandwidth, a link to a wide-area network (20 Mbit/s up, 100 down, 20 ms from any other node), and a microSD card for storage: about a Milk-V Duo 256M. The whole model is about a hundred times larger than one node's memory.
+This repository holds the protocol (`protocol/`), its specifications (`spec/`), and **OldNet**, its implementation: the model's computation, a runtime, a simulator and an emulator. The instance evaluated here is OldNet on one model and one kind of node, a 35-billion-parameter model on up to 1600 nodes of 200 MiB each. OldNet is a research prototype, and everything in it has run on one host.
 
-## The two questions
+## The problem
 
-1. **How fast can one request go?** The model is cut into 320 shards: 20 stages of two consecutive layers, each split 16 ways. With five shards stored on each node, which surviving many failures takes, 20 × 16 is the fastest layout that fits a node's 200 MiB, at about 6.1 s a token on the wide-area network by its cost rule (`model-info --layouts`; [compute.md](docs/compute.md#the-budgets-of-four-layouts)). Its measured speed comes with the final measurements. On a rack's network (2 ms between nodes), 224 nodes, 14 stages of 16, generated a token in 1.73 s, 5.4 times as fast as a single such node with enough memory for the whole model ([why 224](docs/results/fewest-nodes.md#why-224)).
-2. **How many nodes can fail?** Extra nodes therefore go to survival. Each shard is computed by a few nodes and stored on a few more: at 320k + 1 nodes, k copies of the model and the node that takes the client's role. The probability that the request still finishes when a fraction of the nodes is killed at once is computed exactly, as a curve. With five shards stored on each node: of 1601 nodes, three quarters killed at once, drawn at random, the request still finishes bit for bit with probability 95.6%, and with half of them killed it fails about once in 630,000 tries; 641 nodes need 321 of them, and with half killed (320, as many as can be) the request still finishes with probability 94.4%. For it to finish with probability 99%, at most 70.6% of 1601 nodes may be killed at random, and 42.0% of 641 ([surviving-kills.md](docs/results/surviving-kills.md), `survival-odds`). On the rack's network, with 512 nodes of 14 × 16 we killed 25%, 50% and 55% of them at once and the request still finished with every token right; so did 256 nodes with 10% killed and 448 with 25%.
+A model far larger than a node must be cut inside its layers and spread over many nodes. How many nodes it needs is fixed by the model and the node, and nodes beyond that number do not make a request faster. They are spares, and what spares are for is resilience: a request should complete even if most of the nodes are destroyed at once, and the model should stop only when some part of it is left on no node.
 
-## How it works
+Fault tolerance as it is usually built does not turn spares into that. It depends on a controller, a majority, or a client that must stay alive, and a majority, of any size, stops before half the nodes are gone.
 
-- **Sharding.** The model's layers are divided into stages, and each stage's layers are split across its shards. A token passes through the stages in turn; within a stage, the shards combine their partial results with all-reduces, always adding in the same order, so every node gets the same bits. Details: [compute.md](docs/compute.md).
-- **Values by name.** Everything nodes exchange has a name that fixes its bits, so a missing value can be taken from anyone who has it. Nothing needs to be agreed on beyond the nodes' own records of what they hold.
-- **Two decisions, one place.** The coordinator watches the nodes and makes the only two decisions: give a shard with no node a new node, and recompute the request when some shard has lost its KV cache. Checkpoints let a recomputation resume partway. The coordinator is a role one node takes on, and when that node fails another takes it over, so nothing outside the nodes has to survive. Details: [protocol.md](docs/protocol.md).
-- **Mistakes cost time, never tokens.** A step only runs on exactly the KV cache that came before it, so a wrong guess about a failure can slow a request down but cannot change its answer.
+## The idea
 
-## How it is tested
+Inference can be made deterministic: the same inputs in the same order give the same bits on every node. Each value a node computes is then fixed, bit for bit, by its name: which request, which step, which stage, which shard. Any surviving copy of a value serves, computing a value twice does no harm, and nothing has to be agreed on.
 
-All of this runs on one large host, with no special hardware and no GPU.
+Yith builds on that:
 
-- **The emulator** makes each node a real process in its own network namespace and memory-limited cgroup, connected by shaped network links. Each node charges itself the time the real device's CPU, memory and storage would take, so the timings are those of the device ([emulator.md](docs/emulator.md)).
-- **The simulator** runs the same protocol code for a whole network inside one process, with a simulated network and a stand-in model, so thousands of failure scenarios run in minutes ([simulation/](docs/simulation/README.md)).
-- **Exactness is checked everywhere.** The model is compared with llama.cpp tensor by tensor, and every run's tokens are compared with a reference computed in one place.
+- **A node moves forward only on what it holds.** It never acts on "nobody has this". It guesses that another node is gone only to repair, where a wrong guess costs time and nothing else.
+- **Values are kept, so no node steps back.** Each node logs what its steps took and produced until the request ends. A node that lost its state, or that takes over a shard, replays from the logs. No other node computes anything again.
+- **No node decides for another.** Every node keeps a roster of who is on which shard and what each storage holds, passed on by gossip. A shard left with no node is filled by a spare one, and each node works out for itself, from its own roster, whether it is the one to go. Nodes that work it out differently for a while cause extra moves and nothing worse.
+- **Values are pulled by name.** A node asks whoever may hold what it lacks, and asks another when one does not deliver. There are no sessions, sequence numbers or acknowledgements, because a value is the same whoever sends it and a value that arrives twice is stored once.
+- **Three optimizations, each with a switch.** With all of them off, every request still completes with the same tokens.
 
-## Read more
+[`protocol/README.md`](protocol/README.md) describes the rules as the code has them.
 
-The system:
+### What it promises, and on what
 
-- [system.md](docs/system.md): the big picture and a map of the code.
-- [compute.md](docs/compute.md): how the nodes divide the model's computation, how memory is budgeted, and how a node behaves like a slower device.
-- [protocol.md](docs/protocol.md): how nodes and coordinators keep requests going through failures.
-- [embedding.md](docs/embedding.md): how another system gives the protocol its network, compute and storage.
-- [models.md](docs/models.md): every model a number is predicted by: survival, a token's time, memory, the link, recovery.
-- [simulation/](docs/simulation/README.md): the simulator, its scenarios, and its random failure runs.
+- **Right.** Every token is bit for bit the reference's, whatever fails.
+- **Complete.** Once faults stop, a request completes whenever as many nodes are left as there are shards and each shard's weights are still in the storage of one of them. No scheme that stores whole copies of the weights can do with less.
 
-The emulator and the experiments:
+It takes for granted that all nodes compute the same bits (one kind of processor, one program), that nodes do not lie, that a node's storage is either intact or wholly lost, that nodes are destroyed at random and not picked, that the set of nodes is fixed, and that the requester, which is outside the nodes, is not lost for good.
 
-- [emulator.md](docs/emulator.md): how the emulator works, how to configure it, and what it cannot emulate.
-- [experiments.md](docs/experiments.md): how runs are made, what they measure, and the checks.
+It does not cover several requests computed at once (requests wait their turn), new nodes joining or lost copies being made again, nodes that lie, or a computation that is not stages of shards.
 
-Results:
+## The instance
 
-- [fewest-nodes.md](docs/results/fewest-nodes.md): which layout was fastest for one request on a rack's network, and why 224 nodes.
-- [surviving-kills.md](docs/results/surviving-kills.md): many nodes killed at once: the exact odds, the simulator, and 256 to 512 real nodes (on a rack's network, 224 shards).
-- [runtime-240-nodes.md](docs/results/runtime-240-nodes.md): the system on 240 nodes: prompts, recomputing, fetching shards, checkpoints, and the settings they decided.
-- [speed.md](docs/results/speed.md): the model against llama.cpp: the same numbers on one node, the same tokens with its layers split.
-- [baseline.md](docs/results/baseline.md): llama.cpp's RPC backend on the same kind of cluster, for comparison.
-- [emulator-checks.md](docs/results/emulator-checks.md): how faithful the emulator is.
+| | |
+|---|---|
+| model | Qwen4-35B-A3B at 4 bits (Q4_K_M), about 20 GiB |
+| node | 200 MiB of memory, one core at 0.25 GHz, 0.5 GB/s of memory bandwidth, a slow storage card (`duo256m` in `device/spec.h`) |
+| network | wide-area: 20 Mbit/s up and 100 down, 20 ms one way between any two nodes, one datagram in a thousand lost |
+| layout | 20 stages of 16 shards, 320 shards; each shard on 1 to 5 nodes, so 320 to 1600 nodes; each node stores the weights of 8 shards |
+
+The model is about a hundred times a node's memory, and no node holds one layer. The node is sized after a small single-board computer, but no such board was used: every node is an emulated process.
+
+What this instance shows so far. The measurements were made on 2026-12-28 on a program that is still being changed, and will be made again on the final one.
+
+- **How much may be destroyed** (computed exactly, `survival-odds`). Of 1600 nodes, 320 serve the model and 1280 are spare. With 1200 destroyed at random, the survivors can still serve every shard with probability 99.97%; with 800 destroyed, they cannot about once in 44 billion times. At 99% odds up to 1280 may be destroyed, 80.0%, which leaves one node a shard. For comparison, a scheme that needs a majority among each shard's five nodes would allow 24, 1.5%.
+- **What the protocol costs** (simulation). A token takes about 6.5 s at every size from 320 to 1600 nodes, against about 5.6 s for the same cut with a protocol that costs nothing (computed, `formulas/ideal_time.py`). Most of a token's time is the network's delay from stage to stage.
+- **After a strike** (simulation, 1600 nodes, struck 99 s into a short request). Every request completed with every token right. The next token came 2.8 s after 400 nodes were destroyed, 12.9 s after 800, 58.9 s after 1200 and 163.7 s after 1280. Nearly all of a long pause goes to pulling the weights of shards whose nodes were all destroyed.
+- **Real processes.** With 640 of 960 nodes destroyed, and with 960 of 1280, all 20 tokens equalled the reference. The pauses were 94.0 s and 90.0 s, against 90.4 s and 90.9 s in simulation, and the nodes moved to vacant shards 88 and 109 times, as in simulation. 1600 nodes have run in simulation only.
+
+## How it is checked
+
+Everything runs on one large host, with no GPU.
+
+- **Specifications** ([`spec/`](spec/README.md)). Eighteen TLA+ models in four layers, each small enough that the model checker tries every order in which things can happen, faults among them. A rule is in a model together with a broken variant that a named property must catch. Checked is not proved: the worlds are small, and the layers are joined by sentences that are read, not checked as one.
+- **The simulator** (`simulator/`) runs the same protocol code for a whole network inside one process, with a simulated network and devices and a stand-in model whose values are hashes with the real model's sizes and times. A run is repeatable from its seed, so a failure can be run again byte for byte. On every run an oracle checks, without reading the code's own judgements, the properties that a run can show.
+- **Real processes** (`runtime/`, `emulator/`). Each node is a process in its own network namespace and memory-limited cgroup, connected by shaped links, and computes the real model on real weights. Each node charges itself the time that the device's core, memory and storage would take, so the timings are the device's.
+- **Exactness.** The model is held against llama.cpp (`model-check`), and every run's tokens are compared with a reference computed in one place.
+- **The checks are checked.** A protocol broken on purpose (`tests/mutations/`) must be caught by the tests and by the oracle.
+
+The protocol's code does no input or output and reads no clock, so the simulator and the real processes run the same code, each with its own network, compute side and storage.
+
+## Limits
+
+- **One host.** The nodes and the wide-area network are emulated. Nothing has run on separate machines or on a real network. A node paces what it sends to its link's nominal rate, and there is no congestion control.
+- **One instance.** One model, one kind of node, one layout. Another shape was tried in simulation only.
+- **The same bits everywhere.** Processors that compute different bits are not supported.
+- **Fixed membership.** Destroyed nodes are not replaced and lost copies are not made again.
+- **Long requests.** A node that takes over a shard replays the request from its start, so a shard lost late pauses a long request for minutes. Snapshots are not built.
+- **Every node knows every node.** The roster and the liveness that nodes pass on grow with the number of nodes.
 
 ## Layout
 
 | path | what |
 |---|---|
+| `protocol/` | C++: Yith, every rule of it; no I/O, no clock, no model |
+| `spec/` | TLA+: the protocol's rules in models that are checked through |
+| `simulator/` | C++: `simulate`, a whole network in one process |
+| `runtime/` | C++: `compute-node` and `requester`, which run the protocol on the model and a real network; `model-info` |
 | `model/` | C++: the model on one node, on llama.cpp's ggml |
-| `device/` | C++: the small computer a node stands for, and how a node is charged its time; `pad-bench` |
-| `protocol/` | C++: every rule of the distributed system; no I/O, no clock, no model |
-| `runtime/` | C++: the `compute-node` and `requester` programs, which run the protocol on the model and a real network |
-| `simulator/` | C++: the `simulate` program, which runs a whole network in one process |
-| `emulator/` | Python: the emulator, its network and devices, and its own checks (`validate/`) |
-| `experiments/` | Python: runs of the system, the model against llama.cpp (with the C++ `model-check` and `dump-ref`), the llama.cpp baseline |
-| `tests/` | the whole system's checks, and `check.sh`, which runs every check of a change; each part's unit tests are beside its code |
-| `docs/` | the documentation, `results/` and `figures/` |
+| `planning/` | C++: `plan`, how the layers are divided and what a node's memory holds |
+| `device/` | C++: the small computer a node stands for, and how a node is charged its time; `device-info` |
+| `emulator/` | Python and C: the emulated nodes and network, and the emulator's own checks (`validate/`) |
+| `experiments/` | Python and C++: runs of the system, the model against llama.cpp (`model-check`, `dump-ref`), the playback page |
+| `formulas/` | Python and C++: the mathematical model of survival, time, memory and recovery; `survival-odds` |
+| `tests/` | the unit tests of every part, the checks of the code's structure, and `check.sh`, which runs every check of a change |
+| `common/` | what several parts share |
 | `third_party/llama.cpp` | not tracked: llama.cpp at commit `dd3417b`, whose ggml the C++ builds on |
 | `weights/` | not tracked: the model's GGUF files |
 | `runs/` | not tracked: every run's output |
 
 ## Getting started
 
-Everything runs inside a Docker container. The host needs Docker, KVM, and the `tun` and `vhost-net` devices. The container needs the `NET_ADMIN` and `SYS_ADMIN` capabilities and no AppArmor profile, since it creates network namespaces, traffic shapers and cgroups; it does not need `--privileged`.
+Everything runs inside a Docker container. The host needs Docker, KVM, and the `tun` and `vhost-net` devices. The container needs the `NET_ADMIN` and `SYS_ADMIN` capabilities and no AppArmor profile, since it creates network namespaces, traffic shapers and cgroups. It does not need `--privileged`.
 
 ```bash
 S=$PWD    # the repository's root; the container mounts it at the same path
@@ -97,13 +123,35 @@ docker exec oldnet sh -c 'cp -L weights/Qwen4-35B-A3B-Q4_K_M-0000?-of-00003.gguf
 
 A few things worth knowing:
 
-- **Give the container a fixed set of CPUs** (`--cpuset-cpus`), not a time quota (`--cpus`). When a quota runs out, the whole container stops until the next period, freezing every node at once. Eight cores with both hardware threads are enough for small runs; 240 emulated nodes used 24 cores. The set can be changed without recreating the container: `docker update --cpuset-cpus ... --memory ... oldnet`.
+- **Give the container a fixed set of CPUs** (`--cpuset-cpus`), not a time quota (`--cpus`). When a quota runs out, the whole container stops until the next period, which freezes every node at once. Eight cores with both hardware threads are enough for small runs. The set and the memory can be changed without recreating the container: `docker update --cpuset-cpus ... --memory ... oldnet`.
+- **Large runs of real processes are slowed down.** 960 nodes shared 20 hardware threads at 6 times slower than the device and took 136 GiB at their peak; 1280 nodes ran 8 times slower and took 172 GiB.
 - **The RAM disk** keeps load times steady: every node loads its shard from the model's files, and a shared disk can turn seconds into minutes. The experiments read from `/models-ram` when it is there, otherwise from `weights/`.
-- **Setting up nodes needs root** inside the container (`docker exec -u root oldnet ...`); building and everything else run as the default `ubuntu` user.
+- **Setting up nodes needs root** inside the container (`docker exec -u root oldnet ...`). Building and everything else run as the default `ubuntu` user.
 - **Never signal PID 1** inside the container (`docker-init`): the container would exit.
-- **Python** runs with uv (`pyproject.toml`, `uv.lock`). `emulator` and `experiments` are packages at the repository's root; run them from there as `uv run -m <package>[.<module>]`. Figures need the `plots` group (`uv run --group plots ...`).
+- **Python** runs with uv (`pyproject.toml`, `uv.lock`). `emulator`, `experiments` and `formulas` are packages at the repository's root; run them from there as `uv run -m <package>[.<module>]`.
+- **The model checker** is not in the Dockerfile yet. `spec/README.md` says what to install.
 
 ## Use
+
+The simulator needs neither the model nor root:
+
+```bash
+docker exec oldnet ./build/simulate --random 100 --hard     # 100 runs with random faults
+docker exec oldnet ./build/simulate --stages 20 --shards-per-stage 16 --replication 3 --extra-nodes 0 \
+  --shards-per-node 8 --profile simulator/profiles/qwen4-20x16.txt --n-gen 16 --prompt 7 --loss 0.001 \
+  --fault killrand:0.5@30 --seed 2                          # the instance at 960 nodes, half destroyed at 30 s
+```
+
+Real processes ([`experiments/run/`](experiments/run/__init__.py)):
+
+```bash
+docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --prompt p0 --prompt long0:150
+docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --fault kill:1@2
+docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --shards-per-stage 16 \
+  --replication 3 --shards-per-node 8 --cpus 14-23,46-55 --dilation 6 --n-gen 20 --timeout 400
+# 960 emulated nodes, 6 times slower than the device; --cpus names the hardware threads the nodes share, which the
+# container must have, and the container needs more memory than above (see "Getting started")
+```
 
 The emulator on its own:
 
@@ -115,22 +163,21 @@ docker exec -u root oldnet uv run -m emulator exec 3 -- ping -c 3 10.1.0.1
 docker exec -u root oldnet uv run -m emulator down
 ```
 
-Runs of the system ([experiments.md](docs/experiments.md)):
+The odds, computed exactly:
 
 ```bash
-docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --prompt p0 --prompt long0:150
-docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --fault kill:1@2
-docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --shards-per-stage 16 --shards-per-node 5 --nodes 641 --n-gen 32
+docker exec oldnet ./build/survival-odds --odds 1600 8 800 1200   # 1600 nodes storing 8 shards each, 800 or 1200 destroyed
+docker exec oldnet ./build/survival-odds --most 1600 8 0.99       # the most that may be destroyed at 99% odds
 ```
 
 Checks:
 
 ```bash
-docker exec -u root oldnet uv run -m emulator.validate all       # the emulator's own checks (nothing may be up)
-docker exec oldnet uv run -m experiments.llama.model_check             # the model equals llama.cpp, bit for bit
-docker exec oldnet uv run -m experiments.llama.model_check --split     # ... with split layers, in one process
-docker exec oldnet sh -c 'cd build && ctest'                     # the protocol's, the runtime's and the model's tests, the simulator's scenarios
-docker exec oldnet ./build/simulate --random 100 --hard          # 100 simulated runs with random failures
-docker exec oldnet tests/check.sh NAME [BASE] [--model] [--local]   # every check of a change, into runs/check/NAME/
-docker exec oldnet uv run --group lint ruff check                # Python lint
+docker exec oldnet sh -c 'cd build && ctest'                      # the unit tests and the simulator's scenarios
+docker exec -w $PWD oldnet spec/run.sh --fast                     # half of the specifications' configurations, a minute or two
+docker exec oldnet uv run -m experiments.llama.model_check        # the model against llama.cpp
+docker exec oldnet uv run -m experiments.llama.model_check --split   # ... with split layers, in one process
+docker exec -u root oldnet uv run -m emulator.validate all        # the emulator's own checks (nothing may be up)
+docker exec oldnet tests/check.sh [--quick] NAME [BASE]           # every check of a change, into runs/check/NAME/
+docker exec oldnet uv run --group lint ruff check                 # Python lint
 ```
