@@ -171,6 +171,17 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 			conditions.step_s));
 }
 
+// As many nodes at once as the protocol asks, which goes by its settings and not by the links as they are.
+TEST(build_has_as_many_providers_at_once_as_the_settings_say)
+{
+	SimulateOptions options = small_layout(16);
+	const Layout layout = layout_of(options);
+	CHECK_EQ(rates_of(options, layout, run_settings(options)).max_providers, 5);  // 100 down, 20 up
+	options.settings.up_mbit = 50;
+	options.given.insert("set up_mbit");
+	CHECK_EQ(rates_of(options, layout, run_settings(options)).max_providers, 2);
+}
+
 // Bursts of loss make the wait at the end of a range shorter only for what is lost, and never shorter than what is late
 // takes by itself: a range has 586 pieces, and some 58 of them are late if a tenth is.
 TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
@@ -312,7 +323,12 @@ TEST(build_gives_each_node_the_device_of_its_kind)
 	CHECK_EQ(devices.slowdown_of(devices.kind_or_nominal(7)).read_ratio, 3);
 	CHECK_EQ(devices.slowdown_of(devices.kind_or_nominal(7)).op_ratio, 3);
 	CHECK_EQ(devices.at(7).storage.rate_mbs, 20);
-	CHECK_EQ(devices.at(7).core.datagram_in_ns, devices.at(0).core.datagram_in_ns);
+	const device::CoreCosts &nominal_core = devices.at(0).core, &slow_core = devices.at(7).core;
+	CHECK(nominal_core.is_charged());
+	CHECK_EQ(slow_core.datagram_in_ns, 3 * nominal_core.datagram_in_ns);
+	CHECK_EQ(slow_core.datagram_out_ns, 3 * nominal_core.datagram_out_ns);
+	CHECK_EQ(slow_core.instruction_ps, 3 * nominal_core.instruction_ps);
+	CHECK_EQ(slow_core.message_instructions, nominal_core.message_instructions);
 	for (int node : { 0, 2, 3, 6 })
 		CHECK_EQ(devices.kind_or_nominal(node), 0);
 	CHECK(describe(options).contains(" kind old:1,4-5:mem-gbs=0.25,storage-mbs=10"), describe(options));

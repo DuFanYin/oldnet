@@ -197,6 +197,26 @@ TEST(simulated_cluster_requester_stopped_briefly_goes_on_with_its_request)
 	CHECK_EQ(sim->moments.count_of(Decision::begin), 1);
 }
 
+// What waits for a stopped endpoint was delivered when it arrived. What arrives for a frozen node is lost.
+TEST(simulated_cluster_counts_a_datagram_once)
+{
+	for (const int stopped : { 4, 22 }) {
+		const char *fault = stopped == 22 ? "stop:r0@10.5-60" : "stop:4@3-60";
+		const std::unique_ptr<SimulatedCluster> sim = build(one_request(fault), 1);
+		sim->run_until(s_to_ns(12.4));
+		const bool has_waiting = stopped == 22 ? !sim->requester(22).waiting_datagrams.empty()
+						       : !sim->nodes[4].device.waiting_datagrams.empty();
+		CHECK(has_waiting, fault);
+		const uint64_t delivered = sim->delivered_count;
+		sim->resume(stopped);
+		CHECK_EQ(sim->delivered_count, delivered, fault);
+	}
+	const std::unique_ptr<SimulatedCluster> frozen = build(one_request("freeze:4@3-60"), 1);
+	frozen->run_until(s_to_ns(12));
+	const uint64_t lost = frozen->network.lost_count;
+	CHECK(frozen->nodes[4].device.waiting_datagrams.empty() && lost > 0);
+}
+
 TEST(simulated_cluster_requester_stopped_before_its_request_starts_it_later)
 {
 	const std::unique_ptr<SimulatedCluster> sim = build(one_request("stop:r0@0.5-10"), 1);

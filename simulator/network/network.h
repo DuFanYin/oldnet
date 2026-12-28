@@ -20,13 +20,12 @@
 namespace simulator {
 
 // The nodes' network, without loss unless some is given, and what only a simulation sets.
-// A datagram larger than a packet goes in fragments of mtu - 20 bytes and is lost if one of them is. With burst_ms 0
-// each packet on an uplink is lost with probability `loss`, independently. Otherwise the uplink loses everything for
+// A datagram fits in one packet (device::min_mtu). With burst_ms 0 each datagram on an uplink is lost with probability
+// `loss`, independently. Otherwise the uplink loses everything for
 // `loss` of the time, in bursts of burst_ms on average (Gilbert's model), which pass even if the node sends nothing.
 struct NetworkConfig : device::NetworkSpec {
 	NetworkConfig() { loss = 0; }
 	double burst_ms = 0;
-	int mtu = 1500;
 	double duplicate_probability = 0;  // that a datagram is delivered twice
 	double late_probability = 0;       // that a datagram is up to max_late_s late
 	double max_late_s = 5;
@@ -112,10 +111,9 @@ private:
 	};
 
 	Rng &stream(std::vector<Rng> &streams, uint64_t use, int endpoint);
-	// Whether a packet that leaves the uplink at `at` is lost. For one sender, `at` must not go back between calls.
-	bool draw_packet_loss(int from, uint64_t at);
-	// Whether one of a datagram's packets is.
-	bool draw_loss(int from, size_t bytes, uint64_t at);
+	// Whether a datagram that leaves the uplink at `at` is lost. For one sender, `at` must not go back between
+	// calls.
+	bool draw_loss(int from, uint64_t at);
 
 	bool is_path_open(int from, int to, Counted counted) const;
 	bool has_path(int endpoint, Counted counted) const;  // from it to another endpoint, or back

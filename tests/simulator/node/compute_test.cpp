@@ -116,6 +116,19 @@ TEST(compute_reports_nothing_for_a_correct_step)
 	CHECK(driven.reported().empty());
 }
 
+// As on a real node, partial sums are added behind the work of the protocol and the kernel.
+TEST(compute_adds_partial_sums_once_the_core_is_free)
+{
+	DrivenCompute driven;
+	driven.wait_at_first_allreduce();
+	driven.node(0).device.charge_core(ms_to_ns(50));
+	driven.give(PartialSums(driven.first_partial_sums()));
+	driven.run_for_ms(40);
+	CHECK(driven.node(0).compute.steps.at(DrivenCompute::run_number).is_waiting);
+	driven.run_until([&] { return driven.node(0).compute.steps.empty(); });
+	CHECK(driven.reported().empty());
+}
+
 TEST(compute_reports_a_kv_cache_that_is_not_the_references)
 {
 	DrivenCompute driven;

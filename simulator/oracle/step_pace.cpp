@@ -202,7 +202,8 @@ void StepPace::end_steady_steps(uint32_t request)
 	if (it == steady_steps_.end())
 		return;
 	const SteadySteps &steady = it->second;
-	// Fewer steps say too little about the pace. No formula gives the number.
+	// One late step moves the ratio of n steps by 1/n of what it is late, so fewer steps say too little about the
+	// pace. Chosen by hand.
 	constexpr int min_steady_steps = 5;
 	if (steady.last_step >= steady.first_step + min_steady_steps)
 		measured_.add({ .part = RecoveryPart::steady,

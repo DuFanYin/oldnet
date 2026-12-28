@@ -17,7 +17,7 @@ diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
 +	return is_begun ? std::optional(step) : std::nullopt;
  }
  
- std::optional<ValueName> Lane::find_missing_rows() const
+ std::optional<ValueName> RequestRun::find_missing_rows() const
 diff --git a/protocol/serving/request_headers.cpp b/protocol/serving/request_headers.cpp
 --- a/protocol/serving/request_headers.cpp
 +++ b/protocol/serving/request_headers.cpp

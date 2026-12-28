@@ -17,10 +17,6 @@ namespace {
 constexpr uint64_t loss_stream = 0x6c6f730000ULL;
 constexpr uint64_t network_stream = 0x6e65740000ULL;
 
-// Of the packets that a datagram is lost by (NetworkConfig::mtu).
-constexpr int ip_header_bytes = 20;
-constexpr size_t udp_header_bytes = 8;
-
 }  // namespace
 
 Network::Network(const Layout &layout, const NetworkConfig &network_config, EventQueue &events, EndpointHost &hosts,
@@ -56,7 +52,7 @@ Rng &Network::stream(std::vector<Rng> &streams, uint64_t use, int endpoint)
 
 // In bursts, the uplink is in a good or a bad state, whose lengths are exponential: burst_ms on average for the bad
 // one, and for the good one what makes the uplink bad for `loss` of the time.
-bool Network::draw_packet_loss(int from, uint64_t at)
+bool Network::draw_loss(int from, uint64_t at)
 {
 	if (config.loss <= 0)
 		return false;
@@ -82,16 +78,6 @@ bool Network::draw_packet_loss(int from, uint64_t at)
 		link.until += draw_duration();
 	}
 	return link.is_bad;
-}
-
-bool Network::draw_loss(int from, size_t bytes, uint64_t at)
-{
-	const size_t packet_bytes = (size_t)(config.mtu - ip_header_bytes);
-	const size_t packet_count = (udp_header_bytes + bytes + packet_bytes - 1) / packet_bytes;
-	bool is_lost = false;
-	for (size_t packet = 0; packet < packet_count; packet++)
-		is_lost = draw_packet_loss(from, at) || is_lost;
-	return is_lost;
 }
 
 // ---- who reaches whom
@@ -205,7 +191,7 @@ void Network::send(int from, int to, std::vector<char> &&datagram)
 	const uint64_t up_at = occupy_uplink(from, datagram.size());
 	if (on_send)
 		on_send(from, to, datagram);
-	if (!can_reach(from, to) || draw_loss(from, datagram.size(), up_at)) {
+	if (!can_reach(from, to) || draw_loss(from, up_at)) {
 		lost_count++;
 		return;
 	}

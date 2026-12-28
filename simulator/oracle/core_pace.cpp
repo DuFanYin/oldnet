@@ -16,11 +16,19 @@ void CorePace::count_second(bool is_recovering)
 			const bool lacks_something = !facts_.truth.missing_objects(device.id).empty();
 			CoreShare &share = is_recovering || lacks_something ? core.recovering : core.steady;
 			share.seconds++;
-			share.busy_s += (device.core_charged_ns - core.last_charged_ns) / 1e9;
+			share.busy_s +=
+				(device.core_charged_ns - core.last_charged_ns) / 1e9 / core_slowdown(device.id);
 		}
 		core.power_epoch = device.power_epoch;
 		core.last_charged_ns = device.core_charged_ns;
 	}
+}
+
+double CorePace::core_slowdown(int node) const
+{
+	const device::Devices &devices = facts_.truth.cluster.env.devices;
+	const uint64_t nominal_ps = devices.nominal().core.instruction_ps;
+	return nominal_ps ? (double)devices.at(node).core.instruction_ps / (double)nominal_ps : 1;
 }
 
 void CorePace::on_run_end()
@@ -31,7 +39,9 @@ void CorePace::on_run_end()
 
 void CorePace::add_busiest_core(RecoveryPart part, CoreShare CoreUse::*share)
 {
-	constexpr double min_core_seconds = 5;  // less says too little; no formula gives the number
+	// Work counts when it is charged, not when it is done, so a short look can be off by what waits. Chosen by
+	// hand.
+	constexpr double min_core_seconds = 5;
 	int busiest = no_node;
 	double max_share = 0;
 	for (const auto &[node, core] : core_uses_) {

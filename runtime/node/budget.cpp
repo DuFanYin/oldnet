@@ -100,6 +100,17 @@ ModelBudget plan_budget(const RunPlan &plan)
 	return plan_budget(gguf, plan);
 }
 
+Stages plan_stages(const GgufModel &gguf, const RunPlan &plan)
+{
+	RunPlan sized = plan;
+	sized.settings.n_ctx = 49;
+	device::DeviceSpec device = plan.devices.kinds[0].spec;  // the nominal device
+	device.memory_bytes = 0;
+	sized.devices = device::Devices(device);
+	sized.graph_cap = device::compute_node.graph_cap_bytes();
+	return plan_budget(gguf, sized).stages();
+}
+
 void ModelBudget::print(FILE *file) const
 {
 	budget.print(file);

@@ -88,21 +88,9 @@ Shards shards_of(const GgufModel &gguf, const RunPlan &plan)
 	Shards shards;
 	shards.hparams.load(gguf);
 	shards.P = plan.layout.P;
-	// The division only says which shard of a stage is measured: a short context and no memory do for it, and a
-	// longer context takes long to size. So whether this budget fits says nothing of the run: each node asks that
-	// of the plan's own budget as it starts.
-	Settings settings = plan.settings;
-	settings.n_ctx = 49;
-	DeviceSpec device = plan.devices.kinds[0].spec;
-	device.memory_bytes = 0;
-	shards.stages = layout_budget(gguf,
-		{ .layout = plan.layout,
-			.network = plan.network,
-			.devices = Devices(device),
-			.settings = settings,
-			.is_timeout_set = plan.is_timeout_set,
-			.graph_cap = compute_node.graph_cap_bytes() })
-				.stages();
+	// The run's own stages, by its plan's division if it says one. Whether the plan fits its nodes is not asked
+	// here: each node asks that of the plan's budget as it starts.
+	shards.stages = plan_stages(gguf, plan);
 	return shards;
 }
 

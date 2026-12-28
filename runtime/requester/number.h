@@ -3,7 +3,10 @@
 // It is the time in tenths of a second, given once that tenth is over. So a process that begins after this one has sent
 // anything takes a higher one, however this one ended: the requests of a requester that runs on one machine have
 // numbers of their own across its restarts. That holds until the clock is set back, or passes 2^32 tenths, which it
-// does every 13.6 years.
+// does every 13.6 years (next in January 2038). After that a node that knows the requester's last request answers with
+// a higher number, which is taken instead (Requester::choose_number). A requester that hears first from a node that
+// does not know that request may be taken for an older one: it then ends with an error, never with another request's
+// tokens.
 #pragma once
 #include <chrono>
 #include <cstdint>

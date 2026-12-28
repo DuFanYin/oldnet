@@ -238,8 +238,9 @@ static void judge(
 }
 
 // Runs on for a time in which every node should have learned that the requests ended, and have dropped them. It counts
-// from the run's end, and longer from the last fault, so that a node that was cut off or stopped is reached again. No
-// formula gives the numbers. Returns what is still kept. What the nodes do meanwhile is not reported.
+// from the run's end, and longer from the last fault, so that a node that was cut off or stopped is reached again. The
+// numbers are chosen by hand: a refresh tells a node that a request ended, and a few are allowed for lost ones and for
+// word that goes by way of others. Returns what is still kept. What the nodes do meanwhile is not reported.
 static std::vector<std::string> run_on_and_find_unreleased(SimulatedCluster &cluster, const Oracle &oracle)
 {
 	cluster.env.record.verbose = false;

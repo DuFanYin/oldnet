@@ -66,10 +66,9 @@ UdpReadResult read_next(const common::FileDescriptor &socket)
 // second datagram for each column of how long ago the nodes were heard, 8 + 2. They are not a message a node.
 TEST(udp_socket_buffers_are_for_what_comes_in_two_ticks)
 {
-	const device::NetworkSpec network;
 	const Settings settings;
-	CHECK(max_messages_at_once(network, settings, layout_of(1)) == messages);
-	CHECK(max_messages_at_once(network, settings, layout_of(5)) == messages + 2 * 4 + 10);
+	CHECK(max_messages_at_once(settings, layout_of(1)) == messages);
+	CHECK(max_messages_at_once(settings, layout_of(5)) == messages + 2 * 4 + 10);
 	const UdpBuffers buffers = buffers_of_a_node();
 	CHECK(buffers.receive_bytes == (pieces_in + messages) * datagram_charge);
 	CHECK(buffers.send_bytes == (pieces_out + messages) * datagram_charge);

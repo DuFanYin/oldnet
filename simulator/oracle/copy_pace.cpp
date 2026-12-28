@@ -360,7 +360,7 @@ double CopyPace::bytes_of(const ValueName &object) const
 	return object.kind == ValueKind::weights ? rates_.shard_bytes : rates_.table_bytes;
 }
 
-// If all had come as fast as it could. If the node is ahead of that, it is the last object missing.
+// If all had come as fast as it could. If the node has that one already, the next that it lacks.
 const ValueName &CopyPace::object_expected_now(const Refill &refill) const
 {
 	double arrived_bytes = refill.copies.total_bytes - refill.copies.bytes_not_expected;
@@ -369,7 +369,7 @@ const ValueName &CopyPace::object_expected_now(const Refill &refill) const
 		if (arrived_bytes < 0 && std::ranges::contains(refill.missing, object))
 			return object;
 	}
-	return refill.missing.back();
+	return refill.missing.front();
 }
 
 bool CopyPace::can_provide(int provider, int taker, const ValueName &object) const

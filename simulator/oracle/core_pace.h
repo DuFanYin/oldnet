@@ -1,5 +1,6 @@
-// Times what the work of the protocol and the kernel takes of a core, while a request should make progress. It is the
-// share of the time that was looked at, on the node where it is largest:
+// Times what the work of the protocol and the kernel would take of a nominal core, while a request should make
+// progress. The limits are for how much work the protocol makes, so the time that a slower device's core takes over it
+// is counted as the nominal core's. It is the share of the time that was looked at, on the node where it is largest:
 // - core_steady: while the request goes on with nothing lost.
 // - core_recovery: while something is lost, or the node's own storage lacks something.
 #pragma once
@@ -27,7 +28,7 @@ public:
 private:
 	struct CoreShare {
 		double seconds = 0;
-		double busy_s = 0;  // with the work of the protocol and the kernel
+		double busy_s = 0;  // with the work of the protocol and the kernel, as a nominal core's time
 
 		double busy_share() const { return busy_s / seconds; }
 	};
@@ -38,6 +39,7 @@ private:
 		CoreShare recovering;
 	};
 	void add_busiest_core(RecoveryPart part, CoreShare CoreUse::*share);
+	double core_slowdown(int node) const;  // how many times longer its core takes than the nominal device's
 
 	const RecoveryFacts &facts_;
 	MeasuredParts &measured_;

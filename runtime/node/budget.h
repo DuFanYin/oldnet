@@ -43,6 +43,9 @@ ModelBudget layout_budget(const model::GgufModel &gguf, const planning::Deployme
 // metadata alone.
 ModelBudget plan_budget(const RunPlan &plan);
 ModelBudget plan_budget(const model::GgufModel &gguf, const RunPlan &plan);
+// The plan's stages alone, as plan_budget has them. They are reckoned with a short context and no memory, which do not
+// change the division and take little time to size, so whether the plan fits its nodes is not asked here.
+model::Stages plan_stages(const model::GgufModel &gguf, const RunPlan &plan);
 
 // The lines of a plan that say what its budget settles: the stages whose layers read a table, how many tokens the model
 // has, the model's shape, and the failure timeout (planning::run_settings). The plan has to say them, since a requester

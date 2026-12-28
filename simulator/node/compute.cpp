@@ -210,6 +210,7 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	steps.clear();
 	heads.clear();
 	is_loading = true;
+	loading_since = env_.queue.now;
 	is_loaded = false;
 	shard = loaded_shard;
 	load_epoch = epoch;
@@ -601,7 +602,8 @@ FakeCompute::FakeStep *FakeCompute::find_waiting(
 	return is_this_step && of_run.is_waiting && of_run.allreduce == allreduce ? &of_run : nullptr;
 }
 
-// The partial sums are checked even if no step waits. The protocol gets the sum before the step's next partial sum.
+// The partial sums are checked even if no step waits. As on a real node they are added once the core is free, and the
+// step goes on then. The protocol gets the sum before the step's next partial sum.
 void FakeCompute::add(
 	FakeStep *waiting, int32_t step, uint32_t allreduce, const std::vector<std::vector<char>> &partial_sums)
 {
@@ -618,10 +620,14 @@ void FakeCompute::add(
 	}
 	if (!waiting)
 		return;
-	device_.call_after(0, [this, ticket = ticket_of(waiting->job), allreduce, sum = *sum]() mutable {
+	when_core_is_free([this, ticket = ticket_of(waiting->job), allreduce, sum = *sum]() mutable {
+		// The step may have been dropped meanwhile.
+		FakeStep *step = find_waiting(ticket.run_number, ticket.kv_cache_version, ticket.step, allreduce);
+		if (!step)
+			return;
+		take_sum(*step, sum);
 		give_sum(ticket, allreduce, std::move(sum));
 	});
-	take_sum(*waiting, *sum);
 }
 
 std::expected<std::vector<char>, std::string> FakeCompute::sum_of(

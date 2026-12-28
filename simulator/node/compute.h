@@ -70,6 +70,7 @@ struct FakeComputeState {
 	std::map<uint32_t, FakeStep> heads;  // the head jobs
 	bool is_hung = false;                // the `hang` fault: nothing more is computed
 	bool is_busy = false, is_loading = false;
+	uint64_t loading_since = 0;  // when the load under way was asked for
 	bool is_loaded = false;
 	// Whether its storage held its stage's tables when the load began. If so, it reads the rows of its steps
 	// itself. If not, the rows come with each step, even if its storage has obtained the tables since.
@@ -124,8 +125,8 @@ private:
 	uint64_t stretch_ns(const FakeStep &step) const;  // its next stretch, with the core to itself
 	void end_stretch_at(uint64_t at);
 	void on_stretch_end(uint64_t of_stretch);
-	// For adding a slice. Its time is not charged, but like a stretch it waits for the work of the protocol and the
-	// kernel.
+	// For adding partial sums, or a slice of each. Like a stretch it waits for the work of the protocol and the
+	// kernel. The time of the adding itself is not charged.
 	void when_core_is_free(std::function<void()> &&callback);
 
 	// ---- a step, from its start to its end

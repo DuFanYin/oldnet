@@ -17,10 +17,10 @@ diff --git a/protocol/exchange/fetcher.cpp b/protocol/exchange/fetcher.cpp
  	if (hook_)
  		hook_->on_nodes_changed(changed_nodes);
 -	const std::vector<ValueName> log_backfill =
--		find_log_backfill(env_, lane, holders_.max_stage_log_step(), weights_slot_count);
+-		find_log_backfill(env_, run, holders_.max_stage_log_step(), weights_slot_count);
 +	const std::vector<ValueName> log_backfill = find_log_backfill(
-+		env_, lane, holders_.max_stage_log_step(), 0);  // broken: its shard's weights take no place first
- 	const RunContext run_context{ .lane = lane,
++		env_, run, holders_.max_stage_log_step(), 0);  // broken: its shard's weights take no place first
+ 	const RunContext run_context{ .run = run,
  		.hosted_shard = hosted_shard_,
  		.on_demand_values = *on_demand_values_,
 diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for_peers.cpp
@@ -28,7 +28,7 @@ diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for
 +++ b/protocol/exchange/reads_for_peers.cpp
 @@ -54,8 +54,11 @@
  
- RunValues::Bytes ReadsForPeers::find_bytes(const ValueName &name, Priority priority) const
+ SharedBytes ReadsForPeers::find_bytes(const ValueName &name, Priority priority) const
  {
 -	const auto found = started_.find({ priority, name });
 -	return found != started_.end() ? found->second.bytes : nullptr;

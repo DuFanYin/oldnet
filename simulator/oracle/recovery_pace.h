@@ -9,7 +9,8 @@
 //   a node's news reaches all, twice, because two nodes may move to the same shard; and the ask for the word that a
 //   node needs before it leaves its shard. The timeout counts from the last failure, or from when a node last ran
 //   again: that node may be the one to move, and it has to listen as long.
-// - loaded: from when a node's storage has the weights of its shard until its compute side has them. Due: the read, and
+// - loaded: from when a node's storage has the weights of its shard until its compute side has them. Due: what is left
+//   of the read of the shard that it came from, because a load begins when the one before it is over; the read; and
 //   what the storage reads meanwhile for the nodes that pull from it.
 //
 // Nothing is timed while the running nodes do not all reach each other or cannot compute a request. A part is dropped
@@ -65,11 +66,15 @@ private:
 		int shard = protocol::no_shard;
 		NodeActivity activity = NodeActivity::none;
 		bool is_down = false;  // it failed or was stopped, and has not run since
+		// It came while its storage still read the shard that it left: how long that read takes from `since`
+		// on.
+		double read_ahead_s = 0;
 	};
 	void update_node(int node);
 	void record_arrival(int node, WatchedNode &state);
 	void record_pulled(int node, WatchedNode &state);
 	void record_loaded(int node, WatchedNode &state);
+	double rest_of_load_s(int node) const;
 
 	// ---- a shard with no node
 	struct VacantShard {

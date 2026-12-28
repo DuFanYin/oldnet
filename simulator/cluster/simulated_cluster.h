@@ -96,13 +96,6 @@ struct SimulatedCluster final : EndpointHost {
 			waiting_datagrams.clear();
 		}
 		void stop() { power = Power::stopped; }
-		// It takes, through hosts, what arrived while it was stopped.
-		void resume(EndpointHost &hosts)
-		{
-			power = Power::running;
-			for (WaitingDatagram &datagram : std::exchange(waiting_datagrams, {}))
-				hosts.deliver(endpoint, datagram.from, std::move(datagram.bytes));
-		}
 	};
 	struct RequestPlan {
 		std::vector<int32_t> prompt;

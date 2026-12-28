@@ -19,11 +19,11 @@ struct PartInfo {
 constexpr PartInfo part_infos[] = {
 	{ .name = "replaced", .description = "was sent there", .max_ratio = 1.25 },
 	{ .name = "pulled", .description = "pulled its weights", .max_ratio = 3.5 },
-	// A node may move while it loads its shard. Its new load waits until that read is over.
 	{ .name = "loaded", .description = "loaded them", .max_ratio = 2.1 },
 	{ .name = "caught-up", .description = "caught up last", .max_ratio = 2.5 },
 	{ .name = "resumed", .description = "went a step on", .max_ratio = 2 },
 	{ .name = "steady", .description = "went on", .max_ratio = 2 },
+	// The rules only bound it by as many times as nodes are taken from at once, which is looser.
 	{ .name = "refilled", .description = "took its storage's shards in again", .max_ratio = 2.75 },
 	{ .name = "core-steady", .description = "in which a request went on", .max_ratio = 0.15 },
 	{ .name = "core-recovery", .description = "in which one recovered", .max_ratio = 0.53 },

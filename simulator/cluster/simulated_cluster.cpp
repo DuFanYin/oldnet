@@ -380,10 +380,14 @@ bool SimulatedCluster::is_running(int endpoint) const
 	return device.incarnation > 0 && device.power == Power::running;
 }
 
+// A stopped endpoint's kernel still takes them and keeps them for it. A frozen node's does not.
 bool SimulatedCluster::can_take_datagrams(int endpoint) const
 {
-	return network.is_node(endpoint) ? nodes[(size_t)endpoint].device.incarnation > 0
-					 : requester(endpoint).current_request_index >= 0;
+	if (!network.is_node(endpoint))
+		return requester(endpoint).current_request_index >= 0;
+	const SimulatedDevice &device = nodes[(size_t)endpoint].device;
+	const bool is_frozen = device.power == Power::stopped && device.is_frozen;
+	return device.incarnation > 0 && !is_frozen;
 }
 
 void SimulatedCluster::record_address(int node, int requester)
@@ -403,12 +407,12 @@ void SimulatedCluster::deliver(int to, int from, std::vector<char> &&bytes)
 
 void SimulatedCluster::deliver_to_requester(int endpoint, int from, std::vector<char> &&datagram)
 {
-	env.record.mix_into_hash((uint64_t)endpoint << 32 ^ (uint64_t)(uint32_t)from << 8 ^ datagram.size());
 	SimulatedRequester &taker = requester(endpoint);
 	if (taker.power == Power::stopped) {
 		taker.waiting_datagrams.push_back(WaitingDatagram{ .from = from, .bytes = std::move(datagram) });
 		return;
 	}
+	env.record.mix_into_hash((uint64_t)endpoint << 32 ^ (uint64_t)(uint32_t)from << 8 ^ datagram.size());
 	Requester &process = *requests[(size_t)taker.current_request_index].process;
 	const size_t before = process.tokens().tokens.size();
 	process.receive_datagram(env.queue.now, from, std::move(datagram));
@@ -508,8 +512,7 @@ void SimulatedCluster::stop_node(int node, bool is_frozen)
 	env.record.write_event("run", common::Line("stop").put("node", node).put("frozen", is_frozen));
 }
 
-// What arrived in the meantime is delivered again here. So it counts twice in delivered_count, and a requester's is
-// mixed into the hash twice.
+// The endpoint takes what arrived in the meantime. That was delivered when it arrived, and counts once.
 void SimulatedCluster::resume(int endpoint)
 {
 	if (network.is_node(endpoint)) {
@@ -517,14 +520,16 @@ void SimulatedCluster::resume(int endpoint)
 		if (node.device.power != Power::stopped)
 			return;
 		env.record.write_event("run", common::Line("cont").put("node", endpoint));
-		node.resume(*this);
+		node.resume();
 		return;
 	}
 	SimulatedRequester &resumed = requester(endpoint);
 	if (resumed.power != Power::stopped)
 		return;
 	env.record.write_event("run", common::Line("cont").put("requester", endpoint));
-	resumed.resume(*this);
+	resumed.power = Power::running;
+	for (WaitingDatagram &datagram : std::exchange(resumed.waiting_datagrams, {}))
+		deliver_to_requester(endpoint, datagram.from, std::move(datagram.bytes));
 	start_requests_on_resume(resumed);
 }
 

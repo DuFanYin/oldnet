@@ -105,11 +105,11 @@ void SimulatedNode::freeze()
 	device.is_frozen = true;
 }
 
-void SimulatedNode::resume(EndpointHost &hosts)
+void SimulatedNode::resume()
 {
 	device.power = Power::running;
 	for (WaitingDatagram &datagram : std::exchange(device.waiting_datagrams, {}))
-		hosts.deliver(device.id, datagram.from, std::move(datagram.bytes));
+		receive(datagram.from, std::move(datagram.bytes));
 	for (const std::function<void()> &call : std::exchange(device.calls_on_resume, {}))
 		call();
 	device.schedule_core_turn();
@@ -134,9 +134,8 @@ protocol::StorageDiff SimulatedNode::storage_diff_at_load() const
 
 void SimulatedNode::receive(int from, std::vector<char> &&datagram)
 {
-	if (device.power == Power::stopped) {
-		if (!device.is_frozen)
-			device.waiting_datagrams.push_back({ .from = from, .bytes = std::move(datagram) });
+	if (device.power == Power::stopped) {  // and not frozen: the network gives a frozen node nothing
+		device.waiting_datagrams.push_back({ .from = from, .bytes = std::move(datagram) });
 		return;
 	}
 	const WorkMeter::Input kind = input_kind(env_.model.content_of(datagram));

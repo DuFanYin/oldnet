@@ -43,8 +43,7 @@ inline UdpBuffers udp_buffers(int64_t received_datagrams, int64_t sent_datagrams
 // No room is kept for a rare burst, such as every node of two stages asking the only holder of a log at once. A full
 // buffer loses a datagram, and what is lost is asked for again.
 constexpr int max_gossip_partners = 8;
-int64_t max_messages_at_once(
-	const device::NetworkSpec &network, const protocol::Settings &settings, const protocol::Layout &layout);
+int64_t max_messages_at_once(const protocol::Settings &settings, const protocol::Layout &layout);
 // The buffers of a node's socket: what its link carries each way in two ticks, in datagrams of the smallest MTU, and
 // max_messages_at_once. Two ticks, because a node is called at least once a tick and gives its uplink work for one tick
 // ahead (Node::use_free_uplink).

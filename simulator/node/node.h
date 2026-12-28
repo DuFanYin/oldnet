@@ -33,10 +33,10 @@ struct SimulatedNode {
 
 	void start();  // a new process, with an empty memory
 	void power_off();
-	void stop();                       // its process does not run; its kernel still queues what arrives
-	void freeze();                     // its kernel does not run either: what arrives is lost
-	void resume(EndpointHost &hosts);  // it takes, through hosts, what its kernel queued
-	void wipe();                       // only while off: its storage, incarnation included
+	void stop();    // its process does not run; its kernel still queues what arrives
+	void freeze();  // its kernel does not run either: what arrives is lost
+	void resume();  // it takes what its kernel queued
+	void wipe();    // only while off: its storage, incarnation included
 	void receive(int from, std::vector<char> &&datagram);
 	// The storage report that its own steps go by: the tables count as they were when its weights were loaded
 	// (HostedShard::storage_diff_for_steps).

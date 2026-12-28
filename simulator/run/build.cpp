@@ -23,7 +23,8 @@ Layout layout_of(const SimulateOptions &options)
 	return make_block_layout(options.G, options.P, nodes, options.shards_per_node);
 }
 
-// --slow: how many times as long memory and CPU take. No formula gives it.
+// --slow: how many times slower the device's CPU, memory and core are (device/kinds.h). Chosen by hand; a real run
+// says its own (--kind ...:slow=X).
 static constexpr double slow_node_times = 3;
 
 static void add_slow_nodes(
@@ -41,6 +42,12 @@ static void add_slow_nodes(
 	spec.memory_gbs /= slow_node_times;
 	// ops is what the device takes beyond the host's CPU, for each ns that the host takes.
 	spec.extra_ns_per_op_ns = (1 + spec.extra_ns_per_op_ns) * slow_node_times - 1;
+	// The core: the kernel's work on a datagram and each instruction of the protocol. A message has as many
+	// instructions.
+	const auto slowed = [](uint64_t cost) { return (uint64_t)std::llround((double)cost * slow_node_times); };
+	spec.core.datagram_in_ns = slowed(spec.core.datagram_in_ns);
+	spec.core.datagram_out_ns = slowed(spec.core.datagram_out_ns);
+	spec.core.instruction_ps = slowed(spec.core.instruction_ps);
 	devices.add("slow", spec, slow);
 }
 
@@ -211,7 +218,8 @@ struct RunFacts {
 		  devices(devices_of(options))
 	{
 	}
-	// Times are divided by the share that arrives, so lost_share() must stay below 1. No formula gives the 0.9.
+	// Times are divided by the share that arrives, so lost_share() must stay below 1. The 0.9 is chosen by hand:
+	// any value well above the loss of a run that can finish does.
 	static constexpr double max_lost_share = 0.9;
 	// The share of datagrams that are lost, or so late that they are asked for again.
 	double lost_share() const
@@ -280,10 +288,9 @@ static double max_recovery_step_s(const RunFacts &facts, int tokens)  // on the 
 // - detect_s: a shard is found lost a failure timeout after its nodes were last heard, and the node that moves to it
 //   needs another node's word. It may leave its own shard with no node, and another has to follow. An unrelated node
 //   may fail meanwhile, and every node has to be heard again. The numbers of timeouts and refresh intervals are taken
-//   to cover all of this. No formula gives them.
-// - pull_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written as fast as
-// it
-//   is read.
+//   to cover all of this. They are chosen by hand.
+// - pull_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written as fast
+//   as it is read.
 // - load_s: the shard is read after the read that the storage is at.
 // - token_s, chunk_s: a step on the slowest stage and the slowest device: its compute and its waits; what it sends, to
 //   each node of the shard that takes it; its values written and read; and at each wait, asking again until the last
@@ -416,8 +423,7 @@ RecoveryRates rates_of(const SimulateOptions &options, const Layout &layout, con
 	}
 	rates.first_answer_s = 2 * facts.conditions.one_way_delay_s + facts.conditions.tick_s;
 	rates.stage_count = layout.G;
-	rates.max_providers =
-		Link{ .up_mbit = facts.network.up_mbit, .down_mbit = facts.network.down_mbit }.max_providers();
+	rates.max_providers = make_group_config(settings, {}).link.max_providers();  // as the protocol goes by it
 	// The nodes of two stages may have the value. The one that asks is one of them.
 	const double candidates = 2.0 * layout.N / layout.G;
 	const double ask_round_s = (candidates - 1) * settings.retry_interval_ms / 1e3;
@@ -502,7 +508,8 @@ static double slowest_step_s(const SimulateOptions &options, const SimulationEnv
 	return step_s;
 }
 
-// Generous on purpose; no formula gives the margins. For each request: the gap before it, and steps_margin times its
+// It only ends a run that would not end by itself, so it is generous: the margins and timeouts_per_fault are chosen by
+// hand. For each request: the gap before it, and steps_margin times its
 // steps. For each fault: failure timeouts, a shard pulled at a fraction of the slower link and read, and the steps of
 // the longest request again. All of this counts from the last fault, which moves later when a fault aimed at a moment
 // falls due.

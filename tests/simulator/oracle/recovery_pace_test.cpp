@@ -145,8 +145,8 @@ struct HandSetCluster {
 	RecoveryPace pace;
 	std::set<uint32_t> unfinished_requests{ 1 };  // that should make progress
 
-	explicit HandSetCluster(const RecoveryRates &rates = round_rates())
-		: sim(build(one_token_a_step(), 1)),
+	explicit HandSetCluster(const RecoveryRates &rates = round_rates(), const std::vector<int> &slow_nodes = {})
+		: sim(build(one_token_a_step(slow_nodes), 1)),
 		  truth(*sim),
 		  pace(truth, rates)
 	{
@@ -156,9 +156,10 @@ struct HandSetCluster {
 		}
 		look();
 	}
-	static SimulateOptions one_token_a_step()
+	static SimulateOptions one_token_a_step(const std::vector<int> &slow_nodes = {})
 	{
 		SimulateOptions options = with({});
+		options.slow_nodes = slow_nodes;
 		options.requests = 2;
 		options.prompt = 1;
 		return options;
@@ -974,6 +975,28 @@ TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 	two.look();
 	walk(two, 5);
 	CHECK(two.measured_once(RecoveryPart::steady, 5, 2 * 5 * 3), two.str());
+}
+
+// Node 7 is of the slow kind, whose core takes three times as long over the same work. Its 0.3 s a second count as the
+// 0.1 s that the work would take of a nominal core.
+TEST(recovery_pace_counts_a_slow_core_as_the_nominal_cores_time)
+{
+	RecoveryRates two_kinds = round_rates();
+	two_kinds.storage_by_device_kind.push_back(two_kinds.storage_by_device_kind[0]);
+	two_kinds.token_step.stages.assign(3, { .compute_s = { 1, 1 } });
+	two_kinds.token_step.head_s = { 0, 0 };
+	two_kinds.chunk_step = two_kinds.token_step;
+	HandSetCluster cluster(two_kinds, { 7 });
+	cluster.reach_step(cluster.truth.connected_nodes(), 0);
+	for (int32_t step = 1; step <= 5; step++) {
+		cluster.sim->nodes[7].device.core_charged_ns += s_to_ns(0.3);
+		cluster.pass(1);
+		cluster.reach_step(cluster.truth.connected_nodes(), step);
+	}
+	cluster.pace.on_run_end();
+	const std::vector<MeasuredPart> core = cluster.measured(RecoveryPart::core_steady);
+	CHECK(core.size() == 1 && core[0].node == 7 && is_near(core[0].took_s, 0.5) && is_near(core[0].expected_s, 5),
+		cluster.str());
 }
 
 // A shard with no node, and a load, while a running node cannot be reached or the nodes cannot compute a request. A

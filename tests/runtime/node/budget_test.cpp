@@ -4,8 +4,28 @@
 #include <string>
 #include <vector>
 
+#include "model/gguf_model.h"
+#include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
+#include "tests/check.h"
+#include "tests/model/tiny_model.h"
 #include "tests/runtime/harness.h"
+
+// A plan's stages are those of its division, where it says one. The model has three layers, so one of the two divisions
+// is not the one that the budget would choose itself.
+TEST(plan_stages_are_those_of_the_plans_division)
+{
+	const TinyModel tiny;
+	model::GgufModel gguf;
+	gguf.open(tiny.path);
+	RunPlan plan = plan_of({ 9000, 9001 });
+	plan.layout = protocol::make_block_layout(2, 1, 2, 1);
+	for (const int first : { 1, 2 }) {
+		plan.division = { first };
+		const model::Stages stages = plan_stages(gguf, plan);
+		CHECK(stages.G() == 2 && stages.begin(1) == first);
+	}
+}
 
 // The lines that a budget gives for a plan make it a plan that says what its budget settles. One that says other
 // tables' stages, other tokens, another shape or another failure timeout differs from it.

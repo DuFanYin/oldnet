@@ -141,9 +141,11 @@ void RecoveryPace::record_arrival(int node, WatchedNode &state)
 	const bool is_same_power_epoch = before.power_epoch == simulated_node.device.power_epoch;
 	const bool has_moved = is_same_power_epoch && !before.is_down;
 	const bool has_started_again = !is_same_power_epoch && simulated_node.device.power_epoch > 1;
+	copies_.advance();  // what its storage has read for others so far, before on_node_arrived forgets it
 	state = { .power_epoch = simulated_node.device.power_epoch,
 		.since = now,
-		.shard = facts_.truth.current_shard(node) };
+		.shard = facts_.truth.current_shard(node),
+		.read_ahead_s = has_moved ? rest_of_load_s(node) : 0 };
 	if (!has_moved)
 		postpone_replacements(now);
 	copies_.on_node_arrived(node);
@@ -176,7 +178,20 @@ void RecoveryPace::record_pulled(int node, WatchedNode &state)
 {
 	copies_.on_weights_stored(node);
 	state.activity = NodeActivity::loading;
-	state.since = cluster_.env.queue.now;
+	// The read of the shard that it left went on while it pulled.
+	const uint64_t now = cluster_.env.queue.now;
+	state.read_ahead_s = std::max(0.0, state.read_ahead_s - (now - state.since) / 1e9);
+	state.since = now;
+}
+
+// Of the load of the shard that the node has left, if its storage still reads that one.
+double RecoveryPace::rest_of_load_s(int node) const
+{
+	const FakeCompute &compute = cluster_.nodes[(size_t)node].compute;
+	if (!compute.is_loading || compute.shard == facts_.truth.current_shard(node))
+		return 0;
+	const double read_s = (cluster_.env.queue.now - compute.loading_since) / 1e9;
+	return std::max(0.0, facts_.storage_rates_of(node).load_s + copies_.storage_lent_s(node) - read_s);
 }
 
 void RecoveryPace::record_loaded(int node, WatchedNode &state)
@@ -188,7 +203,7 @@ void RecoveryPace::record_loaded(int node, WatchedNode &state)
 		.shard = state.shard,
 		.ended_at_s = facts_.now_s(),
 		.took_s = (cluster_.env.queue.now - state.since) / 1e9,
-		.expected_s = load_s > 0 ? load_s + copies_.storage_lent_s(node) : 0 });
+		.expected_s = load_s > 0 ? state.read_ahead_s + load_s + copies_.storage_lent_s(node) : 0 });
 	state.activity = NodeActivity::none;
 }
 
