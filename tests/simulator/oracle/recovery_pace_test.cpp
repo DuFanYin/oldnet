@@ -704,8 +704,9 @@ TEST(recovery_pace_reports_a_slow_pull_under_way)
 }
 
 // A wiped storage takes its three shards in from two others, as many as its downlink takes at once: 300 bytes at 20 a
-// second. The time in which its node catches up on a request does not count. When the node restarts, it is timed anew.
-// It is slow after 2.75 times the time due.
+// second. The time in which its node catches up on a request is not due. The time in which values of a request are
+// under way to a node with no weights loaded counts neither in what it took nor in what is due. When the node
+// restarts, it is timed anew. It is slow after 2.75 times the time due.
 TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 {
 	const std::set<int> all{ 3, 4, 5 };
@@ -732,6 +733,21 @@ TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 	behind.pass(15);
 	behind.stores(4, all);
 	CHECK(behind.measured(RecoveryPart::refilled).empty(), behind.str());
+
+	// Node 13 comes back wiped beside node 4, which has the weights. 50 bytes of a request's values come to it,
+	// from one node at 10 a second, and it starts no range in those 5 s. A node with its weights loaded goes on.
+	HandSetCluster with_values;
+	with_values.restart_wiped(13);
+	with_values.pace.on_value_sent_to(13, 50);
+	with_values.pass(20);
+	with_values.stores(13, all);
+	CHECK(with_values.measured_once(RecoveryPart::refilled, 15, 15.5), with_values.str());
+	HandSetCluster loaded;
+	loaded.stores(4, {});
+	loaded.pace.on_value_sent_to(4, 50);
+	loaded.pass(15);
+	loaded.stores(4, all);
+	CHECK(loaded.measured_once(RecoveryPart::refilled, 15, 15.5), loaded.str());
 
 	HandSetCluster again;
 	again.stores(4, {});

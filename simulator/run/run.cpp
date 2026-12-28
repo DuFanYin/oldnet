@@ -111,8 +111,11 @@ static void report_bytes_ahead_of_weights(SimulatedCluster &cluster, RecoveryPac
 					  int from, int to, const std::vector<char> &datagram) {
 		const std::optional<ValueKind> piece = find_piece_kind(datagram, group_id);
 		const bool is_weights = piece == ValueKind::weights || piece == ValueKind::tables;
+		const size_t bytes = datagram.size() + device::ip_udp_header_bytes;
 		if (!is_weights)
-			pace.on_sent_ahead_of_weights(from, datagram.size() + device::ip_udp_header_bytes);
+			pace.on_sent_ahead_of_weights(from, bytes);
+		if (piece && !is_weights)
+			pace.on_value_sent_to(to, bytes);
 		if (then)
 			then(from, to, datagram);
 	};

@@ -52,6 +52,7 @@ public:
 		const std::vector<int> &connected_nodes, bool feasible, const std::set<uint32_t> &requests_to_progress);
 	// Everything that a node sends except weights and tables.
 	void on_sent_ahead_of_weights(int from, size_t bytes) { copies_.on_sent_ahead_of_weights(from, bytes); }
+	void on_value_sent_to(int to, size_t bytes) { copies_.on_value_sent_to(to, bytes); }
 	void on_run_end();
 
 	const std::vector<MeasuredPart> &measured_parts() const { return measured_.all(); }

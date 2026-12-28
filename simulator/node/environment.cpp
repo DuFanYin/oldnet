@@ -11,8 +11,9 @@ SimulationEnvironment::SimulationEnvironment(const Layout &run_layout, const Set
 	  devices(run_devices),
 	  config(run_config),
 	  seed(run_seed),
-	  model(layout, settings, config.model),
-	  graph(layout, make_group_config(settings, model.shape))
+	  // (the member: the model keeps a reference to its settings, and the argument may be a temporary)
+	  model(layout, this->settings, config.model),
+	  graph(layout, make_group_config(this->settings, model.shape))
 {
 }
 

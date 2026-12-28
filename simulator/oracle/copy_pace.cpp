@@ -66,6 +66,8 @@ double CopyPace::ExpectedTransfer::total_expected_s(double answer_s) const
 
 void CopyPace::on_sent_ahead_of_weights(int from, size_t bytes) { queued_uplink_bytes_[from] += (double)bytes; }
 
+void CopyPace::on_value_sent_to(int to, size_t bytes) { queued_value_bytes_[to] += (double)bytes; }
+
 // A provider divides what it can send among the nodes that pull a first copy from it, and if there are none, among
 // those that refill from it.
 void CopyPace::advance()
@@ -79,8 +81,10 @@ void CopyPace::advance()
 		pull.is_first_copy = is_first_copy(pull);
 	BytesByProvider bytes_for_pulls;
 	BytesByProvider bytes_for_refills;
+	values_under_way_s_.assign(cluster_.nodes.size(), 0);
 	for (const SimulatedNode &simulated_node : cluster_.nodes) {
 		const int provider = simulated_node.device.id;
+		values_under_way_s_[(size_t)provider] = take_value_seconds(provider, seconds);
 		const double uplink_left = take_unused_uplink_bytes(provider, seconds);
 		if (const long pulling = count_pulls_from(provider))
 			bytes_for_pulls[provider] = bytes_for_each_taker(provider, pulling, uplink_left, seconds);
@@ -99,6 +103,18 @@ double CopyPace::take_unused_uplink_bytes(int node, double seconds)
 	const double unused_bytes = std::max(0.0, rates_.uplink_bytes_per_s * seconds - queued_bytes);
 	queued_bytes = std::max(0.0, queued_bytes - rates_.uplink_bytes_per_s * seconds);
 	return unused_bytes;
+}
+
+double CopyPace::take_value_seconds(int node, double seconds)
+{
+	const auto queued = queued_value_bytes_.find(node);
+	if (queued == queued_value_bytes_.end())
+		return 0;
+	const double under_way_s = std::min(seconds, queued->second / rates_.uplink_bytes_per_s);
+	queued->second -= under_way_s * rates_.uplink_bytes_per_s;
+	if (queued->second <= 0)
+		queued_value_bytes_.erase(queued);
+	return under_way_s;
 }
 
 // Its storage reads the weights of its own shard.
@@ -174,7 +190,8 @@ void CopyPace::advance_pull(Pull &pull, const BytesByProvider &bytes_by_provider
 		pull.weights.advance(take_in(pull.node, offers, offers.size(), missing_bytes, seconds), seconds);
 }
 
-// While its node catches up on a request, less may come in, so that time says nothing of what is due.
+// While its node catches up on a request, less may come in, so that time says nothing of what is due. While values of
+// a request are under way to a node with no weights loaded, it starts no range: that time is not the copy's at all.
 void CopyPace::advance_refill(int node, Refill &refill, const BytesByProvider &bytes_by_provider, double seconds)
 {
 	const bool has_provider = std::ranges::any_of(cluster_.nodes, [&](const SimulatedNode &simulated_node) {
@@ -182,7 +199,9 @@ void CopyPace::advance_refill(int node, Refill &refill, const BytesByProvider &b
 	});
 	if (!has_provider)
 		return;
-	refill.took_s += seconds;
+	const bool is_loaded = truth_.loaded_shard(node) != no_shard;
+	const double free_s = is_loaded ? seconds : seconds - values_under_way_s_[(size_t)node];
+	refill.took_s += free_s;
 	if (refill.copies.is_due())
 		return;
 	std::vector<Offer> offers;
@@ -191,8 +210,8 @@ void CopyPace::advance_refill(int node, Refill &refill, const BytesByProvider &b
 			offers.push_back({ .provider = provider, .bytes = bytes });
 	const double arrived_bytes =
 		take_in(node, offers, (size_t)rates_.max_providers, refill.copies.bytes_not_expected, seconds);
-	if (!is_catching_up(node))
-		refill.copies.advance(arrived_bytes, seconds);
+	if (!is_catching_up(node) && free_s > 0)
+		refill.copies.advance(arrived_bytes * free_s / seconds, free_s);
 }
 
 double CopyPace::storage_lent_s(int node) const
