@@ -27,7 +27,8 @@ struct Ask {
 	// length is below 2^28: on the wire its top bits carry the three fields below.
 	uint32_t offset = 0, length = 0;
 	// The receiver serves the ask only if it holds the value, in memory or in storage. It neither keeps the ask nor
-	// makes the value for it. So a node can look for a finished copy while its other ask stays with the producer.
+	// produces the value for it. So a node can look for a finished copy while its other ask stays with the
+	// producer.
 	bool only_if_held = false;
 	Priority priority = Priority::step;
 	// The asker takes these bytes as lost on the way. They are sent again, however recently they left.
@@ -39,14 +40,14 @@ struct Ask {
 // to ask next: it stays with a holder that sends pieces or whose bytes_ahead shrinks from one answer to the next.
 struct Answer {
 	ValueName name;
-	// It holds the value, in memory or in storage, or makes it on demand for this ask.
+	// It holds the value, in memory or in storage, or produces it on demand for this ask.
 	bool is_held = false;
 	// Only if is_held: the bytes of the ask's priority that leave its uplink first. Below 2^32 - 3, because the
 	// wire uses the values above as codes.
 	uint32_t bytes_ahead = 0;
-	// Only if is_held: a value that is still being read from storage or made on demand, this one or one before it,
-	// leaves next. Such an answer is not compared with others.
-	bool is_reading = false;
+	// Only if is_held: a value that is still being read from storage or produced on demand, this one or one before
+	// it, leaves next. Such an answer is not compared with others.
+	bool is_preparing = false;
 	// Only if not is_held: the node keeps the ask and will send the value once it has it. If neither is set, the
 	// answer means only that the ask was heard.
 	bool is_ask_kept = false;
@@ -197,7 +198,7 @@ std::optional<Datagram> decode(const std::vector<char> &bytes, uint32_t group_id
 // Whether what a datagram says exists in the layout: the names it asks for or answers about (Graph::is_valid_name), and
 // the shards of its node record and of each roster entry. A node drops a datagram that fails this. The node numbers of
 // the entries, the lane record and the request reports are not looked at.
-bool is_within_layout(const Layout &layout, const Graph &graph, const Datagram &datagram);
+bool has_valid_names_and_shards(const Layout &layout, const Graph &graph, const Datagram &datagram);
 // as encoded
 size_t datagram_bytes(const Datagram &datagram);
 // The encoded sizes of a name, an ask, an answer (if there are any, their count takes one more byte), a refresh of the

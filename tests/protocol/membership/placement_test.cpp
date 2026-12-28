@@ -85,14 +85,14 @@ TEST(placement_lists_the_candidates_of_each_kind_of_value)
 	// added by the next stage
 	CHECK(placement.candidate_nodes(graph.candidates(sum_name(request, 0, handoff_allreduce, 5))) ==
 		nodes_of_stage(placement, 1));
-	// A stage output: the stage's nodes, which make it, then the next stage's, which take it.
+	// A stage output: the stage's nodes, which produce it, then the next stage's, which take it.
 	std::vector<int32_t> outputs = nodes_of_stage(placement, 0);
 	for (int32_t node : nodes_of_stage(placement, 1))
 		outputs.push_back(node);
 	CHECK(placement.candidate_nodes(graph.candidates(stage_output_name(request, 0, 5))) == outputs &&
 		placement.candidate_nodes(graph.candidates(stage_output_name(request, 1, 5))) ==
 			nodes_of_stage(placement, 1));
-	// A token: the nodes of the last stage, which make it; those of stage 0, which take it; its requester.
+	// A token: the nodes of the last stage, which produce it; those of stage 0, which take it; its requester.
 	std::vector<int32_t> tokens = nodes_of_stage(placement, 1);
 	for (int32_t node : nodes_of_stage(placement, 0))
 		tokens.push_back(node);
@@ -111,8 +111,8 @@ TEST(placement_lists_the_candidates_of_each_kind_of_value)
 	// None of these has a counterpart.
 	CHECK(placement.counterpart(weights_name(1, 0), 1, 6) == -1 &&
 		placement.counterpart(tables_name(0, 0), 1, 6) == -1);
-	// A node still holds values from a shard it left. It is a candidate for what is made there, after the nodes on
-	// the shard, but it is not on the shard's list. What it says last is all that counts.
+	// A node still holds values from a shard it left. It is a candidate for what is produced there, after the nodes
+	// on the shard, but it is not on the shard's list. What it says last is all that counts.
 	Placement with_former(graph);
 	CHECK(with_former.update_node(6, 2, { 1 }, {}));
 	CHECK(!with_former.update_node(6, 2, { 1 }, {}));
@@ -140,7 +140,7 @@ TEST(placement_lists_the_candidates_of_each_kind_of_value)
 		with_former.candidate_nodes(graph.candidates(partial_sum_name(request, 1, 3, 5))) ==
 			(std::vector<int32_t>{ 1, 5 }));
 	// Nodes that store a shard's weights beyond the layout. They are candidates for the weights, after all the
-	// others, and for nothing made on the shard. What each says last is all that counts.
+	// others, and for nothing produced on the shard. What each says last is all that counts.
 	const auto weights = [&](int32_t shard) {
 		return with_former.candidate_nodes(graph.candidates(weights_name(shard, 0)));
 	};
@@ -205,7 +205,8 @@ TEST(placement_pairs_askers_and_producers_by_position)
 	CHECK(placement.counterpart(slice_name(sum_name(request, 0, handoff_allreduce, 5), 2), 3, 12) == 14 &&
 		placement.counterpart(token_name(request, 5), 1, 10) == 16);
 	// More askers on a shard than producers: they start over (a guest on shard 7 is its third node). There is no
-	// counterpart for a value the asker's own shard makes, nor for a whole sum, which any node that added it holds.
+	// counterpart for a value the asker's own shard produces, nor for a whole sum, which any node that added it
+	// holds.
 	Placement with_guest(graph);
 	with_guest.update_node(20, 7, {}, {});
 	CHECK(with_guest.counterpart(stage_output_name(request, 1, 5), 7, 20) == 4 &&

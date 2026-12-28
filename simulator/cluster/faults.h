@@ -4,8 +4,8 @@
 // The kinds, with T, T1 and T2 in seconds of the run. A fault with T1-T2 begins at T1 and ends at T2, which must be
 // later.
 //   kill:NODES@T           the power goes off for good
-//   restart:NODES@T1-T2    the power goes off at T1; the process starts again at T2
-//   wipe:NODES@T1-T2       as restart, and the storage is emptied: incarnation, logs, weights and tables
+//   restart:NODES@T1-T2    the power goes off at T1; the process restarts at T2
+//   wipe:NODES@T1-T2       as restart, and the storage is wiped: incarnation, logs, weights and tables
 //   stop:NODES@T1-T2       the process does not run; its kernel still queues what arrives
 //   freeze:NODES@T1-T2     the kernel does not run either: what arrives is lost
 //   killrand:F@T           a share F (0 to 1) of the nodes, drawn at random, is killed

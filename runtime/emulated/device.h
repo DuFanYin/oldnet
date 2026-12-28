@@ -11,7 +11,7 @@
 #include "runtime/emulated/host_costs.h"
 #include "runtime/emulated/network.h"
 #include "runtime/emulated/shared_core.h"
-#include "runtime/event_gate.h"
+#include "runtime/input_gate.h"
 #include "runtime/loop.h"
 #include "runtime/node/storage_thread.h"
 #include "runtime/run_plan.h"
@@ -26,15 +26,16 @@ public:
 		const RunPlan &plan, int id, Loop &loop, StorageThread &storage_thread);
 
 	// Each lives as long as this does.
-	EventGate &gate() { return core_ ? static_cast<EventGate &>(*core_) : at_once_; }
+	InputGate &gate() { return core_ ? static_cast<InputGate &>(*core_) : at_once_; }
 	// The network that the node's protocol sends on, in front of the real one. Asked once.
 	protocol::NodeNetwork &network(protocol::NodeNetwork &real);
 
 	// What a shard that the node loaded is computed on. It may be asked on any thread.
 	std::unique_ptr<model::ComputeDevice> compute_device(const model::Model &model);
 
-	size_t held_bytes() const { return network_ ? network_->held_bytes() : 0; }  // of datagrams that leave later
-	void log_counts() const;                                                     // the core's counts line
+	// Of datagrams that leave later.
+	size_t waiting_bytes() const { return network_ ? network_->waiting_bytes() : 0; }
+	void log_counts() const;  // the core's counts line
 
 private:
 	EmulatedDevice(const RunPlan &plan, int id, Loop &loop, StorageThread &storage_thread);
@@ -44,7 +45,7 @@ private:
 	Loop &loop_;
 	StorageThread &storage_thread_;
 	HostCosts costs_;                     // if the CPU is emulated
-	EventGate at_once_;                   // if the core is not charged
+	InputGate at_once_;                   // if the core is not charged
 	std::unique_ptr<EmulatedCore> core_;  // if it is
 	SharedCore uncharged_core_;           // what the compute waits behind if it is not
 	std::unique_ptr<EmulatedNetwork> network_;

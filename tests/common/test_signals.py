@@ -1,14 +1,14 @@
-"""common.signals: the signals held back while a block runs.
+"""common.signals: the signals deferred while a block runs.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
 import signal
 import unittest
 
-from common.signals import held
+from common.signals import deferred_signals
 
 
-class Held(unittest.TestCase):
+class DeferredSignals(unittest.TestCase):
     def test_a_signal_waits_for_the_block(self):
         got = []
 
@@ -16,7 +16,7 @@ class Held(unittest.TestCase):
             got.append(("handled", sig))
         old = signal.signal(signal.SIGHUP, handler)
         try:
-            with held():
+            with deferred_signals():
                 signal.raise_signal(signal.SIGHUP)
                 got.append("block done")
             self.assertEqual(got, ["block done", ("handled", signal.SIGHUP)])
@@ -28,7 +28,7 @@ class Held(unittest.TestCase):
         got = []
         old = signal.signal(signal.SIGTERM, lambda sig, frame: got.append(sig))
         try:
-            with self.assertRaises(ValueError), held():
+            with self.assertRaises(ValueError), deferred_signals():
                 signal.raise_signal(signal.SIGTERM)
                 raise ValueError
             self.assertEqual(got, [signal.SIGTERM])

@@ -1,28 +1,29 @@
-"""The link: how long a value is on its way, what a node's link up carries, a shard's weights pulled, and what the nodes
-tell each other as they meet.
+"""The link: how long a value is on its way, what a node's uplink carries, a shard's weights pulled, and what the nodes
+tell each other as they gossip.
 
-  A         an answer has come by then: two trips and a tick (Timing::retry_interval)
+  A         an answer has come by then: two one-way delays and a tick (Timing::retry_interval)
   a         asked again as it goes: the first tick after A
-  W         a window: what the link up sends in two round trips, in whole 64 KiB (Timing::window_bytes)
-  t(b)      a value of b bytes in a storage from the ask to all of it: two trips, its read, and its bytes on the link
-            up, a piece a datagram with the bulk head, a parity every so many
-  D(m, j)   j nodes pulling of the m that store it, each of five at once at the most, whose links up fill its link down,
-            the next range asked of whoever gives it none. A provider has the next range read while one leaves, so its
-            link up is never still: j times the shard's bytes over min(m, 5) links up. Of more than five the j ask the
+  W         a window: what the uplink sends in two round trips, in whole 64 KiB (Timing::window_bytes)
+  t(b)      a value of b bytes in a storage from the ask to all of it: two one-way delays, its read, and its bytes on
+            the uplink, a piece a datagram with a background piece's head, a parity every so many
+  D(m, j)   j nodes pulling of the m that store it, each of five at once at the most, whose uplinks fill its downlink,
+            the next range asked of whoever provides it none. A provider has the next range read while one leaves, so
+            its uplink is never still: j times the shard's bytes over min(m, 5) uplinks. Of more than five the j ask the
             same five: each begins at the storer its place in the stage gives, and those come from another stage have
             one place, behind all of it. While a request goes on the providers' own values of its steps leave first:
-            over what is left of a link up
-  the core  what taking a stream of pieces at the link down's rate takes of it, and giving one at the link up's
+            over what is left of an uplink
+  the core  what taking a stream of pieces at the downlink's rate takes of it, and giving one at the uplink's
   void      what was asked of a node that says no more is no longer on its way: as long as it is asked again unanswered
-            (4 A), two trips at the longest, and what each end hands its link ahead, there and back
+            (4 A), two one-way delays at the longest, and what each end hands its link ahead, there and back
             (Timing::provider_slot_expires_after)
-  refilled  a storage emptied holds the shards the layout has it hold again (STORE): one after another, and the read of
-            the first, its node's own, between, which takes the storage; its stage's tables after, at the same pace
+  refilled  a storage wiped holds the shards the layout has it hold again (SHARDS_PER_NODE): one after another, and the
+            read of the first, its node's own, between, which takes the storage; its stage's tables after, at the same
+            pace
   g         a parity every g pieces at most: where a piece more on the link costs what the repairs it saves take
-  meetings  every node meets another each C: an ask, and a column of a byte a node from each; it meets and is met once.
-            What one says has come to all in log3 N + ln ln N meetings one after another, each C and a trip: told(N).
-            With a share f of the nodes gone, a meeting of one gone is followed by the next a later: C / (1 - f^n)
-            between two that are answered, n the meetings that fit in C
+  gossips   every node gossips with another each C: an ask, and a column of a byte a node from each; it asks once and is
+            asked once. What one says has come to all in log3 N + ln ln N gossips one after another, each C and a
+            one-way delay: told(N). With a share f of the nodes gone, a gossip with one gone is followed by the next a
+            later: C / (1 - f^n) between two that are answered, n the gossips that fit in C
 """
 
 import math
@@ -31,7 +32,7 @@ from . import facts
 
 MAX_PROVIDERS = 5  # ranges of a shard a node asks at once, one of each provider
 AGO_UNIT_S = 0.025  # a column's ages are rounded up to so much (protocol::age_unit)
-WAKE_S = 0.001  # a wakeup a node asks for comes at most this long after its time (Timing::max_wakeup_delay)
+MAX_WAKEUP_DELAY_S = 0.001  # a wakeup a node asks for comes at most this long after its time (Timing::max_wakeup_delay)
 
 
 def settings():
@@ -42,7 +43,7 @@ def fmt():
     return facts.plan().format
 
 
-def trip_s():
+def one_way_delay_s():
     return facts.plan().conditions["one_way_delay_s"]
 
 
@@ -50,12 +51,12 @@ def tick_s():
     return settings()["tick_ms"] / 1e3
 
 
-def up_bps():
+def uplink_bps():
     return settings()["up_mbit"] * 1e6
 
 
 def retry_interval_s():
-    return 2 * trip_s() + tick_s()
+    return 2 * one_way_delay_s() + tick_s()
 
 
 def a_s():
@@ -63,7 +64,7 @@ def a_s():
 
 
 def window_bytes():
-    kb = 2 * up_bps() / 8 * 2 * trip_s() / 1e3
+    kb = 2 * uplink_bps() / 8 * 2 * one_way_delay_s() / 1e3
     return max(64, 64 * math.ceil(kb / 64)) * 1024
 
 
@@ -78,7 +79,7 @@ def asking_bytes(asks=1):
     return int(f["min_header_bytes"] + f["lane_record_bytes"] + asks * f["ask_bytes"] + f["ip_udp_header_bytes"])
 
 
-def bulk_bytes(b):
+def wire_bytes(b):
     """A stream's bytes on a link, a piece a datagram, no parity."""
     f = fmt()
     return b / f["piece_bytes"] * (f["piece_bytes"] + piece_beside_bytes())
@@ -87,7 +88,7 @@ def bulk_bytes(b):
 def sent_bytes(b):
     """A value's bytes on a link as it is sent: its pieces, a datagram each, and a parity a run of them."""
     n, beside = max(1, math.ceil(b / fmt()["piece_bytes"])), piece_beside_bytes()
-    return b + n * beside + math.ceil(n / parity_run()) * (min(b, fmt()["piece_bytes"]) + beside)
+    return b + n * beside + math.ceil(n / max_parity_group()) * (min(b, fmt()["piece_bytes"]) + beside)
 
 
 def read_s(b):
@@ -96,11 +97,11 @@ def read_s(b):
 
 
 def value_s(b):
-    return 2 * trip_s() + read_s(b) + bulk_bytes(b) * (1 + 1 / parity_run()) * 8 / up_bps()
+    return 2 * one_way_delay_s() + read_s(b) + wire_bytes(b) * (1 + 1 / max_parity_group()) * 8 / uplink_bps()
 
 
 def datagram_s():
-    return fmt()["min_mtu"] * 8 / up_bps()
+    return fmt()["min_mtu"] * 8 / uplink_bps()
 
 
 def range_bytes():
@@ -109,8 +110,8 @@ def range_bytes():
 
 
 def on_link_s(shard_bytes):
-    """A shard on a link up in use all along."""
-    return bulk_bytes(shard_bytes) * 8 / up_bps()
+    """A shard on an uplink in use all along."""
+    return wire_bytes(shard_bytes) * 8 / uplink_bps()
 
 
 def pull_s(m, askers=1, shard=None):
@@ -120,7 +121,7 @@ def pull_s(m, askers=1, shard=None):
 
 def refilled_s(m):
     """m: the nodes left that store the block's shards"""
-    return facts.STORE * pull_s(m) + load_s()
+    return facts.SHARDS_PER_NODE * pull_s(m) + load_s()
 
 
 def shard_bytes():
@@ -131,45 +132,45 @@ def load_s():
     return read_s(shard_bytes())
 
 
-def parity_run():
+def max_parity_group():
     """The pieces a parity is of at most, as the protocol gives them (Timing::max_parity_group: the plan has it)."""
-    piece = fmt()["min_mtu"] * 8 / up_bps()
-    repair = retry_interval_s() + 2 * trip_s()
+    piece = fmt()["min_mtu"] * 8 / uplink_bps()
+    repair = retry_interval_s() + 2 * one_way_delay_s()
     p = settings()["loss"]
     return int(min(254.0, max(1.0, math.sqrt(2 * piece / (p * p * repair)))))
 
 
-def meet_s():
+def gossip_interval_s():
     return settings()["gossip_interval_ms"] / 1e3
 
 
 def gossip_spread_s(N, gone=0.0):
     """What one of the N nodes there says has come to all; gone: the share of the group's that is not there."""
-    met = meet_s() / (1 - gone ** (math.floor(meet_s() / a_s()) + 1))
-    return (math.log(N, 3) + math.log(math.log(N))) * (met + trip_s())
+    mean_gossip_interval_s = gossip_interval_s() / (1 - gone ** (math.floor(gossip_interval_s() / a_s()) + 1))
+    return (math.log(N, 3) + math.log(math.log(N))) * (mean_gossip_interval_s + one_way_delay_s())
 
 
 def last_word_s():
     """How old the last word of a node is as it goes, with those that judge it by it, on average: as old as the stamp it
-    echoes, said a trip before; a gap between two such words (each other node of its stage asks it once a refresh
-    interval, and two nodes meet it a gossip interval); and told on by another's column, a trip and half a unit
-    older."""
-    words = (facts.layout()[1] - 1) / (settings()["refresh_interval_ms"] / 1e3) + 2 / meet_s()
-    return 2 * trip_s() + 1 / words + AGO_UNIT_S / 2
+    echoes, said a one-way delay before; a gap between two such words (each other node of its stage asks it once a
+    refresh interval, and two nodes gossip with it a gossip interval); and told on by another's column, a one-way delay
+    and half a unit older."""
+    words = (facts.layout()[1] - 1) / (settings()["refresh_interval_ms"] / 1e3) + 2 / gossip_interval_s()
+    return 2 * one_way_delay_s() + 1 / words + AGO_UNIT_S / 2
 
 
-def meetings(N):
+def gossip_traffic(N):
     """What a node sends of them each C: the datagrams, their bytes on the link."""
     f = fmt()
     n = 1 + 2 * math.ceil(N / f["piece_bytes"])
     return n, n * (f["min_header_bytes"] + f["lane_record_bytes"] + f["ip_udp_header_bytes"]) + 2 * N
 
 
-def meetings_link_share(N):
-    return meetings(N)[1] * 8 / meet_s() / up_bps()
+def gossip_link_share(N):
+    return gossip_traffic(N)[1] * 8 / gossip_interval_s() / uplink_bps()
 
 
-def nodes_most(of, bound):
+def max_nodes_within(of, bound):
     """the most nodes with which what grows with them, of(N), is within the bound"""
     lo, hi = 3, 1 << 20
     while lo < hi:
@@ -178,15 +179,15 @@ def nodes_most(of, bound):
     return lo
 
 
-def meetings_core_share(N):
+def gossip_core_share(N):
     i, o, ps, msg = facts.protocol_core()
-    return meetings(N)[0] * (i + msg * ps / 1e3 + o) / 1e9 / meet_s()
+    return gossip_traffic(N)[0] * (i + msg * ps / 1e3 + o) / 1e9 / gossip_interval_s()
 
 
 def stream_core_share():
-    """the core's part that a node's link down full of pieces takes, and its link up full of them"""
+    """the core's part that a node's downlink full of pieces takes, and its uplink full of them"""
     (into, out, *_), p, dev = facts.device()["core"], facts.profile(), facts.device()
-    bits = 8 * bulk_bytes(fmt()["piece_bytes"])
+    bits = 8 * wire_bytes(fmt()["piece_bytes"])
     taking = (into / 1e9 + facts.core_ms(p["work_bulk_in"]) / 1e3) * dev["link_down_mbit"] * 1e6 / bits
     giving = (out / 1e9 + facts.core_ms(p["work_bulk_out"]) / 1e3) * dev["link_up_mbit"] * 1e6 / bits
     return taking, giving
@@ -195,17 +196,18 @@ def stream_core_share():
 def handed_ahead_s():
     """What a node hands its link ahead: as much as leaves while two of its wakeups come late, 1 ms each
     (Timing::max_wakeup_delay)."""
-    return 2 * WAKE_S
+    return 2 * MAX_WAKEUP_DELAY_S
 
 
 def provider_slot_expires_after_s():
-    return 4 * retry_interval_s() + 2 * trip_s() + 4 * handed_ahead_s()
+    return 4 * retry_interval_s() + 2 * one_way_delay_s() + 4 * handed_ahead_s()
 
 
 def main():
     G, P, S = facts.layout()
-    facts.head(
-        f"{G} x {P}, the link {settings()['up_mbit']:.0f} Mbit/s up, a trip {trip_s() * 1e3:.0f} ms at its longest"
+    facts.print_heading(
+        f"{G} x {P}, the link {settings()['up_mbit']:.0f} Mbit/s up, "
+        f"a trip {one_way_delay_s() * 1e3:.0f} ms at its longest"
     )
     A = retry_interval_s()
     assert round(A * 1e3) == facts.plan().numbers["A_ms"], "A: the plan says otherwise"
@@ -239,19 +241,21 @@ def main():
     facts.say("read_range_ms", f"{read_s(range_bytes()) * 1e3:.0f}", "a range read of the storage")
     behind = 3 * read_s(range_bytes())  # the range under way, one of the load's, its own
     facts.say("read_beside_load_ms", f"{behind * 1e3:.0f}", "a range read for another while a shard loads, at the most")
-    slower = up_bps() / 8 / (facts.device()["storage_mbs"] * 1e6)
+    slower = uplink_bps() / 8 / (facts.device()["storage_mbs"] * 1e6)
     facts.say("load_slower", f"{slower * 100:.1f}%", "of the storage, the reads for others, which a link up bounds")
     for key, v in zip(("taking", "giving"), stream_core_share(), strict=True):
         facts.say(f"core_{key}", f"{v * 100:.0f}%", f"of the core, {key} a stream at its link's rate")
-    facts.say("parity_run_stream", parity_run(), "a parity every so many pieces (the protocol's rule)")
-    assert parity_run() == facts.plan().numbers["parity_run"], "the parity's run: the plan says otherwise"
+    facts.say("parity_run_stream", max_parity_group(), "a parity every so many pieces (the protocol's rule)")
+    assert max_parity_group() == facts.plan().numbers["parity_run"], "the parity's run: the plan says otherwise"
     for N in (S * 5, S * 2, S):
         facts.say(f"told_{N}_s", f"{gossip_spread_s(N):.2f}", "what one node says has come to all")
-        facts.say(f"meetings_link_{N}", f"{meetings_link_share(N) * 100:.2f}%", "of each node's link up")
-        facts.say(f"meetings_core_{N}", f"{meetings_core_share(N) * 100:.2f}%", "... and core")
-    for key, of in (("link", meetings_link_share), ("core", meetings_core_share)):
-        facts.say(f"meetings_nodes_most_{key}", nodes_most(of, 0.01), f"with a hundredth of each node's {key} for them")
-    facts.say("meetings_link_10000", f"{meetings_link_share(10000) * 100:.1f}%", "of each node's link up")
+        facts.say(f"meetings_link_{N}", f"{gossip_link_share(N) * 100:.2f}%", "of each node's link up")
+        facts.say(f"meetings_core_{N}", f"{gossip_core_share(N) * 100:.2f}%", "... and core")
+    for key, of in (("link", gossip_link_share), ("core", gossip_core_share)):
+        facts.say(
+            f"meetings_nodes_most_{key}", max_nodes_within(of, 0.01), f"with a hundredth of each node's {key} for them"
+        )
+    facts.say("meetings_link_10000", f"{gossip_link_share(10000) * 100:.1f}%", "of each node's link up")
     N, X = S * 5, 1131
     told_left = gossip_spread_s(N - X, X / N)
     facts.say(f"told_{N}_killed_{X}_s", f"{told_left:.2f}", "... of those left, 1131 destroyed at once")

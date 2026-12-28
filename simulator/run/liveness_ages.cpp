@@ -43,7 +43,7 @@ void LivenessAges::Ages::keep_max(const Ages &other)
 	oldest = std::max(oldest, other.oldest);
 	median = std::max(median, other.median);
 	reached_by_one_in_thousand = std::max(reached_by_one_in_thousand, other.reached_by_one_in_thousand);
-	false_failures = std::max(false_failures, other.false_failures);
+	misjudgements = std::max(misjudgements, other.misjudgements);
 	unnoticed_failures = std::max(unnoticed_failures, other.unnoticed_failures);
 }
 
@@ -70,7 +70,7 @@ LivenessAges::Ages LivenessAges::ages_now(const SimulatedCluster &cluster)
 				ages.unnoticed_failures += !is_judged_failed;
 				continue;
 			}
-			ages.false_failures += is_judged_failed;
+			ages.misjudgements += is_judged_failed;
 			const uint64_t known_alive =
 				std::max({ liveness.last_known_alive(other), born, liveness.connected_since });
 			const uint64_t age = clock - std::min(clock, known_alive);
@@ -98,7 +98,7 @@ void LivenessAges::print() const
 		std::println(
 			"liveness-ages: second {}: the oldest {:.3f} s, one in a thousand past {:.3f}, the median {:.3f}; {} pairs mistaken, {} not noticed yet",
 			second, ages.oldest / 1e9, ages.reached_by_one_in_thousand / 1e9, ages.median / 1e9,
-			ages.false_failures, ages.unnoticed_failures);
+			ages.misjudgements, ages.unnoticed_failures);
 }
 
 }  // namespace simulator

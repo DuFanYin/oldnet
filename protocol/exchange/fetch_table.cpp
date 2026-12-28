@@ -72,7 +72,7 @@ void FetchState::record_holder(int32_t node, const Incarnation &incarnation)
 
 void FetchState::update_stalled(const Answer &answer, const Stamp &stamp, uint64_t min_gap)
 {
-	if (answer.is_reading) {
+	if (answer.is_preparing) {
 		last_answer_ = {};
 		is_stalled_ = false;
 		return;
@@ -489,15 +489,15 @@ PieceAssembly &FetchTable::start_assembly(const ValueName &name)
 
 // A piece counts whichever node sent it: a value's bytes are the same on every node.
 FetchTable::PieceResult FetchTable::take_piece(
-	const Piece &piece, int32_t node, const Incarnation &incarnation, uint64_t now, uint64_t jitter_span)
+	const Piece &piece, int32_t node, const Incarnation &incarnation, uint64_t now, uint64_t max_jitter)
 {
 	const auto entry = states_.find(piece.name);
 	if (entry == states_.end() || !PieceAssembly::is_valid(piece))
 		return {};
 	FetchState &fetch = entry->second;
-	PieceResult result{ .is_accepted = true,
+	PieceResult result{ .is_used = true,
 		.is_first = !assemblies_.contains(piece.name),
-		.is_stored = false,
+		.is_added = false,
 		.priority = fetch.priority_,
 		.whole = {} };
 	PieceAssembly &assembly = start_assembly(piece.name);
@@ -508,25 +508,25 @@ FetchTable::PieceResult FetchTable::take_piece(
 		count_duplicate(fetch, piece, node);
 		fetch.record_holder(node, incarnation);
 		fetch.record_sender(node);
-		result.is_accepted = false;
+		result.is_used = false;
 		return result;
 	}
 	if (put_result == PieceAssembly::AddResult::parity_kept) {
 		fetch.record_sender(node);
-		set_loss_deadline(fetch, now + jitter_span, false, node);
+		set_loss_deadline(fetch, now + max_jitter, false, node);
 		return result;
 	}
 	fetch.record_holder(node, incarnation);
 	fetch.record_sender(node);
-	result.is_stored = true;
+	result.is_added = true;
 	if (assembly.missing_count == 0)
 		result.whole = finish_value(entry);
 	else
-		on_piece_stored(fetch, assembly, now);
+		on_piece_added(fetch, assembly, now);
 	return result;
 }
 
-void FetchTable::on_piece_stored(FetchState &fetch, const PieceAssembly &assembly, uint64_t now)
+void FetchTable::on_piece_added(FetchState &fetch, const PieceAssembly &assembly, uint64_t now)
 {
 	// The value is arriving. The rest of it is asked for one retry interval after this piece.
 	if (fetch.suspended_until_ != 0)

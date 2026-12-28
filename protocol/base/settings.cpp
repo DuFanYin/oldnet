@@ -72,17 +72,17 @@ GroupConfig make_group_config(const Settings &settings, const ModelShape &model)
 			.up_mbit = settings.up_mbit,
 			.loss = settings.loss,
 			.down_mbit = settings.down_mbit,
-			.jitter_ns = ms_to_ns(settings.jitter_ms),
+			.max_jitter_ns = ms_to_ns(settings.jitter_ms),
 		},
-		// A slice is asked for before it is made, so slices need kept asks.
+		// A slice is asked for before it is produced, so slices need kept asks.
 		.allreduce_slices = settings.allreduce_slices != 0 && settings.kept_asks != 0,
 		.model = model,
 	};
 }
 
-OptimizationSwitches make_switches(const Settings &settings)
+Optimizations make_optimizations(const Settings &settings)
 {
-	return OptimizationSwitches{ .kept_asks = settings.kept_asks != 0, .parity = settings.parity != 0 };
+	return Optimizations{ .kept_asks = settings.kept_asks != 0, .parity = settings.parity != 0 };
 }
 
 Timing make_timing(const Settings &settings)
@@ -147,7 +147,7 @@ static double allreduce_uplink_bytes(
 	const Link &link = group_config.link;
 	const bool in_slices = group_config.allreduce_slices &&
 		is_slicing_sooner(link.up_mbit, link.one_way_delay_ms(), P, whole, own, handoff);
-	return allreduce_load(P, whole, in_slices, own, handoff).up;
+	return allreduce_load(P, whole, in_slices, own, handoff).uplink_bytes;
 }
 
 double step_uplink_bytes(int P, const GroupConfig &group_config, int stage, int tokens)

@@ -1,11 +1,12 @@
 """The ceiling: the least time the device and the network leave a decode token, and a request's ideal time.
 
-A token walked node by node, on the profile's compute and the network's trips, jitter and rate, each datagram with IP's
-and UDP's header alone and the kernel's work, nothing of the protocol's: no work of its own, no parity, no value waited
-for once it is made, and what a stage hands on made as early as its last stretches allow. Two ways to go:
+A token walked node by node, on the profile's compute and the network's one-way delays, jitter and rate, each datagram
+with IP's and UDP's header alone and the kernel's work, nothing of the protocol's: no work of its own, no parity, no
+value waited for once it is produced, and a stage's output produced as early as its last stretches allow. Two ways to
+go:
 
   as_now     the all-reduces as they are done, two rounds of slices: what this way could reach were the protocol free
-  ceiling    the best way found: beside the first round's slices, on a link up that waits for the others', a share of
+  ceiling    the best way found: beside the first round's slices, on an uplink that waits for the others', a share of
              each node's partial sum given whole to all; while it waits, a node reads its next stretch's first weights
              into its cache; the head's input sent on in slices, a round more, and each shard's best token given to
              stage 0 at once. None of the three is done by the protocol
@@ -42,27 +43,27 @@ class Walk:
         s.beside, s.piece, s.work = f["ip_udp_header_bytes"], f["piece_bytes"], into / 1e6
 
     def out(s, b):
-        """ms a value takes the link up, each piece with IP's and UDP's header"""
+        """ms a value takes the uplink, each piece with IP's and UDP's header"""
         return s.w.l(b + math.ceil(b / s.piece) * s.beside)
 
     def way(s, b):
-        """ms to a node and its link down, a datagram of b bytes, but the jitter"""
-        return s.w.d + (b + s.beside) * 8 / s.w.down / 1e3
+        """ms to a node and its downlink, a datagram of b bytes, but the jitter"""
+        return s.w.d + (b + s.beside) * 8 / s.w.down_mbit / 1e3
 
     def round(s, send, b, to_next=False):
         return slices.round_of(send, s.out(b), s.way(b), 2 * s.w.j, s.rng, to_next, s.work)
 
-    def allreduce(s, made, to_next=False):
+    def allreduce(s, produced_at, to_next=False):
         """when each node goes on: of its own stage, or of the next"""
-        b, P = s.w.part * (1 - s.f), s.w.P
-        first = s.round(made, b / P, to_next)
+        b, P = s.w.partial_sum * (1 - s.f), s.w.P
+        first = s.round(produced_at, b / P, to_next)
         end = s.round(first, b / P)
         if not s.f:
             return end
         # the share given whole, behind the first round's slices
-        whole, n = s.w.part * s.f, P if to_next else P - 1
+        whole, n = s.w.partial_sum * s.f, P if to_next else P - 1
         datagrams = math.ceil(whole / s.piece)
-        behind = [t + n * s.out(b / P) for t in made]
+        behind = [t + n * s.out(b / P) for t in produced_at]
         got = slices.round_of(
             behind, s.out(whole), s.way(whole / datagrams), 2 * s.w.j, s.rng, to_next, s.work * datagrams
         )
@@ -77,16 +78,17 @@ class Walk:
         t = [0.0] * w.P
         for g in range(w.G):
             stretch = w.c[g] - s.ahead
-            for b in w.ar[g]:
-                made = [x + stretch for x in t]
-                t = s.allreduce(made) if b > w.piece else s.round(made, b)  # (a small one whole, one round)
+            for b in w.allreduces[g]:
+                produced_at = [x + stretch for x in t]
+                # (a small one whole, one round)
+                t = s.allreduce(produced_at) if b > w.piece else s.round(produced_at, b)
             if g == w.G - 1:
                 return max(t) + stretch
-            # the last two stretches: what it hands on is made as they begin, but its partial sum
-            hands = [x + s.out(w.hand) for x in t]
-            made = [max(x + stretch + w.c[g], h) for x, h in zip(t, hands, strict=True)]
-            t = s.allreduce(made, True)
-            t = [max(x, h + s.way(s.piece) + s.last_of(1) + s.work) for x, h in zip(t, hands, strict=True)]
+            # the last two stretches: its output is produced as they begin, but its partial sum
+            stage_outputs = [x + s.out(w.stage_output) for x in t]
+            produced_at = [max(x + stretch + w.c[g], h) for x, h in zip(t, stage_outputs, strict=True)]
+            t = s.allreduce(produced_at, True)
+            t = [max(x, h + s.way(s.piece) + s.last_of(1) + s.work) for x, h in zip(t, stage_outputs, strict=True)]
         raise AssertionError
 
     def head_as_now(s):
@@ -128,14 +130,14 @@ def ideal_s(chunks, tokens, token_s):
 def main():
     G, P, S = facts.layout()
     t = token_time.MEASURED_DEFAULT_S
-    facts.head(f"{G} x {P}, one node a shard, no loss; seconds")
+    facts.print_heading(f"{G} x {P}, one node a shard, no loss; seconds")
     now, least = as_now_s(), ceiling_s()
     facts.say("as_now_s", f"{now:.2f}", "a token as it is done, the protocol free")
     facts.say("ceiling_s", f"{least:.2f}", "... the best way found")
     facts.say("passes_s", f"{least / SHARE:.2f}", f"a token at {SHARE * 100:.0f}% of the ceiling's pace")
     facts.say("reached", f"{least / t * 100:.0f}%", f"of the ceiling's pace by the token measured, {t} s")
     facts.say("reached_as_now", f"{now / t * 100:.0f}%", "... of what this way could reach")
-    facts.head(f"a prompt; a chunk on a stage {CHUNK_STAGE_S} s (measured)")
+    facts.print_heading(f"a prompt; a chunk on a stage {CHUNK_STAGE_S} s (measured)")
     facts.say("prompt_30_chunks_s", f"{ideal_s(30, 1, least):.1f}", "30 chunks through every stage")
 
 

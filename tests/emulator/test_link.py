@@ -1,4 +1,4 @@
-"""emulator.network's two rules of a link up, netem's and the simulator's, on the same packets.
+"""emulator.network's two rules of an uplink, netem's and the simulator's, on the same packets.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -7,7 +7,7 @@ import unittest
 
 from emulator.network import model_times, netem_mean_crossed, netem_times
 
-RATE = 5e6              # a 20 Mbit/s link up, the time dilated 4 times
+RATE = 5e6              # a 20 Mbit/s uplink, the time dilated 4 times
 SIZE = 1260
 SERIAL = SIZE * 8 / RATE
 DELAY, JITTER = 0.080, 0.008    # netem draws from DELAY to DELAY + 2 JITTER
@@ -49,7 +49,7 @@ class LinkRules(unittest.TestCase):
 
 
 class SeveralFrames(unittest.TestCase):
-    """a datagram of several frames on a quiet link up: when its last frame has crossed, on average"""
+    """a datagram of several frames on an idle uplink: when its last frame has crossed, on average"""
 
     def test_one_frame_takes_its_delay_and_its_bytes(self):
         self.assertAlmostEqual(netem_mean_crossed([1514], 0.022, 0.002, 20e6), 0.022 + 1514 * 8 / 20e6, places=9)

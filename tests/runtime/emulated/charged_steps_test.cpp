@@ -1,5 +1,5 @@
-// Tests of a shard's steps on a small device (runtime/emulated/compute_device.h): what a step made leaves once the
-// device has made it, and the numbers are the host's.
+// Tests of a shard's steps on a small device (runtime/emulated/compute_device.h): what a step produced leaves once the
+// device has produced it, and the numbers are the host's.
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -21,7 +21,7 @@
 namespace {
 
 // The other nodes of the shard. They are there at once, and give nothing of their own. What the step gives them is
-// noted. If the device's time is charged, each must come no sooner than the ops that made it take the device.
+// noted. If the device's time is charged, each must come no sooner than the ops that produced it take the device.
 struct Others final : Communicator {
 	std::vector<std::string> given;  // what left, in order
 	std::vector<std::vector<float>> values;
@@ -54,7 +54,7 @@ struct Others final : Communicator {
 		begin();
 		return true;
 	}
-	void hand_on(const std::vector<float> &v) override { leaves("what the stage hands on", v); }
+	void give_stage_output(const std::vector<float> &v) override { leaves("what the stage hands on", v); }
 	void give_handoff(std::vector<float> &&v) override { leaves("the handoff's partial sum", v); }
 	bool wait_for_handoff(std::vector<float> &) override
 	{
@@ -99,7 +99,7 @@ HostCosts measured_costs(Model &model, CpuBackend &cpu, const std::vector<float>
 	Runner runner(model, cpu.backend, { .device = &sampler });
 	Others others;
 	run_steps(model, cpu, runner, others, hidden, 3);
-	costs.others = OpSamples::make_least_costs(samples, 1, costs.matmuls.single_op_ns);
+	costs.others = OpSamples::make_min_costs(samples, 1, costs.matmuls.single_op_ns);
 	return costs;
 }
 
@@ -120,7 +120,7 @@ struct ChargedRunner {
 
 }  // namespace
 
-// A step's partial sums, what its stage hands on, its end, the head's rows, and the work outside a step: of a stage's
+// A step's partial sums, its stage's output, its end, the head's rows, and the work outside a step: of a stage's
 // first layer, a middle one and the last. The values are the same as without the device.
 TEST(runner_gives_nothing_before_the_device_made_it)
 {
@@ -135,7 +135,8 @@ TEST(runner_gives_nothing_before_the_device_made_it)
 	for (int layer = 0; layer < 3; layer++) {
 		Model model;
 		CHECK(model.load(tiny.path, ShardSpec{ layer, layer, 0, TinyModel::vocab, 2, 0, {} }, true));
-		const std::vector<float> hidden((size_t)handed_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
+		const std::vector<float> hidden(
+			(size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
 		Others plain, timed;
 		Runner host(model, cpu.backend);
 		run_steps(model, cpu, host, plain, hidden, 3);
@@ -171,14 +172,14 @@ struct AlwaysWanted final : CpuTurn {
 	const std::vector<OpTrace> &ops;  // the first step's, as they are charged
 	uint64_t began = 0;               // the first step
 	uint64_t used_ns = 0;             // by this one
-	int times = 0, early = 0;  // early: the CPU was let go before the device had done the first step's ops so far
+	int times = 0, early = 0;  // early: the CPU was yielded before the device had done the first step's ops so far
 
 	explicit AlwaysWanted(const std::vector<OpTrace> &ops_)
 		: ops(ops_)
 	{
 	}
 	bool is_wanted() override { return true; }
-	void let_go() override
+	void yield() override
 	{
 		const uint64_t taken = device_ns();
 		uint64_t device = 0;
@@ -193,16 +194,16 @@ struct AlwaysWanted final : CpuTurn {
 
 }  // namespace
 
-// A step lets the CPU go between any two of its ops, each time only once the device has done the ops so far. It costs
+// A step yields the CPU between any two of its ops, each time only once the device has done the ops so far. It costs
 // the device what the same step costs without: each op's charge is the same, and neither its ops nor the other step's
 // work are charged again as work between its graphs.
-TEST(runner_charges_a_step_the_same_if_it_lets_the_cpu_go_mid_graph)
+TEST(runner_charges_a_step_the_same_if_it_yields_the_cpu_mid_graph)
 {
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
 	CHECK(model.load(tiny.path, ShardSpec{ 1, 1, 0, TinyModel::vocab, 2, 0, {} }, true));
-	const std::vector<float> hidden((size_t)handed_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
+	const std::vector<float> hidden((size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
 	const DeviceSpec spec = duo();
 	ChargedRunner charged(model, cpu, spec, hidden);
 	Runner &runner = charged.runner;
@@ -305,7 +306,7 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 		CHECK(t[1].storage_wait_ns < read_ns && t[2].storage_wait_ns < read_ns);
 		return t[1].storage_wait_ns > 0 && t[2].storage_wait_ns > 0;
 	};
-	const std::vector<float> hidden((size_t)handed_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
+	const std::vector<float> hidden((size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
 	ChargedRunner charged(model, cpu, emulated, hidden);
 	CHECK(tests::is_once_undisturbed([&] { return check(charged.runner); }));
 	SmallDevice small(model.w, storage_alone, {});

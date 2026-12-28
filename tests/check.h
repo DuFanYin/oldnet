@@ -34,13 +34,13 @@ struct Register {
 };
 
 inline int checks = 0;
-inline int failures = 0;  // failed checks, and tests that threw
+inline int failed_checks = 0;  // failed checks, and tests that threw
 
 struct Failed {};  // thrown by a failed check, to end its test
 
 inline void failed(const char *file, int line, std::string_view c, const std::string &what = {})
 {
-	failures++;
+	failed_checks++;
 	std::println("  FAILED {}:{}: {}{}{}", file, line, c, what.empty() ? "" : ": ", what);
 }
 
@@ -49,16 +49,16 @@ inline int run(const std::string &program)
 {
 	int failed_tests = 0;
 	for (const Test &t : registered()) {
-		const int before = failures;
+		const int before = failed_checks;
 		try {
 			t.run();
 		} catch (const Failed &) {
 		} catch (const std::exception &e) {
-			failures++;
+			failed_checks++;
 			std::println("  FAILED: threw {}", e.what());
 		}
-		failed_tests += failures != before;
-		std::println("{} {}", failures == before ? "ok    " : "FAILED", t.name);
+		failed_tests += failed_checks != before;
+		std::println("{} {}", failed_checks == before ? "ok    " : "FAILED", t.name);
 		fflush(stdout);
 	}
 	std::println("{}: {} tests, {} checks, {} failed", program, registered().size(), checks, failed_tests);

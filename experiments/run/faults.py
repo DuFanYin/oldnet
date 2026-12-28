@@ -1,9 +1,9 @@
 """A run's faults: what --fault asks for (parse()), and the sentence a person reads as some happen (said()); what a
 program reads of them is the run's events (procs.Run.happen).
 
-  kill:I@T                 node I's process killed, not started again
-  restart:I@T[-U]          killed at T, started again at U (at once with no U): its storage kept, its memory empty
-  wipe:I@T[-U]             the same, its storage emptied before it starts again
+  kill:I@T                 node I's process killed, not restarted
+  restart:I@T[-U]          killed at T, restarted at U (at once with no U): its storage kept, its memory empty
+  wipe:I@T[-U]             the same, its storage wiped before it restarts
   stop:I@T-U               stopped (SIGSTOP) from T to U
   cut:A@T[-U]              from T to U (for good with no U) no datagram between the endpoints A and the rest arrives
   cut:A|B@T[-U]            ... between A and B
@@ -26,7 +26,7 @@ class Cut(NamedTuple):
     a: tuple        # the endpoints of one side
     b: tuple        # ... and of the other
     oneway: bool    # a's datagrams to b alone
-    said: str       # its two sides as --fault said them
+    given: str       # its two sides as --fault said them
 
 
 NODE = ("kill", "restart", "wipe", "stop", "cont")
@@ -93,7 +93,7 @@ def parse(specs, N, requests=1):
     return sorted(events), cuts
 
 
-def said(what, which, cuts, now, log_time):
+def describe_events(what, which, cuts, now, log_time):
     """the sentence for events of one kind that happen at once"""
-    whom = " ".join(cuts[k].said for k in which) if what in CUT else f"node{'s' * (len(which) > 1)} {fmt_list(which)}"
+    whom = " ".join(cuts[k].given for k in which) if what in CUT else f"node{'s' * (len(which) > 1)} {fmt_list(which)}"
     return f"  at {now:.1f} s ({log_time:.3f} s in the logs): {what} {whom}"

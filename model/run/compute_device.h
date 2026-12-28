@@ -32,7 +32,7 @@ public:
 	// This thread goes on after another used the device, or after it waited: its work counts from now.
 	virtual void resume() {}
 	// Computes the graph of a step of so many tokens. between_ops, if given, is called between two of its ops: the
-	// step may let the CPU go there. The backend is a CPU backend of one thread then.
+	// step may yield the CPU there. The backend is a CPU backend of one thread then.
 	virtual void compute(ggml_backend_t backend, ggml_cgraph *graph, int token_count,
 		const std::function<void()> &between_ops = {});
 
@@ -50,7 +50,7 @@ public:
 		uint64_t slept_ns = 0;
 		uint64_t late_ns = 0;  // how long after the work was done it returned
 	};
-	// Until the device has done the work so far. Called before anything that it made leaves this thread.
+	// Until the device has done the work so far. Called before anything that it produced leaves this thread.
 	virtual Wait wait_until_done() { return {}; }
 };
 

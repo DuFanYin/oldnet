@@ -48,7 +48,7 @@ TEST(settings_follow_from_the_network)
 	set_from_network(wide_area, network);
 	CHECK(wide_area.retry_interval_ms == 2 * 24 + wide_area.tick_ms && one_way_delay_ms(wide_area) == 24);
 	CHECK(wide_area.up_mbit == 20);
-	CHECK(wide_area.jitter_ms == 4 && make_group_config(wide_area, {}).link.jitter_ns == ms_to_ns(4));
+	CHECK(wide_area.jitter_ms == 4 && make_group_config(wide_area, {}).link.max_jitter_ns == ms_to_ns(4));
 	CHECK(window_kb(wide_area) == 256);  // 20 Mbit/s for 96 ms: 240 KB
 
 	network.delay_ms = network.jitter_ms = 0;  // within one host: no delay, the smallest window
@@ -76,8 +76,8 @@ TEST(settings_are_split_into_three_parts)
 	CHECK(group_config.n_ctx == settings.n_ctx && group_config.range_bytes == 2048 &&
 		group_config.max_requesters == settings.max_requesters);
 	CHECK(group_config.link.one_way_delay_ns == ms_to_ns(24) && group_config.link.up_mbit == 20);
-	const OptimizationSwitches switches = make_switches(settings);
-	CHECK(!switches.kept_asks && switches.parity);
+	const Optimizations optimizations = make_optimizations(settings);
+	CHECK(!optimizations.kept_asks && optimizations.parity);
 	const Timing timing = make_timing(settings);
 	CHECK(timing.tick_interval == ms_to_ns(settings.tick_ms) &&
 		timing.refresh_interval == ms_to_ns(settings.refresh_interval_ms));

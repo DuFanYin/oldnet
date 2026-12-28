@@ -71,9 +71,9 @@ struct KvCacheState {
 // From when the lane is given the request until it is given another one, or none.
 struct RequestRun {
 	RunId id;
-	RunValues values;  // the step values, and those made for other nodes
-	// What decides which values can be dropped (Lane::can_leave_memory). While it is the same, drop_unneeded_values
-	// does not look again.
+	RunValues values;  // the step values, and those produced for other nodes
+	// What decides which values can be dropped (Lane::can_drop_step_value). While it is the same,
+	// drop_unneeded_values does not look again.
 	struct RetainKey {
 		int32_t shard, kv_cache_step;
 		uint64_t values_version;     // RunValues::version
@@ -110,7 +110,7 @@ private:
 };
 
 // ---- the lane
-// Computes the current request from the values it is given (store_value). It does not know which node gives a value or
+// Computes the current request from the values it is given (put_value). It does not know which node provides a value or
 // asks for one: what it lacks is listed by name (list_run_inputs, log_values_to_fetch).
 class Lane {
 public:
@@ -129,7 +129,7 @@ public:
 	int stage() const { return env_.layout.stage(hosted_shard_.current_shard()); }
 
 	// Every method below requires a run, except:
-	// - switch_request, update_record, storage_blocked_count, and store_logged_value, which then does nothing;
+	// - switch_request, update_record, storage_blocked_count, and put_logged_value, which then does nothing;
 	// - request, run, run_number, loaded_request, record, find_value, is_in_memory and is_blocked_by_storage, which
 	//   then answer as for no request.
 
@@ -190,19 +190,19 @@ public:
 	}
 	// A slice: a held one, or one cut from the held whole (nullopt: neither is held).
 	std::optional<std::vector<char>> find_slice(const ValueName &name) const;
-	// Stores a value of the lane's request, made here, received or read from a log. If the stage's log records it,
-	// also puts it there. A malformed stage output is dropped: whoever reads a stored one relies on its form.
-	void store_value(const ValueName &name, std::vector<char> &&bytes);
+	// Stores a value of the lane's request, produced here, received or read from a log. If the stage's log records
+	// it, also puts it there. A malformed stage output is dropped: whoever reads a stored one relies on its form.
+	void put_value(const ValueName &name, std::vector<char> &&bytes);
 	// Takes the table rows of the next step (find_missing_rows), read from the tables in this node's storage. They
 	// are not logged: a replay reads them again.
 	void take_own_rows(const ValueName &rows, const std::vector<char> &bytes);
-	// Values made for other nodes, which stay in memory until they are dropped here: OnDemandValues says when.
+	// Values produced for other nodes, which stay in memory until they are dropped here: OnDemandValues says when.
 	// `names` is sorted. A value that a step of this node has stored since is not dropped.
-	void store_on_demand_value(const ValueName &name, std::vector<char> &&bytes);
+	void put_on_demand_value(const ValueName &name, std::vector<char> &&bytes);
 	void drop_on_demand_values(const std::vector<ValueName> &names);
-	// Drops the step values that no coming step takes or makes (can_leave_memory). The last stage's output of an
-	// asked head step stays, because this node is to make a partial sum for the head from it. asked_head_steps,
-	// on_demand_version: as OnDemandValues has them.
+	// Drops the step values that no coming step takes or produces (can_drop_step_value). The last stage's output of
+	// an asked head step stays, because this node is to produce a partial sum for the head from it.
+	// asked_head_steps, on_demand_version: as OnDemandValues has them.
 	void drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, uint64_t on_demand_version);
 
 	// ---- its logs
@@ -215,10 +215,10 @@ public:
 	bool can_replay(const ValueName &name) const;
 	// A value was read from a log, for the lane or for another node. Stores it if a next step takes it from the log
 	// (can_replay) and it is not in memory yet.
-	void store_logged_value(const ValueName &name, const std::vector<char> &bytes);
+	void put_logged_value(const ValueName &name, const std::vector<char> &bytes);
 	// Backfill (spec/decisions/log-replay: BackfillLog): the values that the stage's log lacks and that the node
 	// should ask of the stage's other nodes now, for steps up to `peers_logged_through`, which those nodes' logs
-	// have (negative: none). Only what every node of the stage takes alike (shared_log_values): replay makes the
+	// have (negative: none). Only what every node of the stage takes alike (shared_log_values): replay produces the
 	// rest. It needs a shard and the request itself, but no weights.
 	//
 	// The steps are at most `max_steps`, from the first that is not written whole (first_incomplete_step), less the
@@ -247,17 +247,17 @@ private:
 	// empty: not here yet
 	std::vector<int32_t> step_tokens(int32_t step) const;
 	bool resume_step();
-	// Makes this shard's partial sum of the head's all-reduce, once all those that it gathers are here. Returns
-	// whether it is made.
-	bool make_own_head_partial_sum(const Allreduce &head);
+	// Produces this shard's partial sum of the head's all-reduce, once all those that it gathers are here. Returns
+	// whether it is produced.
+	bool produce_own_head_partial_sum(const Allreduce &head);
 	bool resume_sliced_step(const Allreduce &allreduce);
 	void resume_with(AllreduceInput &&input);
 
 	// ---- its values
-	// Whether a value may be dropped from memory. False for what the next steps take and make
+	// Whether a value may be dropped from memory. False for what the next steps take and produce
 	// (Graph::belongs_in_memory), for the input of a partial sum for the head that another node has asked for, and
-	// for a value made for other nodes, which drop_on_demand_values drops.
-	bool can_leave_memory(const std::vector<int32_t> &asked_head_steps, const ValueName &name,
+	// for a value produced for other nodes, which drop_on_demand_values drops.
+	bool can_drop_step_value(const std::vector<int32_t> &asked_head_steps, const ValueName &name,
 		const RunValues::HeldValue &value) const;
 
 	// ---- its logs (lane_replay.cpp)

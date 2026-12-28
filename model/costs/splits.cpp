@@ -35,8 +35,9 @@ Splits choose_splits(const GgufModel &gguf, int P, const planning::Speeds &speed
 			uint64_t largest_share = 0;
 			for (int rank = 0; rank < P; rank++)
 				largest_share = std::max(largest_share,
-					held_bytes(name, tensor, split_ranges(hparams, name, P, splits, rank)));
-			saved += held_bytes(name, tensor, {}) - largest_share;
+					tensor_buffer_bytes(
+						name, tensor, split_ranges(hparams, name, P, splits, rank)));
+			saved += tensor_buffer_bytes(name, tensor, {}) - largest_share;
 		}
 		return saved;
 	};

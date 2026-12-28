@@ -51,7 +51,7 @@ public:
 		const std::vector<int32_t> &shards_with_values);
 	const RosterEntry &own_entry() const { return own_entry_; }
 	// The latest incarnation, other than this node's own, in an entry for this node that another node sent
-	// (nullopt: none). It may be an earlier one than this node's (PeerRecords::move_past_incarnation).
+	// (nullopt: none). It may be an earlier one than this node's (PeerRecords::raise_incarnation_past).
 	const std::optional<Incarnation> &conflicting_incarnation() const { return conflicting_incarnation_; }
 
 	// ---- anti-entropy with one peer
@@ -86,13 +86,13 @@ public:
 	}
 
 private:
-	struct StoredEntry {
+	struct KnownEntry {
 		RosterEntry entry;
 		uint64_t digest = 0;
 		uint64_t changed_in_version = 0;  // version_ when it was last stored
 	};
 	// What a peer was sent. It has every entry changed up to equal_version. Of those changed later it was sent the
-	// ones from sent_first_version to sent_last_version (values of StoredEntry::changed_in_version).
+	// ones from sent_first_version to sent_last_version (values of KnownEntry::changed_in_version).
 	struct PeerSyncState {
 		Incarnation incarnation;     // the peer's, as last heard
 		uint64_t equal_version = 0;  // version_ when the two rosters were last equal (0: never)
@@ -113,10 +113,10 @@ private:
 		bool is_batch_unreported = false;
 		bool is_unechoed() const { return sent_stamp != 0 && !is_echoed; }
 	};
-	static_assert(sizeof(PeerSyncState) <= bytes_per_peer && sizeof(StoredEntry) <= 104 + 16);
+	static_assert(sizeof(PeerSyncState) <= bytes_per_peer && sizeof(KnownEntry) <= 104 + 16);
 
 	bool matches_layout(const RosterEntry &entry) const;
-	void store_entry(const RosterEntry &entry);
+	void put_entry(const RosterEntry &entry);
 	void merge_entries(PeerSyncState &sync_state, const std::vector<RosterEntry> &entries);
 	void reissue_own_entry(const std::vector<RosterEntry> &entries);
 	bool has_unsent_entries(const PeerSyncState &sync_state) const;
@@ -124,8 +124,8 @@ private:
 
 	const Env &env_;
 	Placement &placement_;
-	std::map<int32_t, StoredEntry> entries_;  // by node
-	// the nodes by StoredEntry::changed_in_version: the order in which the entries changed
+	std::map<int32_t, KnownEntry> entries_;  // by node
+	// the nodes by KnownEntry::changed_in_version: the order in which the entries changed
 	std::map<uint64_t, int32_t> by_last_change_;
 	uint64_t digest_ = 0;
 	uint64_t version_ = 0;        // one more each time an entry is stored

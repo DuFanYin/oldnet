@@ -36,7 +36,7 @@ struct OneFetcher : lane_fixture::OneLane {
 		: OneLane(id, group_config, block_layout),
 		  membership(env, changed_nodes),
 		  on_demand_values(lane, hosted_shard, compute),
-		  fetcher(env, verify, membership.peer_records, membership.placement, hosted_shard, store, headers,
+		  fetcher(env, verify, membership.peer_records, membership.placement, hosted_shard, storage, headers,
 			  lane, changes),
 		  kept_ask_fetcher(env, membership.peer_records, lane, hosted_shard, headers, fetcher)
 	{
@@ -52,7 +52,7 @@ struct OneFetcher : lane_fixture::OneLane {
 	void switch_request(const RequestId &request)
 	{
 		begin_request(request);
-		store_request(request);
+		put_request(request);
 		fetcher.on_run_changed(&on_demand_values);
 		advance();
 	}

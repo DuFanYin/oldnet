@@ -1,5 +1,5 @@
-"""The network: ping between neighbours, one-way delays of 4 KB messages between all nodes at three loads of the links
-up with the host CPU they cost, iperf3 with 16 flows (python -m emulator.validate network, dilation)."""
+"""The network: ping between neighbours, one-way delays of 4 KB messages between all nodes at three loads of the
+uplinks with the host CPU they cost, iperf3 with 16 flows (python -m emulator.validate network, dilation)."""
 import json
 import math
 import statistics
@@ -24,11 +24,11 @@ def frames(udp_payload, mtu=1500):
     return out
 
 
-def expected_oneway_us(cluster, payload):
+def expected_latency_us(cluster, payload):
     """Wall-clock one-way time, on average, of a datagram from a node to another on their shaped links, quiet
-    otherwise: the link up's delay (netem's: the jitter's mean in it), and that with the datagram's frames across
-    the link up as netem takes them (emulator/network.py, netem_mean_crossed: each frame draws its delay, and none
-    leaves before the one before it) and the last of them across the link down (the faster one: the frames before it
+    otherwise: the uplink's delay (netem's: the jitter's mean in it), and that with the datagram's frames across
+    the uplink as netem takes them (emulator/network.py, netem_mean_crossed: each frame draws its delay, and none
+    leaves before the one before it) and the last of them across the downlink (the faster one: the frames before it
     are through it by then)."""
     sh = cluster["shaping"]
     f = frames(payload)
@@ -46,8 +46,8 @@ DELAY_WITHIN, RATE_WITHIN = 0.02, 0.05     # of what the links are shaped to: a 
 PINGS = 50
 
 
-def net_checks(t, cfg):
-    """ping, all-to-all one-way delays at three loads of the links up, iperf3. Everything reported in emulated time
+def network_checks(t, cfg):
+    """ping, all-to-all one-way delays at three loads of the uplinks, iperf3. Everything reported in emulated time
     (wall clock / dilation); with dilation 1 the two are the same. RuntimeError unless the pings (a pair's mean, with
     what PINGS draws of the jitter leave of it) and the lightest load's delays are within DELAY_WITHIN of what the
     shaping gives, nothing is lost, and no iperf3 flow is over the link's rate by RATE_WITHIN, nor, with no dilation,
@@ -69,7 +69,7 @@ def net_checks(t, cfg):
         t.data["dilation"] = f
 
         t.log(f"== ping: node i -> i+1, {PINGS} pings, one pair at a time (ms, emulated)")
-        exp = 2 * expected_oneway_us(cluster, 56)[1] / 1000 / f
+        exp = 2 * expected_latency_us(cluster, 56)[1] / 1000 / f
         # a pair's mean is of PINGS round trips, each two delays drawn evenly within the jitter of the mean
         drawn = 4 * networkmod.time_us(cluster["shaping"]["up"]["jitter"]) / 1000 / f * math.sqrt(2 / 3 / PINGS)
         pings = []
@@ -95,14 +95,14 @@ def net_checks(t, cfg):
             bad.append(f"ping: {all_avg:.3f} ms over all pairs, expected {exp:.3f} within {DELAY_WITHIN:.0%}")
 
         size = 4096
-        e = [x / f for x in expected_oneway_us(cluster, size)]
-        up_bps = networkmod.rate_bps(link["up"])
+        e = [x / f for x in expected_latency_us(cluster, size)]
+        uplink_bps = networkmod.rate_bps(link["up"])
         t.log(f"== all to all: {size} B UDP messages, every node to every other once per period, {d * f:g} s wall")
         t.log(f"expected one-way {e[1]:.0f} us (delay {e[0]:.0f}); kernel = kernel receive time, app = when the "
               f"receiver got it")
         mesh = []
-        for load in (0.05, 0.25, 0.65):         # of each node's link up
-            period_us = round((len(nodes) - 1) * sum(frames(size)) * 8 / (load * up_bps) * 1e6)    # emulated time
+        for load in (0.05, 0.25, 0.65):         # of each node's uplink
+            period_us = round((len(nodes) - 1) * sum(frames(size)) * 8 / (load * uplink_bps) * 1e6)    # emulated time
             s = start_at()
             st0 = host.proc_stat()
             ps0, (nu0, _) = host.cpu_sum(st0, cpus), node_usage(cluster)
@@ -140,7 +140,7 @@ def net_checks(t, cfg):
         t.data["mesh"] = {"size": size, "expected_us": e, "runs": mesh}
 
         di = t.dur(5, 2)
-        limit = min(up_bps, networkmod.rate_bps(link["down"])) / 1e6 * 1448 / 1514
+        limit = min(uplink_bps, networkmod.rate_bps(link["down"])) / 1e6 * 1448 / 1514
         half = len(nodes) // 2
         t.log(f"== iperf3: {half} flows at once, node i to node i + {half}, {di * f:g} s wall; receiver Mbit/s per "
               f"flow (emulated)")
@@ -170,9 +170,9 @@ def lossless(cfg):
 
 def network(t):
     """the network checks on the reference config (emulator/config.py, wan32()) without time dilation, no loss"""
-    net_checks(t, lossless(wan32(1, t.cpus or CCD0)))
+    network_checks(t, lossless(wan32(1, t.cpus or CCD0)))
 
 
 def dilation(t):
     """the network checks on the reference config with its time dilation, in emulated time, no loss"""
-    net_checks(t, lossless(wan32(cpus=t.cpus or CCD0)))
+    network_checks(t, lossless(wan32(cpus=t.cpus or CCD0)))

@@ -44,7 +44,7 @@ public:
 	void start(uint64_t now, uint32_t last_used_number);
 	void receive_datagram(uint64_t now, int from, std::vector<char> &&bytes);
 	void tick(uint64_t now);
-	uint64_t tick_ns() const { return timing.tick_interval; }
+	uint64_t tick_interval() const { return timing.tick_interval; }
 
 	const Layout &layout;
 	const GroupConfig config;
@@ -81,7 +81,7 @@ private:
 
 	// ---- what comes
 	void receive_token_piece(const Piece &piece);
-	void store_token(int32_t step, int32_t token);
+	void put_token(int32_t step, int32_t token);
 	void choose_number(uint32_t lowest_free_number);
 	void record_datagram(const Datagram &datagram);
 	void answer_ask(int32_t to, const Ask &ask);

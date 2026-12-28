@@ -58,7 +58,7 @@ TEST(line_of_counts_has_each_count_of_a_struct)
 	CHECK(Line("counts net").add(Counts{}).str() == "counts net in=1 lost=9");
 }
 
-TEST(line_of_an_event_has_its_kind_and_what_it_carries)
+TEST(line_of_an_event_has_its_kind_and_its_values)
 {
 	const Event stores{ "storage", { { "shards", std::vector<int32_t>{ 3, 7 } } } },
 		assigned{ "assigned", { { "shard", 3 }, { "was", -1 } } };

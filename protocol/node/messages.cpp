@@ -24,7 +24,7 @@ void Node::receive_datagram(int sender, std::vector<char> &&bytes)
 		// A piece has no stamp: it counts as sent in the incarnation its sender was last heard in.
 		const Fetcher::PieceResult result =
 			fetcher_.take_piece(piece, sender, membership_.peer_records.last_incarnation(sender), now_);
-		counts_.pieces_unused += !result.is_accepted;
+		counts_.pieces_unused += !result.is_used;
 		if (result.needs_reconcile)
 			reconcile();
 		return;
@@ -35,12 +35,12 @@ void Node::receive_datagram(int sender, std::vector<char> &&bytes)
 	Datagram &datagram = *decoded;
 	// No node of the group names a value or a shard outside the layout, so such a datagram is dropped. This also
 	// keeps what is stored per node within its bound (Roster::max_memory_bytes).
-	if (!is_within_layout(env.layout, env.graph, datagram))
+	if (!has_valid_names_and_shards(env.layout, env.graph, datagram))
 		return;
 	datagram.sender = sender;
 	counts_.datagrams_in++;
 	// In this order: clear_foreign_echo() clears the very echo that shows the storage was wiped.
-	if (membership_.move_past_echoed_incarnation(datagram))
+	if (membership_.raise_incarnation_past_echo(datagram))
 		storage_.raise_incarnation(membership_.peer_records.incarnation.number);
 	membership_.peer_records.clear_foreign_echo(datagram);
 	const bool owes_datagram = handle_datagram(std::move(datagram));
@@ -72,7 +72,7 @@ bool Node::handle_datagram(Datagram &&datagram)
 	update_request();
 	for (const RequestReport &report : datagram.request_reports)
 		fetcher_.record_report(datagram.sender, report);
-	if (membership_.move_past_roster_incarnation())
+	if (membership_.raise_incarnation_past_roster())
 		storage_.raise_incarnation(membership_.peer_records.incarnation.number);
 	fetcher_.record_answers(datagram);
 	if (datagram.wants_answer || !datagram.asks.empty())
@@ -247,14 +247,14 @@ void Node::answer_asks(const Datagram &datagram)
 		send_liveness_ages(datagram.sender);
 		return;
 	}
-	Provider::Reply reply = provider_.answer_asks(datagram, node_record_, now_);
+	Provider::AnswerResult result = provider_.answer_asks(datagram, node_record_, now_);
 	if (!datagram.wants_answer)
 		return;
 	// The answers take fewer bytes than the asks did, so there is room for a header.
-	const size_t size = answers_bytes(reply.answers.size(), reply.refresh_answer.has_value());
+	const size_t size = answers_bytes(result.answers.size(), result.refresh_answer.has_value());
 	Datagram answer = start_datagram(datagram.sender, max_datagram_bytes - size);
 	// The header may still take more than it was given: then the last answers are left out.
-	add_answers(answer, std::move(reply.answers), reply.refresh_answer);
+	add_answers(answer, std::move(result.answers), result.refresh_answer);
 	send_datagram(datagram.sender, std::move(answer));
 }
 

@@ -25,18 +25,18 @@ struct Got {
 
 // 8 nodes on the default links (20 Mbit/s up, 100 down, 20 ms one way). No node is started, so nothing is sent but what
 // a test sends.
-struct NetBench : EndpointHost {
+struct NetworkBench : EndpointHost {
 	Layout layout = make_block_layout(1, 4, 8, 1);
 	EventQueue events;
-	Network net;
+	Network network;
 	std::vector<Got> got;
 	std::set<int> off;
-	explicit NetBench(double jitter_ms, double loss = 0, double burst_ms = 0)
-		: NetBench(config(jitter_ms, loss, burst_ms))
+	explicit NetworkBench(double jitter_ms, double loss = 0, double burst_ms = 0)
+		: NetworkBench(config(jitter_ms, loss, burst_ms))
 	{
 	}
-	explicit NetBench(const NetworkConfig &config)
-		: net(layout, config, events, *this, 1)
+	explicit NetworkBench(const NetworkConfig &config)
+		: network(layout, config, events, *this, 1)
 	{
 	}
 	// Every node has a process that runs, except those that are off. A datagram that arrives is recorded by the tag
@@ -50,14 +50,14 @@ struct NetBench : EndpointHost {
 	{
 		got.push_back({ to, tag_of(bytes), events.now });
 	}
-	void record_failure(int, const std::string &) override {}
+	void record_failed_check(int, const std::string &) override {}
 	void run_until(uint64_t until)
 	{
 		while (const std::optional<Event> event = events.take_next(until))
 			if (event->kind == EventKind::callback)
 				events.take_callback(event->callback_slot)();
 			else
-				net.on_event(*event);
+				network.on_event(*event);
 		events.now = until;
 	}
 	static NetworkConfig config(double jitter_ms, double loss, double burst_ms)
@@ -82,13 +82,13 @@ struct NetBench : EndpointHost {
 	}
 	void send(uint64_t at, int from, int to, uint32_t tag, size_t bytes)
 	{
-		events.call_at(at, [this, from, to, tag, bytes] { net.send(from, to, tagged(tag, bytes)); });
+		events.call_at(at, [this, from, to, tag, bytes] { network.send(from, to, tagged(tag, bytes)); });
 	}
 	void power_off(uint64_t at, int node)
 	{
 		events.call_at(at, [this, node] {
 			off.insert(node);
-			net.drop_unsent(node);
+			network.lose_unsent(node);
 		});
 	}
 	// Sends the pieces of a value, tagged first, first + 1, ...: a datagram each, all given to the uplink at once.
@@ -96,7 +96,7 @@ struct NetBench : EndpointHost {
 	{
 		events.call_at(at, [this, from, to, first, count, bytes] {
 			for (int i = 0; i < count; i++)
-				net.send(from, to, tagged(first + (uint32_t)i, bytes));
+				network.send(from, to, tagged(first + (uint32_t)i, bytes));
 		});
 	}
 	// Whether everything was delivered in the order it was sent. times: at how many different times.
@@ -147,7 +147,7 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 	// megabyte, which keeps its uplink busy for 400 ms, and then sends node 2 a small message X. 1 ms later node 3
 	// sends node 2 a small message Y. Y reaches the downlink long before X and must not wait for it.
 	{
-		NetBench bench(0);
+		NetworkBench bench(0);
 		bench.send(0, 0, 1, 1, 1000000);
 		bench.send(0, 0, 2, 2, 100);
 		bench.send(1000000, 3, 2, 3, 100);
@@ -164,7 +164,7 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 	// Mbit/s) after the one before, takes 20 ms, and passes the downlink (100 Mbit/s) as it comes. So the first
 	// arrives after one packet's time up, 20 ms and one packet's time down, and the last 99 packets' time up later.
 	{
-		NetBench bench(0);
+		NetworkBench bench(0);
 		bench.pieces(0, 0, 1, 1, 100, 1200);
 		bench.run_until(2000000000ULL);
 		size_t times = 0;
@@ -184,12 +184,12 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 	}
 	// 2000 pieces, with 5% of the packets lost. Each piece is one packet and is lost independently.
 	{
-		NetBench bench(0, 0.05);
+		NetworkBench bench(0, 0.05);
 		bench.pieces(0, 0, 1, 1, 2000, 1200);
 		bench.run_until(10000000000ULL);
 		size_t times = 0;
 		const bool is_in_order = bench.in_order(&times);
-		const NetBench::Lost lost = bench.lost(1, 2000);
+		const NetworkBench::Lost lost = bench.lost(1, 2000);
 		const double run = lost.runs ? (double)lost.lost / lost.runs : 0;
 		CHECK(lost.lost >= 60 && lost.lost <= 140 && run < 1.5 && is_in_order && times == bench.got.size(),
 			std::format(
@@ -201,13 +201,13 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 	// of 50. Node 2 sends once a second: 5% are lost too, but one at a time, since a burst is over before it sends
 	// again.
 	{
-		NetBench bench(0, 0.05, 100);
+		NetworkBench bench(0, 0.05, 100);
 		for (uint32_t i = 0; i < 300000; i++)
 			bench.send(i * 2000000ULL, 0, 1, 1 + i, 100);
 		for (uint32_t i = 0; i < 6000; i++)
 			bench.send(i * 1000000000ULL, 2, 3, 1000001 + i, 100);
 		bench.run_until(6001000000000ULL);
-		const NetBench::Lost busy = bench.lost(1, 300000), seldom = bench.lost(1000001, 6000);
+		const NetworkBench::Lost busy = bench.lost(1, 300000), seldom = bench.lost(1000001, 6000);
 		const double share = busy.lost / 300000.0, burst_ms = busy.runs ? 2.0 * busy.lost / busy.runs : 0,
 			     alone = seldom.lost / 6000.0;
 		CHECK(share > 0.038 && share < 0.062 && burst_ms > 80 && burst_ms < 120,
@@ -220,16 +220,16 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 	// second time later by less than the way takes. If one in ten is late, every datagram comes once, and the late
 	// ones come up to 5 s later, after others that were sent after them.
 	{
-		NetworkConfig doubled = NetBench::config(0, 0, 0), late = doubled;
-		doubled.duplicate_rate = 0.1;
-		late.late_rate = 0.1;
-		NetBench twice(doubled), behind(late);
+		NetworkConfig doubled = NetworkBench::config(0, 0, 0), late = doubled;
+		doubled.duplicate_probability = 0.1;
+		late.late_probability = 0.1;
+		NetworkBench twice(doubled), behind(late);
 		for (uint32_t i = 0; i < 2000; i++)
-			for (NetBench *bench : { &twice, &behind })
+			for (NetworkBench *bench : { &twice, &behind })
 				bench->send(i * 10000000ULL, 0, 1, 1 + i, 100);
 		twice.run_until(30000000000ULL);
 		behind.run_until(30000000000ULL);
-		const uint64_t way_ns = twice.net.unloaded_latency_ns(100);
+		const uint64_t way_ns = twice.network.unloaded_latency_ns(100);
 		std::vector<std::vector<uint64_t>> came(2000);
 		for (const Got &datagram : twice.got)
 			came[datagram.tag - 1].push_back(datagram.at - (datagram.tag - 1) * 10000000ULL);
@@ -239,8 +239,8 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 				times_come.back() <= 2 * way_ns + 1);
 			twice_count += times_come.size() == 2;
 		}
-		CHECK(twice_count > 150 && twice_count < 250 && twice_count == twice.net.duplicated_count,
-			std::format("{} of 2000 came twice, {} counted", twice_count, twice.net.duplicated_count));
+		CHECK(twice_count > 150 && twice_count < 250 && twice_count == twice.network.duplicated_count,
+			std::format("{} of 2000 came twice, {} counted", twice_count, twice.network.duplicated_count));
 		size_t late_count = 0;
 		uint64_t max_late_ns = 0;
 		for (const Got &datagram : behind.got) {
@@ -258,21 +258,21 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 	// If node 0 is cut from node 1 one way, a datagram from 1 to 0 comes and one from 0 to 1 does not. If node 0 is
 	// cut from the rest it reaches nobody, and once healed it reaches everyone again.
 	{
-		NetBench bench(0);
-		const int one = bench.net.add_cut({ 0 }, { 1 }, { .is_oneway = true });
+		NetworkBench bench(0);
+		const int one = bench.network.add_cut({ 0 }, { 1 }, { .is_oneway = true });
 		bench.send(0, 0, 1, 1, 100);
 		bench.send(0, 1, 0, 2, 100);
 		bench.run_until(1000000000ULL);
 		const bool oneway =
-			!bench.of(1) && bench.of(2) && !bench.net.can_reach(0, 1) && bench.net.can_reach(1, 0);
-		bench.net.remove_cut(one);
-		const bool before = bench.net.can_reach(0, 5) && bench.net.can_reach(5, 0);
-		const int all = bench.net.add_cut({ 0 }, {});
+			!bench.of(1) && bench.of(2) && !bench.network.can_reach(0, 1) && bench.network.can_reach(1, 0);
+		bench.network.remove_cut(one);
+		const bool before = bench.network.can_reach(0, 5) && bench.network.can_reach(5, 0);
+		const int all = bench.network.add_cut({ 0 }, {});
 		bool none = true;
 		for (int node = 1; node < 8; node++)
-			none = none && !bench.net.can_reach(0, node) && !bench.net.can_reach(node, 0);
-		bench.net.remove_cut(all);
-		const bool after = bench.net.can_reach(0, 5) && bench.net.can_reach(5, 0);
+			none = none && !bench.network.can_reach(0, node) && !bench.network.can_reach(node, 0);
+		bench.network.remove_cut(all);
+		const bool after = bench.network.can_reach(0, 5) && bench.network.can_reach(5, 0);
 		CHECK(oneway && before && none && after,
 			std::format("cuts: one way, 1 to 0 comes and 0 to 1 does not ({}); cut from the rest, "
 				    "node 0 reaches nobody ({}), and all again once healed ({}, {})",
@@ -284,19 +284,19 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 // and some on the downlink. One that is late arrives long after its sender is gone.
 TEST(network_delivers_what_was_sent_before_its_sender_went_off)
 {
-	NetBench bench(0);
+	NetworkBench bench(0);
 	bench.send(0, 0, 1, 1, 100);
 	bench.power_off(ms_to_ns(1), 0);
 	bench.send(ms_to_ns(2), 0, 1, 2, 100);  // by nobody
 	bench.run_until(s_to_ns(1));
 	CHECK(bench.of(1) != nullptr);
 	CHECK(bench.of(2) == nullptr);
-	CHECK(bench.net.dropped_count == 0);
+	CHECK(bench.network.lost_count == 0);
 
-	NetworkConfig config = NetBench::config(0, 0, 0);
-	config.late_rate = 1;
-	config.duplicate_rate = 1;
-	NetBench late(config);
+	NetworkConfig config = NetworkBench::config(0, 0, 0);
+	config.late_probability = 1;
+	config.duplicate_probability = 1;
+	NetworkBench late(config);
 	for (uint32_t tag = 1; tag <= 20; tag++)
 		late.send(0, 0, 1, tag, 100);
 	late.power_off(ms_to_ns(10), 0);
@@ -310,17 +310,17 @@ TEST(network_delivers_what_was_sent_before_its_sender_went_off)
 // sends 100 pieces, which take 49 ms on its uplink. It is off after 20 ms, and on again after 30.
 TEST(network_loses_what_had_not_left_when_its_sender_went_off)
 {
-	NetBench bench(0);
+	NetworkBench bench(0);
 	bench.pieces(0, 0, 1, 1, 100, 1200);
 	bench.power_off(ms_to_ns(20), 0);
 	bench.events.call_at(ms_to_ns(30), [&] { bench.off.erase(0); });
 	bench.send(ms_to_ns(30), 0, 2, 200, 100);
 	bench.run_until(s_to_ns(1));
-	const NetBench::Lost lost = bench.lost(1, 100);
+	const NetworkBench::Lost lost = bench.lost(1, 100);
 	const int left = (int)(20 / ((1200.0 + device::ip_udp_header_bytes) * 8 / 20e3));
 	CHECK(lost.lost == 100 - left, std::format("{} lost, {} had left", lost.lost, left));
 	CHECK(lost.runs == 1);  // the last ones
-	CHECK(bench.net.dropped_count == (uint64_t)lost.lost);
+	CHECK(bench.network.lost_count == (uint64_t)lost.lost);
 	CHECK(bench.of(200) != nullptr);
 	CHECK(bench.of(200)->at < ms_to_ns(51), std::format("{} ns", bench.of(200)->at));
 }
@@ -328,13 +328,13 @@ TEST(network_loses_what_had_not_left_when_its_sender_went_off)
 // A receiver that is off gets nothing, whether it went off before or after the datagram was sent.
 TEST(network_delivers_nothing_to_an_endpoint_that_is_off)
 {
-	NetBench bench(0);
+	NetworkBench bench(0);
 	bench.send(0, 0, 1, 1, 100);
 	bench.power_off(ms_to_ns(10), 1);
 	bench.send(ms_to_ns(11), 0, 1, 2, 100);
 	bench.run_until(s_to_ns(1));
 	CHECK(bench.got.empty());
-	CHECK(bench.net.dropped_count == 2);
+	CHECK(bench.network.lost_count == 2);
 }
 
 // A datagram to an endpoint that does not exist, or to its own sender, is reported and not sent.
@@ -346,7 +346,7 @@ TEST(network_reports_a_datagram_to_an_endpoint_that_does_not_exist)
 	options.requests = 0;
 	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
 	cluster->run_until(s_to_ns(1));
-	const std::vector<std::string> &reported = cluster->env.record.failures;
+	const std::vector<std::string> &reported = cluster->env.record.failed_checks;
 	CHECK(reported.empty());
 	const int past_the_last = cluster->network.endpoint_count();
 	cluster->network.send(0, past_the_last, std::vector<char>(100));

@@ -37,8 +37,8 @@ struct RecoveryRates {
 		double max_uplink_s() const;
 	};
 	struct Storage {
-		double bytes_per_second = 0;  // reading or writing (0: no limit)
-		double load_s = 0;            // to read a shard (0: no time)
+		double bytes_per_s = 0;  // reading or writing (0: no limit)
+		double load_s = 0;       // to read a shard (0: no time)
 	};
 
 	double timeout_s = 0;
@@ -51,13 +51,13 @@ struct RecoveryRates {
 	double table_bytes = 0;    // one stage's tables
 	double range_retry_s = 0;  // at the end of a range: asking again until its last piece has come
 
-	double uplink_bytes_per_second = 0;
-	double downlink_bytes_per_second = 0;
+	double uplink_bytes_per_s = 0;
+	double downlink_bytes_per_s = 0;
 	int max_providers = 2;  // how many nodes a downlink takes from at once (Link::max_providers)
 	std::vector<Storage> storage_by_device_kind;  // by kind of device (device::Devices::kinds)
 	// The longest piece of a read or write on the slowest storage (0: no time). A log's write waits for one under
 	// way.
-	double max_piece_s = 0;
+	double max_storage_turn_s = 0;
 
 	int stage_count = 1;
 	Step token_step;  // a step of one token

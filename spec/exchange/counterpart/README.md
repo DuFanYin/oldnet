@@ -8,7 +8,7 @@ A node that is the k-th of the nodes now on its shard asks first the (k mod m)-t
 
 ## The model
 
-`AskingShardCount` shards that ask and one that is asked, of `NodesPerShard` nodes each by the layout, and `SpareNodeCount` nodes of no shard, any of which may be sent to any. One state is one placement: which nodes are now on each shard (some of the layout's gone, some spares sent; no shard empty), and each asker's counterpart by the rule (`Counterparts`, an operator a broken variant swaps out). Nothing changes after; there is no time and there are no datagrams. The askers' rosters are taken to agree: where they do not, the pairings differ, which costs time and nothing else, and that is not modelled.
+`AskingShardCount` shards that ask and one that is asked, of `NodesPerShard` nodes each by the layout, and `SpareNodeCount` nodes of no shard, any of which may be sent to any. One state is one placement: which nodes are now on each shard (some of the layout's gone, some spares sent; no shard vacant), and each asker's counterpart by the rule (`Counterparts`, an operator a broken variant swaps out). Nothing changes after; there is no time and there are no datagrams. The askers' rosters are taken to agree: where they do not, the pairings differ, which costs time and nothing else, and that is not modelled.
 
 ## Properties
 
@@ -31,12 +31,12 @@ TLC, every placement (the initial states).
 
 ## What the rule does not share out
 
-A value that several shards ask one for (its part of an all-reduce, its part of a handoff) is asked first of that shard's first node by the first node of each. While every shard has as many nodes, each asked node has one asker a shard. Where the asking shards are down to one node each and the asked one is not, its first node is asked by all of them and the others by none.
+A value that several shards ask one for (its partial sum of an all-reduce, its partial sum of a handoff) is asked first of that shard's first node by the first node of each. While every shard has as many nodes, each asked node has one asker a shard. Where the asking shards are down to one node each and the asked one is not, its first node is asked by all of them and the others by none.
 
-That costs time alone: the counterpart is no more than the first one asked, and whoever is asked gives. How much:
+That costs time alone: the counterpart is no more than the first one asked, and whoever is asked provides. How much:
 
 - **within a stage, nothing.** Every shard there asks every other. The node that is alone on its shard is asked by every node of the other shards, whatever the pairing, and no node anywhere can be asked by more: the step waits for that one.
-- **from one stage to the next**, when the shards of the next are down to one node each and those of this one are not: the first node of a shard sends its part of the handoff once for every shard of the next stage, where shared out it would be once for every shard over the nodes there are. With 16 shards that ask one of 5 nodes, 16 times and not 4.
+- **from one stage to the next**, when the shards of the next are down to one node each and those of this one are not: the first node of a shard sends its partial sum of the handoff once for every shard of the next stage, where shared out it would be once for every shard over the nodes there are. With 16 shards that ask one of 5 nodes, 16 times and not 4.
 
 ## Running
 

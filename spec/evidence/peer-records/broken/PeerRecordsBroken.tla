@@ -9,8 +9,8 @@ EXTENDS PeerRecords
 \* what came last stands, whatever it is later or earlier than
 LastReceivedRecordWins(new, old) == new
 
-\* any datagram of the peer's ends the asking, whatever stamp it echoes: what the peer said before it stopped answers an
-\* ask sent since
+\* any datagram of the peer's ends the asking, whatever stamp it echoes: what the peer said before it was killed answers
+\* an ask sent since
 AnyDatagramAnswers(d) == latest_ask
 
 \* the round leaves out a peer that answered the last ask
@@ -24,7 +24,7 @@ RoundSkipsFailed ==
 
 \* the longest wait before an ask is said again is the timeout itself: with two datagrams lost in a row, the ask said
 \* again comes after the timeout
-LongestWaitIsTimeout == FailureTimeout
+MaxWaitIsTimeout == FailureTimeout
 
 \* the clock goes on past the time an ask is due to be said again: nothing makes the observer say it then
 ClockNeverHeld == FALSE

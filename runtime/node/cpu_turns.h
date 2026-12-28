@@ -10,7 +10,7 @@
 namespace runtime {
 
 // Who asks for the CPU gives a claim (protocol/io/compute.h, cpu_turn_order). The lowest claim has it next, and of
-// equal ones who asked first. The holder lets it go at an all-reduce, at its end, and between two ops of a graph when a
+// equal ones who asked first. The holder yields it at an all-reduce, at its end, and between two ops of a graph when a
 // claim before its own waits (model/run/runner.h, CpuTurn).
 class CpuTurns {
 public:
@@ -36,7 +36,7 @@ private:
 	std::atomic<uint64_t> holder_{ 0 };                  // the holder's claim
 };
 
-// The CPU held for a claim to the end of the scope, but where it is let go in between.
+// The CPU held for a claim to the end of the scope, but where it is yielded in between.
 class CpuHold {
 public:
 	explicit CpuHold(CpuTurns &turns, uint64_t claim = 0)
@@ -48,12 +48,12 @@ public:
 	~CpuHold()
 	{
 		if (is_held_)
-			let_go();
+			release();
 	}
 	CpuHold(const CpuHold &) = delete;
 	CpuHold &operator=(const CpuHold &) = delete;
 
-	void let_go();
+	void release();
 	uint64_t take();  // again. Returns the ns that it waited
 
 private:

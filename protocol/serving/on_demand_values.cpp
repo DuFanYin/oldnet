@@ -28,7 +28,7 @@ bool OnDemandValues::can_read_rows(const ValueName &name) const
 	return name.kind == ValueKind::table_rows && stores_tables_of(name) && inputs_of(name).empty();
 }
 
-bool OnDemandValues::lacks_row_tokens(const ValueName &name) const
+bool OnDemandValues::is_missing_row_tokens(const ValueName &name) const
 {
 	return name.kind == ValueKind::table_rows && stores_tables_of(name) && !inputs_of(name).empty();
 }
@@ -73,7 +73,7 @@ void OnDemandValues::record_ask(const ValueName &name, int32_t asker, uint64_t n
 		job.last_asked_at = now;
 		return;
 	}
-	if (!can_produce(name) && !lacks_row_tokens(name))
+	if (!can_produce(name) && !is_missing_row_tokens(name))
 		return;
 	jobs_[name] = OnDemandJob{ .last_asked_at = now, .last_asker = asker };
 	version_++;
@@ -82,10 +82,10 @@ void OnDemandValues::record_ask(const ValueName &name, int32_t asker, uint64_t n
 
 void OnDemandValues::start_ready_jobs()
 {
-	const auto cannot_be_made = [&](const auto &entry) {
+	const auto cannot_be_produced = [&](const auto &entry) {
 		return entry.first.kind == ValueKind::partial_sum && !can_produce(entry.first);
 	};
-	if (std::erase_if(jobs_, cannot_be_made))
+	if (std::erase_if(jobs_, cannot_be_produced))
 		version_++;
 	for (const auto &[name, job] : jobs_)
 		if (name.kind == ValueKind::partial_sum)
@@ -125,7 +125,7 @@ void OnDemandValues::start_head(const ValueName &partial_sum)
 		lane_.find_value(stage_output_name(lane_.request(), lane_.env().graph.last_stage(), partial_sum.step));
 	if (!output)
 		return;
-	// Lane::store_value keeps only well-formed outputs.
+	// Lane::put_value keeps only well-formed outputs.
 	const StageOutput input = *decode_stage_output(*output);
 	compute_.compute_head(lane_.run()->id, partial_sum.step,
 		std::vector<char>(input.hidden_state.begin(), input.hidden_state.end()));

@@ -11,7 +11,7 @@ EXTENDS KeptAsks
 RefutedByOldWord(x) == is_unresponsive[x] \/ last_heard[x] = "neither"
 
 \* a node adds what a list names to what it kept, and takes nothing away: what the fetcher awaits no more stays
-KeptAddsUp(x, m) == kept_ask[x] \/ m.awaited
+KeptAddsUp(x, m) == kept_ask[x] \/ m.is_ask_left
 
 \* the search only with no source: while the value is awaited of a node, no other is asked, however long it takes
 SearchesOnlyWithoutSource == Source = None

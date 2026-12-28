@@ -20,7 +20,7 @@ namespace device {
 // - The protocol's own work, by the instructions that its code retires. instruction_ps: what one of them takes the
 //   device's core, ps. It is the host's cycles an instruction of the protocol's code, measured, at the device's clock.
 //
-// The runtime counts each event's instructions. Where the work is reckoned before it is done (how long an all-reduce
+// The runtime counts each input's instructions. Where the work is reckoned before it is done (how long an all-reduce
 // takes: planning::allreduce_ms) or not counted (the simulation, whose time cannot hang on the host's counts), a
 // message stands for its average, message_instructions. They are the protocol's on a layout, as simulate
 // --protocol-cost counts them, and a layout's profile and a run's plan say them (0: not reckoned).
@@ -34,25 +34,26 @@ struct CoreCosts {
 
 class CoreTimeline {
 public:
-	// Charges high work that comes at `from`: it starts once the high work before it is done. Returns when it ends.
-	uint64_t add_high_work(uint64_t from, uint64_t work_ns)
+	// Charges high work that comes at `ready_at`: it starts once the high work before it is done. Returns when it
+	// ends.
+	uint64_t add_high_work(uint64_t ready_at, uint64_t work_ns)
 	{
-		forget_until(std::min(low_from_, from));
-		const uint64_t start = std::max(from, end_);
+		forget_until(std::min(low_work_starts_at_, ready_at));
+		const uint64_t start = std::max(ready_at, free_at_);
 		if (work_ns == 0)
 			return start;
 		if (!spans_.empty() && spans_.back().second == start)
 			spans_.back().second = start + work_ns;
 		else
 			spans_.emplace_back(start, start + work_ns);
-		return end_ = start + work_ns;
+		return free_at_ = start + work_ns;
 	}
-	uint64_t free_at() const { return end_; }  // when the high work charged so far is done
-	// When low work that may start at `from` ends: the high work charged so far has the core first.
-	uint64_t low_work_end(uint64_t from, uint64_t work_ns) const
+	uint64_t free_at() const { return free_at_; }  // when the high work charged so far is done
+	// When low work that may start at `ready_at` ends: the high work charged so far has the core first.
+	uint64_t low_work_ends_at(uint64_t ready_at, uint64_t work_ns) const
 	{
-		uint64_t now = from, left_ns = work_ns;
-		for (auto span = first_span_after(from); span != spans_.end(); ++span) {
+		uint64_t now = ready_at, left_ns = work_ns;
+		for (auto span = first_span_after(ready_at); span != spans_.end(); ++span) {
 			const auto [start, end] = *span;
 			if (start >= now + left_ns)
 				break;
@@ -72,16 +73,16 @@ public:
 			busy_ns += std::min(span->second, until) - std::max(span->first, from);
 		return until - from - busy_ns;
 	}
-	// Low work runs from `from` on, the earliest time that low_work_end and idle_ns are asked of, or none does. The
-	// high work that ended before then is not kept.
-	void begin_low_work(uint64_t from) { low_from_ = from; }
-	void end_low_work() { low_from_ = UINT64_MAX; }
+	// Low work runs starts_at `starts_at` on, the earliest time that low_work_ends_at and idle_ns are asked of, or
+	// none does. The high work that ended before then is not kept.
+	void begin_low_work(uint64_t starts_at) { low_work_starts_at_ = starts_at; }
+	void end_low_work() { low_work_starts_at_ = UINT64_MAX; }
 
 private:
 	using Span = std::pair<uint64_t, uint64_t>;  // [start, end)
 	std::deque<Span> spans_;                     // the high work's, in order, touching ones merged
-	uint64_t end_ = 0;
-	uint64_t low_from_ = UINT64_MAX;
+	uint64_t free_at_ = 0;
+	uint64_t low_work_starts_at_ = UINT64_MAX;
 
 	void forget_until(uint64_t time)
 	{

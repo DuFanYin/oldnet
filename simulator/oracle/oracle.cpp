@@ -68,7 +68,7 @@ void Oracle::check_one_kv_cache(int node)
 {
 	const size_t kv_caches = cluster.nodes[(size_t)node].compute.kv_caches.size();
 	if (kv_caches > 1)
-		broken_rules.push_back(std::format("{}: {} KV caches on its compute side", at_node(node), kv_caches));
+		violated_rules.push_back(std::format("{}: {} KV caches on its compute side", at_node(node), kv_caches));
 }
 
 void Oracle::check_rollback(int node, const NodeState &before)
@@ -90,7 +90,7 @@ void Oracle::check_step_start(int node)
 	replayed_step_count += is_replayed_step(node);
 	const uint32_t request = request_of(node);
 	if (truth.is_ended_on(node, request))
-		broken_rules.push_back(
+		violated_rules.push_back(
 			std::format("{}: begins step {} of request {}, and its storage says that it ended",
 				at_node(node), process_of(node).lane().record().computing_step, request));
 }
@@ -133,7 +133,7 @@ void Oracle::record_last_token_time(int node)
 	const bool is_on_last_stage = cluster.env.layout.is_last_stage(process_of(node).node_record().shard);
 	if (is_on_last_stage &&
 		process_of(node).lane().record().kv_cache_step == cluster.env.references.at(request).last_step())
-		last_token_made_at.emplace(request, cluster.env.queue.now);
+		last_token_produced_at.emplace(request, cluster.env.queue.now);
 }
 
 // ---- after an input: what its record claims
@@ -261,18 +261,16 @@ void Oracle::check_values_of_step(int node)
 void Oracle::check_shard_left(int node, int shard)
 {
 	const Node &process = process_of(node);
-	Departure departure{ .confirmed_by = process.move_confirmed_by(),
+	Move move{ .confirmed_by = process.move_confirmed_by(),
 		.confirmed_by_incarnation = {},
 		.incarnation_number = cluster.nodes[(size_t)node].device.incarnation };
 	const auto &records = process.membership().peer_records.records_by_node;
-	if (const auto record = records.find(departure.confirmed_by); record != records.end())
-		departure.confirmed_by_incarnation = record->second.record_stamp.incarnation;
-	departures_[{ node, shard }] = departure;
-	if (!is_any_node_on(shard, node) && !is_excused_by_failure(departure, shard))
-		emptied_shards.push_back(EmptiedShard{ .at = cluster.env.queue.now,
-			.node = node,
-			.shard = shard,
-			.confirmed_by = departure.confirmed_by });
+	if (const auto record = records.find(move.confirmed_by); record != records.end())
+		move.confirmed_by_incarnation = record->second.record_stamp.incarnation;
+	moves_[{ node, shard }] = move;
+	if (!is_any_node_on(shard, node) && !is_excused_by_failure(move, shard))
+		emptied_shards.push_back(EmptiedShard{
+			.at = cluster.env.queue.now, .node = node, .shard = shard, .confirmed_by = move.confirmed_by });
 }
 
 bool Oracle::is_any_node_on(int shard, int except) const
@@ -288,21 +286,21 @@ bool Oracle::is_any_node_on(int shard, int except) const
 // but not on the shard, it left too, on another node's word, and so on. A node in this chain that failed after its word
 // excuses the move. Nothing excuses it if the chain ends in a node that gave no such word or never left, or runs in a
 // circle.
-bool Oracle::is_excused_by_failure(const Departure &departure, int shard) const
+bool Oracle::is_excused_by_failure(const Move &move, int shard) const
 {
-	const Departure *current = &departure;
+	const Move *current = &move;
 	// Each node counts once, so N steps are enough, and a circle ends.
 	for (int i = 0; i < cluster.env.layout.N && current && current->confirmed_by != no_node; i++) {
 		const SimulatedDevice &speaker = cluster.nodes[(size_t)current->confirmed_by].device;
-		const bool has_failed = speaker.power != Power::up || !speaker.node ||
+		const bool has_failed = speaker.power != Power::running || !speaker.node ||
 			speaker.node->membership().peer_records.incarnation.nonce !=
 				current->confirmed_by_incarnation.nonce;
 		if (has_failed)
 			return true;
-		const auto its_departure = departures_.find({ current->confirmed_by, shard });
-		const bool has_left = its_departure != departures_.end() &&
-			its_departure->second.incarnation_number == speaker.incarnation;
-		current = has_left ? &its_departure->second : nullptr;
+		const auto its_move = moves_.find({ current->confirmed_by, shard });
+		const bool has_left =
+			its_move != moves_.end() && its_move->second.incarnation_number == speaker.incarnation;
+		current = has_left ? &its_move->second : nullptr;
 	}
 	return false;
 }
@@ -363,15 +361,15 @@ bool Oracle::is_over(uint32_t request) const
 	if (!cluster.network.is_cut_off_for_good(requester->id))
 		return false;
 	const std::set<int> there = cluster.present_nodes();
-	const int32_t last_made = truth.last_step_made(request, { there.begin(), there.end() });
-	return last_made == no_step || last_made == cluster.env.references.at(request).last_step();
+	const int32_t last_produced_step = truth.last_produced_step(request, { there.begin(), there.end() });
+	return last_produced_step == no_step || last_produced_step == cluster.env.references.at(request).last_step();
 }
 
 std::vector<Oracle::NodePosition> Oracle::positions_for(uint32_t request, const std::vector<int> &connected_nodes) const
 {
 	std::vector<NodePosition> positions((size_t)cluster.env.layout.N);
 	for (int node : connected_nodes)
-		positions[(size_t)node] = NodePosition{ .life = cluster.nodes[(size_t)node].device.life,
+		positions[(size_t)node] = NodePosition{ .power_epoch = cluster.nodes[(size_t)node].device.power_epoch,
 			.shard = truth.current_shard(node),
 			.step = truth.kv_cache_step(node, request) };
 	return positions;
@@ -385,7 +383,7 @@ bool Oracle::is_position_lost(const std::vector<NodePosition> &before, const std
 {
 	for (size_t node = 0; node < before.size(); node++) {
 		const NodePosition &previous = before[node];
-		const bool is_gone_or_restarted = now[node].life != previous.life;
+		const bool is_gone_or_restarted = now[node].power_epoch != previous.power_epoch;
 		const bool has_moved = now[node].shard != previous.shard;
 		if (!previous.is_connected() || (!is_gone_or_restarted && !has_moved))
 			continue;
@@ -452,13 +450,13 @@ void Oracle::update_progress(uint32_t request, const std::vector<int> &connected
 	std::vector<NodePosition> positions = positions_for(request, connected_nodes);
 	if (!progress.has_started || is_position_lost(watched.positions, positions))
 		progress = Progress{ .has_started = true,
-			.last_step_made = truth.last_step_replayable(request, connected_nodes),
+			.last_produced_step = truth.last_step_replayable(request, connected_nodes),
 			.token_count = had };
 	watched.positions = std::move(positions);
-	const int32_t last_step = truth.last_step_made(request, connected_nodes);
-	if (last_step > progress.last_step_made || had > progress.token_count)
+	const int32_t last_step = truth.last_produced_step(request, connected_nodes);
+	if (last_step > progress.last_produced_step || had > progress.token_count)
 		progress = Progress{ .has_started = true,
-			.last_step_made = std::max(last_step, progress.last_step_made),
+			.last_produced_step = std::max(last_step, progress.last_produced_step),
 			.token_count = had };
 }
 
@@ -471,7 +469,7 @@ bool Oracle::should_progress(
 {
 	const Requester &requester = *cluster.process_of_request(request);
 	const bool has_requester = requester.has_started() && truth.is_connected_to(requester.id, connected_nodes);
-	if (progress.last_step_made == cluster.env.references.at(request).last_step())
+	if (progress.last_produced_step == cluster.env.references.at(request).last_step())
 		return has_requester;
 	const bool is_in_turn = to_compute == 0 || to_compute == request;
 	return is_in_turn && (has_requester || truth.is_known_to(request, connected_nodes));
@@ -493,7 +491,7 @@ void Oracle::add_stalled_second(WatchedRequest &watched, int pulls) const
 	Progress &progress = watched.progress;
 	progress.stalled_s++;
 	progress.max_steps_behind = std::max(progress.max_steps_behind,
-		std::max(progress.last_step_made, before_first_step) - slowest_shard_step(watched.positions));
+		std::max(progress.last_produced_step, before_first_step) - slowest_shard_step(watched.positions));
 	progress.max_pulls = std::max(progress.max_pulls, pulls);
 }
 
@@ -501,7 +499,7 @@ void Oracle::check_not_stalled(uint32_t request, WatchedRequest &watched)
 {
 	Progress &progress = watched.progress;
 	const double max_s = recovery_bound.longest_s(cluster.env.references.at(request).steps,
-		progress.last_step_made + 1, progress.max_steps_behind, progress.max_pulls);
+		progress.last_produced_step + 1, progress.max_steps_behind, progress.max_pulls);
 	max_stall_share = std::max(max_stall_share, progress.stalled_s / max_s);
 	if (progress.is_reported || progress.stalled_s <= max_s)
 		return;
@@ -509,7 +507,7 @@ void Oracle::check_not_stalled(uint32_t request, WatchedRequest &watched)
 	stalled_requests.push_back(std::format(
 		"at {:.3f} request {}: it stands still for {:.0f} s, a recovery takes {:.0f} s at the most; {}",
 		cluster.env.queue.now / 1e9, request, progress.stalled_s, max_s,
-		describe_stall(request, watched.positions, progress.last_step_made)));
+		describe_stall(request, watched.positions, progress.last_produced_step)));
 	cluster.env.record.write_note(stalled_requests.back());
 	if (!cluster.env.record.verbose)
 		return;
@@ -610,9 +608,9 @@ Oracle::Verdict Oracle::verify() const
 {
 	Verdict verdict;
 	std::vector<std::string> &problems = verdict.problems;
-	verdict.wrong_count = cluster.env.record.failures.size();
-	append_first(problems, cluster.env.record.failures);
-	append_first(problems, broken_rules);
+	verdict.wrong_count = cluster.env.record.failed_checks.size();
+	append_first(problems, cluster.env.record.failed_checks);
+	append_first(problems, violated_rules);
 	append_first(problems, false_records);
 	append_first(problems, stalled_requests);
 	append_first(problems, unexcused_rollbacks);
@@ -701,7 +699,7 @@ void Oracle::check_node_tokens(uint32_t request, std::vector<std::string> &probl
 		}
 }
 
-// NothingKeptAfterDone (spec/decisions/log-replay): once the requester has every token or asks its next request, every
+// NothingKeptOnceOver (spec/decisions/log-replay): once the requester has every token or asks its next request, every
 // node that takes part must know that the request ended, and keep no KV cache, no log and no header of it. A request
 // whose requester is gone or cut off for good is skipped: nobody can tell the nodes that it ended.
 std::vector<std::string> Oracle::find_unreleased_state() const

@@ -14,18 +14,18 @@ struct SpareNode {
 	int32_t matched_shard = no_shard;  // the vacant shard it is matched to
 };
 
-// The rank of a spare node with a vacant shard. The lowest comes first, by the fields in this order.
-struct PairRank {
-	bool lacks_weights = false;      // the node does not store the vacant shard's weights
-	bool leaves_no_weights = false;  // no other node on the node's shard stores that shard's weights
-	uint64_t hash = 0;               // of the pair
+// The order of a spare node with a vacant shard. The lowest comes first, by the fields in this order.
+struct PairOrder {
+	bool is_missing_weights = false;  // the node does not store the vacant shard's weights
+	bool leaves_no_weights = false;   // no other node on the node's shard stores that shard's weights
+	uint64_t hash = 0;                // of the pair
 	int32_t node = no_node;
-	auto operator<=>(const PairRank &) const = default;
+	auto operator<=>(const PairOrder &) const = default;
 };
 
 struct VacantShard {
 	int32_t shard = no_shard;
-	std::optional<PairRank> last_tried = {};  // the last pair it tried: the next one ranks after it
+	std::optional<PairOrder> last_tried = {};  // the last pair it tried: the next one ranks after it
 };
 
 // A hash of the pair (the finalizer of splitmix64).
@@ -83,8 +83,8 @@ std::vector<SpareNode> find_spare_nodes(
 std::vector<SpareNode> match(const Layout &layout, const std::vector<NodePlace> &placed,
 	std::vector<SpareNode> spare_nodes, std::vector<VacantShard> unmatched)
 {
-	const auto rank_of = [&](const SpareNode &spare, int32_t shard) {
-		return PairRank{ .lacks_weights = !stores_weights(layout, placed, spare.node, shard),
+	const auto order_of = [&](const SpareNode &spare, int32_t shard) {
+		return PairOrder{ .is_missing_weights = !stores_weights(layout, placed, spare.node, shard),
 			.leaves_no_weights = !spare.shard_keeps_weights,
 			.hash = pair_hash(spare.node, shard),
 			.node = spare.node };
@@ -93,12 +93,12 @@ std::vector<SpareNode> match(const Layout &layout, const std::vector<NodePlace> 
 	while (!unmatched.empty()) {
 		VacantShard vacant = unmatched.back();
 		unmatched.pop_back();
-		std::optional<PairRank> best;
+		std::optional<PairOrder> best;
 		size_t best_index = 0;
 		for (size_t index = 0; index < spare_nodes.size(); index++) {
-			const PairRank rank = rank_of(spare_nodes[index], vacant.shard);
-			if (rank > vacant.last_tried && (!best || rank < *best)) {
-				best = rank;
+			const PairOrder order = order_of(spare_nodes[index], vacant.shard);
+			if (order > vacant.last_tried && (!best || order < *best)) {
+				best = order;
 				best_index = index;
 			}
 		}

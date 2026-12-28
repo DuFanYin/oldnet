@@ -16,18 +16,18 @@
 namespace model {
 
 // Builds the model's ops into ctx for T tokens. hp: the hyper-parameters with this node's share of
-// the heads. probes: where probe() keeps named tensors for checking (null: off).
+// the heads. probes: where watch() keeps named tensors for checking (null: off).
 struct ModelOps {
 	ggml_context *ctx;
 	const Hparams &hp;
 	int T;
-	std::vector<std::pair<std::string, ggml_tensor *>> *probes;
+	std::vector<std::pair<std::string, ggml_tensor *>> *watched_tensors;
 
 	// keep t for checking under llama.cpp's name for it ("<name>-<il>" inside a layer); free when off.
 	// A view gets a copy of its own: its memory is its source's, which the allocator may reuse once
 	// the source's last reader is done, whatever flags the view carries. The copies are added to
 	// the graph at the end (Runner::run_step), so the computation itself does not change.
-	ggml_tensor *probe(ggml_tensor *t, const char *name, int il = -1);
+	ggml_tensor *watch(ggml_tensor *t, const char *name, int il = -1);
 
 	ggml_tensor *norm(ggml_tensor *x, ggml_tensor *w);
 
@@ -41,19 +41,19 @@ struct ModelOps {
 	// hyper-connection pre-mix: [n_embd, hc, T] -> mixed [n_embd, T] and scatter weights [hc, T], in three steps
 	// (hc_norm, hc_down, hc_up), which a split layer runs with an all-reduce between the last two.
 	// fused: the sigmoid gate and the stream mean as one op, as llama.cpp does inside the layers.
-	// probe_il: probe hc_norm/hc_gate/hc_mixed of layer probe_il. Only the FFN mix is probed:
+	// watched_il: probe hc_norm/hc_gate/hc_mixed of layer watched_il. Only the FFN mix is probed:
 	// llama.cpp gives both mixes of a layer the same names and dump-ref keeps the second one.
 	Mix hc_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_tensor *w_up, bool has_inject,
-		bool fused, int probe_il = -1);
+		bool fused, int watched_il = -1);
 	// every stream normed: [hc x n_embd, T]
-	ggml_tensor *hc_norm(ggml_tensor *x, ggml_tensor *w_norm, int probe_il = -1);
+	ggml_tensor *hc_norm(ggml_tensor *x, ggml_tensor *w_norm, int watched_il = -1);
 	// the mix's projection down, scaled 1/hc: [hc_lr + hc, T] (with inject, else hc_lr). w_down with the inputs
 	// of a share of n_embd in each stream (split_ranges: n = its inputs / hc), from share_lo: the projection of
 	// that share's inputs, a partial sum of the whole's
 	ggml_tensor *hc_down(ggml_tensor *xn, ggml_tensor *w_down, int64_t share_lo = 0);
 	// the mix of the projection li: w_up with the rows of a share of n_embd in each stream (split_ranges: n = its
 	// rows / hc), from share_lo: mixed is that share [n, T], each of its numbers as the whole mix's (fused only)
-	Mix hc_up(ggml_tensor *xn, ggml_tensor *li, ggml_tensor *w_up, bool has_inject, bool fused, int probe_il = -1,
+	Mix hc_up(ggml_tensor *xn, ggml_tensor *li, ggml_tensor *w_up, bool has_inject, bool fused, int watched_il = -1,
 		int64_t share_lo = 0);
 
 	// res + block * 2*sigmoid(inject), every stream with its own weight (one fused op)

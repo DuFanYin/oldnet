@@ -43,7 +43,7 @@ struct PieceAssembly {
 	// What add_piece did. nothing: the piece was there already, or no piece of the parity's group is missing.
 	// parity_kept: more than one piece of the parity's group is missing. stored: a piece was stored, and with it
 	// any piece that a parity could then rebuild.
-	enum class AddResult : uint8_t { nothing, parity_kept, stored };
+	enum class AddResult : uint8_t { nothing, parity_kept, added };
 	// Requires is_valid(piece). A piece with another total_bytes than the assembly's starts the value over: what
 	// had arrived is dropped.
 	AddResult add_piece(const Piece &piece);
@@ -70,7 +70,7 @@ private:
 	};
 	MissingInGroup missing_in_group(const Piece &parity) const;
 	AddResult add_parity(const Piece &parity);
-	void store_piece(uint32_t index, const std::vector<char> &piece);
+	void put_piece(uint32_t index, const std::vector<char> &piece);
 	void apply_kept_parity();
 };
 

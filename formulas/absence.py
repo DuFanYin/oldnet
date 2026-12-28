@@ -1,8 +1,8 @@
-"""Absence: a node taken as failed, as absent, as quiet; the timeout's range, and what a timeout F chosen gives.
+"""Absence: a node taken as failed, as absent, as silent; the timeout's range, and what a timeout F chosen gives.
 
-Each node knows of each other how long ago it was alive, by its own word or by what others say of it as they meet: F
+Each node knows of each other how long ago it was alive, by its own word or by what others say of it as they gossip: F
 long, and it is gone, and its shard filled if no other is on it. A node asked answers with the ask's stamp; its first
-ask unanswered for F: absent; for 4 A: quiet, no value asked of it. Asks unanswered are
+ask unanswered for F: absent; for 4 A: silent, no value asked of it. Asks unanswered are
 asked again, each twice as long after the one before.
 
 No other speaks for a requester, and whether it is there decides nothing: a node only stops giving to one it takes as
@@ -23,8 +23,8 @@ one that echoes a stamp given since.
                  At the most: a word not answered is said again, soon at first, and later each time; fewer are forgotten
                    f(n) = q^n + (1 - q)(q^n - p^n) / (q - p)
                    g(n) = (1 - p) p^n + p f(n)
-  alive, quiet   q^3
-  replace        a node replaced: a trip, a tick and its shard read
+  alive, silent   q^3
+  replace        a node replaced: a one-way delay, a tick and its shard read
   the range      at the least told(N) + max(told(N) / 2, T + 4 A) (link.gossip_spread_s): the oldest
                  word of a node that is there, and a half again, or as long as a node may hear nothing before it judges
                  anew (cut off for less, it has every word so much older); at the most what a replacement takes
@@ -70,7 +70,7 @@ def forgotten_odds(p, m):
 
 
 def replace_s():
-    return link.trip_s() + link.tick_s() + link.load_s()
+    return link.one_way_delay_s() + link.tick_s() + link.load_s()
 
 
 def of_timeout(F, N):
@@ -82,20 +82,20 @@ def of_timeout(F, N):
         "words": words_within(F),
         "forgotten_odds": forgotten_odds(link.settings()["loss"], words_within(F)),
         "outage_s": F - link.gossip_spread_s(N),
-        "outage_seen_s": F + link.meet_s(),
+        "outage_seen_s": F + link.gossip_interval_s(),
         "quiet_s": 4 * A,
     }
 
 
-def silence_s():
+def isolated_after_s():
     """a node that heard nothing for so long begins to judge anew once it hears again"""
     return link.settings()["refresh_interval_ms"] / 1e3 + 4 * link.retry_interval_s()
 
 
-def least_told_s(N):
+def min_failure_timeout_s(N):
     """the least of the timeout with which no node that is there is taken as failed"""
     told = link.gossip_spread_s(N)
-    return told + max(told / 2, silence_s())
+    return told + max(told / 2, isolated_after_s())
 
 
 def timeout_range(N):
@@ -108,7 +108,7 @@ def main():
     G, P, S = facts.layout()
     F = link.settings()["failure_timeout_ms"] / 1e3
     A = link.retry_interval_s()
-    facts.head(f"{G} x {P}, loss {link.settings()['loss']}, F {F:.1f} s")
+    facts.print_heading(f"{G} x {P}, loss {link.settings()['loss']}, F {F:.1f} s")
     facts.say("q", f"{q():.3f}", "an ask and its answer, one lost")
     facts.say("asked_again_ms", ",".join(f"{(2**i - 1) * A * 1e3:.0f}" for i in range(6)))
     o = of_timeout(F, S)
@@ -120,12 +120,20 @@ def main():
     facts.say("replace_s", f"{replace_s():.1f}")
     assert facts.plan().numbers["outage_s"] == round(o["outage_s"], 2), "the outage: the plan says otherwise"
     N = S * 5
-    least, most = timeout_range(N)
-    assert least == round(1e3 * least_told_s(N))
-    facts.say("silence_s", f"{silence_s():.2f}", "nothing heard for so long: a node judges anew once it hears")
-    facts.say(f"timeout_least_{N}_ms", f"{least:.0f}", "the least: the oldest word of one there, and a silence")
-    facts.say("timeout_nodes_most", link.nodes_most(least_told_s, F), "with which F as chosen is at least the least")
-    facts.say("timeout_most_ms", f"{most:.0f}", "the most: what a replacement takes")
+    min_timeout_ms, max_timeout_ms = timeout_range(N)
+    assert min_timeout_ms == round(1e3 * min_failure_timeout_s(N))
+    facts.say(
+        "silence_s", f"{isolated_after_s():.2f}", "nothing heard for so long: a node judges anew once it hears"
+    )
+    facts.say(
+        f"timeout_least_{N}_ms", f"{min_timeout_ms:.0f}", "the least: the oldest word of one there, and a silence"
+    )
+    facts.say(
+        "timeout_nodes_most",
+        link.max_nodes_within(min_failure_timeout_s, F),
+        "with which F as chosen is at least the least",
+    )
+    facts.say("timeout_most_ms", f"{max_timeout_ms:.0f}", "the most: what a replacement takes")
     facts.say("outage_s", f"{o['outage_s']:.2f}", f"cut off or stopped this long, taken as failed by none of {S}")
     facts.say(f"outage_{N}_s", f"{of_timeout(F, N)['outage_s']:.2f}", f"... of {N}")
     facts.say("outage_seen_s", f"{o['outage_seen_s']:.2f}", "... by all")

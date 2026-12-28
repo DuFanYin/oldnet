@@ -1,13 +1,14 @@
 """Replay, and the log filled: how long until a node whose KV cache is gone computes with the others again.
 
-a cell replayed    t_r: the stage's step on the node alone (stage_ms + stage_ops_ms, a prompt's chunk stage_token_ms
+a step replayed    t_r: the stage's step on the node alone (stage_ms + stage_ops_ms, a prompt's chunk stage_token_ms
                    more each token more), nothing asked of another node; the protocol called as each stretch of
-                   compute ends and as each value of the cell is read of the log; the last stage, its rows of the
+                   compute ends and as each value of the step is read of the log; the last stage, its rows of the
                    head too. The compute has what the core's other work leaves: the ticks and, where no other node of
                    the shard is there, the asks of the others of its stage, each T again, for what it has yet to make
 the request still  t = R + n t_r: no other node of the shard has its KV cache there
 going on           t = (R + n t_r) / (1 - t_r / t_token): another node of the shard computes on
-the log filled     the values a cell takes (log.taken) of m others of the stage, in bulk: 8 b_w / min(D, m U), b_w their
+the log filled     the values a step takes (log.inputs) of m others of the stage, in the background: 8 b_w / min(D, m
+                   U), b_w their
                    bytes as they are sent (link.sent_bytes)
 a request put off  one written before it comes to be known: its steps made so far are replayed once it is its turn
                    again: t_r / t_token of what they took
@@ -32,7 +33,7 @@ def step_s(stage, tokens=1, asked=True):
     # a compute's answer reaches the protocol, and it goes on
     stretch = facts.core_ms(p["work_call"]) + token_time.CB_MS / 2
     own, last = len(log.allreduces(stage)), stage == G - 1
-    calls = (1 + own + 1) * stretch + len(log.taken(stage)) * facts.core_ms(p["work_call"])
+    calls = (1 + own + 1) * stretch + len(log.inputs(stage)) * facts.core_ms(p["work_call"])
     head = p["head_ms"] + 2 * stretch if last else 0
     alone = p["stage_ms"][stage] + p["stage_ops_ms"][stage] + (tokens - 1) * p["stage_token_ms"][stage]
     return (alone + calls + head) / 1e3 / (1 - core_share(asked))
@@ -43,7 +44,7 @@ def mean_step_s(asked=True):
     return sum(step_s(g, asked=asked) for g in range(G)) / G
 
 
-def cells_s(stage, prompt, decoded):
+def steps_s(stage, prompt, decoded):
     """a prompt's tokens and the steps decoded after it, replayed"""
     chunks = [min(CHUNK, prompt - at) for at in range(0, prompt, CHUNK)]
     return sum(step_s(stage, n) for n in chunks) + decoded * step_s(stage)
@@ -54,30 +55,30 @@ def going_on_s(n, t_token=token_time.MEASURED_DEFAULT_S):
     return (link.load_s() + n * t) / (1 - t / t_token)
 
 
-def filled_s(stage, cells, providers):
-    """that many cells filled of so many others of the stage: their links up, or the taker's down, the bound"""
+def backfill_s(stage, steps, providers):
+    """that many steps filled of so many others of the stage: their uplinks, or the taker's down, the bound"""
     dev = facts.device()
-    bits = 8 * sum(link.sent_bytes(b) for b in log.taken(stage))
-    return cells * bits / (min(dev["link_down_mbit"], providers * dev["link_up_mbit"]) * 1e6)
+    bits = 8 * sum(link.sent_bytes(b) for b in log.inputs(stage))
+    return steps * bits / (min(dev["link_down_mbit"], providers * dev["link_up_mbit"]) * 1e6)
 
 
 def main():
     G, P, _ = facts.layout()
     t = token_time.MEASURED_DEFAULT_S
-    facts.head(f"{G} stages; a token {t} s (measured); a shard's weights read in {link.load_s():.2f} s")
+    facts.print_heading(f"{G} stages; a token {t} s (measured); a shard's weights read in {link.load_s():.2f} s")
     for name, g in (("stage1", 1), ("stage2", 2), ("last", G - 1)):
         facts.say(f"replay_{name}_ms", f"{step_s(g) * 1e3:.0f}")
     facts.say("replay_mean_ms", f"{mean_step_s() * 1e3:.0f}")
     facts.say("put_off_share", f"{mean_step_s() / t * 100:.1f}%", "a request put off: of the time its steps took")
-    facts.say("replay_prompt_18_last_s", f"{cells_s(G - 1, 18, 0):.2f}")
+    facts.say("replay_prompt_18_last_s", f"{steps_s(G - 1, 18, 0):.2f}")
     for n in (10, 100, 1000, 2048):
         facts.say(f"still_{n}_s", f"{link.load_s() + n * mean_step_s():.0f}", "the request still, a middling stage")
         facts.say(f"going_{n}_s", f"{going_on_s(n):.0f}", "... going on")
     facts.say("replay_2048_mean_min", f"{2048 * mean_step_s() / 60:.1f}")
     facts.say("replay_2048_last_min", f"{2048 * step_s(G - 1) / 60:.1f}")
     for m in (1, P - 1):
-        facts.say(f"fill_cell_m{m}_ms", f"{filled_s(1, 1, m) * 1e3:.0f}", f"of {m} of the stage")
-    facts.say("fill_2048_s", f"{filled_s(1, 2048, P - 1):.0f}")
+        facts.say(f"fill_cell_m{m}_ms", f"{backfill_s(1, 1, m) * 1e3:.0f}", f"of {m} of the stage")
+    facts.say("fill_2048_s", f"{backfill_s(1, 2048, P - 1):.0f}")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
-// What stands in for the other nodes where a program computes a shard's steps by itself: their part of the all-reduces,
-// the request's tokens, and the hidden state that the stage before hands on. The same in every run.
+// What stands in for the other nodes where a program computes a shard's steps by itself: their partial sums of the
+// all-reduces, the request's tokens, and the hidden state that is the previous stage's output. The same in every run.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -12,8 +12,8 @@
 namespace experiments {
 
 // The other nodes of the shard's stage. An all-reduce takes allreduce_ns, and its value is as if every node had given
-// this one's partial sum: this node's own part stands for each node's, and the rest for the sum. The handoff is given
-// and not waited for. The stage before's sum comes after allreduce_ns too, as zeros.
+// this one's partial sum: this node's own partial sum stands for each node's, and the rest for the sum. The handoff is
+// given and not waited for. The stage before's sum comes after allreduce_ns too, as zeros.
 class StandInCommunicator final : public model::Communicator {
 public:
 	explicit StandInCommunicator(int P, uint64_t allreduce_ns = 0)
@@ -21,8 +21,9 @@ public:
 		  allreduce_ns_(allreduce_ns)
 	{
 	}
-	uint64_t handed_on_at = 0;   // when the step handed on (0: it did not: the last stage, or one node a stage)
-	std::vector<float> handoff;  // its partial sum of what it handed on
+	uint64_t stage_output_at =
+		0;  // when the step gave the stage output (0: it did not: the last stage, or one node a stage)
+	std::vector<float> handoff;  // its partial sum of the handoff
 
 	bool exchange_sum(uint32_t, std::vector<float> &values, size_t own_floats) override
 	{
@@ -38,7 +39,7 @@ public:
 		std::copy(partial_sum_.begin() + (long)own_floats, partial_sum_.end(), to);
 		return true;
 	}
-	void hand_on(const std::vector<float> &) override { handed_on_at = device::device_ns(); }
+	void give_stage_output(const std::vector<float> &) override { stage_output_at = device::device_ns(); }
 	void give_handoff(std::vector<float> &&partial_sum) override { handoff = std::move(partial_sum); }
 	bool wait_for_handoff(std::vector<float> &) override
 	{

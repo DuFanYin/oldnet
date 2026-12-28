@@ -22,7 +22,7 @@ struct CheckOptions {
 	int chunk_len = protocol::Settings().chunk_len, n_gen = 32;
 	double graph_cap_mib = -1;  // gen_split: the nodes' Runners' cap on the graphs they keep (runner.h);
 				    // below 0 its default
-	int yield = 0;              // gen_split: every step lets its node go mid-graph after every this many ops
+	int yield = 0;              // gen_split: every step yields its node's CPU mid-graph after every this many ops
 };
 
 // The reference prompt end to end: every saved tensor of the prefill and the first decode

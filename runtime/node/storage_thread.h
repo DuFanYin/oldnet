@@ -14,12 +14,12 @@
 
 namespace runtime {
 
-// What a request did on the host: how many reads or writes, of how many bytes, and how much of its time has gone by.
+// What a job did on the host: how many reads or writes, of how many bytes, and how much of its time has gone by.
 struct StorageWork {
 	uint64_t accesses = 0, bytes = 0, spent_ns = 0;
 };
 
-// One thread that does the requests one at a time, a piece at a time, the first tier first (StorageTier). A request
+// One thread that does the jobs one at a time, a turn at a time, the first tier first (StorageTier). A job
 // lasts as long as the storage that the spec says takes for it. If the spec says none, it lasts as long as the host
 // takes.
 class StorageThread {
@@ -32,47 +32,47 @@ public:
 	StorageThread(const StorageThread &) = delete;
 	StorageThread &operator=(const StorageThread &) = delete;
 
-	// Asks for a request that may start at `from`. Returns its number.
-	// - start runs when the request first has the storage. It does the host's work and says what that was.
-	// - done runs once the request's last piece has ended, and is told when that was.
+	// Asks for a job that may start at `ready_at`. Returns its number.
+	// - start runs when the job first has the storage. It does the host's work and says what that was.
+	// - done runs once the job's last turn has ended, and is told when that was.
 	// Both run on the storage's thread.
-	uint64_t ask(protocol::StorageTier tier, uint64_t from, std::function<StorageWork()> start,
+	uint64_t add_job(protocol::StorageTier tier, uint64_t ready_at, std::function<StorageWork()> start,
 		std::function<void(uint64_t ended_at)> done);
-	// Takes a request back: nothing more of it is done, and its done is not called. A piece of it that is under way
+	// Takes a job back: nothing more of it is done, and its done is not called. A turn of it that is under way
 	// ends.
-	void cancel(uint64_t request);
+	void cancel(uint64_t job);
 	// Takes every read back, and returns once every write is done. The process is ending: nobody waits for a read
 	// any more.
 	void finish_writes();
 
-	// Waits on this thread for a request whose work the host has done already. Returns when the request ended, or
+	// Waits on this thread for a job whose work the host has done already. Returns when the job ended, or
 	// nothing if still_wanted, asked now and then, said no meanwhile. If the spec says no storage, it returns at
 	// once.
-	std::optional<uint64_t> wait(protocol::StorageTier tier, uint64_t from, const StorageWork &work,
+	std::optional<uint64_t> wait(protocol::StorageTier tier, uint64_t ready_at, const StorageWork &work,
 		const std::function<bool()> &still_wanted = {});
 
-	bool takes_time() const { return spec_.takes_time(); }
+	bool has_duration() const { return spec_.has_duration(); }
 	device::StorageQueue::Counts counts() const;
 
 private:
-	struct Request {
+	struct Job {
 		std::function<StorageWork()> start;
 		std::function<void(uint64_t)> done;
 		protocol::StorageTier tier = protocol::StorageTier::write;
 	};
 	void run();
-	void do_piece(const device::StorageQueue::Next &next, std::unique_lock<std::mutex> &lock);
+	void do_turn(const device::StorageQueue::NextTurn &next, std::unique_lock<std::mutex> &lock);
 	uint64_t time_left(const StorageWork &work) const;
 
 	const device::StorageSpec spec_;
 	mutable std::mutex mutex_;
 	std::condition_variable changed_;
-	device::StorageQueue queue_{ device::storage_piece_ns(spec_) };
-	std::map<uint64_t, Request> requests_;  // by number: those in the queue
-	uint64_t free_from_ = 0;                // the storage is busy until then
-	bool is_working_ = false;               // a piece is under way, its start or done included
+	device::StorageQueue queue_{ device::max_storage_turn_ns(spec_) };
+	std::map<uint64_t, Job> jobs_;  // by number: those in the queue
+	uint64_t free_at_ = 0;          // the storage is busy until then
+	bool is_working_ = false;       // a turn is under way, its start or done included
 	bool stopping_ = false;
-	std::thread thread_;  // made with the first request
+	std::thread thread_;  // made with the first job
 };
 
 }  // namespace runtime

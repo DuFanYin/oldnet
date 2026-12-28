@@ -137,7 +137,7 @@ private:
 			const std::string_view name = item.substr(0, equals);
 			const double value = read_number<double>(item.substr(equals + 1));
 			const DeviceOption *option = find_device_option(name);
-			if (!option || !may_say(*option))
+			if (!option || !is_allowed(*option))
 				refuse(std::format("{}: not one of {}", name, option_names()));
 			if (std::ranges::contains(options, option, &std::pair<const DeviceOption *, double>::first))
 				refuse(std::format("{}: said twice", name));
@@ -147,12 +147,12 @@ private:
 		}
 		return options;
 	}
-	bool may_say(const DeviceOption &option) const { return option.set || may_be_slow_; }
+	bool is_allowed(const DeviceOption &option) const { return option.set || may_be_slow_; }
 	std::string option_names() const
 	{
 		std::string names;
 		for (const DeviceOption &option : device_options)
-			if (may_say(option))
+			if (is_allowed(option))
 				names += std::format("{}{}", names.empty() ? "" : ", ", option.name);
 		return names;
 	}

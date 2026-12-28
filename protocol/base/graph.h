@@ -13,10 +13,10 @@
 
 namespace protocol {
 
-// An all-reduce that a step waits at. The step continues once the node holds the sum, or every partial sum to make it
-// from.
+// An all-reduce that a step waits at. The step continues once the node holds the sum, or every partial sum to produce
+// it from.
 struct Allreduce {
-	// the stage whose shards make the partial sums: the step's own, or for the handoff the stage before
+	// the stage whose shards produce the partial sums: the step's own, or for the handoff the stage before
 	int partial_sum_stage = 0;
 	uint8_t number = 0;
 	ValueName sum;
@@ -31,8 +31,8 @@ struct Allreduce {
 
 // What one step of a request takes and gives on a shard, besides the KV cache after the step before.
 //
-// At each all-reduce the node makes its own partial sum, then takes the sum or every other shard's partial sum. In
-// slices, a node of rank r makes slice r of the sum from slice r of every partial sum, and takes each other slice of
+// At each all-reduce the node produces its own partial sum, then takes the sum or every other shard's partial sum. In
+// slices, a node of rank r produces slice r of the sum from slice r of every partial sum, and takes each other slice of
 // the sum from the shard of that rank or from a node that holds the whole sum.
 struct StepInputsOutputs {
 	// The token of the step before (stage 0), or the output of the stage before. nullopt: the prompt's tokens,
@@ -49,8 +49,8 @@ struct StepInputsOutputs {
 
 constexpr int any_rank = -1;
 
-// Where a value is made: by every node of a stage alike (a stage output, a token, a sum), by the nodes of one shard (a
-// partial sum), or by the nodes of the stage's shard of one rank (a slice of a sum). no_stage: no step makes it.
+// Where a value is produced: by every node of a stage alike (a stage output, a token, a sum), by the nodes of one shard
+// (a partial sum), or by the nodes of the stage's shard of one rank (a slice of a sum). no_stage: no step produces it.
 struct ProducerLocation {
 	int stage = no_stage;
 	int32_t shard = no_shard;  // no_shard: any shard of the stage
@@ -60,7 +60,7 @@ struct ProducerLocation {
 // The groups of nodes that may hold a value, by the layout alone. Placement says which nodes are in them.
 struct Candidates {
 	// The nodes on shards [first, end). includes_former_nodes: also the nodes that left one of them and still hold
-	// values made there.
+	// values produced there.
 	struct ShardRange {
 		int32_t first = 0, end = 0;
 		bool includes_former_nodes = false;
@@ -111,9 +111,9 @@ public:
 	// ---- a stage's all-reduces
 	// Whether the stage's steps end with a handoff.
 	bool has_handoff(int stage) const { return stage < last_stage() && layout.P > 1; }
-	// The stage that sums the partial sums `stage` makes for an all-reduce.
+	// The stage that sums the partial sums `stage` produces for an all-reduce.
 	int sum_stage(int stage, uint8_t allreduce) const { return allreduce == handoff_allreduce ? stage + 1 : stage; }
-	// The stage that made the partial sums which a step of `stage` sums at an all-reduce.
+	// The stage that produced the partial sums which a step of `stage` sums at an all-reduce.
 	int partial_sum_stage(int stage, uint8_t allreduce) const
 	{
 		return allreduce == handoff_allreduce ? stage - 1 : stage;
@@ -122,7 +122,7 @@ public:
 	AllreduceBytes partial_sum_bytes_per_token(int stage, uint8_t allreduce) const;
 	// Whether an all-reduce is exchanged in slices: when that ends it sooner on this link. whole: the bytes of a
 	// partial sum; own: those of them that are not summed. Every node must pass the same link: otherwise two nodes
-	// ask each other for values that the other does not make.
+	// ask each other for values that the other does not produce.
 	bool should_slice(const Link &link, uint8_t allreduce, size_t whole, size_t own) const;
 
 	// ---- a step: what it takes and what it gives
@@ -161,37 +161,38 @@ public:
 		return true;
 	}
 
-	// ---- who makes a value, and when
+	// ---- who produces a value, and when
 	ProducerLocation producer_location(const ValueName &name) const;
 	bool is_produced_on(const ProducerLocation &producer, int32_t shard) const;
-	// The shard that produces the value for an asker on `shard`. If the whole stage makes it, that is the shard of
-	// the asker's rank. no_shard: no step makes it, or it is a whole sum, which any node of the stage may give.
+	// The shard that produces the value for an asker on `shard`. If the whole stage produces it, that is the shard
+	// of the asker's rank. no_shard: no step produces it, or it is a whole sum, which any node of the stage may
+	// provide.
 	int32_t producer_shard_for(const ValueName &name, int32_t shard) const;
-	// Whether the value is made only when asked for, whatever step its producer is at: the head's partial sums
+	// Whether the value is produced only when asked for, whatever step its producer is at: the head's partial sums
 	// before the last stage.
 	bool is_on_demand(const ValueName &name) const;
-	// Whether it is the last stage's output: every shard makes its partial sum of the head's all-reduce from it.
+	// Whether it is the last stage's output: every shard produces its partial sum of the head's all-reduce from it.
 	bool is_head_input(const ValueName &name) const
 	{
 		return name.kind == ValueKind::stage_output && name.stage() == last_stage();
 	}
-	// Whether the two are made at the same point of a step. If so, once one of them has arrived, the other is due.
-	// True for:
+	// Whether the two are produced at the same point of a step. If so, once one of them has arrived, the other is
+	// due. True for:
 	// - partial sums of one all-reduce, or their slices;
 	// - a stage's output and its partial sums of the handoff;
 	// - slices of one sum;
-	// - partial sums of the head for one step, whatever their stages: all are made from the head's input.
+	// - partial sums of the head for one step, whatever their stages: all are produced from the head's input.
 	bool are_produced_at_same_point(const ValueName &first, const ValueName &second) const;
-	// Whether a node that makes both makes `earlier` before `later`. False unless both are made within steps of one
-	// request at one stage. The order within a step: the sum of the previous stage's handoff; each all-reduce's
-	// partial sum, then its sum; the stage output together with the partial sum of the handoff; at the last stage
-	// then the head's partial sum, its sum, the token.
+	// Whether a node that produces both produces `earlier` before `later`. False unless both are produced within
+	// steps of one request at one stage. The order within a step: the sum of the previous stage's handoff; each
+	// all-reduce's partial sum, then its sum; the stage output together with the partial sum of the handoff; at the
+	// last stage then the head's partial sum, its sum, the token.
 	bool is_produced_before(const ValueName &earlier, const ValueName &later) const;
 
 	// ---- who may hold a value, by the layout
 	// The nodes that may hold the value:
-	// - made by a step: the nodes on the shard or stage that makes it, and those that left there; for a stage
-	//   output also the next stage's, for a token also stage 0's, which take it as input;
+	// - produced by a step: the nodes on the shard or stage that produces it, and those that left there; for a
+	//   stage output also the next stage's, for a token also stage 0's, which take it as input;
 	// - a shard's weights: the nodes that store them, and those on the shard;
 	// - tables and table rows: the nodes that store the tables;
 	// - the request: every node.
@@ -202,7 +203,7 @@ public:
 	{
 		return shard_candidates(stage * layout.P, (stage + 1) * layout.P);
 	}
-	// The stages where every node past the value's step has logged it alike: the stage that makes it and, for a
+	// The stages where every node past the value's step has logged it alike: the stage that produces it and, for a
 	// stage output, the next stage. A slice counts as its sum. nullopt: neither a stage output nor a sum.
 	std::optional<SharedLogStages> shared_log_stages(const ValueName &name) const;
 	// For a value of this stage's steps: whether every node of the stage takes it from others or sums it, and logs
@@ -227,9 +228,9 @@ public:
 	bool holds(int32_t node, const NodeRecord &node_record, const LaneRecord &lane_record,
 		const ValueName &name) const;
 	// Whether the node will produce the value, by its records. A node that can compute will produce what its shard
-	// and stage make at every step after the one it continues from. On demand it produces the head's partial sum of
-	// its shard. Table rows count too while it stores the tables and lacks a token of the step: it has nothing to
-	// make, and holds them as soon as the token is here.
+	// and stage produce at every step after the one it continues from. On demand it produces the head's partial sum
+	// of its shard. Table rows count too while it stores the tables and lacks a token of the step: it has nothing
+	// to produce, and holds them as soon as the token is here.
 	bool will_produce(int32_t node, const NodeRecord &node_record, const LaneRecord &lane_record,
 		const ValueName &name) const;
 	// Whether it will do so soon: on demand, within the next fetch_ahead_steps steps, whose inputs other nodes
@@ -263,7 +264,7 @@ public:
 	const GroupConfig config;
 
 private:
-	// an all-reduce of a step, by the stage that makes its partial sums
+	// an all-reduce of a step, by the stage that produces its partial sums
 	struct AllreduceId {
 		int partial_sum_stage;
 		uint8_t number;
@@ -273,10 +274,10 @@ private:
 		const RequestId &request, const RequestSteps &steps, int stage, uint8_t allreduce, int32_t step) const;
 	// whether the stage has the all-reduce that this partial sum or sum belongs to
 	bool has_allreduce(const ValueName &name, int stage) const;
-	// The all-reduce whose partial sums are made at the same point as the value: a partial sum's own, or the
+	// The all-reduce whose partial sums are produced at the same point as the value: a partial sum's own, or the
 	// handoff for a stage output. nullopt: none.
 	std::optional<AllreduceId> find_allreduce_at_same_point(const ValueName &name) const;
-	// Where in a step the value is made. Only the order of the numbers has a meaning. nullopt: at no point of a
+	// Where in a step the value is produced. Only the order of the numbers has a meaning. nullopt: at no point of a
 	// step.
 	std::optional<int> find_position_in_step(const ValueName &name) const;
 	// empty if `first` is no shard

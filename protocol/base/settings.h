@@ -1,5 +1,5 @@
 // The protocol's settings: the times and sizes that every node of a run goes by. Each can be set by its name
-// (set_setting). The protocol keeps them in three parts, GroupConfig, OptimizationSwitches and Timing, and never holds
+// (set_setting). The protocol keeps them in three parts, GroupConfig, Optimizations and Timing, and never holds
 // Settings whole.
 #pragma once
 #include <algorithm>
@@ -43,11 +43,11 @@ struct Settings {
 	double down_mbit = 100;  // downlink rate, Mbit/s
 	int chunk_len = 8;       // tokens per prompt chunk
 	int n_ctx = 2048;        // positions in a node's KV cache; a longer request is refused
-	// 1: the node that will make a value keeps the ask and sends the value once it has it. 0: every ask goes to a
-	// node that may hold the value already, and is repeated every retry interval.
+	// 1: the node that will produce a value keeps the ask and sends the value once it has it. 0: every ask goes to
+	// a node that may hold the value already, and is repeated every retry interval.
 	int kept_asks = 1;
 	// 1: an all-reduce is exchanged in slices where that ends it sooner (is_slicing_sooner). 0: always whole. It
-	// needs kept_asks, because a slice is asked for before it is made.
+	// needs kept_asks, because a slice is asked for before it is produced.
 	int allreduce_slices = 1;
 	// The fraction of datagrams lost that nodes plan for. It sets how many pieces one parity covers
 	// (Timing::max_parity_group).
@@ -79,7 +79,7 @@ void set_from_network(Settings &settings, const device::NetworkSpec &network);
 // The longest one-way delay that nodes assume, ms: what is left of the retry interval without the tick, halved.
 inline double one_way_delay_ms(const Settings &settings) { return (settings.retry_interval_ms - settings.tick_ms) / 2; }
 
-// ---- the three parts the protocol keeps: GroupConfig, OptimizationSwitches, Timing
+// ---- the three parts the protocol keeps: GroupConfig, Optimizations, Timing
 
 // A link's condition. A node reads it from one of three places: GroupConfig::link where all nodes must decide alike,
 // Env::own_link for its own link, PeerRecords::link_to for a peer's. All three hold the configured profile.
@@ -88,7 +88,7 @@ struct Link {
 	double up_mbit = 20;
 	double loss = 0.001;  // fraction of datagrams lost
 	double down_mbit = 100;
-	uint64_t jitter_ns = ms_to_ns(4);  // a datagram may arrive up to this long before one sent earlier
+	uint64_t max_jitter_ns = ms_to_ns(4);  // a datagram may arrive up to this long before one sent earlier
 
 	double one_way_delay_ms() const { return (double)one_way_delay_ns / 1e6; }
 
@@ -109,7 +109,7 @@ struct AllreduceBytes {
 };
 
 // The model on this layout, stage by stage: which values a step has and how many bytes each takes. All nodes must have
-// the same: otherwise one would ask for a value that the other never makes.
+// the same: otherwise one would ask for a value that the other never produces.
 struct ModelShape {
 	struct StageShape {
 		// the all-reduces within a step, by number; without the handoff and the head
@@ -145,8 +145,8 @@ struct GroupConfig {
 	int max_requesters = 16;            // how many requesters' reports a node keeps at most
 	// for what all nodes must decide alike: whether an all-reduce is sliced, when an ask is repeated
 	Link link;
-	// The one optimization that all nodes must agree on, because it changes which values exist and who makes them.
-	// It is set only together with kept asks (make_group_config).
+	// The one optimization that all nodes must agree on, because it changes which values exist and who produces
+	// them. It is set only together with kept asks (make_group_config).
 	bool allreduce_slices = true;
 	ModelShape model;  // one entry per stage of the layout
 
@@ -155,7 +155,7 @@ struct GroupConfig {
 
 // The optimizations a node switches on for itself. They change no result, only the time. Where
 // GroupConfig::allreduce_slices is set, every node must keep asks.
-struct OptimizationSwitches {
+struct Optimizations {
 	bool kept_asks = true, parity = true;
 };
 
@@ -169,7 +169,7 @@ struct Timing {
 	// ns, as the settings of the same names
 	uint64_t tick_interval = ms_to_ns(Settings{}.tick_ms);
 	uint64_t refresh_interval = ms_to_ns(Settings{}.refresh_interval_ms);
-	// also how long a value made for another node is kept
+	// also how long a value produced for another node is kept
 	uint64_t failure_timeout = ms_to_ns(Settings{}.failure_timeout_ms);
 	uint64_t gossip_interval = ms_to_ns(Settings{}.gossip_interval_ms);
 	// ns: a node is woken at most this long after the time it asked for
@@ -222,7 +222,7 @@ struct Timing {
 };
 
 GroupConfig make_group_config(const Settings &settings, const ModelShape &model);
-OptimizationSwitches make_switches(const Settings &settings);
+Optimizations make_optimizations(const Settings &settings);
 Timing make_timing(const Settings &settings);
 // Also sets step_uplink_time, for P shards per stage and steps of the settings' chunk_len tokens.
 Timing make_timing(const Settings &settings, int P, const GroupConfig &group_config);

@@ -108,9 +108,9 @@ PieceAssembly::AddResult PieceAssembly::add_piece(const Piece &piece)
 	const uint32_t index = piece.offset / piece_bytes;
 	if (arrived[index])
 		return AddResult::nothing;
-	store_piece(index, piece.bytes);
+	put_piece(index, piece.bytes);
 	apply_kept_parity();
-	return AddResult::stored;
+	return AddResult::added;
 }
 
 PieceAssembly::AddResult PieceAssembly::add_parity(const Piece &parity)
@@ -122,12 +122,12 @@ PieceAssembly::AddResult PieceAssembly::add_parity(const Piece &parity)
 		kept_parity = parity;
 		return AddResult::parity_kept;
 	}
-	store_piece(missing.last, rebuild_piece(parity, bytes, missing.last));
+	put_piece(missing.last, rebuild_piece(parity, bytes, missing.last));
 	apply_kept_parity();
-	return AddResult::stored;
+	return AddResult::added;
 }
 
-void PieceAssembly::store_piece(uint32_t index, const std::vector<char> &piece)
+void PieceAssembly::put_piece(uint32_t index, const std::vector<char> &piece)
 {
 	std::copy(piece.begin(), piece.end(), bytes.begin() + (ptrdiff_t)index * piece_bytes);
 	arrived[index] = true;
@@ -144,7 +144,7 @@ void PieceAssembly::apply_kept_parity()
 	const Piece parity = std::move(*kept_parity);
 	kept_parity.reset();
 	if (missing.count == 1)
-		store_piece(missing.last, rebuild_piece(parity, bytes, missing.last));
+		put_piece(missing.last, rebuild_piece(parity, bytes, missing.last));
 }
 
 PieceAssembly::MissingInGroup PieceAssembly::missing_in_group(const Piece &parity) const

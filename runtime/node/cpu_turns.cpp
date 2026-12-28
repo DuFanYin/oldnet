@@ -44,7 +44,7 @@ void CpuTurns::yield()
 	take_turn(holder_.load(std::memory_order_relaxed), lock);
 }
 
-void CpuHold::let_go()
+void CpuHold::release()
 {
 	is_held_ = false;
 	turns_.unlock();

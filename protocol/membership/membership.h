@@ -35,11 +35,11 @@ public:
 	// detect that, from a datagram's echo and from another node's roster entry for this node, and move to a later
 	// incarnation. They return whether peer_records.incarnation changed. The caller must then give the storage the
 	// number (NodeStorage::raise_incarnation).
-	bool move_past_echoed_incarnation(const Datagram &datagram)
+	bool raise_incarnation_past_echo(const Datagram &datagram)
 	{
-		return peer_records.move_past_echoed_incarnation(datagram);
+		return peer_records.raise_incarnation_past_echo(datagram);
 	}
-	bool move_past_roster_incarnation();
+	bool raise_incarnation_past_roster();
 	// Sets this node's own roster entry (Roster::set_own_entry), under its current incarnation. Returns whether the
 	// entry changed.
 	bool update_own_entry(int32_t shard, const StorageDiff &storage_diff, const std::vector<int32_t> &shards)
@@ -85,7 +85,7 @@ public:
 	int32_t take_gossip_partner(uint64_t now, bool starts_interval);
 	// Records the stamp of the datagram that asked the partner.
 	void record_gossip_ask(uint64_t stamp) { gossip_ask_stamp_ = stamp; }
-	// Whether the datagram is the partner's answer. True once per exchange: this node's liveness ages should then
+	// Whether the datagram is the partner's answer. True once per gossip: this node's liveness ages should then
 	// go back to it.
 	bool finish_gossip(const Datagram &datagram);
 
@@ -99,7 +99,7 @@ public:
 	// reverse (no_node: none).
 	int32_t find_liveness_mismatch(uint64_t now) const;
 
-	// Without Placement: the caller adds Placement::max_memory_bytes.
+	// Without Placement: the caller adds Placement::expected_memory_bytes.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
 	{
 		return PeerRecords::max_memory_bytes(layout, group_config) + Liveness::max_memory_bytes(layout) +

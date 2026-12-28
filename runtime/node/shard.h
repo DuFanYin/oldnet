@@ -59,7 +59,7 @@ public:
 
 	// What the holder of the node's CPU has of the shard: the model and its Runner (none while a load is under way,
 	// or after one failed), and the load epoch they are of.
-	class Held {
+	class ShardOnCpu {
 	public:
 		model::Model *model() const { return slot_.model_.get(); }
 		model::Runner *runner() const { return slot_.runner_.get(); }
@@ -71,11 +71,11 @@ public:
 		template <class F> uint64_t with_cpu_released(F &&f)
 		{
 			uint64_t waited_ns = 0;
-			cpu_.let_go();
+			cpu_.release();
 			f([&](auto &&g) {
 				waited_ns += cpu_.take();
 				g();
-				cpu_.let_go();
+				cpu_.release();
 			});
 			return waited_ns + cpu_.take();
 		}
@@ -84,7 +84,7 @@ public:
 
 	private:
 		friend class ShardSlot;
-		Held(ShardSlot &slot, uint64_t claim)
+		ShardOnCpu(ShardSlot &slot, uint64_t claim)
 			: slot_(slot),
 			  cpu_(slot.cpu_, claim)
 		{
@@ -95,12 +95,12 @@ public:
 	// f(held) with the node's CPU, taken for the claim (protocol/io/compute.h, cpu_turn_order).
 	template <class F> decltype(auto) with_cpu(uint64_t claim, F &&f)
 	{
-		Held held(*this, claim);
-		return f(held);
+		ShardOnCpu shard(*this, claim);
+		return f(shard);
 	}
 
 private:
-	struct LoadRequest {
+	struct LoadJob {
 		uint64_t number = 0;  // 0: none
 		int shard = -1;
 		uint32_t load_epoch = 0;
@@ -112,14 +112,14 @@ private:
 	enum class RowsSource : uint8_t { nowhere, here, remote };
 
 	void run();
-	void read(const LoadRequest &request);
-	bool load_model(const LoadRequest &request);
-	void make_runner(const LoadRequest &request);
+	void read(const LoadJob &job);
+	bool load_model(const LoadJob &job);
+	void make_runner(const LoadJob &job);
 	void drop_model();
-	RowsSource rows_source(const LoadRequest &request) const;
+	RowsSource rows_source(const LoadJob &job) const;
 	bool wait_ns(uint64_t ns, uint64_t number);  // false: a newer load came meanwhile, or stop
 	bool is_wanted(uint64_t number);             // no newer load, and no stop
-	void log_loaded(const LoadRequest &request, uint64_t began_at);
+	void log_loaded(const LoadJob &job, uint64_t began_at);
 
 	const RunPlan &plan_;
 	const int id_;
@@ -147,11 +147,11 @@ private:
 	mutable std::mutex rows_mutex_;
 	mutable std::unique_ptr<model::FileRows> file_rows_;  // read_rows's
 
-	std::mutex mutex_;  // asked_, is_stopping_
+	std::mutex mutex_;  // pending_load_, is_stopping_
 	std::condition_variable changed_;
-	LoadRequest asked_;  // the newest load asked for, not taken yet
+	LoadJob pending_load_;  // the newest load asked for, not taken yet
 	bool is_stopping_ = false;
-	std::atomic<uint64_t> newest_{ 0 };  // the newest load's number
+	std::atomic<uint64_t> latest_number_{ 0 };  // the newest load's number
 	std::thread thread_;
 };
 

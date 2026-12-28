@@ -1,5 +1,5 @@
 // A small device that a shard's steps are computed on, emulated: the host computes at its own speed, and what the steps
-// made leaves once the small device would have made it.
+// produced leaves once the small device would have produced it.
 //
 // Each of the device's resources is charged by its own numbers (device/spec.h, from the plan), and an op takes as long
 // as its slowest one (device_cache.h, roofline).

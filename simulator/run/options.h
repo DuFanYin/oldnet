@@ -42,7 +42,7 @@ struct SimulateOptions {
 	// ---- the network and the devices
 	NetworkConfig network;
 	// The nodes' device, but for nodes of another kind (memory 0: not checked).
-	device::DeviceSpec device = device::duo256m();
+	device::DeviceSpec device = device::make_duo256m();
 	// --kind, each as given: these nodes are of a device kind with that name (device/kinds.h).
 	std::vector<std::string> kinds;
 	std::vector<int> slow_nodes;  // --slow N: node N's memory and CPU take three times as long
@@ -57,7 +57,7 @@ struct SimulateOptions {
 
 	// ---- the run
 	uint64_t seed = 1;
-	double time_limit_s = 0;  // the longest the run may take (0: latest_end_ns)
+	double time_limit_s = 0;  // the longest the run may take (0: latest_end_at)
 	std::vector<std::string> faults;
 	bool is_run_twice = false;  // --twice: run again with the same seed, which must give the same events
 	// --other-seed: run again with this seed, which must give the same tokens (0: do not).

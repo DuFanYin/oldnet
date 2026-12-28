@@ -172,7 +172,7 @@ bool Graph::is_step_value(const ValueName &name, int32_t shard) const
 	}
 }
 
-// ---- who makes a value, and when
+// ---- who produces a value, and when
 
 ProducerLocation Graph::producer_location(const ValueName &name) const
 {
@@ -231,7 +231,7 @@ bool Graph::are_produced_at_same_point(const ValueName &first, const ValueName &
 		return are_slices && first.stage() == second.stage() &&
 			first.allreduce_number == second.allreduce_number;
 	}
-	// The head's partial sums of all stages are made from one input, the last stage's output.
+	// The head's partial sums of all stages are produced from one input, the last stage's output.
 	if (is_head_partial_sum(first) && is_head_partial_sum(second))
 		return true;
 	const std::optional<AllreduceId> made_with = find_allreduce_at_same_point(first);
@@ -318,7 +318,7 @@ Candidates Graph::candidates(const ValueName &name) const
 		return candidates;
 	case ValueKind::partial_sum:
 	case ValueKind::sum: {
-		// Every node of the stage can give a slice of a sum: it cuts the slice from the sum.
+		// Every node of the stage can provide a slice of a sum: it cuts the slice from the sum.
 		const ProducerLocation producer = producer_location(name);
 		return producer.shard != no_shard ? shard_candidates(producer.shard, producer.shard + 1)
 						  : stage_log_candidates(producer.stage);
@@ -442,7 +442,7 @@ bool Graph::has_allreduce(const ValueName &name, int stage) const
 {
 	if (name.allreduce_number == handoff_allreduce)
 		return has_handoff(stage);
-	// The last stage makes the head's sum. The nodes of every shard make its partial sums.
+	// The last stage produces the head's sum. The nodes of every shard produce its partial sums.
 	if (name.allreduce_number == head_allreduce)
 		return layout.S > 1 && (name.kind == ValueKind::partial_sum || stage == last_stage());
 	return name.allreduce_number < stage_shape(stage).allreduces.size();

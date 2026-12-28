@@ -36,7 +36,7 @@ struct NotedDevice final : ComputeDevice {
 	{
 		noted.calls.push_back("compute");
 		ComputeDevice::compute(backend, graph, token_count, between_ops);
-		noted.calls.push_back("compute");  // to the graph's end, if it let the CPU go
+		noted.calls.push_back("compute");  // to the graph's end, if it yielded the CPU
 	}
 	Wait wait_until_done() override
 	{
@@ -56,7 +56,7 @@ struct NotedCommunicator final : Communicator {
 		noted.calls.push_back("sum");
 		return true;
 	}
-	void hand_on(const std::vector<float> &) override { noted.calls.push_back("hand on"); }
+	void give_stage_output(const std::vector<float> &) override { noted.calls.push_back("hand on"); }
 	void give_handoff(std::vector<float> &&) override { noted.calls.push_back("give"); }
 	bool wait_for_handoff(std::vector<float> &) override
 	{
@@ -68,15 +68,15 @@ struct NotedCommunicator final : Communicator {
 // Another step wants the CPU once.
 struct NotedTurn final : CpuTurn {
 	Noted &noted;
-	bool has_let_go = false;
+	bool has_yielded = false;
 	explicit NotedTurn(Noted &noted)
 		: noted(noted)
 	{
 	}
-	bool is_wanted() override { return !has_let_go; }
-	void let_go() override
+	bool is_wanted() override { return !has_yielded; }
+	void yield() override
 	{
-		has_let_go = true;
+		has_yielded = true;
 		noted.calls.push_back("let go");
 	}
 };
@@ -84,7 +84,7 @@ struct NotedTurn final : CpuTurn {
 }  // namespace
 
 // Whatever a step is computed on, it waits for that device to be done before anything that it made leaves, before it
-// waits for others and before it lets the CPU go. After the latter two it says that it goes on. So also the head's
+// waits for others and before it yields the CPU. After the latter two it says that it goes on. So also the head's
 // rows, and the step's end.
 TEST(runner_waits_for_its_device_before_anything_leaves)
 {
@@ -92,7 +92,7 @@ TEST(runner_waits_for_its_device_before_anything_leaves)
 	CpuBackend cpu(1);
 	Model model;
 	CHECK(model.load(tiny.path, ShardSpec{ 1, 1, 0, TinyModel::vocab, 2, 0, {} }, true));
-	const std::vector<float> hidden((size_t)handed_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
+	const std::vector<float> hidden((size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
 	Noted noted;
 	NotedDevice device(noted);
 	NotedCommunicator others(noted);

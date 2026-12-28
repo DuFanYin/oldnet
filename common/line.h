@@ -104,7 +104,7 @@ public:
 		return *this;
 	}
 	// A struct's counts, each named once where the struct is defined: its each() gives every one with its name (its
-	// X macro: NODE_COUNTS, ENDPOINT_COUNTS, STEP_COUNTS, GRAPH_STATS); a prefix tells apart two of one kind
+	// X macro: NODE_COUNTS, UDP_NETWORK_COUNTS, STEP_COUNTS, GRAPH_STATS); a prefix tells apart two of one kind
 	template <class Counts> Line &add(const Counts &counts, std::string_view prefix = "")
 	{
 		counts.each([&](const char *name, uint64_t count) { put(std::string(prefix) + name, count); });

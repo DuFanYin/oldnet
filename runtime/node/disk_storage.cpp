@@ -89,7 +89,7 @@ std::optional<std::vector<char>> read_file(const std::string &path)
 	return ok ? std::optional(std::move(bytes)) : std::nullopt;
 }
 
-void cut_file(const std::string &path, uint64_t bytes)
+void truncate_file(const std::string &path, uint64_t bytes)
 {
 	if (truncate(path.c_str(), (off_t)bytes) != 0)
 		log_own(std::format("cannot cut {} short", path));
@@ -116,7 +116,7 @@ std::optional<uint64_t> append_to_file(const std::string &path, std::initializer
 	const uint64_t begin = (uint64_t)about.st_size;
 	if (ok)
 		return begin;
-	cut_file(path, begin);
+	truncate_file(path, begin);
 	return std::nullopt;
 }
 
@@ -223,7 +223,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 		throw std::runtime_error(std::format("cannot empty {}", dir_));
 	incarnation_ = begin_incarnation();
 	if (std::ifstream shards(dir_ + "/stores"); shards) {
-		std::ifstream tables(dir_ + "/tables");  // (an emptied storage has none)
+		std::ifstream tables(dir_ + "/tables");  // (an wiped storage has none)
 		stored_shards_ = read_numbers(shards);
 		stored_tables_ = read_numbers(tables);
 	} else {
@@ -297,7 +297,7 @@ void DiskStorage::load_log_index()
 			end += ValueHeader::size + header.bytes;
 		}
 		if (end < file->size())
-			cut_file(log_path(log), end);
+			truncate_file(log_path(log), end);
 		found_logs_.push_back(std::move(found));
 	}
 }
@@ -319,17 +319,17 @@ void DiskStorage::load_marks()
 		marks_.restore(*mark);
 	}
 	if (end < file->size())
-		cut_file(path, end);
+		truncate_file(path, end);
 	found_marks_ = marks_.latest_marks();
 }
 
-// ---------------------------------------------------------------- requests to the storage's thread
+// ---------------------------------------------------------------- jobs to the storage's thread
 
 // Asks the storage's thread. start does the work on the host's files. The time this takes is part of the storage's.
-// Once the storage is to be emptied, neither start nor done runs.
-uint64_t DiskStorage::ask(StorageTier tier, std::function<StorageWork()> start, std::function<void()> done)
+// Once the storage is to be wiped, neither start nor done runs.
+uint64_t DiskStorage::add_job(StorageTier tier, std::function<StorageWork()> start, std::function<void()> done)
 {
-	return storage_thread_.ask(tier, device_ns(), [this, start = std::move(start)] {
+	return storage_thread_.add_job(tier, device_ns(), [this, start = std::move(start)] {
 		return is_to_be_emptied_ ? StorageWork{} : start();
 	}, [this, done = std::move(done)](uint64_t) {
 		if (!is_to_be_emptied_)
@@ -337,7 +337,7 @@ uint64_t DiskStorage::ask(StorageTier tier, std::function<StorageWork()> start, 
 	});
 }
 
-// The mark comes first, whole and synced: whatever becomes of this process then, the next one empties the storage.
+// The mark comes first, whole and synced: whatever becomes of this process then, the next one wipes the storage.
 void DiskStorage::wipe_and_restart()
 {
 	if (is_to_be_emptied_.exchange(true))
@@ -358,7 +358,7 @@ void DiskStorage::on_write_failed(const std::string &what)
 void DiskStorage::raise_incarnation(uint32_t incarnation)
 {
 	incarnation_ = incarnation;
-	ask(StorageTier::write, [this, incarnation] {
+	add_job(StorageTier::write, [this, incarnation] {
 		if (!replace_file(dir_ + "/incarnation", std::format("{}\n", incarnation)))
 			on_write_failed(dir_ + "/incarnation");
 		return StorageWork{ .accesses = 1 };
@@ -394,7 +394,7 @@ bool DiskStorage::holds_tables(int tables_stage) const
 // The bytes given stand for the range's: they are the same for each read of it.
 void DiskStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 {
-	ask(StorageTier::others, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
+	add_job(StorageTier::others, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
 		[this, range, bytes] {
 		const bool ok = range.kind == ValueKind::weights ? holds(range.stage_or_shard)
 								 : holds_tables(range.stage_or_shard);
@@ -406,22 +406,22 @@ void DiskStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 void DiskStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data)
 {
 	const uint64_t bytes = data.size();
-	ask(StorageTier::write, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
+	add_job(StorageTier::write, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
 		[this, range] { hooks_.answer(StorageAnswer::range_written(range)); });
 }
 
 // The object is held from now on. The file that says so is written in its turn, with all that is held then.
-void DiskStorage::mark_object_stored(const ValueName &whole)
+void DiskStorage::record_object_stored(const ValueName &object)
 {
-	const bool is_weights = whole.kind == ValueKind::weights;
+	const bool is_weights = object.kind == ValueKind::weights;
 	{
 		const std::lock_guard<std::mutex> lock(stored_mutex_);
-		(is_weights ? stored_shards_ : stored_tables_).insert(whole.stage_or_shard);
+		(is_weights ? stored_shards_ : stored_tables_).insert(object.stage_or_shard);
 	}
-	ask(StorageTier::write, [this, is_weights, whole] {
+	add_job(StorageTier::write, [this, is_weights, object] {
 		const std::string path = dir_ + (is_weights ? "/stores" : "/tables");
 		if (!write_numbers(path, is_weights ? shards() : tables()))
-			on_write_failed(std::format("{} ({} stored)", path, whole.str()));
+			on_write_failed(std::format("{} ({} stored)", path, object.str()));
 		return StorageWork{ .accesses = 1 };
 	}, [] {});
 }
@@ -435,7 +435,7 @@ void DiskStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 	};
 	const auto read = std::make_shared<Read>();
 	read->tokens = std::move(tokens);
-	ask(StorageTier::step, [this, read, stage = rows.stage(), token_count] {
+	add_job(StorageTier::step, [this, read, stage = rows.stage(), token_count] {
 		uint64_t row_count = 0;
 		read->ok = hooks_.read_rows(stage, token_count, read->tokens, read->data, row_count);
 		return read->ok ? StorageWork{ .accesses = row_count, .bytes = read->data.size() } : StorageWork{};
@@ -460,7 +460,7 @@ void DiskStorage::append_log(const LogId &log, const ValueName &name, std::share
 	const auto unwritten = unwritten_.find(log);
 	if (find_extent(log, name) || (unwritten != unwritten_.end() && unwritten->second.count(name)))
 		return;
-	const uint64_t request = ask(StorageTier::log,
+	const uint64_t request = add_job(StorageTier::log,
 		[this, log, name, bytes] { return write_log_value(log, name, *bytes); }, [this, log, name, bytes] {
 		if (take_unwritten(log, name, bytes))
 			hooks_.answer(StorageAnswer::log_written(log, name));
@@ -513,7 +513,7 @@ void DiskStorage::read_log(const LogId &log, const ValueName &name, bool step)
 		return;
 	}
 	const auto read = std::make_shared<std::optional<std::vector<char>>>();
-	ask(step ? StorageTier::step : StorageTier::others, [this, log, name, read] {
+	add_job(step ? StorageTier::step : StorageTier::others, [this, log, name, read] {
 		*read = read_log_value(log, name);
 		return *read ? StorageWork{ .accesses = 1, .bytes = (*read)->size() } : StorageWork{};
 	}, [this, log, name, read] {
@@ -548,12 +548,12 @@ void DiskStorage::drop_log(const LogId &log)
 		const std::lock_guard<std::mutex> lock(logs_mutex_);
 		if (const auto values = unwritten_.find(log); values != unwritten_.end()) {
 			for (const auto &[name, value] : values->second)
-				storage_thread_.cancel(value.request);
+				storage_thread_.cancel(value.job);
 			unwritten_.erase(values);
 		}
 		dropping_[log]++;
 	}
-	ask(StorageTier::log, [this, log] {
+	add_job(StorageTier::log, [this, log] {
 		unlink(log_path(log).c_str());
 		const std::lock_guard<std::mutex> lock(logs_mutex_);
 		log_index_.erase(log);
@@ -568,7 +568,7 @@ void DiskStorage::drop_log(const LogId &log)
 // The mark is appended, or the file is written again with each requester's last mark alone.
 void DiskStorage::write_mark(const RequestMark &mark)
 {
-	ask(StorageTier::log, [this, mark] {
+	add_job(StorageTier::log, [this, mark] {
 		const bool is_compacting = marks_.should_compact();
 		marks_.put(mark);
 		const std::string path = dir_ + "/requests";

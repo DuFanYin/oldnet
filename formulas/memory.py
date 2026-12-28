@@ -3,9 +3,9 @@
 The items are the planning's (planning/budget.h; the protocol's own by max_memory_bytes, each by who holds it): the
 weights, the KV cache, the requests' values (whole, of the steps protocol/serving/lane.h, max_steps_in_memory, names:
 the one computed and the next, one its storage has not written, those the log is filled with; the request and its
-tokens), what of a step comes in pieces, the graphs, the network, what a node makes and reads for others and what waits
-for its link up, its tables that grow with the nodes, the ranges it pulls into its storage, the scratch, the rest of the
-process, the page tables. Here, the plan's numbers of the profile's layout: a node of the
+tokens), what of a step comes in pieces, the graphs, the network, what a node produces and reads for others and what
+waits for its uplink, its tables that grow with the nodes, the ranges it pulls into its storage, the scratch, the rest
+of the process, the page tables. Here, the plan's numbers of the profile's layout: a node of the
 heaviest stage.
 
 Of these the tables and the sockets' buffers grow with the nodes, so the memory bounds how many there may be: the most
@@ -16,7 +16,7 @@ its heaviest node alone, of as many nodes.
 from . import facts, link
 
 
-def most_nodes(over=100):
+def max_nodes(over=100):
     """the most nodes a shard (at most `over`) with which the heaviest node fits its memory"""
     memory = facts.device()["memory"]
     lo, hi = 1, over
@@ -34,7 +34,7 @@ def other_heaviest(N):
 
 def main():
     G, P, S = facts.layout()
-    facts.head(f"{G} x {P}, each node storing {facts.STORE} shards, one lane; MiB")
+    facts.print_heading(f"{G} x {P}, each node storing {facts.SHARDS_PER_NODE} shards, one lane; MiB")
     for k in (1, 2, 3, 4, 5):
         N = S * k
         h = facts.plan(k=k).heaviest()
@@ -45,9 +45,9 @@ def main():
     for key, items in (("tables", ("nodes",)), ("whole", ("peak",))):
         more = sum(many[i] - few[i] for i in items) * 1024 / (S * 4)
         facts.say(f"a_node_more_{key}_kib", f"{more:.1f}", "for each node more of the group")
-    N = most_nodes()
+    N = max_nodes()
     facts.say("nodes_most", N, "with which the heaviest node still fits")
-    facts.say("nodes_most_meetings", f"{link.meetings_link_share(N) * 100:.1f}%", "of a link up, so many nodes")
+    facts.say("nodes_most_meetings", f"{link.gossip_link_share(N) * 100:.1f}%", "of a link up, so many nodes")
     h = few
     most, (g, p, _) = S * 5, facts.layout(facts.OTHER_DATA)
     memory = facts.device()["memory"]

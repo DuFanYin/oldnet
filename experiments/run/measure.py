@@ -24,7 +24,7 @@ class MemoryWatch:
 
     def __init__(self, run, interval=0.5):
         self.run, self.interval = run, interval
-        self.most = {}          # (node, pid) -> MEM_COLUMNS' most
+        self.max_memory = {}          # (node, pid) -> MEM_COLUMNS' most
         self.cg_peak = {}       # node -> its cgroup's memory.peak at the end
         self.cg_stall = {}      # node -> (memory.events max, memory.pressure full total in us) at the end
         self.first = {}         # (node, pid) -> rss at the first sample (once ready: the shard loaded)
@@ -51,14 +51,14 @@ class MemoryWatch:
             ps = proc_status(p.pid)
             if ps is None:
                 continue
-            cg = self.run.place.cgroup(i)
+            cg = self.run.launcher.cgroup(i)
             cm = keyed(cg / "memory.stat") if cg else {}
             v = [ps[0], ps[1], *(cm.get(k, 0) for k in ("anon", "sock", "kernel"))]
             v.append(sum(v[2:5]))
             v += [cm.get(k, 0) for k in ("file", "file_dirty")]
             key = (i, p.pid)
             self.first.setdefault(key, ps[1])
-            m = self.most.setdefault(key, [0] * len(v))
+            m = self.max_memory.setdefault(key, [0] * len(v))
             for k in range(len(v)):
                 m[k] = max(m[k], v[k])
             old = self.last.get(key)
@@ -83,7 +83,7 @@ class MemoryWatch:
         self.sample()
         self.out.close()
         for i in self.run.nodes:
-            cg = self.run.place.cgroup(i)
+            cg = self.run.launcher.cgroup(i)
             if not cg:
                 continue
             try:
@@ -97,12 +97,12 @@ class MemoryWatch:
 
     def state(self):
         """what memory_lines() needs, as JSON takes it (lists in the order things were seen)"""
-        return {"most": [[i, pid, v] for (i, pid), v in self.most.items()],
+        return {"most": [[i, pid, v] for (i, pid), v in self.max_memory.items()],
                 "first": [[i, pid, v] for (i, pid), v in self.first.items()],
                 "reset": sorted(self.reset_pids),
                 "cg_peak": [[i, v] for i, v in self.cg_peak.items()],
                 "cg_stall": [[i, *v] for i, v in self.cg_stall.items()],
-                "cgroups": any(self.run.place.cgroup(i) for i in self.run.nodes)}
+                "cgroups": any(self.run.launcher.cgroup(i) for i in self.run.nodes)}
 
 
 def budget_of(text):
@@ -133,7 +133,7 @@ def logged_of(text):
     return figures_of(text)["logs_token_bytes"] / MIB
 
 
-def let_go_in(text):
+def release_timeout_s(text):
     """by model-info --budget's figures, the device's seconds from a request's end, or the last fault's, in which every
     node lets go of it, as the simulation has it (simulator/run/run.cpp): two failure timeouts and four polls (the
     nodes tell each other; one stopped or cut off, once it is reached again)"""
@@ -147,10 +147,10 @@ def memory_lines(state, stages, P, budget=None):
     node nearest its stage's: what it held at one look against the budget's running, the cgroup's peak
     against its peak"""
     out = []
-    most = {(i, pid): v for i, pid, v in state["most"]}
+    max_memory = {(i, pid): v for i, pid, v in state["most"]}
     first = {(i, pid): v for i, pid, v in state["first"]}
     reset = set(state["reset"])
-    ready = {k: v for k, v in most.items() if k[1] in reset}
+    ready = {k: v for k, v in max_memory.items() if k[1] in reset}
     if ready:
         names = ("process peak", "resident", "anonymous", "socket buffers", "kernel",
                  "anonymous + socket + kernel at one look")
@@ -179,17 +179,17 @@ def memory_lines(state, stages, P, budget=None):
                    f"(memory.pressure, full, since made): the most {v[1] / 1e6:.1f} s (node {i}, stage "
                    f"{stage_of(i, stages, P)}), {over} nodes 1 s or more")
     if budget and ready and state["cgroups"]:
-        def least(items, k):
+        def min_margin(items, k):
             (i, have), b = min(((e, budget[stage_of(e[0], stages, P)][k]) for e in items),
                                key=lambda x: x[1] - x[0][1] / MIB)
             return (f"{b - have / MIB:.1f} MiB (node {i}, stage {stage_of(i, stages, P)}: {have / MIB:.1f} of "
                     f"{b:.1f})")
         line = (f"  memory against the budget (budget.txt), the least margin: anonymous + socket + kernel at one "
-                f"look against running, {least([(i, v[5]) for (i, _), v in ready.items()], 0)}")
+                f"look against running, {min_margin([(i, v[5]) for (i, _), v in ready.items()], 0)}")
         if peaks:
-            line += f"; the cgroup's peak against the peak, {least(list(peaks.items()), 2)}"
+            line += f"; the cgroup's peak against the peak, {min_margin(list(peaks.items()), 2)}"
         out.append(line)
-    for (i, pid), v in sorted(most.items()):
+    for (i, pid), v in sorted(max_memory.items()):
         if pid not in reset:
             cg = f", anonymous {v[2] / MIB:.1f}, socket {v[3] / MIB:.1f}" if state["cgroups"] else ""
             out.append(f"  memory of node {i} started during the run (pid {pid}, its shard's read included): "

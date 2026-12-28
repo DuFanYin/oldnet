@@ -19,7 +19,7 @@ struct KvCache;
 struct LayerCache {
 	ggml_tensor *conv = nullptr, *ssm = nullptr, *k = nullptr, *v = nullptr, *idx_raw = nullptr,
 		    *idx_pool = nullptr, *ple_hist = nullptr;
-	static constexpr int tensors_most = 7;  // tensors a layer's state has, at most
+	static constexpr int max_tensors = 7;  // tensors a layer's state has, at most
 };
 LayerCache layer_cache(ggml_context *ctx, const Hparams &hl, int il, int n_cells);
 // a KV cache's cells for a context of n positions: llama.cpp pads the cells attention reads to 256
@@ -28,7 +28,7 @@ inline int kv_cache_cells(int n) { return (n + 255) / 256 * 256; }
 // What keeps something made on a KV cache's tensors (a Runner's kept graphs, graph_cache.h): told when the
 // state goes away, so that nothing kept outlives it.
 struct KvCacheWatch {
-	virtual void gone(KvCache &kv) = 0;
+	virtual void on_destroyed(KvCache &kv) = 0;
 
 protected:
 	~KvCacheWatch() = default;

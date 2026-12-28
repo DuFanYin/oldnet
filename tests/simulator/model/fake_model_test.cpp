@@ -1,8 +1,8 @@
-// Tests of the made-up model's values (simulator/model/fake_values.h). The reference works out digests without making
-// the bytes. They must be the digests of the bytes that the nodes' compute side makes, whatever the size of a value or
-// a slice. In a slice of 9 to 15 bytes the last word that is read begins inside the hash.
+// Tests of the made-up model's values (simulator/model/fake_values.h). The reference works out digests without
+// producing the bytes. They must be the digests of the bytes that the nodes' compute side produces, whatever the size
+// of a value or a slice. In a slice of 9 to 15 bytes the last word that is read begins inside the hash.
 //
-// The compute side is checked against the reference, but both make their values with these functions. If a function
+// The compute side is checked against the reference, but both produce their values with these functions. If a function
 // were weakened, for example a digest that reads less of a value, they would still agree and no run would show it. So
 // some results are written down here. They change only when the made-up model is changed on purpose.
 #include <cstdint>

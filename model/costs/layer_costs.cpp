@@ -23,7 +23,7 @@ using planning::allreduce_ms;
 using planning::ModelData;
 
 // the largest of an item's load buffers and those of one more tensor of it
-static void load_most(ModelData::Item &p, const LoadBuffers &b)
+static void update_max_load_buffers(ModelData::Item &p, const LoadBuffers &b)
 {
 	p.load_read = std::max(p.load_read, b.read);
 	p.load_gather = std::max(p.load_gather, b.gather);
@@ -44,20 +44,21 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	const StagePlan plan = stage_plan(hp, P, sp, 0, hp.n_layer - 1, true);
 	bool seen[(int)SubgraphKind::last] = {};
 	for (const Subgraph &p : plan.subgraphs) {
-		if (!p.ar || seen[(int)p.kind])
+		if (!p.allreduce || seen[(int)p.kind])
 			continue;
 		seen[(int)p.kind] = true;
-		const uint64_t b = (uint64_t)p.ar->value(P) * sizeof(float);
-		c.sum_most_token = std::max(c.sum_most_token, b);
-		(p.kind == SubgraphKind::ple ? c.ple_sum_token : c.sums_token) += b;
+		const uint64_t b = (uint64_t)p.allreduce->sum(P) * sizeof(float);
+		c.max_sum_bytes_per_token = std::max(c.max_sum_bytes_per_token, b);
+		(p.kind == SubgraphKind::ple ? c.ple_sum_bytes_per_token : c.sums_bytes_per_token) += b;
 		c.allreduces_layer += p.kind != SubgraphKind::ple;
-		c.partial_most_token = std::max(c.partial_most_token, (uint64_t)p.ar->partial() * sizeof(float));
+		c.max_partial_sum_bytes_per_token = std::max(
+			c.max_partial_sum_bytes_per_token, (uint64_t)p.allreduce->partial_sum() * sizeof(float));
 		if (p.kind == SubgraphKind::mixer)
-			c.sum_token = b;
+			c.partial_sum_bytes_per_token = b;
 	}
-	c.hand_token = (uint64_t)handed_floats(hp, P) * sizeof(float);
-	c.handoff_token = P > 1 ? (uint64_t)hp.n_embd * sizeof(float) : 0;
-	c.embd_token = (uint64_t)hp.n_embd * sizeof(float);
+	c.stage_output_bytes_per_token = (uint64_t)stage_output_floats(hp, P) * sizeof(float);
+	c.handoff_bytes_per_token = P > 1 ? (uint64_t)hp.n_embd * sizeof(float) : 0;
+	c.embd_bytes_per_token = (uint64_t)hp.n_embd * sizeof(float);
 	c.graph_meta = graph_meta_bytes();
 	c.layer.assign(hp.n_layer, {});
 	c.ple_layers = hp.ple_layers;
@@ -83,41 +84,41 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 			if (!p)
 				continue;
 			const TensorRanges ranges = node_ranges(hp, name, P, sp, k, 0, 0);
-			const uint64_t b = held_bytes(name, ti, ranges);
+			const uint64_t b = tensor_buffer_bytes(name, ti, ranges);
 			const bool routed = name.find("_exps.") != std::string::npos;
-			p->held += b;
+			p->weights += b;
 			p->experts += routed ? b : 0;
 			p->read += routed ? b * hp.n_used / hp.n_expert : b;
-			load_most(*p,
+			update_max_load_buffers(*p,
 				load_buffers(
 					name, ti, ranges, weight_repackable(name) && may_repack(name, ti, ranges)));
 		}
-		auto most = [](ModelData::Item &to, const ModelData::Item &x) {
-			to.held = std::max(to.held, x.held);
+		auto update_max = [](ModelData::Item &to, const ModelData::Item &x) {
+			to.weights = std::max(to.weights, x.weights);
 			to.experts = std::max(to.experts, x.experts);
 			to.read = std::max(to.read, x.read);
 			to.load_read = std::max(to.load_read, x.load_read);
 			to.load_gather = std::max(to.load_gather, x.load_gather);
 		};
 		for (int il = 0; il < hp.n_layer; il++)
-			most(c.layer[il], on[il]);
-		most(c.head_mix, mix);
+			update_max(c.layer[il], on[il]);
+		update_max(c.head_mix, mix);
 	}
-	int64_t rows_most = 0;                                                   // of the S shards' rows of the head
+	int64_t max_rows = 0;                                                    // of the S shards' rows of the head
 	if (auto out = g.tensors.find("output.weight"); out != g.tensors.end())  // the rows of each of the S shards
 		for (int q = 0; q < S; q++) {
 			const auto [lo, hi] = head_rows(S, q, hp.n_vocab);
 			const TensorRanges ranges = node_ranges(hp, out->first, P, sp, 0, lo, hi);
-			const uint64_t b = held_bytes(out->first, out->second, ranges);
-			c.head_rows.held = std::max(c.head_rows.held, b);
+			const uint64_t b = tensor_buffer_bytes(out->first, out->second, ranges);
+			c.head_rows.weights = std::max(c.head_rows.weights, b);
 			c.head_rows.read = std::max(c.head_rows.read, b);
-			load_most(c.head_rows,
+			update_max_load_buffers(c.head_rows,
 				load_buffers(out->first, out->second, ranges,
 					weight_repackable(out->first) && may_repack(out->first, out->second, ranges)));
-			rows_most = std::max(rows_most, hi - lo);
+			max_rows = std::max(max_rows, hi - lo);
 		}
 	// a request's state: its tensors as KvCache::init makes them, in a buffer of ggml's CPU alignment
-	const ggml_init_params ip = { ggml_tensor_overhead() * LayerCache::tensors_most, nullptr, true };
+	const ggml_init_params ip = { ggml_tensor_overhead() * LayerCache::max_tensors, nullptr, true };
 	for (int il = 0; il < hp.n_layer; il++) {
 		ggml_context *ctx = ggml_init(ip);
 		const LayerCache s = layer_cache(ctx, hl, il, kv_cache_cells(n_ctx));
@@ -127,8 +128,8 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 		ggml_free(ctx);
 	}
 	for (const Subgraph &p : plan.subgraphs)  // a step waits at none with one node a layer
-		if (P > 1 && p.ar)
-			c.layer[p.il].allreduces.push_back(bytes_per_token(*p.ar));
+		if (P > 1 && p.allreduce)
+			c.layer[p.il].allreduces.push_back(bytes_per_token(*p.allreduce));
 	auto table = [&](TableId t) {
 		auto it = g.tensors.find(table_names[t]);
 		return it == g.tensors.end() ? 0 : (uint64_t)it->second.nbytes;
@@ -137,7 +138,7 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	c.ple_table = table(tab_ple);
 	// a step's graphs, and the head's rows', as built (graph_sizes.h)
 	c.graphs = graph_tables(g, P, sp, n_ctx, c.tokens);
-	c.head_graph = rows_most > 0 ? head_graph_bytes(g, rows_most) : 0;
+	c.head_graph = max_rows > 0 ? head_graph_bytes(g, max_rows) : 0;
 	return c;
 }
 
@@ -146,7 +147,7 @@ double decode_step_ms(const Hparams &hparams, const Splits &splits, int P, const
 {
 	const device::NetworkSpec &network = speeds.network;
 	const double one_way_ms = network.delay_ms;
-	const double output_bits = (double)handed_floats(hparams, P) * sizeof(float) * 8;
+	const double output_bits = (double)stage_output_floats(hparams, P) * sizeof(float) * 8;
 	const double output_ms = output_bits / (network.up_mbit * 1e3);
 	double ms = 3 * one_way_ms;
 	for (const StageReads &stage : stages) {

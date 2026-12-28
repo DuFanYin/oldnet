@@ -77,7 +77,7 @@ class Nodes:
         self.stored = {}            # path -> bytes
         self.tables = {}            # the router's routing tables: number -> [addresses with a black hole there]
         self.rules = set()          # (namespace, the table what comes in from it is looked up in first)
-        self.parted = [(0.0, frozenset())]      # from when, the (namespace, address) the router drops
+        self.cuts = [(0.0, frozenset())]      # from when, the (namespace, address) the router drops
 
     # files of a node's cgroup
     def cg(self, ns, name, text=None):
@@ -99,7 +99,7 @@ class Nodes:
             self.rules.remove((f[5], f[7]))
         else:
             return
-        self.parted.append((self.k.clock.now, frozenset((ns, ip) for ns, t in self.rules
+        self.cuts.append((self.k.clock.now, frozenset((ns, ip) for ns, t in self.rules
                                                        for ip in self.tables.get(t, ()))))
 
     def when(self, cmd):
@@ -155,7 +155,7 @@ class Nodes:
         me, ips = int(cmd[2]), cmd[3].split(",")
         out = {x: [] for x in range(len(ips)) if x != me}
         for n in range(round(10 * (end - start))):
-            cut = [who for t, who in self.parted if t <= start + n / 10][-1]
+            cut = [who for t, who in self.cuts if t <= start + n / 10][-1]
             for x, at in out.items():
                 if (f"n{x}", ips[me]) not in cut:
                     at.append(n / 10)
@@ -218,7 +218,7 @@ class Kernel:
         self.lock = threading.Lock()
         self.sys, self.calls, self.batches = [], [], {}
         self.ns, self.devs, self.mounts = set(), {}, set()
-        self.fail_ns, self.pid = None, 1000
+        self.fail_netns, self.pid = None, 1000
         self.clock, self.nodes = Clock(), Nodes(self)
         self.storage_size = self.slice_us = 0       # what the last mount and the last launch were given
 
@@ -272,7 +272,7 @@ class Kernel:
                 elif ns == "wan" and tool == "ip":
                     for line in input.splitlines():
                         self.nodes.router(line)
-                if self.fail_ns and ns == self.fail_ns and tool == "ip":
+                if self.fail_netns and ns == self.fail_netns and tool == "ip":
                     return subprocess.CompletedProcess(cmd, 1, "", f"RTNETLINK answers: made to fail in {ns}")
             elif cmd[0] == "ip" and cmd[1] == "-n" and "-j" in cmd and "link" in cmd:
                 out = json.dumps([{"ifname": d, "operstate": "UP"} for d in sorted(self.devs.get(cmd[2], ()))])

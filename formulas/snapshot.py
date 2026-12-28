@@ -12,13 +12,13 @@ nodes wrote, to the byte (20 x 16, 128 positions). Nothing takes snapshots: they
 from . import facts
 
 STATE, TAIL, HISTORY = 131072, 6144, 294912
-POSITION, HEAD, TOKEN = 1344, 32, 4
+POSITION, FILE_HEADER, TOKEN = 1344, 32, 4
 
 
 def of_stage(g):
     """(bytes at any position, bytes a position)"""
     attention = g % 2
-    return (2 - attention) * (STATE + TAIL) + (HISTORY if g == 0 else 0) + HEAD, attention * POSITION + TOKEN
+    return (2 - attention) * (STATE + TAIL) + (HISTORY if g == 0 else 0) + FILE_HEADER, attention * POSITION + TOKEN
 
 
 def bytes_at(g, n):
@@ -26,16 +26,16 @@ def bytes_at(g, n):
     return int(whole + each * n)
 
 
-def most_bytes(n):
+def max_bytes(n):
     return max(bytes_at(g, n) for g in range(facts.layout()[0]))
 
 
 def main():
     G, _, _ = facts.layout()
     n = int(facts.plan().settings["n_ctx"])
-    facts.head(f"{G} stages; {n} positions at the most")
+    facts.print_heading(f"{G} stages; {n} positions at the most")
     for g, stage in enumerate(facts.plan().stages):
-        cache = (bytes_at(g, n) - HEAD - TOKEN * n) / 2**20
+        cache = (bytes_at(g, n) - FILE_HEADER - TOKEN * n) / 2**20
         assert abs(cache - stage["kv_cache"]) < 0.02, f"stage {g}: {cache:.2f} MiB, the plan says {stage['kv_cache']}"
     for name, g in (("stage0", 0), ("odd", 1), ("even", 2)):
         whole, each = of_stage(g)

@@ -60,7 +60,7 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 			name.str());
 		// a piece of the value comes after that answer
 		const FetchTable::PieceResult first = receive(6, 0, 1, 550);
-		CHECK(first.is_accepted && first.is_first && !first.whole && !skips_known_holder(fetch));
+		CHECK(first.is_used && first.is_first && !first.whole && !skips_known_holder(fetch));
 		answers(6, 1000 + 3 * min_gap, true, 2000);
 		CHECK(!skips_known_holder(fetch));
 		// asked at another priority, and at this one again
@@ -89,7 +89,7 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 		answers(6, 10 + 5 * min_gap, true, 0, 2);
 		CHECK(skips_known_holder(fetch));
 		// a duplicate shows that the node is sending
-		CHECK(!receive(6, 0, 2, 555).is_accepted && !skips_known_holder(fetch));
+		CHECK(!receive(6, 0, 2, 555).is_used && !skips_known_holder(fetch));
 		answers(6, 10 + 6 * min_gap, true, 0, 2);
 		CHECK(!skips_known_holder(fetch));
 		answers(6, 10 + 7 * min_gap, true, 0, 2);
@@ -97,7 +97,7 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 		// a skipped node that sends is not skipped any more; a piece from another node does not replace the
 		// provider
 		CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 4 }));
-		CHECK(receive(4, 1, 1, 560).is_accepted && skipped_nodes(fetch).empty() && fetch.known_holder() == 6);
+		CHECK(receive(4, 1, 1, 560).is_used && skipped_nodes(fetch).empty() && fetch.known_holder() == 6);
 	}
 }
 
@@ -277,13 +277,13 @@ TEST(fetch_table_asks_again_while_pieces_arrive)
 			Incarnation{ 1, 7 }, now, 0);
 	};
 	const FetchTable::PieceResult first = receive(0, 140);
-	CHECK(first.is_accepted && first.is_first && first.is_stored && first.priority == Priority::background &&
+	CHECK(first.is_used && first.is_first && first.is_added && first.priority == Priority::background &&
 		!first.whole);
 	CHECK(table.collect_due({}, 149, 50).empty() &&
 		table.collect_due({}, 150, 50) == std::vector<FetchState *>{ &fetch });
 	table.restart_retry_interval(fetch, 150);
-	CHECK(receive(1, 160).is_accepted && receive(2, 170).is_accepted && table.collect_due({}, 199, 50).empty());
-	CHECK(receive(3, 180).is_accepted && fetch.is_due_now() &&
+	CHECK(receive(1, 160).is_used && receive(2, 170).is_used && table.collect_due({}, 199, 50).empty());
+	CHECK(receive(3, 180).is_used && fetch.is_due_now() &&
 		table.collect_due({}, 181, 50) == std::vector<FetchState *>{ &fetch });
 }
 
@@ -300,7 +300,7 @@ TEST(fetch_table_ends_a_suspension_when_a_piece_arrives)
 	CHECK(table.collect_due({}, 139, 50).empty() && are_suspended_until(table, 1100));
 	CHECK(table.take_piece(Piece{ name, 0, 4 * one_piece, std::vector<char>(one_piece, 'x') }, 3,
 			   Incarnation{ 1, 7 }, 140, 0)
-			.is_accepted);
+			.is_used);
 	CHECK(table.collect_due({}, 189, 50).empty() &&
 		table.collect_due({}, 190, 50) == std::vector<FetchState *>{ &fetch });
 }
@@ -388,7 +388,7 @@ TEST(fetch_table_remembers_only_so_many_nodes_switched_from)
 		return table
 			.take_piece(make_piece(name, std::vector<char>(3 * piece_bytes, 'x'), 0), node,
 				Incarnation{ 1, (uint32_t)node }, 100, 0)
-			.is_accepted;
+			.is_used;
 	};
 	CHECK(receive(7) && table.duplicate_counts().switches == (uint64_t)max_nodes + 1);
 	CHECK(!receive(100) && table.duplicate_counts().after_switch == 0 && table.duplicate_counts().from_search == 1);
@@ -523,7 +523,7 @@ TEST(fetch_table_counts_the_duplicates_from_switching_providers)
 			.take_piece(Piece{ name, index * one_piece, 4 * one_piece,
 					    std::vector<char>(one_piece, (char)index), parity_count },
 				node, Incarnation{ 1, (uint32_t)node }, 100, 0)
-			.is_accepted;
+			.is_used;
 	};
 	const auto has_counts = [&](uint64_t switches, uint64_t left_in_flight, uint64_t after_switch,
 					uint64_t from_search) {
@@ -545,7 +545,8 @@ TEST(fetch_table_counts_the_duplicates_from_switching_providers)
 	CHECK(!receive(5, 1) && has_counts(1, 3, 1, 1));                   // so does a node that was never the provider
 	CHECK(!receive(4, 1) && has_counts(1, 3, 1, 1));
 	CHECK(!receive(3, 0, 2) && has_counts(1, 3, 1, 1));  // a parity with no piece of its group missing
-	// node 4 neither holds the value nor keeps the ask: leaving it costs nothing, and node 3 is the provider again
+	// node 4 neither holds the value nor keeps the ask: switching from it costs nothing, and node 3 is the provider
+	// again
 	table.record_answer(Answer{ name }, 4, Stamp{ Incarnation{ 1, 4 }, 150 }, min_gaps);
 	ask_node(table, fetch, 3, 40, TargetRole::soon_producer, 2 * one_piece);
 	CHECK(fetch.window_offset() == 2 * one_piece && has_counts(1, 3, 1, 1));

@@ -46,7 +46,7 @@ struct GroundTruth {
 	bool is_known_to(uint32_t request, const std::vector<int> &nodes) const;
 	// The last step made of the request, by the KV caches on the last stage and the tokens in the storages, written
 	// or being written (before_first_step: the request is known, but no step is made; no_step: it is not known).
-	int32_t last_step_made(uint32_t request, const std::vector<int> &nodes) const;
+	int32_t last_produced_step(uint32_t request, const std::vector<int> &nodes) const;
 	// The same, but the last stage's logs count too: what is left of the steps made once those KV caches are gone.
 	int32_t last_step_replayable(uint32_t request, const std::vector<int> &nodes) const;
 };

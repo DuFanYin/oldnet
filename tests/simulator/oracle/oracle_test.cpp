@@ -120,7 +120,7 @@ TEST(oracle_finds_nothing_wrong_when_a_shard_recovers_from_the_logs)
 // What it counts without judging. If nothing happens, no node replays a step and no KV cache goes back. If a shard is
 // lost, the node that moves there gives up its KV cache as it leaves its own shard, the only one that goes back, and
 // replays the steps in its stage's log.
-TEST(oracle_counts_replayed_steps_and_kv_caches_that_go_back)
+TEST(oracle_counts_replayed_steps_and_kv_cache_rollbacks)
 {
 	Watched without_faults(with({}));
 	without_faults.run_to(80, true);
@@ -133,8 +133,8 @@ TEST(oracle_counts_replayed_steps_and_kv_caches_that_go_back)
 			lost.oracle.kv_cache_rollback_count));
 }
 
-// The longest a recovery may take, by what was lost: nothing; steps to make again, prompt chunks among them; weights to
-// pull, on no more nodes than max_pulls.
+// The longest a recovery may take, by what was lost: nothing; steps to produce again, prompt chunks among them; weights
+// to pull, on no more nodes than max_pulls.
 TEST(oracle_allows_a_recovery_time_by_what_was_lost)
 {
 	const RecoveryBound recovery{
@@ -167,7 +167,7 @@ TEST(oracle_reports_a_stalled_request_whatever_happens_beside_it)
 		watched.run_to(11);
 		const RecoveryBound recovery =
 			recovery_bound_of(options, watched.sim->env.layout, watched.sim->env.settings);
-		// At most a few steps have to be made again, and one storage filled.
+		// At most a few steps have to be produced again, and one storage filled.
 		const double max_stall_s = recovery.longest_s(watched.sim->env.references.at(1).steps, 12, 12, 1);
 		watched.run_to(20);
 		CHECK(watched.oracle.stalled_requests.empty(), name);
@@ -198,7 +198,7 @@ TEST(oracle_counts_a_stall_from_the_last_progress_or_loss)
 }
 
 // A request may stand still for as long as the most work there was in that time takes, even if the work is done by now.
-// Shard 5's nodes start again without KV caches and make eight steps again. While neither was there, one pull was still
+// Shard 5's nodes restart without KV caches and produce eight steps again. While neither was there, one pull was still
 // to come. If their storages are wiped, both pull.
 TEST(oracle_allows_a_stall_the_time_of_the_most_work_there_was)
 {
@@ -216,8 +216,8 @@ TEST(oracle_allows_a_stall_the_time_of_the_most_work_there_was)
 	}
 }
 
-// While its requester is away, a request still has to make its steps. Once the last is made, nothing is due until the
-// requester is back. Of a request that waits for its turn nothing is due.
+// While its requester is away, a request still has to produce its steps. Once the last is produced, nothing is due
+// until the requester is back. Of a request that waits for its turn nothing is due.
 TEST(oracle_expects_no_tokens_at_a_stopped_requester_and_no_steps_out_of_turn)
 {
 	SimulateOptions options = with({ "stop:r0@11-400" });
@@ -238,7 +238,7 @@ TEST(oracle_expects_no_tokens_at_a_stopped_requester_and_no_steps_out_of_turn)
 	CHECK(!in_turn.is_done());
 }
 
-// A request is over once its requester is cut off for good and its last step is made, or once its requester asks
+// A request is over once its requester is cut off for good and its last step is produced, or once its requester asks
 // another.
 TEST(oracle_knows_when_a_request_is_over)
 {
@@ -300,10 +300,10 @@ TEST(oracle_reports_log_values_that_a_storage_lost)
 }
 
 // Every value a node says it has is looked for in its memory and its storage. If the storage loses one that is not in
-// memory, just that one is reported. First, when the node has only started again: the request itself and its last
+// memory, just that one is reported. First, when the node has only restarted: the request itself and its last
 // token. Then, with its shard loaded: a sum in its stage's log, its own partial sum of the handoff there, and the
 // output of the stage before.
-TEST(oracle_reports_each_claimed_value_that_a_node_lacks)
+TEST(oracle_reports_each_claimed_value_that_a_node_does_not_hold)
 {
 	Watched watched(with({ "restart:4@20-21" }));
 	watched.run_to(21);
@@ -332,8 +332,8 @@ TEST(oracle_reports_each_claimed_value_that_a_node_lacks)
 }
 
 // The same for the values of the step it computes, even if its log had that step before. Here it is the node's own
-// partial sum of the handoff, which it makes again when it replays the step.
-TEST(oracle_reports_a_claimed_value_of_the_current_step_that_a_node_lacks)
+// partial sum of the handoff, which it produces again when it replays the step.
+TEST(oracle_reports_a_claimed_value_of_the_current_step_that_a_node_does_not_hold)
 {
 	Watched watched(with({ "restart:4@20-21" }));
 	watched.run_to(21);
@@ -368,7 +368,7 @@ TEST(oracle_reports_an_idle_node)
 	});
 	watched.oracle.on_second();
 	CHECK(watched.oracle.idle_count == 0);
-	lane_of(node).store_value(input(), std::vector<char>(4));
+	lane_of(node).put_value(input(), std::vector<char>(4));
 	watched.oracle.on_second();
 	watched.oracle.on_second();
 	CHECK(watched.oracle.idle_count == 2, std::format("{} times", watched.oracle.idle_count));
@@ -388,22 +388,22 @@ TEST(oracle_reports_a_second_kv_cache_and_a_step_of_an_ended_request)
 	NodeState before = node.device.node->state();
 	before.lane_record.computing_step = no_step;  // as if this input began the step
 	watched.oracle.on_input_handled(4, before);
-	CHECK(watched.oracle.broken_rules.empty());
+	CHECK(watched.oracle.violated_rules.empty());
 	node.storage.marks.put(RequestMark{ .request = { 22, 2 } });
 	watched.oracle.on_input_handled(4, before);
-	CHECK(watched.oracle.broken_rules.size() == 1 &&
-		has_text(watched.oracle.broken_rules, "of request 1, and its storage says that it ended"));
+	CHECK(watched.oracle.violated_rules.size() == 1 &&
+		has_text(watched.oracle.violated_rules, "of request 1, and its storage says that it ended"));
 	watched.oracle.on_input_handled(4, node.device.node->state());
-	CHECK(watched.oracle.broken_rules.size() == 1);
+	CHECK(watched.oracle.violated_rules.size() == 1);
 	node.compute.kv_caches[1000] = node.compute.kv_caches.begin()->second;
 	watched.oracle.on_input_handled(4, node.device.node->state());
-	CHECK(watched.oracle.broken_rules.size() == 2 &&
-		has_text(watched.oracle.broken_rules, "node 4: 2 KV caches on its compute side"));
+	CHECK(watched.oracle.violated_rules.size() == 2 &&
+		has_text(watched.oracle.violated_rules, "node 4: 2 KV caches on its compute side"));
 }
 
 // A KV cache goes back within one process and one request. If the node moved to another shard, that is right. If it
 // stayed, it gave the KV cache up for another node.
-TEST(oracle_reports_a_kv_cache_that_goes_back_unless_its_node_moved)
+TEST(oracle_reports_a_kv_cache_rollback_unless_its_node_moved)
 {
 	Watched watched(with({}));
 	watched.run_to(20);
@@ -446,7 +446,7 @@ TEST(oracle_reports_a_shard_left_without_a_node)
 // 12's word, as node 3 is stopped when they ask, and then node 12 leaves it on node 3's. If node 3 fails too, shard 3
 // has no node, because of a failure. Suppose node 21 had left shard 8 on the word of node 12, which never was there,
 // and nodes 8 and 17 had failed. Then no failure excuses it, as it left on neither one's word.
-TEST(oracle_excuses_an_empty_shard_only_by_a_failure_behind_the_move)
+TEST(oracle_excuses_a_vacant_shard_only_by_a_failure_behind_the_move)
 {
 	Watched watched(with({ "kill:4,5,13,14@10", "stop:3@13-16" }));
 	watched.run_to(30);
@@ -524,8 +524,8 @@ TEST(oracle_verdict_includes_everything_reported)
 	CHECK(has_text(watched.oracle.verify().problems, "request 1: no requester started"));
 	watched.run_to(100);
 	CHECK(watched.oracle.verify().problems.empty() && watched.oracle.verify().wrong_count == 0);
-	watched.sim->env.record.failures.push_back("a step's KV cache is another");
-	watched.oracle.broken_rules.push_back("a node has two KV caches");
+	watched.sim->env.record.failed_checks.push_back("a step's KV cache is another");
+	watched.oracle.violated_rules.push_back("a node has two KV caches");
 	watched.oracle.false_records.push_back("a node says it has what it has not");
 	watched.oracle.stalled_requests.push_back("a request stands still");
 	watched.oracle.idle_count = 3;

@@ -96,7 +96,7 @@ TEST(cpu_turns_holder_that_yields_keeps_its_place)
 	CHECK(!is_overtaken);
 }
 
-// A hold lets the CPU go for another to have it, waits to take it again, and gives it back at its end, or not, if it
+// A hold yields the CPU for another to have it, waits to take it again, and gives it back at its end, or not, if it
 // does not have it then.
 TEST(cpu_hold_gives_back_only_what_it_holds)
 {
@@ -104,7 +104,7 @@ TEST(cpu_hold_gives_back_only_what_it_holds)
 	uint64_t waited_ns = 0, waited_at_least_ns = 0;
 	{
 		CpuHold hold(cpu, cpu_turn_order(1));
-		hold.let_go();
+		hold.release();
 		cpu.lock(cpu_turn_order(1));
 		std::thread other([&, waiting = gettid()] {
 			tests::wait_until([&] { return tests::is_asleep(waiting); });
@@ -119,7 +119,7 @@ TEST(cpu_hold_gives_back_only_what_it_holds)
 	CHECK(waited_at_least_ns > 0 && waited_ns >= waited_at_least_ns);
 	{
 		CpuHold hold(cpu, cpu_turn_order(1));
-		hold.let_go();
+		hold.release();
 		cpu.lock(cpu_turn_order(1));
 	}
 	// The holder is still the one of 1: the hold's end took nothing from it.

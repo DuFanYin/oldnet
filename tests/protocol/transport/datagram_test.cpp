@@ -67,14 +67,14 @@ TEST(datagram_decodes_to_what_was_encoded)
 	// a storage that lacks the tables of one of its two stages
 	Layout two_stages = make_block_layout(2, 1, 5, 2);
 	two_stages.table_stages = { 0, 1 };
-	Datagram lacking_tables = datagram;
-	lacking_tables.node_record.storage_diff = two_stages.make_storage_diff(4, { 0, 1 }, { 0 });
-	decoded = decode(encode(lacking_tables, group_id), group_id).value();
-	CHECK(decoded == lacking_tables);
+	Datagram missing_tables = datagram;
+	missing_tables.node_record.storage_diff = two_stages.make_storage_diff(4, { 0, 1 }, { 0 });
+	decoded = decode(encode(missing_tables, group_id), group_id).value();
+	CHECK(decoded == missing_tables);
 	CHECK(two_stages.holds_tables(4, decoded.node_record.storage_diff, 0));
 	CHECK(!two_stages.holds_tables(4, decoded.node_record.storage_diff, 1));
-	CHECK(datagram_bytes(lacking_tables) == encode(lacking_tables, group_id).size(),
-		std::format("{} and {}", datagram_bytes(lacking_tables), encode(lacking_tables, group_id).size()));
+	CHECK(datagram_bytes(missing_tables) == encode(missing_tables, group_id).size(),
+		std::format("{} and {}", datagram_bytes(missing_tables), encode(missing_tables, group_id).size()));
 	datagram.wants_answer = false;  // its bit is in one byte with that of the roster entries
 	CHECK(decode(encode(datagram, group_id), group_id) == datagram);
 	// the five answers: not held; held with bytes ahead; held and next to leave; not held but the ask kept; held
@@ -90,9 +90,9 @@ TEST(datagram_decodes_to_what_was_encoded)
 	CHECK(decoded.answers[1].bytes_ahead == 123456);
 	CHECK(!decoded.answers[0].is_held);
 	CHECK(decoded.answers[2].is_held);
-	CHECK(!decoded.answers[2].is_reading);
+	CHECK(!decoded.answers[2].is_preparing);
 	CHECK(decoded.answers[3].is_ask_kept);
-	CHECK(decoded.answers[4].is_reading);
+	CHECK(decoded.answers[4].is_preparing);
 	CHECK(datagram_bytes(with_answers) == datagram_bytes(datagram) + 1 + 5 * answer_bytes &&
 		datagram_bytes(with_answers) == encode(with_answers, group_id).size());
 	// a refresh of the kept asks, and the answer to one
@@ -258,7 +258,7 @@ TEST(datagram_group_id_changes_with_what_all_nodes_agree_on)
 		else if (setting == 4)
 			other_config.link.up_mbit = 20.5;
 		else if (setting == 5)
-			other_config.link.jitter_ns += 1;
+			other_config.link.max_jitter_ns += 1;
 		else
 			other_config.allreduce_slices = false;
 		check_differs(layout, other_config, timing);
@@ -329,7 +329,9 @@ TEST(datagram_that_names_what_is_outside_the_layout_is_found)
 	GroupConfig group_config;
 	group_config.model = ModelShape(layout.G);
 	const Env env(0, layout, group_config, Timing{}, 0);
-	const auto is_within = [&](const Datagram &datagram) { return is_within_layout(layout, env.graph, datagram); };
+	const auto is_valid = [&](const Datagram &datagram) {
+		return has_valid_names_and_shards(layout, env.graph, datagram);
+	};
 	const ValueName known = stage_output_name(r1, 0, 3), unknown = stage_output_name(r1, layout.G, 3);
 	CHECK(env.graph.is_valid_name(known) && !env.graph.is_valid_name(unknown));
 	Datagram datagram;
@@ -339,11 +341,11 @@ TEST(datagram_that_names_what_is_outside_the_layout_is_found)
 	datagram.answers = { Answer{ known, true, 0 } };
 	datagram.roster_entries = { RosterEntry{
 		1, Incarnation{ 1, 5 }, 0, 0, make_diff(0, { 0 }), { 0, layout.S - 1 } } };
-	CHECK(is_within(datagram) && is_within(Datagram{}));
+	CHECK(is_valid(datagram) && is_valid(Datagram{}));
 	const auto is_within_after = [&](auto &&change) {
 		Datagram changed_datagram = datagram;
 		change(changed_datagram);
-		return is_within(changed_datagram);
+		return is_valid(changed_datagram);
 	};
 	CHECK(!is_within_after([&](Datagram &changed) { changed.asks.push_back(Ask{ unknown, 0, 0 }); }));
 	CHECK(!is_within_after([&](Datagram &changed) { changed.answers.push_back(Answer{ unknown, false, 0 }); }));

@@ -1,6 +1,6 @@
 // The event queue and its virtual clock. Events are handled in order of time; events of the same time, in the order
 // they were pushed. An event is a small record of fixed size. Rare ones (a fault, the start of a run) carry a callback,
-// which is stored apart (store_callback).
+// which is stored apart (put_callback).
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -12,17 +12,19 @@ namespace simulator {
 
 enum class EventKind : uint8_t {
 	callback,         // callback_slot: the callback
-	device_callback,  // subject: device; life: its life; callback_slot: the callback, dropped after that life
-	tick,             // subject: device; life: its life
+	device_callback,  // subject: device; power_epoch: its power epoch; callback_slot: the callback, dropped after
+			  // that epoch
+	tick,             // subject: device; power_epoch: its power epoch
 	requester_tick,   // subject: the request's index, from 0
-	core_turn,  // the core is free, and an input that waits for it has its turn; subject: device; life: its life
-	datagram_at_link_down,  // subject: a datagram in flight, which reaches the receiver's downlink
-	datagram_delivered,     // subject: a datagram in flight, delivered to the receiver
+	core_turn,  // the core is free, and an input that waits for it has its turn; subject: device; power_epoch: its
+		    // power epoch
+	datagram_at_downlink,  // subject: a datagram in flight, which reaches the receiver's downlink
+	datagram_delivered,    // subject: a datagram in flight, delivered to the receiver
 };
 
 struct Event {
 	uint64_t at = 0, number = 0;
-	uint64_t life = 0;
+	uint64_t power_epoch = 0;
 	int32_t subject = 0;
 	uint32_t callback_slot = 0;
 	EventKind kind = EventKind::callback;
@@ -32,17 +34,17 @@ class EventQueue {
 public:
 	uint64_t now = 0;  // the time of the event being handled
 
-	void push(uint64_t at, EventKind kind, int32_t subject = 0, uint64_t life = 0, uint32_t slot = 0)
+	void push(uint64_t at, EventKind kind, int32_t subject = 0, uint64_t power_epoch = 0, uint32_t slot = 0)
 	{
 		heap_.push_back(Event{ .at = at,
 			.number = next_number_++,
-			.life = life,
+			.power_epoch = power_epoch,
 			.subject = subject,
 			.callback_slot = slot,
 			.kind = kind });
 		sift_up(heap_.size() - 1);
 	}
-	uint32_t store_callback(std::function<void()> callback)
+	uint32_t put_callback(std::function<void()> callback)
 	{
 		if (free_.empty()) {
 			callbacks_.push_back(std::move(callback));
@@ -62,7 +64,7 @@ public:
 	}
 	void call_at(uint64_t at, std::function<void()> callback)
 	{
-		push(at, EventKind::callback, 0, 0, store_callback(std::move(callback)));
+		push(at, EventKind::callback, 0, 0, put_callback(std::move(callback)));
 	}
 	// Removes and returns the next event due by `until`, and sets `now` to its time. nullopt: none is due.
 	std::optional<Event> take_next(uint64_t until)

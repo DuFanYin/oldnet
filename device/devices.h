@@ -29,8 +29,8 @@ struct DeviceKind {
 // what the step reads. ops: what the step's ops take its CPU beyond that. A step takes this long at the most: an op
 // takes as long as the slower of its read and its compute (runtime/emulated/device_cache.h, roofline), so one that
 // waits for its compute has room for some of a slower read.
-struct SlowerKind {
-	double reads = 1, ops = 1;
+struct DeviceSlowdown {
+	double read_ratio = 1, op_ratio = 1;
 };
 
 struct Devices {
@@ -65,7 +65,7 @@ struct Devices {
 		return nodes;
 	}
 	// Where a bandwidth is not said, the kind's memory is as fast as the nominal device's.
-	SlowerKind slower(int kind) const
+	DeviceSlowdown slowdown_of(int kind) const
 	{
 		const DeviceSpec &nominal = kinds[0].spec, &own = kinds[(size_t)kind].spec;
 		return { nominal.memory_gbs > 0 && own.memory_gbs > 0 ? nominal.memory_gbs / own.memory_gbs : 1,

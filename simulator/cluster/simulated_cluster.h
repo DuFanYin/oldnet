@@ -5,7 +5,7 @@
 //
 // The events it writes (RunRecord::write_event, common/line.h). As "run", what is done to the endpoints:
 //   off         node | requester [, shard]   the power goes off (shard: the one the node was on)
-//   on          node, wiped                  a node is started again (wiped: with an emptied storage)
+//   on          node, wiped                  a node is restarted (wiped: with an wiped storage)
 //   stop        node | requester, frozen     its process stops running (frozen: its kernel too)
 //   cont        node | requester             its process runs again
 //   cut         id, a, b, oneway, for_good   a and b cannot reach each other (b empty: a and all others; oneway: only a
@@ -21,7 +21,7 @@
 //                                            reader takes the node's state as NodeState{} from here
 //   core        step                         the step its core now computes for: its own, or another node's whose head
 //                                            rows it computes (-1: none; it waits or has nothing to do)
-//   restarts    emptied                      it asked for its storage to be emptied and its process to be started again
+//   restarts    emptied                      it asked for its storage to be wiped and its process to be restarted
 // As "requester N":
 //   request     requester, tokens, prompt    it starts to ask for so many tokens, after a prompt of so many
 //   token       requester, request, n        it has its n-th token
@@ -88,22 +88,22 @@ struct SimulatedCluster final : EndpointHost {
 	};
 	struct SimulatedRequester {
 		std::unique_ptr<SimulatedRequesterNetwork> io;
-		int current_request_index = -1;           // the request it asks (-1: none yet)
-		Power power = Power::up;                  // off: it is gone for good
-		std::deque<HeldDatagram> held_datagrams;  // arrived while it was stopped
-		std::set<int> requests_on_resume;         // were to start while it was stopped (their indexes)
+		int current_request_index = -1;                 // the request it asks (-1: none yet)
+		Power power = Power::running;                   // off: it is gone for good
+		std::deque<WaitingDatagram> waiting_datagrams;  // arrived while it was stopped
+		std::set<int> requests_on_resume;               // were to start while it was stopped (their indexes)
 		int endpoint = protocol::no_node;
 		void power_off()
 		{
 			power = Power::off;
-			held_datagrams.clear();
+			waiting_datagrams.clear();
 		}
 		void stop() { power = Power::stopped; }
 		// Runs again, and takes through `hosts` what arrived while it was stopped.
 		void resume(EndpointHost &hosts)
 		{
-			power = Power::up;
-			for (HeldDatagram &datagram : std::exchange(held_datagrams, {}))
+			power = Power::running;
+			for (WaitingDatagram &datagram : std::exchange(waiting_datagrams, {}))
 				hosts.deliver(endpoint, datagram.from, std::move(datagram.bytes));
 		}
 	};
@@ -158,9 +158,9 @@ struct SimulatedCluster final : EndpointHost {
 	}
 	void record_address(int node, int requester) override;
 	void deliver(int to, int from, std::vector<char> &&bytes) override;
-	void record_failure(int endpoint, const std::string &what) override
+	void record_failed_check(int endpoint, const std::string &what) override
 	{
-		env.record.record_failure(endpoint_label(endpoint), what);
+		env.record.record_failed_check(endpoint_label(endpoint), what);
 	}
 
 	// ---- faults. An `endpoint` is a node or a requester.
@@ -175,7 +175,7 @@ struct SimulatedCluster final : EndpointHost {
 	// These three break a node on purpose. The run's checks must report them.
 	void corrupt_node(int node);  // changes its KV caches
 	void hang_node(int node);     // its compute side computes nothing from now on
-	void forget_logs(int node);   // its storage loses its logs, and the node is not told
+	void lose_logs(int node);     // its storage loses its logs, and the node is not told
 	int add_cut(const std::set<int> &first_side, const std::set<int> &second_side, const CutOptions &options = {});
 	void remove_cut(int id);
 
@@ -209,12 +209,12 @@ struct SimulatedCluster final : EndpointHost {
 	// ---- counters
 	uint64_t delivered_count = 0, delivered_bytes = 0;  // of the datagrams that reached an endpoint
 	uint64_t wiped_storage_count = 0;
-	uint64_t self_emptied_storage_count = 0;        // of these, emptied because the node's own process asked
+	uint64_t self_emptied_storage_count = 0;        // of these, wiped because the node's own process asked
 	std::vector<WorkSample> work_so_far_by_second;  // filled if SimulationEnvironment::counters is set
 	uint64_t last_fault_at = 0;                     // when the last fault is due (not counting those still waiting)
 	std::vector<uint64_t> died_at, stopped_at;      // by node: when it last went off; when it was last stopped
 	std::vector<std::string> over_memory_events;    // one line per node that used more memory than its device has
-	double max_memory_mb = 0;                       // the most memory a node ever used, MiB
+	double max_memory_mib = 0;                      // the most memory a node ever used, MiB
 	int max_unwritten_steps = 0;                    // the most unwritten steps a node ever held
 	size_t max_asked_names = 0;                     // the most names a node ever asked for at once
 
@@ -226,7 +226,7 @@ private:
 	int add_requester();  // returns its index
 	// request_index: an index into `requests`, from 0. It is not the request number, which counts from 1.
 	void start_request(int request_index);
-	void start_held_requests(SimulatedRequester &requester);  // it is no longer stopped
+	void start_requests_on_resume(SimulatedRequester &requester);  // it is no longer stopped
 	void schedule_request_after(int request_index);  // it is done, or its requester is gone: schedules the next one
 	void on_requester_tick(int request_index);
 	void deliver_to_requester(int endpoint, int from, std::vector<char> &&datagram);

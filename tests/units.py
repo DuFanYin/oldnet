@@ -809,7 +809,7 @@ class Units:
                                     "const"))
         for f in self.functions:
             for rec, field, _, _ in f["access"] + f["inst_access"]:
-                if rec == "OptimizationSwitches" and f["name"] not in t.wiring and f["class"] != "OptimizationSwitches":
+                if rec == "Optimizations" and f["name"] not in t.wiring and f["class"] != "Optimizations":
                     six.append(((6, "switch", f["name"], field, "-"),
                                 f"{f['file']}:{f['line']}: {f['name']} reads the switch {field}: only the wiring does"))
         if t.optimize:
@@ -878,7 +878,7 @@ class Units:
         return out
 
 
-def said_counts(c, six=None):
+def describe_counts(c, six=None):
     return (f"owed {sum(c)}: {c[0]} classes leaving, check 1: {c[1]}, 2: {c[2]}, 3: {c[3]}, 4: {c[4]}, 5: {c[5]}, "
             f"6: {c[6] if six is None else six}")
 
@@ -909,15 +909,15 @@ def check(root=ROOT, table=None, jobs=None, prune=False, fx=None):
             line, word = t.units[unit]["line"], ("reads", "writes")[col]
             no_more.append(("member", (unit, col, v, m),
                             f"{at}:{line}: unit {unit} lists {m} of {v} in its {word} and touches it no more"))
-    for cls, (most, _, n) in t.leaving.items():
+    for cls, (max_member_count, _, n) in t.leaving.items():
         if cls not in u.records:
             no_more.append(("gone", cls, f"{at}:{n}: {cls} is listed as leaving and is gone"))
-        elif (now := u.members_of_leaving(cls)) < most:
+        elif (now := u.members_of_leaving(cls)) < max_member_count:
             no_more.append(("fewer", (cls, now),
-                            f"{at}:{n}: {cls}, leaving, has {now} members no unit claims, not {most}"))
-        elif now > most:
-            new.append(f"NEW: {at}:{n}: {cls}, leaving, has {now} members no unit claims, not {most}: it may not grow. "
-                       "Put what was added where it is to be, or have its unit claim it")
+                            f"{at}:{n}: {cls}, leaving, has {now} members no unit claims, not {max_member_count}"))
+        elif now > max_member_count:
+            new.append(f"NEW: {at}:{n}: {cls}, leaving, has {now} members no unit claims, not {max_member_count}: "
+                       "it may not grow. Put what was added where it is to be, or have its unit claim it")
     found, owed = set(u.found), set(t.owed)
     for key in sorted(owed - found):
         no_more.append(("owed", key, f"{at}:{t.owed[key]}: owed no more: " + " ".join(map(str, key))))
@@ -951,14 +951,14 @@ def check(root=ROOT, table=None, jobs=None, prune=False, fx=None):
                          f"takes them out), {len(wrong)} of the table's own"], u
     six = None if t.optimize else f"off, {u.six_off} it would find"
     return 0, say + [f"units: {len(t.units)} units, {len(u.records)} classes, {len(u.functions)} functions; "
-                     + said_counts(t.counts(), six)], u
+                     + describe_counts(t.counts(), six)], u
 
 
 def summary(root=ROOT, rev="HEAD"):
     """The lines of --summary: what the table lists as owed, and how that differs from the table at `rev`."""
     root = Path(root)
     t = Table(root / "tests" / "units.tsv")
-    say = ["units: " + said_counts(t.counts())]
+    say = ["units: " + describe_counts(t.counts())]
     r = subprocess.run(["git", "show", f"{rev}:tests/units.tsv"], capture_output=True, text=True, cwd=root)
     if r.returncode != 0:
         say[0] += f"; no table at {rev} to hold it against"

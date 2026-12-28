@@ -1,10 +1,10 @@
-// The made-up compute side (compute.h). model/fake_values.h makes its values. A step is one stretch of compute more
+// The made-up compute side (compute.h). model/fake_values.h produces its values. A step is one stretch of compute more
 // than it has all-reduces. At each all-reduce it waits for the stage's partial sums (give_allreduce_input), and
-// meanwhile the CPU goes to another run's step (cpu_turn_order). With a handoff (ModelOnLayout::hands_off_last_sum), a
+// meanwhile the CPU goes to another run's step (cpu_turn_order). With a handoff (ModelOnLayout::has_handoff), a
 // step waits for the sum of the stage before it computes anything. The stage that hands off gives its output as soon as
-// that is made (ModelOnLayout::after_output_ns), and its partial sum of the handoff at the end of the step. It checks
-// that the protocol keeps to the contract of ComputeSide and records a failure where it does not. Its answers reach the
-// protocol a little later, as a real one's do (FakeModel::max_callback_delay_ms).
+// that is produced (ModelOnLayout::after_output_ns), and its partial sum of the handoff at the end of the step. It
+// checks that the protocol keeps to the contract of ComputeSide and records a failure where it does not. Its answers
+// reach the protocol a little later, as a real one's do (FakeModel::max_callback_delay_ms).
 #include "simulator/node/compute.h"
 #include "simulator/model/fake_model.h"
 #include "simulator/model/fake_values.h"
@@ -70,13 +70,13 @@ void FakeCompute::compute_step(StepJob &&job)
 	const uint32_t run_number = job.run.number, request = env_.number_in_run(job.run.request);
 	const char *refused = refusal(job);
 	if (refused)
-		env_.record.record_failure(device_.name(),
+		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {} asked of the compute side {}", request, job.step, refused));
 	FakeStep step;
 	step.job = std::move(job);
 	step.number = ++serial_;
 	step.is_ready = true;
-	step.times.asked_at = step.waiting_since = env_.queue.now;
+	step.times.started_at = step.waiting_since = env_.queue.now;
 	// On a stage that reads tables, a node whose storage held the tables when it loaded its shard first reads the
 	// step's rows from there, with its CPU free meanwhile. For any other node the rows came with the step.
 	const int stage = env_.layout.stage(shard);
@@ -98,7 +98,7 @@ void FakeCompute::compute_step(StepJob &&job)
 	const uint64_t step_number = step.number;
 	steps[run_number] = std::move(step);
 	if (rows_ns)
-		device_.request_storage(
+		device_.add_storage_job(
 			StorageTier::step, [rows_ns] { return rows_ns; }, [this, run_number, step_number] {
 			if (FakeStep *reading = find_step(run_number, step_number)) {
 				reading->is_reading_rows = false;
@@ -124,7 +124,7 @@ void FakeCompute::check_rows(uint32_t request, const StepJob &job, bool needs_ro
 {
 	const uint64_t bytes = needs_rows ? env_.config.model.rows_bytes(job.token_count) : 0;
 	if (job.table_rows.size() != bytes)
-		env_.record.record_failure(device_.name(),
+		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {}: {} bytes of table rows given, the step needs {}", request,
 				job.step, job.table_rows.size(), bytes));
 }
@@ -147,7 +147,7 @@ void FakeCompute::compute_head(const RunId &run, int32_t step, std::vector<char>
 	else if (env_.layout.is_last_stage(shard))
 		refused = "on the last stage";
 	if (refused) {
-		env_.record.record_failure(device_.name(),
+		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {}: the head's rows asked of the compute side {}",
 				env_.number_in_run(run.request), step, refused));
 		return;
@@ -228,7 +228,7 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	const uint64_t read_ns = is_stored && !is_warm ? device_.spec.storage.duration_ns(1, bytes) : 0;
 	auto done = [this, number = load_number, loaded_shard, epoch] { load_done(number, loaded_shard, epoch); };
 	if (read_ns)
-		device_.request_storage(StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
+		device_.add_storage_job(StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
 	else
 		device_.call_after(0, std::move(done));
 }
@@ -332,24 +332,25 @@ void FakeCompute::begin_stretch(FakeStep &step)
 	running_ns = stretch_ns(step);
 	step.remaining_ns.reset();
 	device_.core.begin_low_work(running_since);
-	end_stretch_at(device_.core.low_work_end(running_since, running_ns));
+	end_stretch_at(device_.core.low_work_ends_at(running_since, running_ns));
 }
 
 uint64_t FakeCompute::stretch_ns(const FakeStep &step) const
 {
 	if (step.remaining_ns)
 		return *step.remaining_ns;
-	const device::SlowerKind slower = env_.devices.slower(env_.devices.kind_or_nominal(device_.id));
+	const device::DeviceSlowdown device_slowdown =
+		env_.devices.slowdown_of(env_.devices.kind_or_nominal(device_.id));
 	if (step.is_head_job || step.part == FakeStep::Part::head_rows)
-		return (uint64_t)(env_.config.model.head_ms * 1e6 * slower.reads);
+		return (uint64_t)(env_.config.model.head_ms * 1e6 * device_slowdown.read_ratio);
 	const int stage = env_.layout.stage(shard);
-	const double stretch_of_step = env_.model.compute_stretch_ns(stage, step.job.token_count, slower);
+	const double stretch_of_step = env_.model.compute_stretch_ns(stage, step.job.token_count, device_slowdown);
 	const bool is_at_handoff =
-		env_.model.hands_off_last_sum(stage) && step.allreduces_done == env_.model.stage_allreduce_count(stage);
+		env_.model.has_handoff(stage) && step.allreduces_done == env_.model.stage_allreduce_count(stage);
 	if (!is_at_handoff)
 		return (uint64_t)stretch_of_step;
 	// The last two stretches are divided differently: up to the stage's output, then the rest (go_on).
-	const double after_output_ns = env_.model.after_output_ns(stage, step.job.token_count, slower);
+	const double after_output_ns = env_.model.after_output_ns(stage, step.job.token_count, device_slowdown);
 	return (uint64_t)(step.part == FakeStep::Part::handoff_partial_sum ? after_output_ns
 									   : 2 * stretch_of_step - after_output_ns);
 }
@@ -364,7 +365,7 @@ void FakeCompute::stretch_done(uint64_t of_stretch)
 {
 	if (!is_busy || stretch_number != of_stretch)
 		return;
-	if (const uint64_t end = device_.core.low_work_end(running_since, running_ns); end > env_.queue.now) {
+	if (const uint64_t end = device_.core.low_work_ends_at(running_since, running_ns); end > env_.queue.now) {
 		end_stretch_at(end);
 		return;
 	}
@@ -399,7 +400,7 @@ void FakeCompute::begin(FakeStep &step)
 	};
 	const FakeKvCache &kv_cache = kv_caches.try_emplace(job.run.number, empty).first->second;
 	if (kv_cache.position_count != job.first_position)
-		env_.record.record_failure(device_.name(),
+		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {} begins at position {}, the KV cache holds {}", request,
 				job.step, job.first_position, kv_cache.position_count));
 	step.hash = step_input_hash(
@@ -462,7 +463,7 @@ void FakeCompute::give_head_input(FakeStep &step)
 	});
 }
 
-// The stage's output is made and given at once. Its partial sum of the handoff is computed after that.
+// The stage's output is produced and given at once. Its partial sum of the handoff is computed after that.
 void FakeCompute::give_output(FakeStep &step)
 {
 	step.part = FakeStep::Part::handoff_partial_sum;
@@ -515,8 +516,8 @@ void FakeCompute::finish(uint32_t run_number)
 	std::vector<char> output, handoff;  // empty: none
 	if (!is_last_stage && step.part != FakeStep::Part::handoff_partial_sum)
 		output = make_value(hidden_state_hash(step.hash), env_.model.output_bytes_per_token() * token_count);
-	// Made from the KV cache as it was when the step began, like the step's other partial sums.
-	if (env_.model.hands_off_last_sum(stage)) {
+	// Produced from the KV cache as it was when the step began, like the step's other partial sums.
+	if (env_.model.has_handoff(stage)) {
 		const size_t size = env_.model.shape.stages[(size_t)stage].handoff.added * token_count;
 		handoff = make_partial_sum(
 			partial_sum_hash(kv_cache.hash, step.hash, handoff_allreduce), size, 0, env_.layout.P);
@@ -551,7 +552,7 @@ void FakeCompute::check_kv_cache(uint32_t request, int32_t step, uint64_t hash)
 	if (reference == env_.references.end() || step >= (int32_t)reference->second.kv_cache_hashes.size())
 		return;
 	if (reference->second.kv_cache_hashes[step][shard] != hash)
-		env_.record.record_failure(device_.name(),
+		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {} on shard {}: the KV cache is not the reference's", request,
 				step, shard));
 }
@@ -560,11 +561,11 @@ void FakeCompute::check_kv_cache(uint32_t request, int32_t step, uint64_t hash)
 void FakeCompute::keep_times(uint32_t request, const FakeStep &step)
 {
 	const bool is_first_of_its_shard = device_.id < env_.layout.S;
-	if (!env_.step_timings || !is_first_of_its_shard)
+	if (!env_.step_times || !is_first_of_its_shard)
 		return;
-	std::vector<StepTimings::StepTiming> &by_stage = env_.step_timings->steps[{ request, step.job.step }];
+	std::vector<SimulatedStepTimes::StageStepTimes> &by_stage = env_.step_times->steps[{ request, step.job.step }];
 	by_stage.resize((size_t)env_.layout.G);
-	StepTimings::StepTiming &kept = by_stage[(size_t)env_.layout.stage(shard)];
+	SimulatedStepTimes::StageStepTimes &kept = by_stage[(size_t)env_.layout.stage(shard)];
 	kept = step.times;
 	kept.ended_at = env_.queue.now;
 	kept.node = device_.id;
@@ -636,7 +637,7 @@ void FakeCompute::add(
 	if (!sum || sum->size() < 8) {
 		const uint32_t request = waiting ? env_.number_in_run(waiting->job.run.request) : 0;
 		const std::string why = sum.error_or("");
-		env_.record.record_failure(device_.name(),
+		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {} all-reduce {}: the partial sums given cannot be added, their "
 				    "sizes are {}{}{}",
 				request, step, allreduce, describe_sizes(partial_sums), why.empty() ? "" : ": ", why));
@@ -656,7 +657,7 @@ void FakeCompute::add_slice(const FakeStep &waiting, uint32_t slice, const std::
 {
 	const uint32_t allreduce = waiting.allreduce;
 	if (allreduce == head_allreduce || !are_slices_of_one_sum(slices, slice, waiting.own_bytes)) {
-		env_.record.record_failure(device_.name(),
+		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {} all-reduce {}: the slices given cannot be slice {} of one sum, "
 				    "their sizes are {} and {} bytes of it are the rank's own",
 				env_.number_in_run(waiting.job.run.request), waiting.job.step, allreduce, slice,
@@ -721,8 +722,8 @@ void FakeCompute::give_sum(const Ticket &ticket, uint32_t allreduce, std::vector
 // The answer carries the KV cache version the step was given, and wrong data.
 void FakeCompute::maybe_answer_dropped_step(const FakeStep &step)
 {
-	const double rate = env_.config.bugs.dropped_step_answer_rate;
-	if (rate <= 0 || !step.has_begun || device_.callback_random.uniform() >= rate)
+	const double probability = env_.config.bugs.dropped_step_answer_probability;
+	if (probability <= 0 || !step.has_begun || device_.callback_random.uniform() >= probability)
 		return;
 	counts.dropped_step_answer_count++;
 	const uint64_t delay = (uint64_t)(env_.config.model.step_ms * 1e6 * device_.callback_random.uniform());

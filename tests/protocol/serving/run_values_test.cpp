@@ -14,7 +14,7 @@ std::vector<char> bytes(size_t count, char fill) { return std::vector<char>(coun
 
 }  // namespace
 
-TEST(run_values_store_replaces_a_value_and_lists_only_new_names)
+TEST(run_values_put_replaces_a_value_and_lists_only_new_names)
 {
 	std::vector<ValueName> changed;
 	RunValues values(changed);
@@ -22,17 +22,17 @@ TEST(run_values_store_replaces_a_value_and_lists_only_new_names)
 	CHECK(!values.find_bytes(part));
 	CHECK(!values.find(part));
 	CHECK(values.total_bytes() == 0);
-	values.store(part, bytes(8, 'a'), RunValues::RetainReason::step);
+	values.put(part, bytes(8, 'a'), RunValues::RetainReason::step);
 	CHECK(*values.find_bytes(part) == bytes(8, 'a'));
 	CHECK(values.find(part)->reason == RunValues::RetainReason::step);
 	CHECK(changed == std::vector<ValueName>{ part });
 	const uint64_t before = values.version();
-	values.store(part, bytes(6, 'b'), RunValues::RetainReason::step);
+	values.put(part, bytes(6, 'b'), RunValues::RetainReason::step);
 	CHECK(*values.find_bytes(part) == bytes(6, 'b'));
 	CHECK(values.all().size() == 1);
 	CHECK(changed == std::vector<ValueName>{ part });
 	CHECK(values.version() == before + 1);
-	values.store(head, bytes(4, 'c'), RunValues::RetainReason::on_demand);
+	values.put(head, bytes(4, 'c'), RunValues::RetainReason::on_demand);
 	CHECK(values.find(head)->reason == RunValues::RetainReason::on_demand);
 	CHECK(changed == (std::vector<ValueName>{ part, head }));
 	CHECK(values.all().size() == 2);
@@ -44,9 +44,9 @@ TEST(run_values_drop_if_lists_the_dropped_names_in_order)
 	std::vector<ValueName> changed;
 	RunValues values(changed);
 	for (int32_t step = 3; step < 7; step++)
-		values.store(stage_output_name(r1, 0, step), bytes(2, 'h'), RunValues::RetainReason::step);
+		values.put(stage_output_name(r1, 0, step), bytes(2, 'h'), RunValues::RetainReason::step);
 	const ValueName head = partial_sum_name(r1, 0, head_allreduce, 4);
-	values.store(head, bytes(5, 'c'), RunValues::RetainReason::on_demand);
+	values.put(head, bytes(5, 'c'), RunValues::RetainReason::on_demand);
 	changed.clear();
 	std::vector<ValueName> seen;
 	values.drop_if([&](const ValueName &name, const RunValues::HeldValue &value) {

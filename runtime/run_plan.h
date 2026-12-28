@@ -1,6 +1,6 @@
 // The plan of a run, one file that every node and every requester of the run reads. experiments/run/ writes it. Each
 // line is a setting: its name, then its values. A requester is not in the plan: the nodes learn its address from its
-// datagrams (endpoint.h).
+// datagrams (udp_network.h).
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -89,8 +89,8 @@ RunPlan read_plan(const std::string &path);
 std::optional<std::vector<int>> parse_division(std::string_view text);
 
 // The lines of a plan that say this device and the default network. experiments/run copies them into a plan (model-info
-// --device). host_ghz: the clock that the run's host cores hold, which its CPU is slowed against (0: the one that the
-// core's costs were measured at). is_core_charged: whether there is a core line. Where the device says no socket
+// --device). host_ghz: the frequency that the run's host cores hold, which its CPU is slowed against (0: the one that
+// the core's costs were measured at). is_core_charged: whether there is a core line. Where the device says no socket
 // limits, they are this machine's.
 std::vector<std::string> device_lines(const device::DeviceFacts &facts, double host_ghz, bool is_core_charged);
 

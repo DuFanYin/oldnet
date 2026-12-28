@@ -5,7 +5,7 @@ is a network namespace, and so is the router between them ("wan"); every node's 
 the node's namespace and the router's; every end of a link gets its netem qdisc (network.py's shaping). Commands go
 to iproute2 in batches (ip -batch, tc -batch), worked out from the cluster first (up_batches), one per
 namespace, so that bring-up time grows with the work, not with process starts; the namespaces' batches
-run side by side (each_ns()), as they touch nothing of each other's. Every iproute2 process is in a process
+run side by side (each_netns()), as they touch nothing of each other's. Every iproute2 process is in a process
 group of its own, so that a Ctrl-C at the terminal does not cut a bring-up or a teardown short (the Python
 side holds it back until it is over, common/signals.py).
 """
@@ -25,7 +25,7 @@ ROUTER_SYSCTL = {"net.ipv4.ip_forward": "1", "net.ipv4.conf.all.rp_filter": "0",
 POOL = 32         # iproute2 processes at once
 
 
-def each_ns(fn, items):
+def each_netns(fn, items):
     """fn(item) for every item, POOL at a time (one iproute2 process each, in its namespace); their results in
     order; the first error raised once all are done"""
     items = list(items)
@@ -75,10 +75,10 @@ def up_batches(cluster):
     """what bringing the network of cluster up runs: the container's namespace's two batches (the namespaces, the veth
     pairs) and each namespace's ({ns: lines})"""
     nodes = cluster["nodes"]
-    by_ns = {n["ns"]: [] for n in nodes} | {network.WAN: []}     # each namespace's batch
+    by_netns = {n["ns"]: [] for n in nodes} | {network.WAN: []}     # each namespace's batch
 
     # 1. namespaces and veth pairs, from the container's namespace (each end made in its own)
-    spaces, pairs = [f"netns add {ns}" for ns in by_ns], []
+    spaces, pairs = [f"netns add {ns}" for ns in by_netns], []
     for ln in cluster["links"]:
         a, b = ln["ends"]
         ea, eb = (f"name {e['dev']} netns {e['ns']} address {e['mac']}" for e in (a, b))
@@ -88,25 +88,25 @@ def up_batches(cluster):
     # chatter on the links
     for ln in cluster["links"]:
         for e in ln["ends"]:
-            by_ns[e["ns"]] += [f"link set dev {e['dev']} addrgenmode none", f"addr add {e['ip']}/31 dev {e['dev']}",
-                               f"link set dev {e['dev']} up"]
+            by_netns[e["ns"]] += [f"link set dev {e['dev']} addrgenmode none", f"addr add {e['ip']}/31 dev {e['dev']}",
+                                  f"link set dev {e['dev']} up"]
 
     # 3. nodes: the default route through the router's end of their link
     for n in nodes:
-        by_ns[n["ns"]] += ["link set dev lo up", f"route replace default via {n['gateway']} dev {network.NODE_DEV}"]
+        by_netns[n["ns"]] += ["link set dev lo up", f"route replace default via {n['gateway']} dev {network.NODE_DEV}"]
 
     # 4. static neighbours: no ARP at scale
     for ns, entries in network.neighbours(cluster).items():
-        by_ns[ns] += [f"neigh replace {ip} lladdr {mac} dev {dev} nud permanent" for ip, dev, mac in entries]
-    return spaces, pairs, by_ns
+        by_netns[ns] += [f"neigh replace {ip} lladdr {mac} dev {dev} nud permanent" for ip, dev, mac in entries]
+    return spaces, pairs, by_netns
 
 
 def up(cluster):
-    spaces, pairs, by_ns = up_batches(cluster)
+    spaces, pairs, by_netns = up_batches(cluster)
     run_batch(spaces)
     sysctl(network.WAN, ROUTER_SYSCTL)
     run_batch(pairs)
-    each_ns(lambda e: run_batch(e[1], netns=e[0]), by_ns.items())
+    each_netns(lambda e: run_batch(e[1], netns=e[0]), by_netns.items())
     for key, want in ROUTER_SYSCTL.items():
         if read_sysctl(network.WAN, key) != want:
             raise RuntimeError(f"{network.WAN}: {key} is not {want}")
@@ -115,7 +115,7 @@ def up(cluster):
 
 def shape(cluster):
     """every link's netem qdiscs (network.py, shaping), a tc batch a namespace"""
-    each_ns(lambda e: run_batch(e[1], netns=e[0], tool="tc"), network.shaping(cluster).items())
+    each_netns(lambda e: run_batch(e[1], netns=e[0], tool="tc"), network.shaping(cluster).items())
 
 
 def cut(cluster, no, a, b, oneway=False):
@@ -141,7 +141,7 @@ def wait_up(cluster, timeout=10.0):
     def up_in(ns):
         return {x["ifname"].split("@")[0] for x in ip_json(["link", "show"], ns) if x.get("operstate") == "UP"}
     while want:
-        for ns, up in zip(list(want), each_ns(up_in, list(want)), strict=True):
+        for ns, up in zip(list(want), each_netns(up_in, list(want)), strict=True):
             want[ns] -= up
             if not want[ns]:
                 del want[ns]
@@ -153,7 +153,7 @@ def wait_up(cluster, timeout=10.0):
 
 def existing():
     """Our namespaces (the nodes and the router) that exist now, found by name."""
-    names = [e["name"] for e in ip_json(["netns", "list"]) if network.NS_RE.match(e["name"])]
+    names = [e["name"] for e in ip_json(["netns", "list"]) if network.NETNS_RE.match(e["name"])]
     return sorted(names, key=lambda s: (re.sub(r"\d", "", s), int(re.sub(r"\D", "", s) or 0)))
 
 

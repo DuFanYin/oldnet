@@ -23,14 +23,14 @@ struct Bytes {
 constexpr Int ints[] = { { "P", &ModelData::P }, { "S", &ModelData::S }, { "n_ctx", &ModelData::n_ctx },
 	{ "tokens", &ModelData::tokens }, { "allreduces_layer", &ModelData::allreduces_layer } };
 constexpr Bytes bytes[] = {
-	{ "sum_token", &ModelData::sum_token },
-	{ "sum_most_token", &ModelData::sum_most_token },
-	{ "sums_token", &ModelData::sums_token },
-	{ "ple_sum_token", &ModelData::ple_sum_token },
-	{ "partial_most_token", &ModelData::partial_most_token },
-	{ "hand_token", &ModelData::hand_token },
-	{ "handoff_token", &ModelData::handoff_token },
-	{ "embd_token", &ModelData::embd_token },
+	{ "sum_token", &ModelData::partial_sum_bytes_per_token },
+	{ "sum_most_token", &ModelData::max_sum_bytes_per_token },
+	{ "sums_token", &ModelData::sums_bytes_per_token },
+	{ "ple_sum_token", &ModelData::ple_sum_bytes_per_token },
+	{ "partial_most_token", &ModelData::max_partial_sum_bytes_per_token },
+	{ "hand_token", &ModelData::stage_output_bytes_per_token },
+	{ "handoff_token", &ModelData::handoff_bytes_per_token },
+	{ "embd_token", &ModelData::embd_bytes_per_token },
 	{ "graph_meta", &ModelData::graph_meta },
 	{ "head_graph", &ModelData::head_graph },
 	{ "rows_embd", &ModelData::rows_embd },
@@ -46,7 +46,7 @@ constexpr Bytes bytes[] = {
 // ITEM in model_data_text
 std::string item_text(const ModelData::Item &item)
 {
-	std::string text = std::format("{} {} {} {} {:d} {} {}", item.held, item.experts, item.read, item.kv_cache,
+	std::string text = std::format("{} {} {} {} {:d} {} {}", item.weights, item.experts, item.read, item.kv_cache,
 		item.attention, item.load_read, item.load_gather);
 	for (const protocol::AllreduceBytes &allreduce : item.allreduces)
 		text += std::format(" {} {}", allreduce.own, allreduce.added);
@@ -81,7 +81,7 @@ bool item_of(const std::vector<uint64_t> &values, size_t start, ModelData::Item 
 {
 	if (values.size() < start + 7 || (values.size() - start - 7) % 2 || values[start + 4] > 1)
 		return false;
-	item.held = values[start];
+	item.weights = values[start];
 	item.experts = values[start + 1];
 	item.read = values[start + 2];
 	item.kv_cache = values[start + 3];

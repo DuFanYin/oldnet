@@ -1,6 +1,6 @@
 // requester --plan <file> --id <n >= N> --ip <ip> --port <p> --prompt <file> --n-gen <k> --out <file> [--timeout <s>]
 //
-// One request of a run: the protocol's requester (protocol/requester/requester.h) on a network (endpoint.h), at UDP
+// One request of a run: the protocol's requester (protocol/requester/requester.h) on a network (udp_network.h), at UDP
 // address ip:port. It ends when it has the k tokens and enough nodes have written that it has them, or three failure
 // timeouts after it has them. It then writes what it has to <out>:
 //   tokens <id>...
@@ -25,13 +25,13 @@
 #include "planning/sockets.h"
 #include "protocol/optimize/kept_asks.h"
 #include "protocol/requester/requester.h"
-#include "runtime/endpoint.h"
-#include "runtime/event_gate.h"
+#include "runtime/input_gate.h"
 #include "runtime/log.h"
 #include "runtime/loop.h"
 #include "runtime/process.h"
 #include "runtime/requester/number.h"
 #include "runtime/run_plan.h"
+#include "runtime/udp_network.h"
 
 using namespace device;
 using namespace protocol;
@@ -101,7 +101,7 @@ try {
 	if (!plan.layout.is_requester(id))
 		throw std::invalid_argument(
 			std::format("a requester's id is at least the number of nodes, {}", plan.layout.N));
-	device::slow_down(plan.log_t0, plan.dilation);  // before the clock is read for the run
+	device::dilate(plan.log_t0, plan.dilation);  // before the clock is read for the run
 	if (plan.log_t0)
 		set_log_origin(plan.log_t0);
 	const std::vector<int32_t> prompt = read_prompt(prompt_path);
@@ -115,15 +115,15 @@ try {
 			"requester {}: a token of the prompt is not one of the model's {}", id, plan.n_vocab));
 	set_log_owner(std::format("requester {}: ", id));
 	Loop loop;
-	EventGate gate(loop);
-	Endpoint endpoint(plan, id, EndpointAddress{ ip, port }, loop, gate,
+	InputGate gate(loop);
+	UdpNetwork network(plan, id, EndpointAddress{ ip, port }, loop, gate,
 		planning::udp_room(plan.network, plan.settings, plan.layout, plan.devices.nominal().socket_limits));
-	Requester requester(plan.layout, plan.shape, plan.settings, endpoint, id, prompt, n_gen);
+	Requester requester(plan.layout, plan.shape, plan.settings, network, id, prompt, n_gen);
 	if (plan.settings.kept_asks)
 		requester.set_producer_forecast(will_produce_token);
 	// Each token is an event as it comes: token (requester, request, n), its n-th of the request of that number.
 	// The last one is one more: done (requester, request, tokens).
-	endpoint.start([&requester, id, n_gen](int sender, std::vector<char> &&bytes) {
+	network.start([&requester, id, n_gen](int sender, std::vector<char> &&bytes) {
 		const size_t before = requester.tokens().tokens.size();
 		requester.receive_datagram(device_ns(), sender, std::move(bytes));
 		const size_t after = requester.tokens().tokens.size();
@@ -152,7 +152,7 @@ try {
 			loop.stop();
 		}
 	});
-	loop.run(requester.tick_ns(), [&] {
+	loop.run(requester.tick_interval(), [&] {
 		const uint64_t now = device_ns();
 		requester.tick(now);
 		if (requester.is_finished() ||
@@ -171,7 +171,7 @@ try {
 		}
 	});
 	release_signals();
-	log_own(endpoint.counts_line());
+	log_own(network.counts_line());
 	write_tokens(out_path, requester.tokens().tokens);
 	return exit_code;
 } catch (const std::exception &e) {

@@ -54,14 +54,14 @@ struct MissingStageOutput : OneNode {
 TEST(node_asks_for_nothing_past_the_last_window_of_a_value)
 {
 	MissingStageOutput fixture;
-	CHECK(fixture.net.asked(0, fixture.stage_output));
+	CHECK(fixture.network.asked(0, fixture.stage_output));
 	Bytes bytes = stage_output_bytes(11, 'a');
 	bytes.resize(4 * piece_bytes, 'a');
-	fixture.net.sent.clear();
+	fixture.network.sent.clear();
 	fixture.receive_value(make_piece(fixture.stage_output, bytes, 0));
-	CHECK(!fixture.net.asked_any(fixture.stage_output));
+	CHECK(!fixture.network.asked_any(fixture.stage_output));
 	fixture.receive_value(make_piece(fixture.stage_output, bytes, piece_bytes));
-	CHECK(!fixture.net.asked_any(fixture.stage_output));
+	CHECK(!fixture.network.asked_any(fixture.stage_output));
 }
 
 // ---- parities
@@ -143,13 +143,13 @@ TEST(node_sends_a_parity_after_the_pieces_of_a_value)
 		fixture.begin_request(short_request(request_a));
 		fixture.receive_value(stage_output_name(request_a, 0, 0), stage_output_bytes(11, 'a'));
 		CHECK(fixture.compute.jobs.size() == 1);
-		// (The compute side makes all but the first eight bytes, the number of tokens and the token.)
+		// (The compute side produces all but the first eight bytes, the number of tokens and the token.)
 		const Bytes value = four_piece_output();
 		fixture.finish_stage_output(Bytes(value.begin() + 8, value.end()));
 		CHECK(fixture.lane.is_in_memory(output));
 		// Node 3 asks for the value. Returns the pieces of it that node 3 is sent over the next ticks.
 		const auto pieces_sent = [&](const ValueName &name) {
-			fixture.net.sent.clear();
+			fixture.network.sent.clear();
 			fixture.hear({
 				.node = 3,
 				.shard = 3,
@@ -162,7 +162,7 @@ TEST(node_sends_a_parity_after_the_pieces_of_a_value)
 			for (int k = 0; k < 4; k++)
 				fixture.tick();
 			std::vector<Piece> pieces;
-			for (const Sent &datagram : fixture.net.sent)
+			for (const Sent &datagram : fixture.network.sent)
 				if (datagram.to == 3 && datagram.piece && datagram.piece->name == name)
 					pieces.push_back(*datagram.piece);
 			return pieces;
@@ -200,21 +200,21 @@ struct LosingPieces : MissingStageOutput {
 	// Node 0 answers that it keeps both asks, or only that it heard them.
 	void hear_producer(bool keeps_asks)
 	{
-		CHECK(net.asked(0, stage_output) && net.asked(0, next_stage_output));
+		CHECK(network.asked(0, stage_output) && network.asked(0, next_stage_output));
 		NodeMessage message{
-			.node = 0, .shard = 0, .computed_request = request_a, .echo = net.last_stamps.at(0)
+			.node = 0, .shard = 0, .computed_request = request_a, .echo = network.last_stamps.at(0)
 		};
 		if (keeps_asks)
 			message.answers = { kept_answer(stage_output), kept_answer(next_stage_output) };
 		hear(message);
-		net.sent.clear();
+		network.sent.clear();
 	}
 	// What it asked for as lost that long after: "0:1+2 " is node 0, two pieces from piece 1 on.
 	std::string asked_as_lost_after(double ms)
 	{
 		advance(ms_to_ns(ms));
 		std::string lost;
-		for (const Sent &datagram : net.sent)
+		for (const Sent &datagram : network.sent)
 			for (const Ask &ask : datagram.asks)
 				if (ask.name == stage_output && ask.is_for_lost_bytes)
 					lost += std::format("{}:{}+{} ", datagram.to, ask.offset / piece_bytes,
@@ -225,7 +225,7 @@ struct LosingPieces : MissingStageOutput {
 
 }  // namespace
 
-// What came after a piece shows that the piece was lost, once the jitter span (4 ms) has passed. Here a parity comes
+// What came after a piece shows that the piece was lost, once the max jitter (4 ms) has passed. Here a parity comes
 // with two pieces of its group missing: those two are asked for, and nothing else. If one of them comes within the
 // span, nothing is asked for.
 TEST(node_asks_at_once_for_the_pieces_a_parity_shows_lost)
@@ -235,7 +235,7 @@ TEST(node_asks_at_once_for_the_pieces_a_parity_shows_lost)
 		fixture.hear_presence(0, 0);
 		fixture.receive_from(0, fixture.piece(0));
 		fixture.receive_from(0, fixture.piece(3));
-		fixture.net.sent.clear();
+		fixture.network.sent.clear();
 		fixture.receive_from(0, fixture.parity(0, 4));
 		if (one_comes_late) {  // within the span: the parity makes the other piece
 			fixture.now += ms_to_ns(2);
@@ -251,9 +251,9 @@ TEST(node_asks_at_once_for_the_pieces_a_parity_shows_lost)
 	}
 }
 
-// The first piece of a value that a node made later shows that an earlier value of that node was lost, all of it, if
-// the node had said that it keeps the ask for it. It shows nothing if the node had not said so (it may send the value
-// only now), nor if the piece came from another node.
+// The first piece of a value that a node produced later shows that an earlier value of that node was lost, all of it,
+// if the node had said that it keeps the ask for it. It shows nothing if the node had not said so (it may send the
+// value only now), nor if the piece came from another node.
 TEST(node_asks_at_once_for_a_value_that_a_later_one_shows_lost)
 {
 	const Piece next_piece = make_piece(stage_output_name(RequestId{ 5, 1 }, 0, 1), stage_output_bytes(12, 'b'), 0);
@@ -303,7 +303,7 @@ struct WordCounts {
 WordCounts count_words(const OneNode &fixture)
 {
 	WordCounts counted;
-	for (const Sent &datagram : fixture.net.sent) {
+	for (const Sent &datagram : fixture.network.sent) {
 		if (datagram.piece) {
 			counted.parities += datagram.piece->parity_count != 0;
 			continue;
@@ -391,7 +391,7 @@ TEST(node_counts_the_optimization_words_about_asks_others_keep)
 	const RequestId request_a{ 9, 1 };
 	const ValueName stage_output = stage_output_name(request_a, 0, 0);
 	fixture.begin_request(short_request(request_a));
-	CHECK(fixture.net.asked(2, stage_output) && fixture.net.asked(2, stage_output_name(request_a, 0, 1)) &&
+	CHECK(fixture.network.asked(2, stage_output) && fixture.network.asked(2, stage_output_name(request_a, 0, 1)) &&
 		check_word_counts(fixture).total() == 0);
 	// (To what it sent, node 2 answers that it keeps each ask made by name. The others answer that they are there.)
 	size_t answered_count = 0;
@@ -399,8 +399,8 @@ TEST(node_counts_the_optimization_words_about_asks_others_keep)
 		fixture.advance(fixture.retry_interval())) {
 		NodeMessage message = message_at_first_step(fixture, 2, request_a);
 		std::set<int> others;
-		for (; answered_count < fixture.net.sent.size(); answered_count++) {
-			const Sent &datagram = fixture.net.sent[answered_count];
+		for (; answered_count < fixture.network.sent.size(); answered_count++) {
+			const Sent &datagram = fixture.network.sent[answered_count];
 			if (datagram.to != 2)
 				others.insert(datagram.to);
 			else

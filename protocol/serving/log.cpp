@@ -43,18 +43,18 @@ bool LoggedSteps::is_in_span(const ValueName &name) const
 	return std::binary_search(names.begin(), names.end(), of_step_0(name));
 }
 
-bool LoggedSteps::has(const ValueName &name) const { return is_in_span(name) || later_names_.count(name) > 0; }
+bool LoggedSteps::has(const ValueName &name) const { return is_in_span(name) || names_outside_spans_.count(name) > 0; }
 
 void LoggedSteps::put(const ValueName &name)
 {
 	if (!is_in_span(name))
-		later_names_.insert(name);
+		names_outside_spans_.insert(name);
 }
 
 std::optional<ValueName> LoggedSteps::first_missing(const std::vector<ValueName> &names) const
 {
 	const auto missing = std::find_if(
-		names.begin(), names.end(), [&](const ValueName &name) { return !later_names_.count(name); });
+		names.begin(), names.end(), [&](const ValueName &name) { return !names_outside_spans_.count(name); });
 	return missing == names.end() ? std::nullopt : std::optional(*missing);
 }
 
@@ -62,7 +62,7 @@ void LoggedSteps::add_step(const std::vector<ValueName> &names)
 {
 	std::vector<ValueName> names_at_step_0;
 	for (const ValueName &name : names) {
-		later_names_.erase(name);
+		names_outside_spans_.erase(name);
 		names_at_step_0.push_back(of_step_0(name));
 	}
 	std::sort(names_at_step_0.begin(), names_at_step_0.end());
@@ -75,7 +75,7 @@ void LoggedSteps::add_step(const std::vector<ValueName> &names)
 int32_t LoggedSteps::advance(const LoggedNamesByStep &log_names, const Verifier &verify)
 {
 	const bool is_still_missing =
-		missing_name_ && key_.matches(log_names.key) && !later_names_.count(*missing_name_);
+		missing_name_ && key_.matches(log_names.key) && !names_outside_spans_.count(*missing_name_);
 	if (is_still_missing) {
 		const auto is_same_missing = [&] {
 			const LoggedNamesByStep::Names names = log_names.names(last_step_ + 1);
@@ -125,7 +125,7 @@ void Log::append(const ValueName &name, std::shared_ptr<const std::vector<char>>
 	group_of(name).put(name);
 }
 
-void Log::mark_written(const ValueName &name) { unwritten_values_.erase(name); }
+void Log::record_written(const ValueName &name) { unwritten_values_.erase(name); }
 
 void Log::drop(NodeStorage &storage)
 {

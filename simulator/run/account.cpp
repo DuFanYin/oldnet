@@ -19,7 +19,7 @@ static constexpr double mib = 1024.0 * 1024.0;
 
 void Account::attach(SimulatedCluster &cluster, const SimulateOptions &options)
 {
-	cluster.env.step_timings = &step_timings_;
+	cluster.env.step_times = &step_times_;
 	watched_.node = options.account_node;
 	watched_.from = s_to_ns(options.account_from);
 	watched_.to = s_to_ns(options.account_to);
@@ -41,14 +41,14 @@ static const Node *find_process(const SimulatedCluster &cluster, int endpoint)
 
 void Account::record_datagram(const SimulatedCluster &cluster, int from, int to, const std::vector<char> &bytes)
 {
-	const uint32_t group = cluster.env.model.group_id;
+	const uint32_t group_id = cluster.env.model.group_id;
 	const uint64_t now = cluster.env.queue.now;
 	update_sender_shard(cluster, from);
 	by_endpoint_.resize(std::max(by_endpoint_.size(), (size_t)std::max(from, to) + 1));
 	bytes_between_[{ from, to }] += bytes.size();
-	const std::optional<ReceivedPiece> received = decode_piece(bytes, group);
+	const std::optional<ReceivedPiece> received = decode_piece(bytes, group_id);
 	// A piece's datagram counts as one with nothing else in it.
-	const std::optional<Datagram> datagram = received ? Datagram{} : decode(bytes, group);
+	const std::optional<Datagram> datagram = received ? Datagram{} : decode(bytes, group_id);
 	if (!datagram) {
 		unread_++;
 		return;
@@ -146,8 +146,8 @@ void WatchedTraffic::record_piece(int sender, int receiver, uint64_t now, const 
 }
 
 // ---- where a request's time goes
-// On each stage this goes by the node whose step ended last (StepTimings::StepTiming). With one node on each shard, all
-// others wait for that step.
+// On each stage this goes by the node whose step ended last (SimulatedStepTimes::StageStepTimes). With one node on each
+// shard, all others wait for that step.
 //
 // A decode step is a chain: stage 0 starts from the token of the step before, and each other stage from the stage
 // before it. Its time on a stage has four parts: from the end of what it starts from until the compute side is asked
@@ -158,7 +158,7 @@ void WatchedTraffic::record_piece(int sender, int receiver, uint64_t now, const 
 
 namespace {
 
-using StageTimes = std::vector<StepTimings::StepTiming>;  // of one step, by stage
+using StageTimes = std::vector<SimulatedStepTimes::StageStepTimes>;  // of one step, by stage
 
 struct AccountedRequest {
 	const SimulatedCluster &cluster;
@@ -186,32 +186,32 @@ struct StepSums {
 	double rest_s = 0;
 	double model_s = 0;
 
-	void add(const StepTimings::StepTiming &times, uint64_t from, double model_ms);
+	void add(const SimulatedStepTimes::StageStepTimes &times, uint64_t from, double model_ms);
 };
 
 }  // namespace
 
 const StageTimes *AccountedRequest::ended_step(int32_t step) const
 {
-	const auto &steps = cluster.env.step_timings->steps;
+	const auto &steps = cluster.env.step_times->steps;
 	const auto found = steps.find({ request, step });
 	if (found == steps.end() || found->second.size() != stages)
 		return nullptr;
 	const StageTimes &times = found->second;
 	const bool has_ended = std::all_of(times.begin(), times.end(),
-		[](const StepTimings::StepTiming &on_stage) { return on_stage.ended_at != 0; });
+		[](const SimulatedStepTimes::StageStepTimes &on_stage) { return on_stage.ended_at != 0; });
 	return has_ended ? &times : nullptr;
 }
 
-static uint64_t rest_ns(const StepTimings::StepTiming &times)
+static uint64_t rest_ns(const SimulatedStepTimes::StageStepTimes &times)
 {
-	return times.ended_at - times.asked_at - times.handoff_wait_ns - times.allreduce_wait_ns;
+	return times.ended_at - times.started_at - times.handoff_wait_ns - times.allreduce_wait_ns;
 }
 
-void StepSums::add(const StepTimings::StepTiming &times, uint64_t from, double model_ms)
+void StepSums::add(const SimulatedStepTimes::StageStepTimes &times, uint64_t from, double model_ms)
 {
 	step_count++;
-	before_start_s += ((double)times.asked_at - (double)from) / 1e9;
+	before_start_s += ((double)times.started_at - (double)from) / 1e9;
 	handoff_wait_s += (double)times.handoff_wait_ns / 1e9;
 	allreduce_wait_s += (double)times.allreduce_wait_ns / 1e9;
 	allreduce_wait_count += times.allreduce_wait_count;
@@ -236,12 +236,12 @@ static void print_longest_step(const AccountedRequest &request, int32_t longest)
 			continue;
 		std::string by_stage;
 		for (size_t stage = 0; stage < request.stages; stage++) {
-			const StepTimings::StepTiming &on_stage = (*times)[stage];
+			const SimulatedStepTimes::StageStepTimes &on_stage = (*times)[stage];
 			const double from = (double)previous_end(*times, *before, stage);
 			by_stage += std::format(
 				"; stage {}: asked {:.3f} s after what it goes on from, at {:.3f}, the handoff's sum {:.3f}, its all-reduces {:.3f}, "
 				"the rest {:.3f}, ended at {:.3f}",
-				stage, ((double)on_stage.asked_at - from) / 1e9, (double)on_stage.asked_at / 1e9,
+				stage, ((double)on_stage.started_at - from) / 1e9, (double)on_stage.started_at / 1e9,
 				(double)on_stage.handoff_wait_ns / 1e9, (double)on_stage.allreduce_wait_ns / 1e9,
 				(double)rest_ns(on_stage) / 1e9, (double)on_stage.ended_at / 1e9);
 		}
@@ -324,7 +324,7 @@ static void print_prompt_average(const AccountedRequest &request)
 		sums.model_s / sums.step_count);
 }
 
-// When each prompt step ends on the first stage and on the last: this shows where the pipeline is held up.
+// When each prompt step ends on the first stage and on the last: this shows where the pipeline is delayed.
 static void print_each_prompt_step(const AccountedRequest &request)
 {
 	std::string each;
@@ -372,8 +372,8 @@ static double run_ns(const SimulatedCluster &cluster) { return (double)std::max<
 // The share of the run in which a node's uplink was busy.
 static double uplink_busy_share(const SimulatedCluster &cluster, int node)
 {
-	return (size_t)node < cluster.network.up_busy_ns.size()
-		? (double)cluster.network.up_busy_ns[(size_t)node] / run_ns(cluster)
+	return (size_t)node < cluster.network.uplink_busy_ns.size()
+		? (double)cluster.network.uplink_busy_ns[(size_t)node] / run_ns(cluster)
 		: 0;
 }
 

@@ -49,7 +49,7 @@ TEST(numbers_bound_the_failure_timeout_and_the_refresh_interval)
 		is_near(result.timeout_s.min, 1.919 + 1 + 4 * 0.073, 1e-3));
 	CHECK(is_near(result.refresh_interval_s.min, 0.073) &&
 		is_near(result.refresh_interval_s.max, 4 - result.gossip_spread_s - 4 * 0.073));
-	CHECK(result.fails.empty() && result.costs.empty());
+	CHECK(result.broken_premises.empty() && result.costs.empty());
 	// The least does not depend on the loss, nor on the load.
 	conditions.loss = 0.02;
 	conditions.load_s = 200;
@@ -65,7 +65,7 @@ TEST(numbers_bound_the_failure_timeout_and_the_refresh_interval)
 	Chosen least_timeout = chosen;
 	least_timeout.timeout_s = failure_timeout_ms(conditions, 0, 1000, 250) / 1e3;
 	CHECK(least_timeout.timeout_s > result.timeout_s.min && numbers(conditions, least_timeout).costs.empty() &&
-		numbers(conditions, least_timeout).fails.empty());
+		numbers(conditions, least_timeout).broken_premises.empty());
 	least_timeout.timeout_s += 0.001;
 	CHECK(numbers(conditions, least_timeout).costs.size() == 1 &&
 		numbers(conditions, least_timeout)
@@ -76,27 +76,27 @@ TEST(numbers_bound_the_failure_timeout_and_the_refresh_interval)
 	conditions.N = 1600;
 	result = numbers(conditions, chosen);
 	CHECK(is_near(result.gossip_spread_s, 2.388, 1e-3) && is_near(result.timeout_s.min, 3.680, 1e-3) &&
-		result.fails.empty());
+		result.broken_premises.empty());
 	// The verdict. A timeout of 3 s is below the least, and leaves no room for a refresh interval of 1 s either.
 	// One of 6 s only costs. A refresh interval shorter than an answer takes fails.
 	Chosen other = chosen;
 	other.timeout_s = 3;
 	result = numbers(conditions, other);
-	CHECK(is_listed(result.fails, "failure_timeout_ms") && is_listed(result.fails, "refresh_interval_ms") &&
-		result.fails.size() == 2);
+	CHECK(is_listed(result.broken_premises, "failure_timeout_ms") &&
+		is_listed(result.broken_premises, "refresh_interval_ms") && result.broken_premises.size() == 2);
 	other.timeout_s = 6;
 	CHECK(is_listed(numbers(conditions, other).costs, "failure_timeout_ms") &&
-		numbers(conditions, other).fails.empty());
+		numbers(conditions, other).broken_premises.empty());
 	other = chosen;
 	other.refresh_interval_s = 0.05;
-	CHECK(is_listed(numbers(conditions, other).fails, "refresh_interval_ms"));
+	CHECK(is_listed(numbers(conditions, other).broken_premises, "refresh_interval_ms"));
 	// The most with 1600 nodes is 4 s - 2.388 s - four retry intervals = 1.320 s.
 	CHECK(is_near(numbers(conditions, chosen).refresh_interval_s.max, 1.320, 1e-3));
 	other.refresh_interval_s = 1.33;
-	CHECK(is_listed(numbers(conditions, other).fails, "refresh_interval_ms"));
+	CHECK(is_listed(numbers(conditions, other).broken_premises, "refresh_interval_ms"));
 	other.refresh_interval_s = 1.31;
 	CHECK(!is_listed(numbers(conditions, other).costs, "refresh_interval_ms") &&
-		!is_listed(numbers(conditions, other).fails, "refresh_interval_ms"));
+		!is_listed(numbers(conditions, other).broken_premises, "refresh_interval_ms"));
 }
 
 // Gossip reaches 320 nodes in 5.251 + 1.752 rounds and 1600 in 6.716 + 1.998. A round is a gossip interval and one way,
@@ -109,17 +109,17 @@ TEST(numbers_leave_a_margin_above_the_age_of_the_oldest_news)
 	CHECK(is_near(result.gossip_spread_s, 7.003 * 0.274, 1e-3) &&
 		is_near(gossip_spread_s(1600, 0.25, 0.024), 8.714 * 0.274, 1e-3));
 	CHECK(is_near(result.outage_s, 4 - result.gossip_spread_s) &&
-		is_near(result.timeout_s.min, result.gossip_spread_s + 1.292) && result.fails.empty());
+		is_near(result.timeout_s.min, result.gossip_spread_s + 1.292) && result.broken_premises.empty());
 	conditions.N = 1600;
 	result = numbers(conditions, chosen);
-	CHECK(is_near(result.timeout_s.min, result.gossip_spread_s + 1.292) && result.fails.empty());
+	CHECK(is_near(result.timeout_s.min, result.gossip_spread_s + 1.292) && result.broken_premises.empty());
 	// Gossip half as often, with 1600 nodes: half the spread is the longer margin, and the least is 6.85 s. No
 	// refresh interval fits a timeout of 4 s then.
 	Chosen other = chosen;
 	other.gossip_interval_s = 0.5;
 	result = numbers(conditions, other);
-	CHECK(result.fails.size() == 2 && is_listed(result.fails, "failure_timeout_ms") &&
-		is_listed(result.fails, "refresh_interval_ms") &&
+	CHECK(result.broken_premises.size() == 2 && is_listed(result.broken_premises, "failure_timeout_ms") &&
+		is_listed(result.broken_premises, "refresh_interval_ms") &&
 		is_near(failure_timeout_ms(conditions, 4000, 1000, 500), std::ceil(1.5e3 * result.gossip_spread_s)));
 	// Refresh half as often: the refresh interval and the four retry intervals are the longer margin, and the least
 	// is 4.68 s.

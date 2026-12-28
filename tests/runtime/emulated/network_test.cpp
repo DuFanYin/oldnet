@@ -6,8 +6,8 @@
 #include <vector>
 
 #include "device/clock.h"
-#include "runtime/endpoint.h"
-#include "runtime/event_gate.h"
+#include "runtime/input_gate.h"
+#include "runtime/udp_network.h"
 #include "tests/runtime/emulated/harness.h"
 #include "tests/runtime/harness.h"
 
@@ -26,12 +26,12 @@ TEST(network_holds_a_datagram_until_the_core_has_sent_it)
 		const FrozenClock frozen;  // all four are sent before the core has sent the first
 		for (int k = 0; k < 4; k++)
 			network.send(k, numbered(k, 10));
-		CHECK(noted.sent.empty() && network.held_bytes() == 40);
+		CHECK(noted.sent.empty() && network.waiting_bytes() == 40);
 	}
 	CHECK(core.counts.core_out == 4 && core.counts.core_held == 4 && core.counts.core_held_most_bytes == 40);
 	CHECK(core.opens_at() >= start + 8 * ms);
 	CHECK(run_until(loop, [&] { return noted.sent.size() == 4; }));
-	CHECK(network.held_bytes() == 0);
+	CHECK(network.waiting_bytes() == 0);
 	for (int k = 0; k < 4; k++) {
 		const NotedNetwork::Sent &sent = noted.sent[(size_t)k];
 		CHECK(sent.to == k && intact(sent.bytes, k, 10));
@@ -49,12 +49,12 @@ TEST(network_passes_a_datagram_on_at_once_if_the_core_is_nearly_done)
 	EmulatedNetwork network(noted, core, loop);
 	network.send(7, numbered(1, 10));
 	CHECK(noted.sent.size() == 1 && noted.sent[0].to == 7 && core.counts.core_held == 0 &&
-		network.held_bytes() == 0);
+		network.waiting_bytes() == 0);
 
 	const RunPlan plan = plan_of({ free_port() });
-	EventGate at_once(loop);
-	Endpoint endpoint(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
-	EmulatedNetwork real(endpoint, core, loop);
+	InputGate at_once(loop);
+	UdpNetwork udp_network(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
+	EmulatedNetwork real(udp_network, core, loop);
 	real.send(1, numbered(2, 10));  // a requester that the endpoint has not heard from
-	CHECK(endpoint.counts().lost == 1 && endpoint.counts().out_udp == 0 && core.counts.core_out == 2);
+	CHECK(udp_network.counts().lost == 1 && udp_network.counts().out_udp == 0 && core.counts.core_out == 2);
 }

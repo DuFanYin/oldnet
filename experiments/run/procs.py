@@ -1,4 +1,4 @@
-"""A run's processes: where they run (LocalLauncher, EmulatedLauncher, place_of() bringing the emulator up),
+"""A run's processes: where they run (LocalLauncher, EmulatedLauncher, launcher_of() bringing the emulator up),
 starting, signalling and stopping them (Run), the run itself (run()), and the run's own CPUs (pin_runner()). What the
 run does to its processes it says as events, in the form the processes write theirs (common.line)."""
 import fcntl
@@ -16,12 +16,12 @@ from contextlib import contextmanager, nullcontext
 
 from common import line
 from common.record import new_run_dir
-from common.signals import held
+from common.signals import deferred_signals
 from emulator.host import CG, fmt_list, keyed, parse_list, proc_stat, sibling
 from emulator.noise import SIBLING_BUSY, HostNoise, busy_shares
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS, faults
-from experiments.run.measure import MemoryWatch, counts_of, counts_time, let_go_in
+from experiments.run.measure import MemoryWatch, counts_of, counts_time, release_timeout_s
 from experiments.run.placement import calibration_core, place, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
@@ -62,8 +62,8 @@ def calibrate(a, d, rec, plan, tries=30):
     (calibrate: every kind of weights the layout's shards hold; the other ops on the steps of a shard of each stage),
     on one of the nodes' cores whose two threads were idle the second before (calibration_core(): neither over
     noise.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and looks again, and after tries it
-    refuses the run. The clock its core ran at meanwhile, GHz (measured with them: calibrate), and the plan's lines:
-    products, product, ops, op, and calibrated, which says where and at what clock they were made."""
+    refuses the run. The frequency its core ran at meanwhile, GHz (measured with them: calibrate), and the plan's lines:
+    products, product, ops, op, and calibrated, which says where and at what frequency they were made."""
     cmd = [str(a.bin / "calibrate"), "--plan", str(d / "calibrate-plan.txt")]
     (d / "calibrate-plan.txt").write_text("\n".join(plan) + "\n")
     try:
@@ -97,7 +97,7 @@ def calibrate(a, d, rec, plan, tries=30):
             if during > SIBLING_BUSY:
                 seen = f"CPU {c}'s other thread CPU {sib[c]} {during:.0%} busy while they were measured"
                 continue
-            ghz, table = clock_of(p.stdout)
+            ghz, table = core_ghz_of(p.stdout)
             made = (f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {before.get(sib[c], 0):.0%} busy "
                     f"the second before, {during:.0%} meanwhile), at {ghz:.2f} GHz")
             for line in p.stderr.splitlines():
@@ -109,8 +109,8 @@ def calibrate(a, d, rec, plan, tries=30):
         (d / "calibrate-plan.txt").unlink()
 
 
-def clock_of(said):
-    """(the clock, GHz; the plan's lines) of what calibrate said on stdout: the clock is its last line"""
+def core_ghz_of(said):
+    """(the frequency, GHz; the plan's lines) of what calibrate said on stdout: the frequency is its last line"""
     *table, last = [line for line in said.splitlines() if line.strip()]
     key, ghz = last.split()
     if key != "clock":
@@ -215,7 +215,7 @@ class EmulatedLauncher:
     def __init__(self, emu, device, pad, probes):
         from emulator import cgroup
         self.emu, self.cluster = emu, emu.cluster
-        self.device = device    # the nominal device's lines at the clock its costs were measured at (cli.device_of)
+        self.device = device    # the nominal device's lines at the frequency its costs were measured at (cli.device_of)
         self.pad = pad          # ... its CPU's of them, and the costs (calibrate())
         self.probes = probes    # the emulator's nodes that are the readings' probe ends (emulation_config())
         self.cg = cgroup.NODES
@@ -246,12 +246,12 @@ def emulation_config(a, core_of):
     the time dilated, a burner on each thread, no resctrl group (the padding charges the device's memory); after them
     one more emulator node on each thread that has nodes, a probe end of the run's network readings
     (experiments/run/readings.py), on a link like theirs. Returns it, the most nodes of one stage on a thread, and
-    the probe ends (the emulator's nodes' numbers). Their storage is place_of()'s to add: it is the run's
+    the probe ends (the emulator's nodes' numbers). Their storage is launcher_of()'s to add: it is the run's
     directory's."""
     from emulator import config as configmod
     from experiments.run.cli import node_memory
-    thread, most = place(configmod.order(parse_list(a.cpus), core_of, "spread"), a.N, a.stages * a.P, a.P,
-                         len(a.prompt))
+    thread, max_per_thread = place(configmod.order(parse_list(a.cpus), core_of, "spread"), a.N, a.stages * a.P, a.P,
+                                   len(a.prompt))
     ends = list(dict.fromkeys(thread[:a.N]))
     count = len(thread) + len(ends)
     named = {i: k.name for k in a.kinds for i in k.nodes}
@@ -261,11 +261,11 @@ def emulation_config(a, core_of):
                                  [named.get(i, "nominal") for i in range(count)] if named else profiles["nominal"],
                                  a.cpus, dilation=a.dilation, burn=True, network=network_of(a),
                                  cpus_each=map(str, [*thread, *ends]), profiles=profiles if named else None)
-    return cfg, most, list(range(len(thread), len(thread) + len(ends)))
+    return cfg, max_per_thread, list(range(len(thread), len(thread) + len(ends)))
 
 
 @contextmanager
-def place_of(a, d, rec, plan):
+def launcher_of(a, d, rec, plan):
     """LocalLauncher(), or the emulator brought up for the run's nodes and requesters (always brought down; the
     placement's lines and the emulator's go to rec); plan: the plan's lines but the places (calibrate())"""
     if not a.emulate:
@@ -274,7 +274,7 @@ def place_of(a, d, rec, plan):
     from emulator import host, lifecycle
     from emulator.validate.common import need_probes
     from experiments.run.cli import cpu_lines, device_of
-    cfg, most, probes = emulation_config(a, host.ccd_and_core_of(parse_list(a.cpus)))
+    cfg, max_per_thread, probes = emulation_config(a, host.ccd_and_core_of(parse_list(a.cpus)))
     # a node's storage, <the plan's dir>/n<i> (DiskStorage), is a memory file system of the emulator's there
     cfg["storage"] = {"dir": str(d), "each": f"{math.ceil(a.node_storage * 1024)}K"}
     try:        # laid out before the calibration, which takes a while
@@ -283,14 +283,14 @@ def place_of(a, d, rec, plan):
         raise SystemExit(str(e)) from e
     need_probes()       # the readings' probe
     threads = len(set(cfg["nodes"]["cpus_each"]))
-    lines = [f"  placement: a stage's nodes spread over the threads, at most {most} on one; a burner on each of "
-             f"{threads} threads"]
+    lines = [f"  placement: a stage's nodes spread over the threads, at most {max_per_thread} on one; a burner on each "
+             f"of {threads} threads"]
     ghz, costs = calibrate(a, d, rec, plan)     # before the emulator's burners are up
     device = device_of(a, ghz)
     pad = cpu_lines(device)
     if pad:
         lines.append(f"  device: {a.emulate} (device/spec.h), its time reckoned at the clock its costs were measured "
-                     f"at, {ghz:.2f} GHz; " + work_said(a))
+                     f"at, {ghz:.2f} GHz; " + describe_message_work(a))
     lines += [f"  another kind of device than {a.emulate}: {k}" for k in a.kinds]
     with lifecycle.emulated(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as emu:
         cluster = emu.cluster
@@ -303,7 +303,7 @@ def place_of(a, d, rec, plan):
         yield EmulatedLauncher(emu, device, pad + costs, probes)
 
 
-def work_said(a):
+def describe_message_work(a):
     """what the plan reckons a message's work at, in the protocol's instructions (cli.device_of)"""
     core = a.device.get("core")
     n = int(core.split()[-1]) if core else 0
@@ -326,7 +326,7 @@ class Run:
         self.started = {}       # node -> how many times its process was started
         self.killed = set()     # processes ended by the run, not by themselves
         self.log_t0 = 0         # the plan's log_t0
-        self.place = None       # Local or Emulated, and the plan file: set once the place is up (main)
+        self.launcher = None       # Local or Emulated, and the plan file: set once the place is up (main)
         self.plan = None
         self.logs = LogWriter()  # every process's log, through a pipe
 
@@ -335,13 +335,13 @@ class Run:
         return (time.monotonic_ns() - self.log_t0) / 1e9 / self.a.dilation
 
     def start_node(self, i):
-        self.nodes[i] = self.place.popen(self.logs, i, [self.a.bin / "compute-node", "--plan", self.plan, "--id", i],
-                                         self.dir / f"node{i}.log", "a")
+        self.nodes[i] = self.launcher.popen(self.logs, i, [self.a.bin / "compute-node", "--plan", self.plan, "--id", i],
+                                            self.dir / f"node{i}.log", "a")
         self.started[i] = self.started.get(i, 0) + 1
 
     def wipe_node(self, i):
-        """node i's storage to be emptied (its process is gone): the mark its storage empties itself by when the
-        process next starts (DiskStorage: emptied), so that what a storage holds, and so what emptying one takes
+        """node i's storage to be wiped (its process is gone): the mark its storage wipes itself by when the
+        process next starts (DiskStorage: emptied), so that what a storage holds, and so what wiping one takes
         away (weights, tables, logs, marks, incarnation), is known in that one place"""
         n = self.dir / f"n{i}"
         n.mkdir(exist_ok=True)
@@ -354,39 +354,39 @@ class Run:
                 self.killed.add(p.pid)
             p.send_signal(sig)
 
-    def happen(self, what, which, say):
+    def happen(self, what, which, write_event):
         """One event of a fault (faults.Event), of node which or of the cut of that number: done, then said
-        (say(kind, **values)) as the simulation's cluster says the same (simulator/cluster/simulated_cluster.h): off,
-        a node's process is killed (said as it is, not once it is gone: many killed at once are not waited for one
-        after the other); on, it starts again (wiped: its storage emptied), after off when it still ran; stop and
+        (write_event(kind, **values)) as the simulation's cluster says the same (simulator/cluster/simulated_cluster.h):
+        off, a node's process is killed (said as it is, not once it is gone: many killed at once are not waited for one
+        after the other); on, it restarts (wiped: its storage wiped), after off when it still ran; stop and
         cont (frozen 0: its kernel goes on taking datagrams in); cut, with its two sides, and heal."""
         if what in ("cut", "oneway"):
             c = self.a.cuts[which]
-            self.place.cut(which, c, True)
-            say("cut", id=which, a=c.a, b=c.b, oneway=c.oneway,
-                for_good=not any(w == "heal" and k == which for _, w, k in self.a.faults))
+            self.launcher.cut(which, c, True)
+            write_event("cut", id=which, a=c.a, b=c.b, oneway=c.oneway,
+                        for_good=not any(w == "heal" and k == which for _, w, k in self.a.faults))
         elif what == "heal":
-            self.place.cut(which, self.a.cuts[which], False)
-            say("heal", id=which)
+            self.launcher.cut(which, self.a.cuts[which], False)
+            write_event("heal", id=which)
         elif what == "kill":
             self.signal(which, signal.SIGKILL)
-            say("off", node=which)
+            write_event("off", node=which)
         elif what in ("restart", "wipe"):
             old = self.nodes[which]
             if old.poll() is None:              # it still runs: it goes first, and is gone before the next starts
                 self.signal(which, signal.SIGKILL)
-                say("off", node=which)
+                write_event("off", node=which)
                 old.wait()
             if what == "wipe":
                 self.wipe_node(which)
             self.start_node(which)
-            say("on", node=which, wiped=what == "wipe")
+            write_event("on", node=which, wiped=what == "wipe")
         elif what == "stop":
             self.signal(which, signal.SIGSTOP)
-            say("stop", node=which, frozen=False)
+            write_event("stop", node=which, frozen=False)
         else:
             self.signal(which, signal.SIGCONT)
-            say("cont", node=which)
+            write_event("cont", node=which)
 
     def ended_by_themselves(self):
         """the nodes whose process ended without the run killing it"""
@@ -447,7 +447,7 @@ class Run:
             time.sleep(0.05)
         return sorted(waiting)
 
-    def held_now(self, i):
+    def find_unreleased_on(self, i):
         """what node i holds of requests, by its last counts: [node, requests it is told of and not done, KV caches];
         None: its counts do not say"""
         c = counts_of(self.last_lines(i))
@@ -455,26 +455,26 @@ class Run:
             return None
         return [i, c["held_requests"], c["held_kv_caches"]]
 
-    def let_go(self, wait, but=()):
+    def wait_for_release(self, wait, but=()):
         """Once the requests are done: asks the nodes still running (none of but) for their counts until none holds
         anything of a request, at most wait of the device's seconds. Returns what is held then: {"after": s waited,
-        "nodes": how many were asked, "held": held_now() of those that hold something still}, and the nodes that did
-        not write their counts when asked last"""
+        "nodes": how many were asked, "held": find_unreleased_on() of those that hold something still}, and the nodes
+        that did not write their counts when asked last"""
         t0 = self.log_time()
         while True:
             unanswered = self.ask_counts()
             after = self.log_time() - t0
-            looked = [h for h in (self.held_now(i) for i, p in self.nodes.items() if p.poll() is None and i not in but)
-                      if h]
-            held = [h for h in looked if any(h[1:])]
-            if not held or after >= wait:
-                return {"after": after, "nodes": len(looked), "held": held}, unanswered
+            looked = [h for h in (self.find_unreleased_on(i) for i, p in self.nodes.items()
+                                  if p.poll() is None and i not in but) if h]
+            unreleased = [h for h in looked if any(h[1:])]
+            if not unreleased or after >= wait:
+                return {"after": after, "nodes": len(looked), "held": unreleased}, unanswered
             time.sleep(0.5)
 
     def stop_all(self):
         """every node and requester still running, killed (a stopped one continued first), and what they logged
         written; not cut short by a signal"""
-        with held():
+        with deferred_signals():
             ps = list(self.nodes.values()) + list(self.requesters.values())
             for p in ps:
                 if p.poll() is None:
@@ -492,7 +492,7 @@ class Run:
         """a node whose process ended: how, and, emulated, its cgroup's oom kills and most memory"""
         rc = self.nodes[i].returncode
         how = f"killed by signal {-rc}" if rc is not None and rc < 0 else f"exit status {rc}"
-        cg = self.place.cgroup(i)
+        cg = self.launcher.cgroup(i)
         try:
             peak = int((cg / "memory.peak").read_text()) if cg else None
         except (OSError, ValueError):
@@ -504,19 +504,19 @@ class Run:
 
     def oom_killed(self):
         """emulated: the nodes whose cgroup killed a process for memory"""
-        cgs = {i: self.place.cgroup(i) for i in range(self.a.N)}
+        cgs = {i: self.launcher.cgroup(i) for i in range(self.a.N)}
         return [i for i, cg in cgs.items() if cg and keyed(cg / "memory.events").get("oom_kill")]
 
 
-def most_tasks(r):
+def max_tasks(r):
     """the most processes and threads a node's cgroup had at once since it was made (pids.peak), over the nodes"""
-    most = 0
+    max_count = 0
     for i in r.nodes:
         try:
-            most = max(most, int((r.place.cgroup(i) / "pids.peak").read_text()))
+            max_count = max(max_count, int((r.launcher.cgroup(i) / "pids.peak").read_text()))
         except (OSError, ValueError):
             pass
-    return most
+    return max_count
 
 
 def container_out_of_memory():
@@ -534,16 +534,16 @@ def run(a, r, prompts, rec, command):
     end, with the requests' time): they go to rec's file among its sentences, and to what it saw as `events`."""
     events = []
 
-    def say(kind, **values):
+    def write_event(kind, **values):
         said = line.write(r.log_time(), "run", kind, **values)
         rec.keep(said)
         events.append(line.event(line.read(said)))
 
     where = f"emulated {a.emulate}" if a.emulate else "on this host"
     rec.log(f"experiments.run: {a.stages} x {a.P} shards, {a.N} nodes {where}, {len(prompts)} request(s): {r.dir}")
-    say("run", version=line.VERSION, source="processes", stages=a.stages, shards_per_stage=a.P, nodes=a.N,
-        shards_per_node=a.shards_per_node, requests=len(prompts), tokens=a.n_gen, prompt=len(prompts[0]),
-        chunk=a.chunk_len, command=command)
+    write_event("run", version=line.VERSION, source="processes", stages=a.stages, shards_per_stage=a.P, nodes=a.N,
+                shards_per_node=a.shards_per_node, requests=len(prompts), tokens=a.n_gen, prompt=len(prompts[0]),
+                chunk=a.chunk_len, command=command)
     out_of_memory = container_out_of_memory() if a.emulate else 0
     for i in range(a.N):
         r.start_node(i)
@@ -552,7 +552,7 @@ def run(a, r, prompts, rec, command):
         rec.log(f"  every node ready after {took:.1f} s")
         if a.emulate:
             from experiments.run.readings import NetworkReadings
-            noise = HostNoise(rec.noise, r.place.emu.cluster, "requests")
+            noise = HostNoise(rec.noise, r.launcher.emu.cluster, "requests")
             readings = NetworkReadings(r)
         else:
             noise, readings = nullcontext(), nullcontext()
@@ -562,11 +562,11 @@ def run(a, r, prompts, rec, command):
                 (protocol/base/layout.h)"""
                 (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
                 proc = a.N + k
-                cmd = [a.bin / "requester", "--plan", r.plan, "--id", a.N + k, "--ip", r.place.ip(proc),
+                cmd = [a.bin / "requester", "--plan", r.plan, "--id", a.N + k, "--ip", r.launcher.ip(proc),
                        "--port", BASE_PORT + REQUESTER_PORT_OFFSET + k, "--prompt",
                        r.dir / f"prompt{k}.txt", "--n-gen", a.n_gen, "--out", r.dir / f"requester{k}.out",
                        "--timeout", a.timeout]
-                r.requesters[k] = r.place.popen(r.logs, proc, cmd, r.dir / f"requester{k}.log", "w")
+                r.requesters[k] = r.launcher.popen(r.logs, proc, cmd, r.dir / f"requester{k}.log", "w")
 
             for k in range(len(prompts)):
                 if k not in a.start:
@@ -585,22 +585,23 @@ def run(a, r, prompts, rec, command):
                 while pending and pending[0][0] <= now:
                     due.append(pending.pop(0))
                 for what in dict.fromkeys(w for _, w, _ in due):
-                    rec.log(faults.said(what, [i for _, w, i in due if w == what], a.cuts, now, r.log_time()))
+                    rec.log(faults.describe_events(what, [i for _, w, i in due if w == what], a.cuts, now,
+                                                   r.log_time()))
                 for _, what, which in due:
-                    r.happen(what, which, say)
+                    r.happen(what, which, write_event)
                 time.sleep(0.05)
             took = (time.time() - t0) / a.dilation
-            say("end", took=took)
+            write_event("end", took=took)
         # the nodes' last counts, once they let go of the requests (those that cannot end hold on: --stops)
         budget = r.dir / "budget.txt"
-        wait = let_go_in(budget.read_text()) if budget.exists() and not a.stops else None
+        wait = release_timeout_s(budget.read_text()) if budget.exists() and not a.stops else None
         healed = {k for _, what, k in a.faults if what == "heal"}
         for_good = {i for k, c in enumerate(a.cuts) if k not in healed for i in c.a}
-        left, unanswered = r.let_go(wait or 0, but=for_good)
+        left, unanswered = r.wait_for_release(wait or 0, but=for_good)
         crashed = r.ended_by_themselves()
         oom = r.oom_killed() if a.emulate else []
         out_of_memory = container_out_of_memory() - out_of_memory if a.emulate else 0
-        tasks = most_tasks(r) if a.emulate else 0
+        tasks = max_tasks(r) if a.emulate else 0
     finally:
         r.stop_all()
     return {"events": events, "took": took, "pending": [list(f) for f in pending], "crashed": crashed, "oom": oom,

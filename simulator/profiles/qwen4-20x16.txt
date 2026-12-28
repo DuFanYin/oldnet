@@ -88,7 +88,7 @@ rows_history 2
 # out.
 stage_ops_ms 10.2,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,7.5
 stage_token_ms 7.2,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.5
-# The part of stage_ms and stage_ops_ms that is still to compute once a step of one token has handed on its output: the
+# The part of stage_ms and stage_ops_ms that is still to compute once a step of one token has given its output: the
 # last FFN mix from the projection up, the router and its experts, whose sum is the handoff's. Measured the same way
 # (pad-bench's handed_ns). A step of 8 tokens has 34 to 35 ms of it, which this leaves out.
 stage_tail_ms 16.0,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,0

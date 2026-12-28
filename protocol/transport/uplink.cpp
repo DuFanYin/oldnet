@@ -19,7 +19,7 @@ Uplink::Uplink(const Timing &timing, const Link &link, uint32_t max_parity_group
 void Uplink::reserve_place(int32_t asker, const Ask &ask, uint64_t now)
 {
 	QueuePlace &place = find_or_add_place(asker, ask, max_value_bytes_, now);
-	place.is_reading = true;
+	place.is_preparing = true;
 	update_owed(place);
 }
 
@@ -28,7 +28,7 @@ uint32_t Uplink::enqueue_pieces(
 {
 	const PlaceKey key{ asker, ask.name };
 	QueuePlace &place = find_or_add_place(asker, ask, std::max<uint64_t>(bytes->size(), 1), asked_at);
-	place.is_reading = false;
+	place.is_preparing = false;
 	update_owed(place);
 
 	const auto sent_of_value = sent_pieces_.find(key);
@@ -46,7 +46,7 @@ uint32_t Uplink::enqueue_pieces(
 		else
 			queue_piece(place, key, offset, bytes);
 	}
-	return is_any_in_flight ? 0 : bytes_ahead_of(line_of(ask.priority), place.queue_order);
+	return is_any_in_flight ? 0 : bytes_ahead_of(queue_of(ask.priority), place.queue_order);
 }
 
 // The piece stands behind the pieces of its own place, and before every place of its priority that was taken later. No
@@ -57,9 +57,9 @@ void Uplink::queue_piece(QueuePlace &place, const PlaceKey &key, uint32_t offset
 	const auto [queued, is_new] = sequence_by_piece_.try_emplace({ asker, name, offset });
 	if (!is_new)
 		return;
-	PriorityLine &line = line_of(place.priority);
-	queued->second = ++line.last_sequence;
-	line.queued.emplace(QueueKey{ place.queue_order, line.last_sequence },
+	PieceQueue &queue = queue_of(place.priority);
+	queued->second = ++queue.last_sequence;
+	queue.entries.emplace(QueueKey{ place.queue_order, queue.last_sequence },
 		QueuedPiece{ .asker = asker, .name = name, .offset = offset, .bytes = bytes });
 	place.queued_count++;
 }
@@ -70,7 +70,7 @@ void Uplink::release_place(int32_t asker, const ValueName &name)
 	if (found == places_.end())
 		return;
 	QueuePlace &place = found->second;
-	place.is_reading = false;
+	place.is_preparing = false;
 	update_owed(place);
 	if (place.queued_count == 0)
 		erase_place(found);
@@ -79,14 +79,14 @@ void Uplink::release_place(int32_t asker, const ValueName &name)
 uint32_t Uplink::bytes_ahead_of(int32_t asker, const ValueName &name) const
 {
 	const QueuePlace &place = places_.at({ asker, name });
-	return bytes_ahead_of(line_of(place.priority), place.queue_order);
+	return bytes_ahead_of(queue_of(place.priority), place.queue_order);
 }
 
 // What the places before this one, and the parities queued among them, have yet to send.
-uint32_t Uplink::bytes_ahead_of(const PriorityLine &line, uint64_t queue_order)
+uint32_t Uplink::bytes_ahead_of(const PieceQueue &queue, uint64_t queue_order)
 {
 	uint64_t bytes = 0;
-	for (const auto &[key, owed] : line.owed) {
+	for (const auto &[key, owed] : queue.owed) {
 		const auto &[owed_order, sequence] = key;
 		if (owed_order >= queue_order)
 			break;
@@ -96,16 +96,16 @@ uint32_t Uplink::bytes_ahead_of(const PriorityLine &line, uint64_t queue_order)
 	return (uint32_t)std::min<uint64_t>(bytes, UINT32_MAX - 3);
 }
 
-bool Uplink::is_reading_ahead_of_queue(Priority priority) const
+bool Uplink::is_preparing_ahead_of_queue(Priority priority) const
 {
-	const PriorityLine &line = line_of(priority);
-	uint64_t next_order = line.next_order;
-	if (!line.queued.empty())
-		next_order = line.queued.begin()->first.queue_order;
-	const auto end = line.owed.lower_bound({ next_order, 0 });
-	return std::any_of(line.owed.begin(), end, [](const auto &entry) {
+	const PieceQueue &queue = queue_of(priority);
+	uint64_t next_order = queue.next_order;
+	if (!queue.entries.empty())
+		next_order = queue.entries.begin()->first.queue_order;
+	const auto end = queue.owed.lower_bound({ next_order, 0 });
+	return std::any_of(queue.owed.begin(), end, [](const auto &entry) {
 		const auto &[key, owed] = entry;
-		return owed.is_reading;
+		return owed.is_preparing;
 	});
 }
 
@@ -121,7 +121,7 @@ Uplink::QueuePlace &Uplink::find_or_add_place(int32_t asker, const Ask &ask, uin
 	if (is_new) {
 		place.sent_through = ask.offset;
 		place.priority = ask.priority;
-		place.queue_order = line_of(ask.priority).next_order++;
+		place.queue_order = queue_of(ask.priority).next_order++;
 	} else if (place.priority != ask.priority)
 		move_to_priority(place, key, ask.priority);
 	place.size = size;
@@ -133,15 +133,15 @@ Uplink::QueuePlace &Uplink::find_or_add_place(int32_t asker, const Ask &ask, uin
 void Uplink::move_to_priority(QueuePlace &place, const PlaceKey &key, Priority priority)
 {
 	const auto &[asker, name] = key;
-	PriorityLine &from = line_of(place.priority);
-	PriorityLine &into = line_of(priority);
+	PieceQueue &from = queue_of(place.priority);
+	PieceQueue &into = queue_of(priority);
 	const uint64_t queue_order = into.next_order++;
 	uint32_t remaining = place.queued_count;
 	for (auto queued = sequence_by_piece_.lower_bound({ asker, name, 0 }); remaining > 0; ++queued, remaining--) {
-		auto entry = from.queued.extract({ place.queue_order, queued->second });
+		auto entry = from.entries.extract({ place.queue_order, queued->second });
 		queued->second = ++into.last_sequence;
 		entry.key() = { queue_order, queued->second };
-		into.queued.insert(std::move(entry));
+		into.entries.insert(std::move(entry));
 	}
 	from.owed.erase({ place.queue_order, 0 });
 	place.priority = priority;
@@ -150,19 +150,19 @@ void Uplink::move_to_priority(QueuePlace &place, const PlaceKey &key, Priority p
 
 void Uplink::update_owed(const QueuePlace &place)
 {
-	PriorityLine &line = line_of(place.priority);
+	PieceQueue &queue = queue_of(place.priority);
 	const QueueKey key{ place.queue_order, 0 };
-	if (place.size > place.sent_through || place.is_reading)
-		line.owed[key] = { .bytes = place.size - std::min(place.sent_through, place.size),
-			.is_reading = place.is_reading };
+	if (place.size > place.sent_through || place.is_preparing)
+		queue.owed[key] = { .bytes = place.size - std::min(place.sent_through, place.size),
+			.is_preparing = place.is_preparing };
 	else
-		line.owed.erase(key);
+		queue.owed.erase(key);
 }
 
 // Returns the place after it.
 Uplink::Places::iterator Uplink::erase_place(Places::iterator place)
 {
-	line_of(place->second.priority).owed.erase({ place->second.queue_order, 0 });
+	queue_of(place->second.priority).owed.erase({ place->second.queue_order, 0 });
 	return places_.erase(place);
 }
 
@@ -190,26 +190,26 @@ void Uplink::expire_records(uint64_t now, uint64_t max_age)
 uint64_t Uplink::next_wakeup_at() const
 {
 	const bool is_any_waiting = std::any_of(
-		lines_.begin(), lines_.end(), [](const PriorityLine &line) { return !line.queued.empty(); });
+		queues_.begin(), queues_.end(), [](const PieceQueue &queue) { return !queue.entries.empty(); });
 	return is_any_waiting ? std::max(link_free_at_, timing_.max_wakeup_delay + 1) - timing_.max_wakeup_delay : 0;
 }
 
-Uplink::PriorityLine *Uplink::first_waiting_line()
+Uplink::PieceQueue *Uplink::first_waiting_queue()
 {
-	for (PriorityLine &line : lines_)
-		if (!line.queued.empty())
-			return &line;
+	for (PieceQueue &queue : queues_)
+		if (!queue.entries.empty())
+			return &queue;
 	return nullptr;
 }
 
-Uplink::LeavingPiece Uplink::take_first(PriorityLine &line)
+Uplink::LeavingPiece Uplink::take_first(PieceQueue &queue)
 {
-	const auto first = line.queued.begin();
+	const auto first = queue.entries.begin();
 	LeavingPiece next{ .key = first->first, .piece = std::move(first->second) };
-	line.queued.erase(first);
+	queue.entries.erase(first);
 	const QueuedPiece &piece = next.piece;
 	if (piece.parity_count) {
-		line.owed.erase(next.key);
+		queue.owed.erase(next.key);
 		return next;
 	}
 	sequence_by_piece_.erase({ piece.asker, piece.name, piece.offset });
@@ -253,20 +253,20 @@ void Uplink::record_sent(const QueuedPiece &piece, QueuePlace *place)
 
 // Adds a piece that leaves now to the open parity group, or opens one. The group ends at max_parity_group_ pieces, or
 // when the piece after this one is not queued.
-void Uplink::extend_parity_group(const QueuedPiece &piece, PriorityLine &line, const QueueKey &key)
+void Uplink::extend_parity_group(const QueuedPiece &piece, PieceQueue &queue, const QueueKey &key)
 {
 	const PlaceKey place_key{ piece.asker, piece.name };
 	ParityGroup &group = parity_groups_.try_emplace(place_key, ParityGroup{ .offset = piece.offset }).first->second;
 	// The piece does not follow the group's last one: that group ends, and a new one begins.
 	if (group.offset + group.count * piece_bytes != piece.offset) {
-		queue_parity(piece, group, line, key);
+		queue_parity(piece, group, queue, key);
 		group = { .offset = piece.offset };
 	}
 	group.count++;
 	const bool is_next_queued =
 		sequence_by_piece_.contains({ piece.asker, piece.name, piece.offset + piece_bytes });
 	if (group.count == max_parity_group_ || !is_next_queued) {
-		queue_parity(piece, group, line, key);
+		queue_parity(piece, group, queue, key);
 		parity_groups_.erase(place_key);
 	}
 }
@@ -274,13 +274,13 @@ void Uplink::extend_parity_group(const QueuedPiece &piece, PriorityLine &line, c
 // Queues a group's parity behind what is queued of the value. At priority step it goes behind everything queued: some
 // step waits for each of those, and a parity only repairs a possible loss. piece, key: the piece that leaves, and its
 // key.
-void Uplink::queue_parity(const QueuedPiece &piece, const ParityGroup &group, PriorityLine &line, const QueueKey &key)
+void Uplink::queue_parity(const QueuedPiece &piece, const ParityGroup &group, PieceQueue &queue, const QueueKey &key)
 {
-	const bool is_behind_all = is_step_line(line) && !line.queued.empty();
-	const auto &[queue_order, sequence] = is_behind_all ? line.queued.rbegin()->first : key;
-	const QueueKey behind{ queue_order, ++line.last_sequence };
-	line.owed[behind].bytes = queued_size(*piece.bytes, group.offset);
-	line.queued.emplace(behind,
+	const bool is_behind_all = is_step_queue(queue) && !queue.entries.empty();
+	const auto &[queue_order, sequence] = is_behind_all ? queue.entries.rbegin()->first : key;
+	const QueueKey behind{ queue_order, ++queue.last_sequence };
+	queue.owed[behind].bytes = queued_size(*piece.bytes, group.offset);
+	queue.entries.emplace(behind,
 		QueuedPiece{ .asker = piece.asker,
 			.name = piece.name,
 			.offset = group.offset,
@@ -301,10 +301,10 @@ uint64_t Uplink::max_queue_bytes_per_asker(const Timing &timing, const Link &lin
 
 uint64_t Uplink::max_sent_record_bytes(const Timing &timing, const Link &link)
 {
-	const double bytes_per_second = link.up_mbit * 1e6 / 8;
+	const double bytes_per_s = link.up_mbit * 1e6 / 8;
 	const auto pieces_sent_in = [&](uint64_t duration) {
 		const double duration_ms = (double)duration / 1e6;
-		return (uint64_t)(bytes_per_second * duration_ms / 1e3 / (double)piece_bytes);
+		return (uint64_t)(bytes_per_s * duration_ms / 1e3 / (double)piece_bytes);
 	};
 	return pieces_sent_in(timing.failure_timeout) * sent_record_bytes +
 		pieces_sent_in(timing.ask_expires_after(link)) * place_bytes;

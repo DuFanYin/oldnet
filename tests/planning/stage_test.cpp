@@ -93,10 +93,10 @@ TEST(stage_layers_are_divided_as_a_search_of_every_division_finds)
 	const ModelData data = make_made_up_data(4, 7);
 	const StageCost s0 = stage_cost(data, 0, 1), s1 = stage_cost(data, 1, 3), s2 = stage_cost(data, 3, 4);
 	CHECK(s0.tables == 100 && s1.tables == 1000 && s2.tables == 0);
-	CHECK(s0.held == data.layer[0].held + 4 && s0.read == data.layer[0].read + 4);
+	CHECK(s0.weights == data.layer[0].weights + 4 && s0.read == data.layer[0].read + 4);
 	CHECK(s1.read == data.layer[1].read + data.layer[2].read + 4 &&
-		s1.held == data.layer[1].held + data.layer[2].held + 4);
-	CHECK(s2.held == data.layer[3].held + 22 + 4 && s2.read == data.layer[3].read + 6 + 4 && s2.layers == 1);
+		s1.weights == data.layer[1].weights + data.layer[2].weights + 4);
+	CHECK(s2.weights == data.layer[3].weights + 22 + 4 && s2.read == data.layer[3].read + 6 + 4 && s2.layers == 1);
 	// scratch: the metadata, the largest graph built, the largest graph refused, the carry buffer. graphs_needed: a
 	// chunk's graphs, which take more than a decode step's.
 	CHECK(s0.scratch == 11 + 4 + 6 + 1 && s1.scratch == 11 + 6 + 8 + 1 && s2.scratch == 11 + 7 + 9 + 1);
@@ -104,15 +104,15 @@ TEST(stage_layers_are_divided_as_a_search_of_every_division_finds)
 		s2.graphs_needed == 5 + 9 + 2 + 3);
 	// The larger of running and loading, each with its page tables: the first check makes loading the larger, the
 	// second running.
-	const uint64_t loading = s1.held + s1.load_bytes() + (4u << 20);
-	const uint64_t running = s1.held + s1.kv_cache + 2 * 3 + 5 + s1.scratch + s1.graphs + 7;
+	const uint64_t loading = s1.weights + s1.load_bytes() + (4u << 20);
+	const uint64_t running = s1.weights + s1.kv_cache + 2 * 3 + 5 + s1.scratch + s1.graphs + 7;
 	CHECK(s1.graphs > 0 && s1.graphs == s1.graphs_needed && s1.ple && !s0.ple && !s2.ple);
 	CHECK(node_peak(s1, { 3, 5, 7, 4u << 20 }) == loading + page_tables(loading));
 	CHECK(node_peak(s1, { 3, 5, 7, 0 }) == running + page_tables(running));
-	const uint64_t running2 = s2.held + s2.kv_cache + 3 + s2.scratch + s2.graphs + 7;
+	const uint64_t running2 = s2.weights + s2.kv_cache + 3 + s2.scratch + s2.graphs + 7;
 	CHECK(node_peak(s2, { 3, 5, 7, 0 }) ==
 		std::max(running2 + page_tables(running2),
-			s2.held + s2.load_bytes() + page_tables(s2.held + s2.load_bytes())));
+			s2.weights + s2.load_bytes() + page_tables(s2.weights + s2.load_bytes())));
 	CHECK(page_tables(512u << 20) == (1u << 20) + (72u << 10));
 }
 

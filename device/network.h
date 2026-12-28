@@ -18,7 +18,7 @@ struct NetworkSpec {
 	double jitter_ms = 2;  // a datagram takes this much longer on average: from 0 to twice it, at random
 	double loss = 0.001;   // of the datagrams, lost at random
 	CoreCosts core;        // what the core spends taking in a datagram and sending one (0: not charged)
-	// a datagram's way at its longest: the delay and the jitter's span
+	// a datagram's way at its longest: the delay and the max jitter
 	double one_way_delay_ms() const { return delay_ms + 2 * jitter_ms; }
 };
 

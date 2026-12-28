@@ -31,7 +31,7 @@ void PeerRecords::clear_foreign_echo(Datagram &datagram) const
 		datagram.echo = Stamp{};
 }
 
-bool PeerRecords::move_past_incarnation(const Incarnation &other)
+bool PeerRecords::raise_incarnation_past(const Incarnation &other)
 {
 	if (other == incarnation || other.number < incarnation.number)
 		return false;

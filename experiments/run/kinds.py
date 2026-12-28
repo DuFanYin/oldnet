@@ -22,10 +22,10 @@ class Kind:
         return f"{self.name}, nodes {fmt_list(self.nodes)}: " + ", ".join(f"{k} {v:g}" for k, v in self.has.items())
 
 
-def parse(said, N):
+def parse(given, N):
     """The kinds --kind says, each NAME:NODES:WHAT=VALUE[,WHAT=VALUE..], of a run of N nodes; ValueError, with what is
     wrong"""
-    return [Kind(*k) for k in parse_kinds(said, N)]
+    return [Kind(*k) for k in parse_kinds(given, N)]
 
 
 def of_node(kinds, i):

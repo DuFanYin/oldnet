@@ -1,5 +1,5 @@
 // The arithmetic of an all-reduce. The runtime, the protocol and the simulator's model all go by it, so that a sum has
-// the same bits wherever it is made.
+// the same bits wherever it is produced.
 //
 // A partial sum is the shard's own bytes, then the added bytes. The sum is every shard's own bytes in rank order,
 // unchanged, then the added bytes, summed word by word in rank order. A word has 4 bytes: a float, except in the

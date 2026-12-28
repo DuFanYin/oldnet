@@ -58,13 +58,13 @@ def cuts(t):
         heard = collect(ps)
     bad = 0
     for k, cut in enumerate(PHASES):
-        parted = {(x, y) for a, b, _ in cut.values() for x in a for y in b}
-        parted |= {(y, x) for a, b, oneway in cut.values() if not oneway for x in a for y in b}
+        cut_pairs = {(x, y) for a, b, _ in cut.values() for x in a for y in b}
+        cut_pairs |= {(y, x) for a, b, oneway in cut.values() if not oneway for x in a for y in b}
         got = {(int(x), y) for y, by in heard.items() for x, at in by.items()
                if any(k * PHASE + SETTLED <= s < (k + 1) * PHASE for s in at)}
-        want = {(x, y) for x in ps for y in ps if x != y} - parted
+        want = {(x, y) for x in ps for y in ps if x != y} - cut_pairs
         bad += got != want
-        t.log(f"  phase {k}, {len(parted)} of {len(ps) * (len(ps) - 1)} ways cut: " +
+        t.log(f"  phase {k}, {len(cut_pairs)} of {len(ps) * (len(ps) - 1)} ways cut: " +
               ("the others heard, none of those" if got == want else
                f"WRONG: heard though cut {sorted(got - want)}, not heard {sorted(want - got)}"))
     t.data["cuts"] = {"phases": len(PHASES), "wrong": bad}

@@ -23,7 +23,7 @@ from experiments.llama.model_check import ref_dir, ref_dir_long
 from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, MIB, PROG, RUN_REF, faults, kinds
 from experiments.run.measure import budget_of, figures_of, logged_of
 from experiments.run.placement import default_cpus
-from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
+from experiments.run.procs import Run, child_setup, launcher_of, pin_runner, run
 from experiments.run.report import load_seen, report, write_counts
 
 
@@ -253,7 +253,7 @@ def storage_each(tokens, budget):
 
 
 def device_of(a, host_ghz=None):
-    """the run's device's lines and the network's (common.device), its CPU at the host's clock host_ghz (None:
+    """the run's device's lines and the network's (common.device), its CPU at the host's frequency host_ghz (None:
     the one its core's costs were measured at). Its core with what a message stands for where its work is reckoned
     before it is done, in the protocol's instructions as the layout's profile has them counted: what a simulation of
     the layout charges. 0, not reckoned, of a layout with no profile"""
@@ -309,8 +309,8 @@ def node_memory(a, i=None):
     return float(a.device["memory"].split()[1])
 
 
-def plan_lines(a, d, place=None, log_t0=0, memory=True):
-    """the plan file's lines; place None: the nodes' addresses made up and the device's CPU taken at the clock its
+def plan_lines(a, d, launcher=None, log_t0=0, memory=True):
+    """the plan file's lines; place None: the nodes' addresses made up and the device's CPU taken at the frequency its
     core's costs were measured at (a plan for its budget or the calibration alone: the device's memory and core, which
     the layout's splits and division are reckoned by, are the run's); memory False: no node's memory said (what the
     budget takes with no memory, fitting_memory())"""
@@ -329,11 +329,11 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
         lines.append(f"dilation {a.dilation:g}")
     if memory and node_memory(a):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
-    lines += place.pad if place else cpu_lines(a.device)
-    lines += kinds.plan_lines(a.kinds, place.device if place else a.device, memory)
+    lines += launcher.pad if launcher else cpu_lines(a.device)
+    lines += kinds.plan_lines(a.kinds, launcher.device if launcher else a.device, memory)
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
     lines += getattr(a, "budget_says", [])      # after --set's: what the budget takes of them (check_budget())
-    ip = place.ip if place else (lambda i: "127.0.0.1")
+    ip = launcher.ip if launcher else (lambda i: "127.0.0.1")
     named = {i: f" {k.name}" for k in a.kinds for i in k.nodes}
     lines += [f"node {i} {ip(i)} {BASE_PORT + i}{named.get(i, '')}" for i in range(a.N)]
     return lines
@@ -345,9 +345,9 @@ def cpu_lines(device):
     return [device[k] for k in ("pad", "cache_kib", "core") if k in device]
 
 
-def write_plan(a, d, place, log_t0):
+def write_plan(a, d, launcher, log_t0):
     """the plan file; log_t0 (CLOCK_MONOTONIC ns): every process's log times are since then"""
-    (d / "plan.txt").write_text("\n".join(plan_lines(a, d, place, log_t0)) + "\n")
+    (d / "plan.txt").write_text("\n".join(plan_lines(a, d, launcher, log_t0)) + "\n")
     return d / "plan.txt"
 
 
@@ -458,10 +458,10 @@ def main(argv=None):
                 rec.log(f"  time dilated {a.dilation:g} times: every process keeps the device's clock, the links are "
                         f"{a.dilation:g} times slower; every time below is the device's")
             rec.log(pin_runner(parse_list(a.cpus)))
-        with place_of(a, r.dir, rec, plan_lines(a, r.dir)) as place:
-            r.place = place
+        with launcher_of(a, r.dir, rec, plan_lines(a, r.dir)) as launcher:
+            r.launcher = launcher
             r.log_t0 = time.monotonic_ns()      # CLOCK_MONOTONIC, as the processes' device_ns
-            r.plan = write_plan(a, r.dir, place, r.log_t0)
+            r.plan = write_plan(a, r.dir, launcher, r.log_t0)
             args = sys.argv[1:] if argv is None else list(argv)
             seen = run(a, r, prompts, rec, " ".join(args))
             # the report, from the files and what the run saw (seen.json), before the emulator goes down

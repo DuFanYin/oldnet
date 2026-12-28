@@ -38,7 +38,7 @@ std::vector<int32_t> match_spare_nodes(const Layout &layout, const std::vector<N
 // Liveness::is_failed.
 //
 // A node leaves only on the word of a lower node on its shard, that it is on the shard. The lowest node never leaves,
-// and a lower node that leaves had the word of a still lower one. So no move empties a shard, unless one of those nodes
+// and a lower node that leaves had the word of a still lower one. So no move vacates a shard, unless one of those nodes
 // fails after its word.
 //
 // The word must be later than the match. A node of this shard that failed together with those of the vacant shard may

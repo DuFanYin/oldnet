@@ -3,7 +3,7 @@
 // A run also writes two kinds of output, which are no part of the hash:
 // - events (common/line.h), lines that programs read: to the screen with --verbose, to a file with --events;
 // - the oracle's notes, sentences for a person: to the screen with --verbose.
-// record_failure() writes a failed check as an event and keeps it for the run's verdict.
+// record_failed_check() writes a failed check as an event and keeps it for the run's verdict.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -28,7 +28,7 @@ struct RunRecord {
 	{
 	}
 	uint64_t hash = fnv_offset;
-	std::vector<std::string> failures;  // the failed checks, each "<who>: WRONG: <what>"
+	std::vector<std::string> failed_checks;  // the failed checks, each "<who>: WRONG: <what>"
 	bool verbose = false;
 	std::FILE *events_file = nullptr;  // --events: the file the events go to (null: none)
 	uint64_t written_event_count = 0;  // how many events went there
@@ -57,9 +57,9 @@ struct RunRecord {
 			std::println("{}", text);
 	}
 	// Records a failed check that `who` caused.
-	void record_failure(std::string_view who, const std::string &what)
+	void record_failed_check(std::string_view who, const std::string &what)
 	{
-		failures.push_back(std::format("{}: WRONG: {}", who, what));
+		failed_checks.push_back(std::format("{}: WRONG: {}", who, what));
 		write_event(who, common::Line("wrong").put("text", what));
 	}
 	// Writes a note of the oracle's. It is not an event.

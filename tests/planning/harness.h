@@ -14,17 +14,17 @@ inline planning::ModelData make_made_up_data(int layer_count, unsigned seed)
 	for (int layer = 0; layer < layer_count; layer++) {
 		seed = seed * 1103515245u + 12345u;
 		planning::ModelData::Item &item = data.layer[layer];
-		item.held = 10 + (seed >> 16) % 4 * 5;
-		item.read = item.held / 2 + (seed >> 20) % 3;
+		item.weights = 10 + (seed >> 16) % 4 * 5;
+		item.read = item.weights / 2 + (seed >> 20) % 3;
 		item.kv_cache = (seed >> 24) % 2;
 		item.load_read = (seed >> 26) % 3;
 		item.allreduces.assign(layer == 1 ? 3 : 2, protocol::AllreduceBytes{ 0, 4 });
 	}
 	data.tokens = 2;
 	data.graph_meta = 11;
-	data.head_rows.held = 4;
+	data.head_rows.weights = 4;
 	data.head_rows.read = 4;
-	data.head_mix.held = 22;
+	data.head_mix.weights = 22;
 	data.head_mix.read = 6;
 	data.ple_layers = { 1 };
 	data.embd_table = 100;

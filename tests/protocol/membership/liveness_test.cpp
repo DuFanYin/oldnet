@@ -7,7 +7,7 @@ using namespace protocol;
 namespace {
 
 const uint64_t failure_timeout = 4000, answer_time = 50, refresh_interval = 1000;
-// no tick: an answer takes the trip there and back
+// no tick: an answer takes the one-way delay there and back
 const Timing timing{ 0, refresh_interval, failure_timeout };
 const Link link{ answer_time / 2, 20 };
 

@@ -53,29 +53,29 @@ class HeldStorage {
 public:
 	explicit HeldStorage(StorageThread &storage_thread = host_speed)
 	{
-		storage_thread.ask(StorageTier::step, device_ns(), [state = state_] {
+		storage_thread.add_job(StorageTier::step, device_ns(), [state = state_] {
 			state->has_storage.release();
-			state->may_let_go.acquire();
+			state->may_release.acquire();
 			return StorageWork{};
 		}, [](uint64_t) {});
 		CHECK(state_->has_storage.try_acquire_for(give_up));
 	}
-	~HeldStorage() { let_go(); }
+	~HeldStorage() { release(); }
 	HeldStorage(const HeldStorage &) = delete;
 	HeldStorage &operator=(const HeldStorage &) = delete;
-	void let_go()
+	void release()
 	{
-		if (!std::exchange(is_let_go_, true))
-			state_->may_let_go.release();
+		if (!std::exchange(is_released_, true))
+			state_->may_release.release();
 	}
 
 private:
 	struct State {
-		std::binary_semaphore has_storage{ 0 }, may_let_go{ 0 };
+		std::binary_semaphore has_storage{ 0 }, may_release{ 0 };
 	};
 	const std::shared_ptr<State> state_ =
 		std::make_shared<State>();  // (the storage's thread may be the last to use it)
-	bool is_let_go_ = false;
+	bool is_released_ = false;
 };
 
 // So many bytes that begin with this one and are not all the same.
@@ -199,7 +199,7 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);  // from memory
 	storage.append_log(log, a, shared(bytes(5000, 'x')));                  // put again: not written again
 	storage.append_log(log, c, shared(std::vector<char>(vc)));
-	held.let_go();
+	held.release();
 	told.wait_for_written(3);
 	CHECK(told.written == (std::vector<ValueName>{ a, b, c }));
 	for (const auto &[n, v] : { std::pair{ a, va }, std::pair{ b, vb }, std::pair{ c, vc } })
@@ -228,7 +228,7 @@ TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 	const uint64_t put = device_ns();
 	storage.append_log(log, a, shared(std::vector<char>(want)));
 	CHECK(told.read(storage, log, a) == want && told.written_count() == 0);
-	held.let_go();
+	held.release();
 	told.wait_for_written(1);
 	CHECK(device_ns() - put >= 300000000);
 	const uint64_t t = device_ns();
@@ -260,7 +260,7 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 		storage->start(told.hooks());
 		const uint64_t asked = device_ns();
 		storage->read_log(log, a, false);
-		CHECK(tests::wait_until([&] { return slow.counts().pieces > 0; }));  // the read is under way
+		CHECK(tests::wait_until([&] { return slow.counts().turns > 0; }));  // the read is under way
 		storage.reset();
 		CHECK(told.reads == 0 && device_ns() - asked < 100000000000);
 	}
@@ -290,7 +290,7 @@ TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 	storage.read_log(log, stage_output_name(request, 0, 1), false);
 	storage.append_log(other, stage_output_name(other.request, 0, 1),
 		shared(bytes(100, 'p')));  // written once the delete is done
-	held.let_go();
+	held.release();
 	CHECK(!told.wait_for_read(1));
 	told.wait_for_written(3);
 	CHECK(told.written ==
@@ -300,10 +300,10 @@ TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 	CHECK(!told.read(storage, log, stage_output_name(request, 0, 0)));
 }
 
-// A node that cannot trust its storage marks it and starts again. The next process then finds a wiped storage: no log,
-// no shard, no tables, the first incarnation. The start after that one finds it as it was left. The process starts
-// again once, however often it is asked to.
-TEST(disk_storage_is_emptied_as_the_process_starts_again)
+// A node that cannot trust its storage marks it and restarts. The next process then finds a wiped storage: no log,
+// no shard, no tables, the first incarnation. The start after that one finds it as it was left. The process
+// restarts once, however often it is asked to.
+TEST(disk_storage_is_wiped_as_the_process_restarts)
 {
 	const RunDir run;
 	const RequestId request{ 9, 2 };
@@ -339,7 +339,7 @@ TEST(disk_storage_is_emptied_as_the_process_starts_again)
 	CHECK(after.incarnation() == 2 && after.shards().empty());
 }
 
-// A write that fails empties the storage and starts the process again, once, from the storage's thread. It may be of a
+// A write that fails wipes the storage and starts the process again, once, from the storage's thread. It may be of a
 // log's value, a mark, the shards or the tables held, or the incarnation: here each fails since something else is in
 // its file's place. From then on nothing is written and the node is told of nothing.
 TEST(disk_storage_is_emptied_when_a_write_fails)
@@ -350,8 +350,8 @@ TEST(disk_storage_is_emptied_when_a_write_fails)
 	const std::vector<std::pair<const char *, std::function<void(DiskStorage &)>>> writes = {
 		{ "logs", [&](DiskStorage &storage) { storage.append_log(log, b, shared(bytes(100, 'b'))); } },
 		{ "requests", [&](DiskStorage &storage) { storage.write_mark({ request, 0, 1 }); } },
-		{ "stores", [&](DiskStorage &storage) { storage.mark_object_stored(weights_name(2, 0)); } },
-		{ "tables", [&](DiskStorage &storage) { storage.mark_object_stored(tables_name(1, 0)); } },
+		{ "stores", [&](DiskStorage &storage) { storage.record_object_stored(weights_name(2, 0)); } },
+		{ "tables", [&](DiskStorage &storage) { storage.record_object_stored(tables_name(1, 0)); } },
 		{ "incarnation", [&](DiskStorage &storage) { storage.raise_incarnation(7); } },
 	};
 	for (const auto &[file, write] : writes) {
@@ -468,7 +468,7 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 		storage.drop_log(log);
 		storage.append_log(log, a, shared(bytes(50, 'x')));
 		CHECK(told.read(storage, log, a) == bytes(50, 'x'));  // from memory: the file is still there
-		held.let_go();
+		held.release();
 		told.wait_for_written(3);
 		CHECK(told.read(storage, log, a) == bytes(50, 'x') && !told.read(storage, log, b));
 	}
@@ -479,7 +479,7 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 // A mark is written after what was put before it, and the marks are told of in their order. As the storage starts it
 // finds the last mark of each requester. If a kill cut the last line of the file short, that line goes, and the next
 // ones come in its place. Once the file is at least 64 lines long, and twice as many as there are requesters, it is
-// written again with their last marks alone. A request's header is found with its values. An emptied storage has no
+// written again with their last marks alone. A request's header is found with its values. An wiped storage has no
 // mark.
 TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 {
@@ -510,7 +510,7 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 		storage.write_mark(m1);
 		storage.append_log(header_log_id(request), token_name(request, 4), shared(bytes(4, 't')));
 		storage.write_mark(m2);
-		held.let_go();
+		held.release();
 		told.wait_for_written(2);
 		CHECK(as_written == (std::vector<std::pair<size_t, size_t>>{ { 0, 0 }, { request_mark_bytes, 1 } }));
 	}  // the storage ends: what was put is written first
@@ -644,14 +644,14 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 		// four accesses, 350 KB: at least 0.8 s and 0.35 s
 		CHECK(took >= spec.duration_ns(4, 350000), std::format("{:.3f} s", took / 1e9));
 		CHECK(!storage.holds(2));
-		storage.mark_object_stored(weights_name(2, 0));
+		storage.record_object_stored(weights_name(2, 0));
 		CHECK(storage.shards() == (std::set<int>{ 1, 2 }));
 		// a range of what it does not hold is not read; a stage's tables are held alike, once stored
 		CHECK(storage.tables() == (std::set<int>{ 0 }) && !storage.holds_tables(1));
 		storage.read_range(tables_name(1, 0), 0, 1000);
 		CHECK(wait_until([&] { return read.size() == 3; }) && !std::get<1>(read[2]) &&
 			std::get<2>(read[2]).empty());
-		storage.mark_object_stored(tables_name(1, 0));
+		storage.record_object_stored(tables_name(1, 0));
 		CHECK(storage.holds_tables(1));
 	}
 	DiskStorage storage = open_storage(run);  // a restart: the shards and the tables it held

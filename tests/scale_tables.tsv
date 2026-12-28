@@ -9,7 +9,7 @@ protocol/membership/roster.h	by_last_change_	the nodes of the roster's entries, 
 protocol/membership/roster.h	peers_	every node: what of the roster it was told
 protocol/membership/placement.h	guests_	by shard, the nodes on it that the layout has elsewhere
 protocol/membership/placement.h	current_shard_	every node: the shard it is on
-protocol/membership/placement.h	former_nodes_	by shard, the nodes that left it and hold what they made on it
+protocol/membership/placement.h	former_nodes_	by shard, the nodes that left it and hold what they produced on it
 protocol/membership/placement.h	former_shards_	every node: the shards it left and holds something of
 protocol/membership/placement.h	extra_storing_nodes_	by shard, the nodes whose storage holds its weights besides the layout's
 protocol/membership/placement.h	extra_shards_	every node: the shards its storage holds besides the layout's
@@ -23,7 +23,7 @@ protocol/membership/placement.h	nodes_on_	by shard, the nodes on it by what each
 protocol/membership/placement.h	alive_nodes_	by shard, those of them not taken to be gone
 protocol/membership/placement.h	guest_shards_of_stage_	by stage, the shard of each guest of one of its shards
 protocol/membership/placement.h	table_nodes_	by stage, the nodes holding its tables by the layout
-protocol/membership/placement.h	candidate_nodes(c)	the nodes a value is asked of, in the order they are tried: a shard's, a stage's or two stages', those that left and hold what they made there, those whose storage holds it
+protocol/membership/placement.h	candidate_nodes(c)	the nodes a value is asked of, in the order they are tried: a shard's, a stage's or two stages', those that left and hold what they produced there, those whose storage holds it
 protocol/membership/liveness.h	expiries_	every node not taken as failed, by when it is next looked at
 protocol/membership/liveness.h	failed_	the nodes taken as failed
 protocol/membership/liveness.h	revived_	the nodes taken as failed that were known alive since, to be looked at

@@ -1,7 +1,7 @@
 ----------------------------- MODULE StorageReads -----------------------------
 (*****************************************************************************)
 (* Stands behind these rules:                                                *)
-(* - what lies in a storage is given once it is read: meanwhile the node     *)
+(* - what lies in a storage is provided once it is read: meanwhile the node  *)
 (*   answers that it is reading it                                           *)
 (* - what was read for another is kept past its last piece, long enough      *)
 (*   for a lost piece to be asked for again, and goes to everyone whose      *)
@@ -16,10 +16,10 @@
 (* states; eight broken rules, each caught. All of it takes about 26         *)
 (* minutes on eight CPUs, four at a time (../../expected.tsv).               *)
 (*                                                                           *)
-(* How a node gives a value that is in its storage, and how the fetcher goes *)
-(* by what it says meanwhile. Fetch checks whom the fetcher asks and when it *)
-(* moves on, with the value in the providers' memory; this module checks     *)
-(* what a read adds: it takes time, more than any number of asks and         *)
+(* How a node provides a value that is in its storage, and how the fetcher   *)
+(* goes by what it says meanwhile. Fetch checks whom the fetcher asks and    *)
+(* when it switches, with the value in the providers' memory; this module    *)
+(* checks what a read adds: it takes time, more than any number of asks and  *)
 (* answers.                                                                  *)
 (*                                                                           *)
 (* - The value goes in pieces, each a datagram by itself, with no words, and *)
@@ -31,30 +31,30 @@
 (*     With no room it reads nothing, and says how much is before the        *)
 (*     value. The ask is kept meanwhile, and what is read goes to whoever    *)
 (*     has an ask kept, whether it asked again since or not.                 *)
-(*   - A node answers one of four: it lacks the value; it holds it, and so   *)
-(*     much is before it; it holds it, and what goes out next is still       *)
-(*     being read; it is sending it.                                         *)
+(*   - A node answers one of four: it does not hold the value; it holds it,  *)
+(*     and so much is before it; it holds it, and what goes out next is      *)
+(*     still being read; it is sending it.                                   *)
 (* - An answer that says "being read" is not compared, nor is another        *)
 (*   compared with it: a read comes to an end by itself, and until then the  *)
 (*   uplink has nothing of it to send. Of the other answers, two that say    *)
-(*   the value is held, between which the node gave no piece and said no     *)
-(*   less before the value, move the node to the end of the turn. The        *)
+(*   the value is held, between which the node provided no piece and said no *)
+(*   less before the value, move the node to the end of the round. The       *)
 (*   fetcher compares them when it is to ask again, not as it hears the      *)
 (*   second: what the first was followed by may be lost, and is sent again   *)
 (*   after the second, and has come by then. So one datagram lost moves no   *)
-(*   node that gives; two may. A piece the node gave counts though another's *)
-(*   came first, and what a node said before the fetcher went elsewhere is   *)
-(*   not compared.                                                           *)
+(*   node that provides; two may. A piece the node provided counts though    *)
+(*   another's came first, and what a node said before the fetcher went      *)
+(*   elsewhere is not compared.                                              *)
 (* - What was read is kept, once its last piece is sent, until the fetcher's *)
 (*   next ask would have come: a lost piece is asked for by then and is      *)
-(*   given from memory.                                                      *)
+(*   provided from memory.                                                   *)
 (*                                                                           *)
-(* A read that fails makes the node say it lacks the value. A node may       *)
-(* withhold the value: it reads it and says it is sending it, and nothing    *)
-(* gets through; to the fetcher that is one with a node that never sends.    *)
-(* How long is nowhere here: that two answers compared are far enough apart  *)
-(* for the uplink to have sent something is Fetch's premise, taken as it is  *)
-(* there.                                                                    *)
+(* A read that fails makes the node say it does not hold the value. A node   *)
+(* may withhold the value: it reads it and says it is sending it, and        *)
+(* nothing gets through; to the fetcher that is one with a node that never   *)
+(* sends. How long is nowhere here: that two answers compared are far enough *)
+(* apart for the uplink to have sent something is Fetch's premise, taken as  *)
+(* it is there.                                                              *)
 (*****************************************************************************)
 EXTENDS Integers, FiniteSets, Numbers, Search, FetchGuarantee
 
@@ -88,28 +88,28 @@ VARIABLES
     answers,                 \* [x]: x's answer on its way (of two, the later stands)
     asked_since_last_piece,  \* [x]: the fetcher asked x since x last sent the last of the pieces it was asked for
     last_asked,              \* the node the value was asked of last
-    last_heard,              \* [x]: what the fetcher heard x say last: "none", "holds", "lacks"
+    last_heard,              \* [x]: what the fetcher heard x say last: "none", "holds", "not-held"
     compared_ahead,          \* [x]: how much was before the value in the answer x's next one is compared with (None: no
                              \* answer)
     newer_ahead,             \* [x]: ... and in the one after it, heard and not compared yet (None: there is none)
-    gave_since_compared,     \* [x]: 0: x gave no piece since the answer compared with (compared_ahead); 1: it did; 2:
-                             \* since the newer one too
+    provided_since_compared,  \* [x]: 0: x provided no piece since the answer compared with (compared_ahead); 1: it did;
+                             \* 2: since the newer one too
     losses_at_compared,      \* a ghost, [x]: how many datagrams were lost by the time x gave the answer compared with
                              \* (where two may be)
     losses_at_newer,         \* a ghost, [x]: ... and the newer one
-    is_stalled,              \* [x]: x gave nothing between two answers compared: the fetcher moved it to the end of the
-                             \* turn
+    is_stalled,              \* [x]: x provided nothing between two answers compared: the fetcher moved it to the end of
+                             \* the round
     received_pieces,         \* the pieces the fetcher has
-    needless_move,           \* a ghost: the fetcher once moved to the end of the turn a node that would give it the
+    needless_switch,         \* a ghost: the fetcher once moved to the end of the round a node that would provide it the
                              \* value
     losses, withheld, failed_reads
 
 world == <<holds, withholds>>
 provider == <<others_ahead, read_room, is_ask_kept, queued_pieces>>
 notes ==
-    <<last_heard, compared_ahead, newer_ahead, gave_since_compared, losses_at_compared, losses_at_newer, is_stalled>>
+    <<last_heard, compared_ahead, newer_ahead, provided_since_compared, losses_at_compared, losses_at_newer, is_stalled>>
 asking == <<asks, answers, asked_since_last_piece, last_asked>>
-outcome == <<received_pieces, needless_move>>
+outcome == <<received_pieces, needless_switch>>
 counts == <<losses, withheld, failed_reads>>
 vars == <<world, provider, asking, notes, outcome, counts>>
 
@@ -133,26 +133,26 @@ NextAskIsLateEnough(x) == queued_pieces[x] = {}
 ComparisonDue(x) == newer_ahead[x] # None /\ NextAskIsLateEnough(x)
 \* the datagrams lost so far, for the ghost (where at most one is, none needs telling apart)
 LossesSoFar == IF MaxLosses < 2 THEN 0 ELSE losses
-\* with nothing given since the answer it is compared with, and no less than n before the value, x is moved to the end
-\* of the turn
-NoProgress(x, n) == gave_since_compared[x] = 0 /\ n >= compared_ahead[x]
-\* a move is needless when x would give the value, and no two datagrams were lost since the answer compared with: with
-\* two, x may look like a node that withholds it
-IsNeedlessMove(x, n) == NoProgress(x, n) /\ CanProvide(x) /\ LossesSoFar - losses_at_compared[x] < 2
-\* rule: what a node gave is any piece of the value, one that came of another node first too
-CountsAsGiven(p) == TRUE
+\* with nothing provided since the answer it is compared with, and no less than n before the value, x is moved to the
+\* end of the round
+NoProgress(x, n) == provided_since_compared[x] = 0 /\ n >= compared_ahead[x]
+\* a move is needless when x would provide the value, and no two datagrams were lost since the answer compared with:
+\* with two, x may look like a node that withholds it
+IsNeedlessSwitch(x, n) == NoProgress(x, n) /\ CanProvide(x) /\ LossesSoFar - losses_at_compared[x] < 2
+\* rule: what a node provided is any piece of the value, one that came of another node first too
+CountsAsProvided(p) == TRUE
 \* rule: what is read is sent to the fetcher if its ask is kept, whether it asked again since or not
 SendsWhatItRead(x) == TRUE
 \* the fetcher's providers, as Fetch has them: a node that said it holds the value and is not stalled. It stays with the
 \* one asked last while that is one
-ProvidersUnless(moved) == {x \in Nodes : last_heard[x] = "holds" /\ ~moved[x]}
+ProvidersUnless(switched_from) == {x \in Nodes : last_heard[x] = "holds" /\ ~switched_from[x]}
 StaysWith(x) ==
     LET providers == ProvidersUnless(is_stalled) IN x \in providers /\ (last_asked \in providers => x = last_asked)
 \* rule: what is read is kept, all its pieces sent, until the fetcher's next ask would have come: the fetcher asks a
 \* node it stays with again in that time (that ask may be lost)
 NoLongerNeeded(x) == x \notin asks /\ answers[x].says = "none" /\ (asked_since_last_piece[x] \/ ~StaysWith(x))
 \* rule: two answers compared are of one stay: coming to another node than the one asked last, the fetcher compares
-\* nothing with what that node said before (it may have let the value go since, and have others before it)
+\* nothing with what that node said before (it may have dropped the value since, and have others before it)
 StartsNewStay(x) == last_asked # x
 
 Init ==
@@ -168,24 +168,24 @@ Init ==
     /\ last_asked = None
     /\ last_heard = [x \in Nodes |-> "none"]
     /\ compared_ahead = [x \in Nodes |-> None] /\ newer_ahead = [x \in Nodes |-> None]
-    /\ gave_since_compared = [x \in Nodes |-> 0]
+    /\ provided_since_compared = [x \in Nodes |-> 0]
     /\ losses_at_compared = [x \in Nodes |-> 0] /\ losses_at_newer = [x \in Nodes |-> 0]
     /\ is_stalled = [x \in Nodes |-> FALSE]
     /\ received_pieces = {}
-    /\ needless_move = FALSE
+    /\ needless_switch = FALSE
     /\ losses = 0 /\ withheld = 0 /\ failed_reads = 0
 
 \* the fetcher asks x, as Fetch has it: one it stays with; with none, the next in turn. It is now that it compares what
-\* it heard last with the answer before, and moves on: the next is asked at once, whatever comes late of the one it
+\* it heard last with the answer before, and switches: the next is asked at once, whatever comes late of the one it
 \* leaves. (An answer compared is the one the next is compared with, and what came since it counts for that)
 Ask(x) ==
-    LET moved == [y \in Nodes |-> IF ComparisonDue(y) THEN NoProgress(y, newer_ahead[y]) ELSE is_stalled[y]]
-        providers == ProvidersUnless(moved)
+    LET switched_from == [y \in Nodes |-> IF ComparisonDue(y) THEN NoProgress(y, newer_ahead[y]) ELSE is_stalled[y]]
+        providers == ProvidersUnless(switched_from)
     IN /\ IF providers # {}
           THEN x \in providers /\ (last_asked \in providers => x = last_asked)
-          ELSE IsNextInTurn(Nodes, last_asked, x, [y \in Nodes |-> FALSE], [y \in Nodes |-> 0])
-       /\ is_stalled' = moved
-       /\ needless_move' = (needless_move \/ \E y \in Nodes : ComparisonDue(y) /\ IsNeedlessMove(y, newer_ahead[y]))
+          ELSE IsNextInRound(Nodes, last_asked, x, [y \in Nodes |-> FALSE], [y \in Nodes |-> 0])
+       /\ is_stalled' = switched_from
+       /\ needless_switch' = (needless_switch \/ \E y \in Nodes : ComparisonDue(y) /\ IsNeedlessSwitch(y, newer_ahead[y]))
        /\ compared_ahead' = [y \in Nodes |-> IF y = x /\ StartsNewStay(x) THEN None
                                              ELSE IF ComparisonDue(y) THEN newer_ahead[y] ELSE compared_ahead[y]]
        /\ losses_at_compared' = [y \in Nodes |-> IF y = x /\ StartsNewStay(x) THEN 0
@@ -195,10 +195,10 @@ Ask(x) ==
                                           ELSE newer_ahead[y]]
        /\ losses_at_newer' = [y \in Nodes |-> IF ComparisonDue(y) \/ (y = x /\ StartsNewStay(x)) THEN 0
                                               ELSE losses_at_newer[y]]
-       /\ gave_since_compared' = [y \in Nodes |-> IF y = x /\ StartsNewStay(x) THEN 0
+       /\ provided_since_compared' = [y \in Nodes |-> IF y = x /\ StartsNewStay(x) THEN 0
                                                   ELSE IF ComparisonDue(y)
-                                                  THEN IF gave_since_compared[y] = 2 THEN 1 ELSE 0
-                                                  ELSE gave_since_compared[y]]
+                                                  THEN IF provided_since_compared[y] = 2 THEN 1 ELSE 0
+                                                  ELSE provided_since_compared[y]]
     /\ last_asked' = x
     /\ asks' = asks \cup {x}
     /\ asked_since_last_piece' = [asked_since_last_piece EXCEPT ![x] = TRUE]
@@ -210,7 +210,7 @@ AskArrives(x) ==
     /\ x \in asks
     /\ asks' = asks \ {x}
     /\ IF ~holds[x]
-       THEN /\ answers' = [answers EXCEPT ![x] = [NoAnswer EXCEPT !.says = "lacks"]]
+       THEN /\ answers' = [answers EXCEPT ![x] = [NoAnswer EXCEPT !.says = "not-held"]]
             /\ UNCHANGED <<is_ask_kept, queued_pieces, asked_since_last_piece>>
        ELSE IF read_room[x] = "ready"
        THEN LET given == IF withholds[x] THEN {} ELSE Window
@@ -241,36 +241,36 @@ AskLost(x) ==
 \* answer's)
 AnswerArrives(x) ==
     LET answer == answers[x]
-        too_soon == compared_ahead[x] # None /\ gave_since_compared[x] = 0 /\ answer.uplink_busy
+        too_soon == compared_ahead[x] # None /\ provided_since_compared[x] = 0 /\ answer.uplink_busy
         /\ answer.ahead = compared_ahead[x]
     IN /\ answer.says # "none"
        /\ last_heard' = [last_heard EXCEPT ![x] = answer.says]
-       /\ IF answer.says = "lacks"
+       /\ IF answer.says = "not-held"
           THEN /\ is_stalled' = [is_stalled EXCEPT ![x] = FALSE]
                /\ compared_ahead' = [compared_ahead EXCEPT ![x] = None]
                /\ losses_at_compared' = [losses_at_compared EXCEPT ![x] = 0]
                /\ newer_ahead' = [newer_ahead EXCEPT ![x] = None]
                /\ losses_at_newer' = [losses_at_newer EXCEPT ![x] = 0]
-               /\ gave_since_compared' = [gave_since_compared EXCEPT ![x] = 0]
-               /\ UNCHANGED needless_move
+               /\ provided_since_compared' = [provided_since_compared EXCEPT ![x] = 0]
+               /\ UNCHANGED needless_switch
           ELSE IF answer.is_reading \/ too_soon
-          THEN UNCHANGED <<is_stalled, compared_ahead, newer_ahead, gave_since_compared, losses_at_compared,
-                           losses_at_newer, needless_move>>
+          THEN UNCHANGED <<is_stalled, compared_ahead, newer_ahead, provided_since_compared, losses_at_compared,
+                           losses_at_newer, needless_switch>>
           ELSE IF compared_ahead[x] = None
           THEN /\ is_stalled' = [is_stalled EXCEPT ![x] = FALSE]
                /\ compared_ahead' = [compared_ahead EXCEPT ![x] = answer.ahead]
                /\ losses_at_compared' = [losses_at_compared EXCEPT ![x] = answer.losses_so_far]
-               /\ UNCHANGED <<newer_ahead, gave_since_compared, losses_at_newer, needless_move>>
+               /\ UNCHANGED <<newer_ahead, provided_since_compared, losses_at_newer, needless_switch>>
           ELSE IF ComparesAtNextAsk
           THEN /\ newer_ahead' = [newer_ahead EXCEPT ![x] = answer.ahead]
                /\ losses_at_newer' = [losses_at_newer EXCEPT ![x] = answer.losses_so_far]
-               /\ gave_since_compared' = [gave_since_compared EXCEPT ![x] = IF @ = 2 THEN 1 ELSE @]
-               /\ UNCHANGED <<is_stalled, compared_ahead, losses_at_compared, needless_move>>
+               /\ provided_since_compared' = [provided_since_compared EXCEPT ![x] = IF @ = 2 THEN 1 ELSE @]
+               /\ UNCHANGED <<is_stalled, compared_ahead, losses_at_compared, needless_switch>>
           ELSE /\ is_stalled' = [is_stalled EXCEPT ![x] = NoProgress(x, answer.ahead)]
                /\ compared_ahead' = [compared_ahead EXCEPT ![x] = answer.ahead]
                /\ losses_at_compared' = [losses_at_compared EXCEPT ![x] = answer.losses_so_far]
-               /\ gave_since_compared' = [gave_since_compared EXCEPT ![x] = 0]
-               /\ needless_move' = (needless_move \/ IsNeedlessMove(x, answer.ahead))
+               /\ provided_since_compared' = [provided_since_compared EXCEPT ![x] = 0]
+               /\ needless_switch' = (needless_switch \/ IsNeedlessSwitch(x, answer.ahead))
                /\ UNCHANGED <<newer_ahead, losses_at_newer>>
        /\ answers' = [answers EXCEPT ![x] = NoAnswer]
        /\ UNCHANGED <<world, provider, asks, asked_since_last_piece, last_asked, received_pieces, counts>>
@@ -323,17 +323,17 @@ SendPiece(x) ==
           /\ asked_since_last_piece' = [asked_since_last_piece EXCEPT ![x] =
                                            IF queued_pieces[x] = {p} THEN FALSE ELSE asked_since_last_piece[x]]
           /\ \/ /\ received_pieces' = received_pieces \cup {p}
-                /\ gave_since_compared' = [gave_since_compared EXCEPT ![x] =
-                                              IF compared_ahead[x] = None \/ ~CountsAsGiven(p) THEN @
+                /\ provided_since_compared' = [provided_since_compared EXCEPT ![x] =
+                                              IF compared_ahead[x] = None \/ ~CountsAsProvided(p) THEN @
                                                ELSE IF newer_ahead[x] = None THEN 1 ELSE 2]
                 /\ UNCHANGED losses
              \/ /\ losses < MaxLosses
                 /\ losses' = losses + 1
-                /\ UNCHANGED <<received_pieces, gave_since_compared>>
+                /\ UNCHANGED <<received_pieces, provided_since_compared>>
     /\ UNCHANGED <<world, others_ahead, read_room, is_ask_kept, asks, answers, last_asked, last_heard, compared_ahead,
-                   newer_ahead, losses_at_compared, losses_at_newer, is_stalled, needless_move, withheld, failed_reads>>
+                   newer_ahead, losses_at_compared, losses_at_newer, is_stalled, needless_switch, withheld, failed_reads>>
 
-\* what was read of the value is let go
+\* what was read of the value is dropped
 DropRead(x) ==
     /\ read_room[x] = "ready" /\ queued_pieces[x] = {} /\ NoLongerNeeded(x)
     /\ read_room' = [read_room EXCEPT ![x] = "empty"]
@@ -379,22 +379,22 @@ TypeOK ==
     /\ read_room \in [Nodes -> {"empty", "other-reading", "other-ready", "reading", "ready"}]
     /\ queued_pieces \in [Nodes -> SUBSET Pieces] /\ \A x \in Nodes : queued_pieces[x] # {} => read_room[x] = "ready"
     /\ asks \subseteq Nodes /\ asked_since_last_piece \in [Nodes -> BOOLEAN] /\ last_asked \in Nodes \cup {None}
-    /\ answers \in [Nodes -> [says : {"none", "holds", "lacks"}, ahead : 0 .. MaxOthersAhead + 1, is_reading : BOOLEAN,
+    /\ answers \in [Nodes -> [says : {"none", "holds", "not-held"}, ahead : 0 .. MaxOthersAhead + 1, is_reading : BOOLEAN,
                               uplink_busy : BOOLEAN, losses_so_far : 0 .. MaxLosses]]
-    /\ last_heard \in [Nodes -> {"none", "holds", "lacks"}] /\ compared_ahead \in [Nodes -> None .. MaxOthersAhead + 1]
+    /\ last_heard \in [Nodes -> {"none", "holds", "not-held"}] /\ compared_ahead \in [Nodes -> None .. MaxOthersAhead + 1]
     /\ newer_ahead \in [Nodes -> None .. MaxOthersAhead + 1]
     /\ \A x \in Nodes : newer_ahead[x] # None => compared_ahead[x] # None
-    /\ gave_since_compared \in [Nodes -> 0 .. 2] /\ \A x \in Nodes : gave_since_compared[x] = 2 => newer_ahead[x] # None
+    /\ provided_since_compared \in [Nodes -> 0 .. 2] /\ \A x \in Nodes : provided_since_compared[x] = 2 => newer_ahead[x] # None
     /\ losses_at_compared \in [Nodes -> 0 .. MaxLosses] /\ losses_at_newer \in [Nodes -> 0 .. MaxLosses]
     /\ is_stalled \in [Nodes -> BOOLEAN]
-    /\ received_pieces \subseteq Pieces /\ needless_move \in BOOLEAN
+    /\ received_pieces \subseteq Pieces /\ needless_switch \in BOOLEAN
     /\ losses \in 0 .. MaxLosses /\ withheld \in 0 .. MaxWithholds /\ failed_reads \in 0 .. MaxFailedReads
 
-\* a value a node goes on holding in its storage, and gives, is taken, however long the reads
+\* a value a node goes on holding in its storage, and provides, is taken, however long the reads
 Fetched == FetchedWhenHeld(\E x \in Nodes : CanProvide(x), HasValue)
 
-\* the fetcher moves no node that would give it the value to the end of the turn, but where two datagrams were lost
+\* the fetcher moves no node that would provide it the value to the end of the round, but where two datagrams were lost
 \* since the first of the two answers it compares
-NoNeedlessMove == ~needless_move
+NoNeedlessSwitch == ~needless_switch
 
 =============================================================================

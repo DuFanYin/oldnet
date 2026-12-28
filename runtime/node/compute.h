@@ -19,7 +19,7 @@
 #include "model/run/cpu_backend.h"
 #include "model/run/runner.h"
 #include "protocol/node/node.h"
-#include "runtime/event_gate.h"
+#include "runtime/input_gate.h"
 #include "runtime/log.h"
 #include "runtime/node/allreduce_wait.h"
 #include "runtime/node/cpu_turns.h"
@@ -31,7 +31,7 @@
 namespace runtime {
 
 // Each request has a thread of its own, which does what the protocol asks of the request, in order. One of them at a
-// time holds the node's CPU, and with it the shard (ShardSlot::Held). A step lets the CPU go while it waits at an
+// time holds the node's CPU, and with it the shard (ShardSlot::ShardOnCpu). A step yields the CPU while it waits at an
 // all-reduce, and between two ops when a step that goes first waits for it, so requests never wait for each other in a
 // circle. The head's rows that other nodes' steps ask for are computed on one more thread.
 //
@@ -41,12 +41,12 @@ class RealCompute final : public protocol::ComputeSide {
 public:
 	// storage_thread: the node's, where a load waits its turn. make_device: makes what a loaded shard's steps are
 	// computed on. None: the host.
-	RealCompute(const RunPlan &plan, int id, EventGate &gate, DiskStorage &disk, StorageThread &storage_thread,
+	RealCompute(const RunPlan &plan, int id, InputGate &gate, DiskStorage &storage, StorageThread &storage_thread,
 		model::MakeComputeDevice make_device = {});
 	// Every request's thread ends, its KV cache dropped. What they still answer is not run.
 	~RealCompute() override;
 
-	// Its answers go to this node from now on, each an event at the gate. Called before the node starts.
+	// Its answers go to this node from now on, each an input at the gate. Called before the node starts.
 	void start(protocol::Node &node);
 
 	void compute_step(protocol::StepJob &&job) override;
@@ -58,8 +58,8 @@ public:
 	void load_shard(int shard, uint32_t load_epoch) override;
 
 	const ShardSlot &shard_slot() const { return slot_; }
-	size_t runs_held() const { return requests_.size(); }  // the runs that it keeps a KV cache for
-	size_t graphs_kept_bytes() const;                      // as the last step or drop left them
+	size_t count_kv_caches() const { return requests_.size(); }  // the runs that it keeps a KV cache for
+	size_t graphs_kept_bytes() const;                            // as the last step or drop left them
 	// The counts line (runtime/log.h): the decode steps' times (decode_), the prompt's (prompt_), and the graphs
 	// that the shard's Runner keeps, since the shard was loaded (graphs_, model/run/graph_cache.h).
 	std::string counts_line() const;
@@ -75,27 +75,27 @@ private:
 		std::mutex mutex;
 		std::condition_variable changed;
 		std::deque<ComputeOp> ops;
-		uint64_t cut = 0;  // the ops before this one are left
-		AllreduceWait allreduce_wait{ mutex, changed, cut };
+		uint64_t first_wanted_op = 0;  // the ops before this one are left
+		AllreduceWait allreduce_wait{ mutex, changed, first_wanted_op };
 		std::atomic<bool> is_finished{ false };
 		std::thread thread;
 		// the thread's own
 		std::unique_ptr<model::KvCache> kv_cache;
-		ggml_backend_t backend = nullptr;  // its steps', if they may let the CPU go mid-graph (CpuTurn)
+		ggml_backend_t backend = nullptr;  // its steps', if they may yield the CPU mid-graph (CpuTurn)
 	};
 	// A step under way, on its request's thread, with the CPU held.
 	struct Step {
 		RequestThread &request;
 		const uint64_t op_number;
 		const protocol::StepJob &job;
-		ShardSlot::Held &shard;
+		ShardSlot::ShardOnCpu &shard;
 		const protocol::Ticket ticket;  // what its answers carry
 		uint64_t began_at = 0;
 		uint64_t head_wait_ns = 0;  // at the head's all-reduce, which comes after what the Runner does
 		uint64_t cpu_wait_ns = 0;   // for the CPU: part of the waits
 	};
-	class StepExchange;   // a step's all-reduces and what it hands on (compute.cpp)
-	class MidGraphYield;  // it lets the CPU go between two ops (compute.cpp)
+	class StepExchange;   // a step's all-reduces and its output (compute.cpp)
+	class MidGraphYield;  // it yields the CPU between two ops (compute.cpp)
 	class CoreEvents;     // says what the node's core is at (compute.cpp)
 	struct HeadJob {      // the head's rows for a step of another node
 		protocol::RunId run;
@@ -145,11 +145,11 @@ private:
 	void compute_heads();
 
 	// ---- whoever holds the CPU
-	std::vector<char> best_of_head(const ShardSlot::Held &shard, const float *input, size_t floats,
+	std::vector<char> best_of_head(const ShardSlot::ShardOnCpu &shard, const float *input, size_t floats,
 		const protocol::RequestId &request, int32_t step);
-	void record_graphs(const ShardSlot::Held &shard);
+	void record_graphs(const ShardSlot::ShardOnCpu &shard);
 
-	void answer(protocol::ComputeAnswer &&answer);  // to the protocol: an event at the gate, on the loop's thread
+	void answer(protocol::ComputeAnswer &&answer);  // to the protocol: an input at the gate, on the loop's thread
 	// An event: what the compute side was given for a step is not what the step takes.
 	template <class... A> void log_wrong(std::format_string<A...> format, A &&...args)
 	{
@@ -158,8 +158,8 @@ private:
 
 	const RunPlan &plan_;
 	const int id_;
-	EventGate &gate_;
-	DiskStorage &disk_;
+	InputGate &gate_;
+	DiskStorage &storage_;
 	protocol::Node *node_ = nullptr;
 
 	// the loop's

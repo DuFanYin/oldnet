@@ -4,7 +4,7 @@
 
 namespace protocol {
 
-void ReadsForPeers::request_read(const ValueName &name, Priority priority, uint64_t now)
+void ReadsForPeers::queue_read(const ValueName &name, Priority priority, uint64_t now)
 {
 	if (started_.count({ priority, name }))
 		return;

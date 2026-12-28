@@ -1,6 +1,6 @@
-// The fetching side of a node: what each local store lacks (missing_values.h), which node is asked for it, and the
-// pieces that arrive, until the whole value is in its store. At each reconcile it returns the asks for the node to
-// send.
+// The fetching side of a node: what each local place lacks (missing_values.h), which node is asked for it, and the
+// pieces that arrive, until the whole value is in its local place. At each reconcile it returns the asks for the node
+// to send.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -79,7 +79,7 @@ template <class StartDatagram, class Send> void pack_asks(OutgoingAsks &&asks, S
 class Fetcher {
 public:
 	struct PieceResult {
-		bool is_accepted = false;
+		bool is_used = false;
 		bool needs_reconcile = false;
 	};
 
@@ -88,13 +88,13 @@ public:
 		ChangeList &changes);
 	void attach(FetchHook *hook) { hook_ = hook; }
 	// The lane's run was replaced or ended: everything about its fetches is dropped. on_demand_values: what the run
-	// that takes its place makes for other nodes (nullptr: there is no run).
+	// that takes its place produces for other nodes (nullptr: there is no run).
 	void on_run_changed(const OnDemandValues *on_demand_values);
 	// Updates what is missing and returns the asks that are due: for the weights, then the run, then the headers.
 	// changes: what changed since the last call. should_pull_first_copy: ShardPeers::should_pull_first_copy.
 	OutgoingAsks make_asks(const ChangeList &changes, bool should_pull_first_copy, uint64_t now);
-	// A piece arrived from this node in this incarnation. It goes to every local store that accepts the name and is
-	// fetching it. is_accepted: at least one of them took it. needs_reconcile: the node must reconcile, because the
+	// A piece arrived from this node in this incarnation. It goes to every local place that accepts the name and is
+	// fetching it. is_used: at least one of them took it. needs_reconcile: the node must reconcile, because the
 	// value is complete, more of it is due at once, or a loss deadline has passed.
 	PieceResult take_piece(const Piece &piece, int32_t sender, const Incarnation &incarnation, uint64_t now);
 	// The endpoint, a node or a requester, said how much of a request it has. What the headers lack of it can be
@@ -103,17 +103,17 @@ public:
 	{
 		header_sources_.record_report(request_headers_, endpoint, report);
 	}
-	// Each answer goes to the local stores that accept its name.
+	// Each answer goes to the local places that accept its name.
 	void record_answers(const Datagram &datagram);
 	const Holders &holders() const { return holders_; }
 	// Whether this value is being fetched with a provider slot (needs_slot).
 	bool is_fetched_with_slot(const ValueName &name) const;
-	const FetchTable *find_table(LocalStore store) const;  // nullptr: there is no run
-	const ProviderSlots &slots() const { return slots_; }  // for tests: no message says how many are taken
-	FetchTable::DuplicateCounts duplicate_counts() const;  // over all local stores and all runs so far
-	// The bytes of the values arriving in pieces, over all local stores.
+	const FetchTable *find_table(LocalPlace local_place) const;  // nullptr: there is no run
+	const ProviderSlots &slots() const { return slots_; }        // for tests: no message says how many are taken
+	FetchTable::DuplicateCounts duplicate_counts() const;        // over all local places and all runs so far
+	// The bytes of the values arriving in pieces, over all local places.
 	uint64_t memory_bytes() const;
-	// How many values are being fetched over all local stores, and the most there can be (missing_values.h).
+	// How many values are being fetched over all local places, and the most there can be (missing_values.h).
 	size_t asked_name_count() const;
 	static uint64_t max_asked_names(const Layout &layout, const GroupConfig &group_config, int tokens)
 	{
@@ -123,8 +123,8 @@ public:
 	// Memory budget: the fetches of that many values, and the pieces of the requests arriving, one from each
 	// requester. The pieces of run values and of weights are in the budgets of the run and of the weights.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config, int tokens);
-	// As text: what this local store is fetching, and from whom (empty: nothing).
-	std::string describe_waiting(LocalStore store, uint64_t now) const;
+	// As text: what this local place is fetching, and from whom (empty: nothing).
+	std::string describe_waiting(LocalPlace local_place, uint64_t now) const;
 
 private:
 	// What is fetched for the lane's run. key: what `inputs` was last laid out from.
@@ -138,31 +138,31 @@ private:
 		CacheKey<MissingValuesKey> key;
 	};
 
-	FetchTable *find_table(LocalStore store)
+	FetchTable *find_table(LocalPlace local_place)
 	{
-		return const_cast<FetchTable *>(std::as_const(*this).find_table(store));
+		return const_cast<FetchTable *>(std::as_const(*this).find_table(local_place));
 	}
 	// Updates the run's FetchTable. weights_slot_count: WeightsToFetch::slot_count.
 	void update_run_missing(const ChangeList &changes, int weights_slot_count, uint64_t now);
-	// Shortens the suspension of the fetches that these stored values make due sooner (FetchHook::on_value_stored).
+	// Shortens the suspension of the fetches that these stored values make due sooner (FetchHook::on_value_put).
 	void limit_suspensions_for(const std::vector<ValueName> &run_value_puts, uint64_t now);
 
-	// Asks for every value of this local store that is due. changed_nodes: ChangeList::changed_nodes.
+	// Asks for every value of this local place that is due. changed_nodes: ChangeList::changed_nodes.
 	void ask_due_values(
-		OutgoingAsks &out, LocalStore store, const std::vector<int32_t> &changed_nodes, uint64_t now);
+		OutgoingAsks &out, LocalPlace local_place, const std::vector<int32_t> &changed_nodes, uint64_t now);
 	// One attempt to fetch a value that is due. A holder is asked every time. A producer that keeps the ask is
 	// asked again only if the hook says so or there is something new to tell it.
-	void ask_value(OutgoingAsks &out, LocalStore store, FetchState &fetch, uint64_t now);
+	void ask_value(OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, uint64_t now);
 	// Probes the nodes besides the one asked (no_node: nobody is asked) that this value may be asked of later.
 	void probe_other_nodes(OutgoingAsks &out, const MissingValue &missing_value, const FetchState &fetch,
 		int32_t asked_node, uint64_t now) const;
 	// The producer keeps the ask, and there is nothing new to tell it: only the extra nodes are asked, for the
 	// value's first window. The fetch is suspended for as long as the hook says, at most one refresh interval.
 	void wait_for_producer(
-		OutgoingAsks &out, LocalStore store, FetchState &fetch, const FetchTarget &target, uint64_t now);
+		OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const FetchTarget &target, uint64_t now);
 	// Sends the node asked the asks for the missing pieces of the window, and to a producer also those to repeat
 	// with them (FetchHook::take_asks_to_repeat). Then asks the extra nodes for the same window.
-	void send_asks(OutgoingAsks &out, LocalStore store, FetchState &fetch, const FetchTarget &target,
+	void send_asks(OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const FetchTarget &target,
 		const FetchState::LostPieces &lost, bool says_something_new, uint64_t now);
 	// Asks each of these nodes but excluded_node whether it is there, if that is due (Holders::should_probe).
 	void probe_nodes(
@@ -171,21 +171,21 @@ private:
 	// slot; else, for an input of the head's partial sum, the node that asked for that partial sum, while it can be
 	// asked; else the next candidate of the round. If the value is asked only from its likely holder, none but the
 	// first applies.
-	FetchTarget choose_target(LocalStore store, const FetchState &fetch, uint64_t now) const;
+	FetchTarget choose_target(LocalPlace local_place, const FetchState &fetch, uint64_t now) const;
 	// The same, and stores how far the round came. A finished round starts again once a retry interval has passed
 	// since a node was last asked.
-	FetchTarget take_target(LocalStore store, FetchState &fetch, uint64_t now);
+	FetchTarget take_target(LocalPlace local_place, FetchState &fetch, uint64_t now);
 	// The node asked is not known to hold the value, so others may be asked for it as well
 	// (FetchHook::choose_extra_search). extra_ask: the ask to send. It must have only_if_held set, so that none of
 	// them keeps the ask or produces the value.
 	void ask_extra_nodes(
-		OutgoingAsks &out, LocalStore store, FetchState &fetch, const Ask &extra_ask, uint64_t now);
+		OutgoingAsks &out, LocalPlace local_place, FetchState &fetch, const Ask &extra_ask, uint64_t now);
 
-	// For one local store that accepts the name.
-	PieceResult take_piece_for(
-		LocalStore store, const Piece &piece, int32_t sender, const Incarnation &incarnation, uint64_t now);
-	// Gives a complete value to its store.
-	void store_value(LocalStore store, const ValueName &name, std::vector<char> &&bytes);
+	// For one local place that accepts the name.
+	PieceResult take_piece_for(LocalPlace local_place, const Piece &piece, int32_t sender,
+		const Incarnation &incarnation, uint64_t now);
+	// Gives a complete value to its local place.
+	void put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes);
 
 	const Env &env_;
 	const Verifier &verify_;
@@ -203,7 +203,7 @@ private:
 
 	// ---- its own state
 	Holders holders_;
-	// Shared by all local stores. It outlives the run and a move to another shard: what was asked for before may
+	// Shared by all local places. It outlives the run and a move to another shard: what was asked for before may
 	// still arrive.
 	ProviderSlots slots_{ env_.max_providers() };
 	FetchTable weights_table_{ &slots_ };  // weights and tables

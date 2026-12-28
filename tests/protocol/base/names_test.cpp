@@ -21,7 +21,7 @@ TEST(names_are_printed_in_their_notation)
 }
 
 // The order is by stage or shard, slice, all-reduce and kind, then by step, and by request last.
-TEST(names_are_ordered_by_kind_place_step_and_request)
+TEST(names_are_ordered_by_place_slice_allreduce_kind_step_and_request)
 {
 	const RequestId earlier{ 640, 7 }, later{ 641, 7 };
 	CHECK(stage_output_name(later, 0, 1) < stage_output_name(earlier, 0, 2));

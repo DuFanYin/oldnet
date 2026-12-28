@@ -34,7 +34,7 @@ void KvCache::init(const Model &m, ggml_backend_t be, int n_ctx_)
 	const Hparams &hp = m.shard.shard_hparams;  // this node's share of the heads
 	n_ctx = kv_cache_cells(n_ctx_);
 	const ShardKey of = m.shard.key();
-	ggml_init_params ip = { ggml_tensor_overhead() * (LayerCache::tensors_most * (of.last - of.first + 1) + 1),
+	ggml_init_params ip = { ggml_tensor_overhead() * (LayerCache::max_tensors * (of.last - of.first + 1) + 1),
 		nullptr, true };
 	ctx = ggml_init(ip);
 	conv.assign(hp.n_layer, nullptr);
@@ -66,7 +66,7 @@ void KvCache::init(const Model &m, ggml_backend_t be, int n_ctx_)
 KvCache::~KvCache()
 {
 	if (watch)
-		watch->gone(*this);
+		watch->on_destroyed(*this);
 	if (buf)
 		ggml_backend_buffer_free(buf);
 	if (ctx)

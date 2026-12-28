@@ -1,6 +1,6 @@
-/* The page's look, all of its colours here: black, neutral greys and one off-white, fine lines, small spaced capitals in a
-   fixed-width face, and two colours, a meaning each (mint: at work, and the tokens that come of it; rose: what is lacking,
-   and what stops for it). figure.js and main.js read the colours from these variables. */
+/* The page's look, all of its colors here: black, neutral greys and one off-white, fine lines, small spaced capitals in a
+   fixed-width face, and two colors, a meaning each (mint: at work, and the tokens that come of it; rose: what is lacking,
+   and what stops for it). figure.js and main.js read the colors from these variables. */
 :root {
   --ground: #0b0b0c;
   --panel: #161617;
@@ -93,7 +93,7 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 #data { margin-top: auto; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 12px 0 14px; font-size: 9px; letter-spacing: 0.14em; color: var(--dim); }
 #data b { font-weight: 400; font-size: 10px; padding: 4px 8px; border: 1px solid var(--line-strong); color: var(--text); }
 #data.emulation b { color: var(--ground); background: var(--dim); border-color: var(--dim); }
-/* the one that is filled in its column, and without light or colour: those are the state's */
+/* the one that is filled in its column, and without light or color: those are the state's */
 #play { width: 100%; display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--ground); background: var(--dim); border-color: var(--dim); font-weight: 600; letter-spacing: 0.12em; }
 #play:hover { color: var(--ground); background: var(--lit); border-color: var(--lit); }
 #play i { width: 9px; height: 11px; background: var(--ground); clip-path: polygon(0 0, 100% 50%, 0 100%); }

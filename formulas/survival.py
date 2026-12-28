@@ -51,15 +51,15 @@ def keeps_at_least(sizes, X, j):
     return Fraction(poly[X], comb(sum(sizes), X)) if len(poly) > X else Fraction(0)
 
 
-def worst_block(N, c, X, most=5):
+def worst_block(N, c, X, max_left=5):
     """Of the kill sets the request survives, the share whose worst block is left with 1, 2, ... most - 1, most or
     more."""
     sizes = block_sizes(N, S, c)
-    at = [keeps_at_least(sizes, X, j) for j in range(1, most + 1)] + [0]
-    return [float((at[j] - at[j + 1]) / at[0]) for j in range(most)]
+    at = [keeps_at_least(sizes, X, j) for j in range(1, max_left + 1)] + [0]
+    return [float((at[j] - at[j + 1]) / at[0]) for j in range(max_left)]
 
 
-def all_gone(N, X, n):
+def all_killed(N, X, n):
     """The odds that n nodes given are all among the X of N killed."""
     return Fraction(comb(N - n, X - n), comb(N, X))
 
@@ -69,7 +69,7 @@ def most_of(N, X, n):
     return Fraction(sum(comb(n, a) * comb(N - n, X - a) for a in range((n + 1) // 2)), comb(N, X))
 
 
-def most_killed(odds_of, N, want):
+def max_killed(odds_of, N, want):
     """The most of N nodes killed with which odds_of(X), which falls as X grows, is at least `want`."""
     lo, hi = 0, N
     while lo < hi:
@@ -83,32 +83,32 @@ def compared():
     N, k = N_LARGE, N_LARGE // S
     majorities = lambda X: keeps_at_least(home_counts(N, S), X, k // 2 + 1)  # noqa: E731
     five = lambda X: most_of(N, X, 5)  # noqa: E731
-    blocks = block_sizes(N, S, facts.STORE)
+    blocks = block_sizes(N, S, facts.SHARDS_PER_NODE)
     half, three = N // 2, N * 3 // 4
     facts.say("fails_1600_kill_800", f"{float(1 - keeps_at_least(blocks, half, 1)):.1e}", "half killed: not finished")
     for name, odds, what in (
         ("shard_majorities", majorities, "each shard's nodes a majority of themselves"),
         ("five_decide", five, "a majority of five given nodes left"),
     ):
-        most = most_killed(odds, N, Fraction(99, 100))
-        facts.say(f"{name}_most_99", f"{most / N * 100:.1f}%", f"{what}: the most killed for 99%")
+        max_killed_count = max_killed(odds, N, Fraction(99, 100))
+        facts.say(f"{name}_most_99", f"{max_killed_count / N * 100:.1f}%", f"{what}: the most killed for 99%")
         facts.say(f"{name}_kill_half", f"{float(odds(half)):.2f}", "... half killed")
     kept = float(keeps_at_least(home_counts(N, S), half, 1))
     facts.say("none_emptied_1600_kill_800", f"{kept:.0e}", "half killed: every shard keeps a node, none has to move")
     for name, n in (("all", N // G), ("one_a_shard", P)):
-        gone = float(1 - (1 - all_gone(N, three, n)) ** G)
+        gone = float(1 - (1 - all_killed(N, three, n)) ** G)
         facts.say(f"a_stages_logs_gone_{name}", f"{gone:.0e}" if gone < 1e-3 else f"{gone * 100:.0f}%", f"on {n} nodes")
 
 
 def main():
-    C = facts.STORE
-    facts.head(f"{S} shards, each node storing {C}; nodes drawn at random and killed at once")
+    C = facts.SHARDS_PER_NODE
+    facts.print_heading(f"{S} shards, each node storing {C}; nodes drawn at random and killed at once")
     X = N_LARGE * 3 // 4  # three quarters
     facts.say(
         "finish_1600_kill_1200", f"{facts.odds(N_LARGE, C, X) * 100:.2f}%", "the request finishes (survival-odds)"
     )
     for N in (N_LARGE, N_640):
-        m = facts.most(N, C, 0.99)
+        m = facts.max_killed(N, C, 0.99)
         facts.say(f"most_killed_99_{N}", m, f"the most of {N} killed for 99% to finish (survival-odds)")
         facts.say(f"most_killed_99_{N}_share", f"{m / N * 100:.1f}%")
     kept = float(keeps_at_least(home_counts(N_LARGE, S), X, 1))

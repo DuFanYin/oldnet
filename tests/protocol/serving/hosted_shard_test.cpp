@@ -9,9 +9,9 @@ using namespace protocol;
 
 namespace {
 
-struct Store : NodeStorage {
+struct Storage : NodeStorage {
 	std::vector<ValueName> stored_objects;
-	void mark_object_stored(const ValueName &object) override { stored_objects.push_back(object); }
+	void record_object_stored(const ValueName &object) override { stored_objects.push_back(object); }
 };
 
 // each shard's weights and each stage's tables are one range
@@ -28,14 +28,14 @@ GroupConfig make_group_config(const Layout &layout)
 }
 
 // Pulls until nothing is left to pull. Returns the objects in order, first the one that was being pulled already.
-std::vector<ValueName> finish_pulls(HostedShard &hosted_shard, Store &storage)
+std::vector<ValueName> finish_pulls(HostedShard &hosted_shard, Storage &storage)
 {
 	std::vector<ValueName> objects;
 	for (int i = 0; i < 64 && (hosted_shard.pull_progress() || hosted_shard.start_pull()); i++) {
 		objects.push_back(hosted_shard.pull_progress()->object);
 		for (const ValueName &range : hosted_shard.ranges_to_fetch(64)) {
 			hosted_shard.write_range(range, std::vector<char>(8), storage);
-			hosted_shard.mark_range_written(range, storage);
+			hosted_shard.record_range_written(range, storage);
 		}
 	}
 	return objects;
@@ -47,7 +47,7 @@ TEST(hosted_shard_pulls_its_shard_then_its_block_then_its_tables)
 {
 	const Layout layout = make_block_layout(3, 3, 22, 3);  // node 0 stores shards 0 to 2 and stage 0's tables
 	const GroupConfig group_config = make_group_config(layout);
-	Store storage;
+	Storage storage;
 	const Env env{ 0, layout, group_config, Timing{}, 0 };
 	HostedShard hosted_shard(env);
 	hosted_shard.move_to_shard(0);
@@ -74,7 +74,7 @@ TEST(hosted_shard_pulls_the_current_shard_before_all_others)
 	Layout layout = make_block_layout(3, 2, 6, 3);  // node 2 (home shard 2, on stage 1) stores shards 0 to 2
 	layout.table_stages = { 0, 1 };                 // so node 2 stores both stages' tables
 	const GroupConfig group_config = make_group_config(layout);
-	Store storage;
+	Storage storage;
 	const Env env_on_shard{ 2, layout, group_config, Timing{}, 0 };
 	HostedShard on_shard(env_on_shard);
 	on_shard.move_to_shard(2);
@@ -108,7 +108,7 @@ TEST(hosted_shard_asks_for_no_new_range_while_two_wait_to_be_written)
 	const Env env{ 0, layout, group_config, Timing{}, 0 };
 	HostedShard hosted_shard(env);
 	hosted_shard.move_to_shard(0);
-	Store storage;
+	Storage storage;
 	CHECK(hosted_shard.start_pull() && hosted_shard.pull_progress()->object == weights_name(0, 0));
 	const auto range = [](int32_t index) {
 		ValueName name = weights_name(0, 0);
@@ -129,6 +129,6 @@ TEST(hosted_shard_asks_for_no_new_range_while_two_wait_to_be_written)
 	CHECK(missing() == (std::vector<int32_t>{ 2, 3, 4 }));
 	hosted_shard.write_range(range(3), std::vector<char>(8), storage);
 	CHECK(missing() == (std::vector<int32_t>{ 2, 4 }));
-	hosted_shard.mark_range_written(range(0), storage);  // one is written: a new one is asked
+	hosted_shard.record_range_written(range(0), storage);  // one is written: a new one is asked
 	CHECK(missing() == (std::vector<int32_t>{ 2, 4, 5 }));
 }

@@ -1,9 +1,9 @@
 """The emulated network, pure: the nodes on a wide-area network, each on a link of its own, and how tc shapes it.
 
 Every node reaches every other directly, as hosts across the internet do: one router (the namespace "wan") stands for
-the network between them, and each node is joined to it by a veth pair of its own, a /31. A node's link up is its end's
-way out (the network's one-way delay and jitter, its loss, the link's rate up); its link down is the router's end's way
-out (the rate down). So a packet from node a to node b takes a's link up, the delay, and b's link down, as in the
+the network between them, and each node is joined to it by a veth pair of its own, a /31. A node's uplink is its end's
+way out (the network's one-way delay and jitter, its loss, the link's rate up); its downlink is the router's end's way
+out (the rate down). So a packet from node a to node b takes a's uplink, the delay, and b's downlink, as in the
 simulator's network (simulator/network/network.h).
 
 Each end of a pair has one netem qdisc. The link's "shaping" is the configured link dilated (dilate()): its delay there
@@ -11,7 +11,7 @@ is netem's, the configured delay and the jitter's mean, and its jitter netem's s
 uniformly from delay - jitter to delay + jitter: the configured delay plus 0 to twice the mean, the simulator's draw).
 With a rate netem sends a link's packets in order, jitter and all: it draws a packet's delay first, and the packet does
 not leave before the one queued ahead of it has, whoever each is for (netem_times()). The simulator's network sends
-them the other way round: a packet leaves the link up after the one before it, then crosses on its own, kept behind
+them the other way round: a packet leaves the uplink after the one before it, then crosses on its own, kept behind
 only those of its own path (model_times()). Packets that never wait cross alike under both. Of a burst a node sends at
 once, the time until all of it is across has the same distribution under both (netem's with the draws in one order is
 the simulator's with them reversed); one packet of it crosses, under netem, up to the jitter's range (twice its mean)
@@ -34,9 +34,9 @@ import re
 # (device/network.h, emulator.system_link()), which loses packets one at a time.
 LINK_KEYS = ("up", "down", "delay", "jitter", "loss", "burst")
 BURST = 1
-NODE_NET = ipaddress.ip_network("10.1.0.0/16")   # a /31 a node: the router's end, then the node's
+NODE_NETWORK = ipaddress.ip_network("10.1.0.0/16")   # a /31 a node: the router's end, then the node's
 WAN = "wan"                                      # the router's namespace
-NS_RE = re.compile(r"^(n\d+|wan)$")              # the emulator's namespaces: the nodes and the router
+NETNS_RE = re.compile(r"^(n\d+|wan)$")              # the emulator's namespaces: the nodes and the router
 NODE_DEV = "eth0"                                # a node's end of its link
 IFNAME_MAX = 15
 CUT_TABLE = 1000    # the routing tables of the cuts in the router's namespace: two each, from this one on
@@ -92,7 +92,7 @@ def dilate(link, f):
 
 
 def netem_times(packets, rate_bps):
-    """When each packet has crossed a link up as netem shapes it with a rate (sch_netem.c, netem_enqueue).
+    """When each packet has crossed an uplink as netem shapes it with a rate (sch_netem.c, netem_enqueue).
     packets: [(sent, the delay drawn, bytes, to)] in the order sent, times in seconds."""
     out, last = [], 0.0
     for sent, delay, size, _ in packets:
@@ -102,7 +102,7 @@ def netem_times(packets, rate_bps):
 
 
 def netem_mean_crossed(sizes, delay, spread, rate_bps, steps=4000):
-    """The mean time (s) after which the last of the packets handed to a quiet link up at once (a datagram's frames)
+    """The mean time (s) after which the last of the packets handed to an idle uplink at once (a datagram's frames)
     has crossed it, as netem_times() gives it, a delay drawn for each evenly within spread of delay: the last has
     crossed at the latest, over the packets, of a packet's delay and the bytes from it on going out one after
     another. So a datagram of several frames takes longer than one delay and its bytes: it waits for the latest of
@@ -132,7 +132,7 @@ def model_times(packets, rate_bps):
 
 
 def loss_args(up):
-    """netem's loss for a link up: none, at random, or in runs"""
+    """netem's loss for an uplink: none, at random, or in runs"""
     loss = float(up["loss"].rstrip("%")) / 100
     if loss <= 0:
         return []
@@ -164,10 +164,10 @@ def build(nodes):
     """The network of nodes (emulator/config.py's, given "id" and "ns"; this sets their "ip" and "gateway", the
     router's end): a veth pair from each node to the router, eth0 at the node, n<id> at the router, each a link as the
     cluster's (its "link", and its "shaping": what tc gets of it, dilated)."""
-    if 2 * len(nodes) > NODE_NET.num_addresses:
-        raise ValueError(f"{len(nodes)} nodes' /31s do not fit in {NODE_NET}")
+    if 2 * len(nodes) > NODE_NETWORK.num_addresses:
+        raise ValueError(f"{len(nodes)} nodes' /31s do not fit in {NODE_NETWORK}")
     links = []
-    for n, net in zip(nodes, NODE_NET.subnets(new_prefix=31), strict=False):
+    for n, net in zip(nodes, NODE_NETWORK.subnets(new_prefix=31), strict=False):
         gateway, ip = str(net[0]), str(net[1])
         n["ip"], n["gateway"] = ip, gateway
         links.append({"ends": [{"ns": n["ns"], "dev": NODE_DEV, "ip": ip, "mac": mac_of(ip)},
@@ -191,15 +191,15 @@ def neighbours(net):
 
 
 def shaping(cluster):
-    """{ns: tc lines}: a netem qdisc on each end of every link, the node's its link up, the router's its link down"""
-    by_ns = {}
+    """{ns: tc lines}: a netem qdisc on each end of every link, the node's its uplink, the router's its downlink"""
+    by_netns = {}
     sh = cluster["shaping"]
     for ln in cluster["links"]:
         node, router = ln["ends"]
-        by_ns.setdefault(node["ns"], []).append(f"qdisc replace dev {node['dev']} root netem {up_args(sh['up'])}")
-        by_ns.setdefault(router["ns"], []).append(
+        by_netns.setdefault(node["ns"], []).append(f"qdisc replace dev {node['dev']} root netem {up_args(sh['up'])}")
+        by_netns.setdefault(router["ns"], []).append(
             f"qdisc replace dev {router['dev']} root netem {down_args(sh['down'])}")
-    return by_ns
+    return by_netns
 
 
 def cut_lines(cluster, no, a, b, oneway):

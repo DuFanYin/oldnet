@@ -94,7 +94,7 @@ static std::vector<UnsuitableSetting> unsuitable_settings_or_throw(
 	if (prints && options.account)
 		numbers.print(stdout, chosen);
 	std::vector<UnsuitableSetting> unsuitable;
-	for (const planning::Numbers::Out &failed : numbers.fails) {
+	for (const planning::Numbers::Out &failed : numbers.broken_premises) {
 		if (!options.given.contains("set " + failed.setting))
 			throw std::invalid_argument(std::format(
 				"the settings do not suit the run's conditions: {} (--set {}=... to run so all the same)",
@@ -110,10 +110,10 @@ static std::vector<UnsuitableSetting> unsuitable_settings_or_throw(
 // tables.
 static void report_bytes_ahead_of_weights(SimulatedCluster &cluster, RecoveryPace &pace)
 {
-	cluster.network.on_send = [&pace, group = cluster.env.model.group_id,
+	cluster.network.on_send = [&pace, group_id = cluster.env.model.group_id,
 					  then = std::move(cluster.network.on_send)](
 					  int from, int to, const std::vector<char> &datagram) {
-		const std::optional<ValueKind> piece = find_piece_kind(datagram, group);
+		const std::optional<ValueKind> piece = find_piece_kind(datagram, group_id);
 		const bool is_weights = piece == ValueKind::weights || piece == ValueKind::tables;
 		if (!is_weights)
 			pace.on_sent_ahead_of_weights(from, datagram.size() + device::ip_udp_header_bytes);
@@ -139,7 +139,7 @@ static bool run_to_its_end(
 	SimulatedCluster &cluster, const SimulateOptions &options, const Oracle &oracle, Samples &samples)
 {
 	const auto limit = [&] {
-		return options.time_limit_s > 0 ? s_to_ns(options.time_limit_s) : latest_end_ns(options, cluster);
+		return options.time_limit_s > 0 ? s_to_ns(options.time_limit_s) : latest_end_at(options, cluster);
 	};
 	const auto are_all_over = [&] {
 		return std::all_of(
@@ -176,7 +176,7 @@ static void print_where_nodes_stand(const SimulatedCluster &cluster)
 {
 	for (const SimulatedNode &simulated_node : cluster.nodes) {
 		const Node *process = simulated_node.device.node.get();
-		if (simulated_node.device.power != Power::up || !process || !process->lane().request())
+		if (simulated_node.device.power != Power::running || !process || !process->lane().request())
 			continue;
 		const LaneRecord &lane_record = process->lane().record();
 		std::println(
@@ -273,15 +273,16 @@ static void fill_counts(RunResult &result, const SimulatedCluster &cluster, cons
 	result.max_unwritten_steps = cluster.max_unwritten_steps;
 }
 
-// When the tokens were made; and for each request, when its requester had each token, from when it asked.
+// When the tokens were produced; and for each request, when its requester had each token, from when it asked.
 static void fill_times(RunResult &result, const SimulatedCluster &cluster, const Oracle &oracle)
 {
 	result.end_s = cluster.env.queue.now / 1e9;
-	for (const auto &[request, at] : oracle.last_token_made_at)
-		result.last_request_made_at_s = std::max(result.last_request_made_at_s, at / 1e9);
+	for (const auto &[request, at] : oracle.last_token_produced_at)
+		result.last_request_completed_at_s = std::max(result.last_request_completed_at_s, at / 1e9);
 	const uint32_t first_request = cluster.env.references.begin()->first;
-	if (const auto first = oracle.last_token_made_at.find(first_request); first != oracle.last_token_made_at.end())
-		result.first_request_made_at_s = first->second / 1e9;
+	if (const auto first = oracle.last_token_produced_at.find(first_request);
+		first != oracle.last_token_produced_at.end())
+		result.first_request_completed_at_s = first->second / 1e9;
 	for (const auto &[request, reference] : cluster.env.references) {
 		const Requester *requester = cluster.process_of_request(request);
 		if (!requester || !requester->has_started())
@@ -369,7 +370,7 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		account.attach(cluster, options);
 	result.unsuitable_settings = unsuitable_settings_or_throw(cluster, options, prints);
 	const bool counts_cost = options.protocol_cost >= 0;
-	if (counts_cost && device::thread_counters().counts_instructions_and_cycles())
+	if (counts_cost && device::thread_counters().can_count_instructions_and_cycles())
 		cluster.env.counters = &device::thread_counters();
 	Oracle oracle(cluster, recovery_bound_of(options, cluster.env.layout, cluster.env.settings),
 		rates_of(options, cluster.env.layout, cluster.env.settings));

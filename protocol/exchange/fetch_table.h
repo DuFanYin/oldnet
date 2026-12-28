@@ -1,4 +1,4 @@
-// The values a node is fetching for one of its local stores: the list of what is missing, the state of each fetch, and
+// The values a node is fetching for one of its local places: the list of what is missing, the state of each fetch, and
 // the pieces that have arrived. The caller decides which values are missing and which node is asked.
 #pragma once
 #include <algorithm>
@@ -174,8 +174,8 @@ private:
 	// asked_node_ was asked for pieces of the window and has not said since that it neither holds the value nor
 	// keeps the ask (Answer::is_ask_kept): it may still send them.
 	bool may_still_send_ = false;
-	// The nodes this fetch left while they might still send, by ascending id, at most max_remembered_nodes. A node
-	// dropped from the list counts as one never left.
+	// The nodes this fetch switched from while they might still send, by ascending id, at most
+	// max_remembered_nodes. A node dropped from the list counts as one never switched from.
 	std::vector<int32_t> switched_from_;
 	// How many of those switches came before the value's size was known, and the largest window asked then. They
 	// are counted in DuplicateCounts::left_in_flight once a piece brings the size.
@@ -203,17 +203,17 @@ class FetchTable {
 public:
 	// What take_piece did with a piece.
 	struct PieceResult {
-		bool is_accepted = false;                // it was stored, or it is a parity kept for later
+		bool is_used = false;                    // it was stored, or it is a parity kept for later
 		bool is_first = false;                   // the first piece of its value
-		bool is_stored = false;                  // a missing piece was stored
+		bool is_added = false;                   // a missing piece was stored
 		Priority priority = Priority::step;      // the priority the value was asked with
 		std::optional<std::vector<char>> whole;  // the value's bytes, once complete
 	};
 	// What switching from one node to another cost.
-	// - switches: how often a fetch left a node that might still send pieces of its window.
+	// - switches: how often a fetch switched from a node that might still send pieces of its window.
 	// - left_in_flight: the pieces of those windows, as far as they lie within the value, whether they have arrived
 	//   or not.
-	// - after_switch: duplicate pieces from nodes left that way.
+	// - after_switch: duplicate pieces from nodes switched from that way.
 	// - from_search: duplicate pieces from any other node except the one asked.
 	//
 	// Parities do not count, nor do pieces of a value that is not being fetched.
@@ -235,9 +235,9 @@ public:
 
 	// ---- the missing values, in the order they are asked for: by group, then by place in the group
 	// Call commit() after the last change. It stops fetching each value that no place lists and drops its pieces. A
-	// newly listed value is due at once. A value that arrived whole and is still listed is fetched again: its store
-	// did not take it, or has dropped it since. nullopt: nothing is missing at that place. replace_all: sets the
-	// whole list as one group, and commits.
+	// newly listed value is due at once. A value that arrived whole and is still listed is fetched again: its local
+	// place did not take it, or has dropped it since. nullopt: nothing is missing at that place. replace_all: sets
+	// the whole list as one group, and commits.
 	void resize_groups(size_t count);
 	void resize_group(size_t group, size_t count);
 	void set_missing(size_t group, size_t index, const std::optional<MissingValue> &missing_value);
@@ -306,14 +306,14 @@ public:
 	// afresh after it: nothing leaves before the read ends.
 	void record_answer(const Answer &answer, int32_t node, const Stamp &stamp,
 		const std::array<uint64_t, priority_count> &min_gaps);
-	// Takes a piece that arrived from this node in this incarnation. jitter_span: that of the link from the node.
+	// Takes a piece that arrived from this node in this incarnation. max_jitter: that of the link from the node.
 	//
 	// If the piece is a parity that is kept (PieceAssembly::kept_parity), the pieces of its group that are still
-	// missing after `jitter_span` count as lost. Once half of the window has arrived the fetch is due at once, so
+	// missing after `max_jitter` count as lost. Once half of the window has arrived the fetch is due at once, so
 	// that the next window follows without a gap. The last window of a value is excepted
 	// (PieceAssembly::has_first_half_of_window).
 	PieceResult take_piece(
-		const Piece &piece, int32_t node, const Incarnation &incarnation, uint64_t now, uint64_t jitter_span);
+		const Piece &piece, int32_t node, const Incarnation &incarnation, uint64_t now, uint64_t max_jitter);
 	// Whether some fetch may have reached its loss deadline.
 	bool is_loss_due(uint64_t now) const { return next_loss_deadline_ != 0 && next_loss_deadline_ <= now; }
 	// Everything of the value that is still missing at the deadline counts as lost on the way from the sender. No
@@ -345,14 +345,14 @@ private:
 	std::list<FetchState *> &end_suspension(FetchState &fetch);
 	PieceAssembly &start_assembly(const ValueName &name);  // created if no piece came yet
 	// A missing piece was stored, and others are still missing.
-	void on_piece_stored(FetchState &fetch, const PieceAssembly &assembly, uint64_t now);
+	void on_piece_added(FetchState &fetch, const PieceAssembly &assembly, uint64_t now);
 	// Takes the complete bytes and ends the fetch.
 	std::vector<char> finish_value(std::map<ValueName, FetchState>::iterator entry);
 	// The two cases of record_answer.
 	void record_not_held(FetchState &fetch, int32_t node, bool is_ask_kept);
 	void record_held(FetchState &fetch, const Answer &answer, int32_t node, const Stamp &stamp, uint64_t min_gap);
 
-	// Counts what leaving the node asked for this one may cost (DuplicateCounts). Call it before asked_node_
+	// Counts what switching from the node asked for this one may cost (DuplicateCounts). Call it before asked_node_
 	// changes.
 	void record_switch(FetchState &fetch, int32_t node);
 	// The same for the switches made before the value's size was known. total_bytes: that size.
@@ -360,7 +360,7 @@ private:
 	void count_duplicate(const FetchState &fetch, const Piece &piece, int32_t node);
 
 	// covers_all_missing: every missing piece; else only those in the kept parity's group. The deadline is one
-	// jitter span after the arrival of something that `sender` sent after those pieces: a datagram arrives at most
+	// max jitter after the arrival of something that `sender` sent after those pieces: a datagram arrives at most
 	// that much before one sent ahead of it, so what is still missing by then will not come.
 	//
 	// A deadline for all pieces is never replaced. Until there is one the latest call counts, because only the

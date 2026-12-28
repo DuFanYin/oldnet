@@ -34,7 +34,7 @@ struct OpSamples {
 	uint64_t single_op_instructions = UINT64_MAX;
 	// The least of several runs of the same steps, beyond what running an op alone takes (single_op_ns: of the
 	// CPU). A kind that no step of some size had takes the cost of the nearest size.
-	static OpCosts make_least_costs(const std::vector<OpSamples> &runs, int max_tokens, uint64_t single_op_ns);
+	static OpCosts make_min_costs(const std::vector<OpSamples> &runs, int max_tokens, uint64_t single_op_ns);
 };
 
 // How busy the other hardware thread of this thread's core was since start: for the log beside what was measured.

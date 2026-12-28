@@ -30,11 +30,12 @@ ModelShape::StageShape stage_shape(
 		shape.allreduces.push_back(bytes_per_token(allreduce));
 	if (plan.handoff)
 		shape.handoff = bytes_per_token(*plan.handoff);
-	shape.output_bytes_per_token = stage + 1 < stages.G() ? data.hand_token : data.embd_token;
+	shape.output_bytes_per_token =
+		stage + 1 < stages.G() ? data.stage_output_bytes_per_token : data.embd_bytes_per_token;
 	const bool reads_ple =
 		std::ranges::any_of(hparams.ple_layers, [&](int64_t layer) { return layer >= first && layer < end; });
 	shape.row_history_tokens = reads_ple ? hparams.ple_ngram - 1 : 0;
-	shape.weights_bytes = budget.node.at((size_t)stage).stage.held;
+	shape.weights_bytes = budget.node.at((size_t)stage).stage.weights;
 	shape.tables_bytes = budget.node.at((size_t)stage).stage.tables;
 	return shape;
 }

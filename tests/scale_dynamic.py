@@ -5,7 +5,7 @@ with three quarters of the nodes killed at random at 30 s. The simulator counts 
 (--protocol-cost).
 
   tests/scale_dynamic.py <simulate> <out dir>   exit 0 if, of each kind of input, the costliest takes at most
-                                                GROWTH_MOST times as many instructions at 1600 nodes as at 320, and no
+                                                MAX_GROWTH times as many instructions at 1600 nodes as at 320, and no
                                                 input takes a device's core more than a tenth of a refresh interval;
                                                 else 1, with each that does. A run's output is in <out dir>/<nodes>.txt,
                                                 its events in <nodes>.events
@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from common import line  # noqa: E402
 
 COPIES = (1, 3, 5)
-GROWTH_MOST = 1.5	# from the fewest nodes to the most
+MAX_GROWTH = 1.5	# from the fewest nodes to the most
 POLL_MS = 1000
 
 
@@ -36,11 +36,12 @@ def run(simulate, out, k):
     (out / f"{nodes}.txt").write_text(subprocess.run(args, capture_output=True, text=True, cwd=ROOT).stdout)
     with open(out / f"{nodes}.events") as f:
         said = [x for x in map(line.read, (s for s in f if ": counts inputs " in s)) if x]
-    most = {kind: max((x.values[kind], x.number) for x in said) for kind in (said[0].values if said else ())}
-    if not most or not most["core_ns"][0]:
+    max_instructions = {kind: max((x.values[kind], x.number) for x in said)
+                        for kind in (said[0].values if said else ())}
+    if not max_instructions or not max_instructions["core_ns"][0]:
         return nodes, None
-    ns, _ = most.pop("core_ns")
-    return nodes, (most, ns / 1e6)
+    ns, _ = max_instructions.pop("core_ns")
+    return nodes, (max_instructions, ns / 1e6)
 
 
 def main(simulate, out):
@@ -52,13 +53,14 @@ def main(simulate, out):
     if errors:
         print(*errors, sep="\n")
         return 1
-    least, most = min(got), max(got)
-    for kind in got[least][0]:
-        a, b = got[least][0][kind][0], got[most][0][kind][0]
+    min_node_count, max_node_count = min(got), max(got)
+    for kind in got[min_node_count][0]:
+        a, b = got[min_node_count][0][kind][0], got[max_node_count][0][kind][0]
         print(f"{kind}: an input's instructions at the most (and the device), " +
               ", ".join(f"{n} nodes {got[n][0][kind][0]} ({got[n][0][kind][1]})" for n in sorted(got)))
-        if a and b > GROWTH_MOST * a:
-            errors.append(f"{kind}: {b / a:.2f} times as many instructions at {most} nodes as at {least}")
+        if a and b > MAX_GROWTH * a:
+            errors.append(f"{kind}: {b / a:.2f} times as many instructions at {max_node_count} nodes as at "
+                          f"{min_node_count}")
     for n, (_by, ms) in sorted(got.items()):
         if ms > POLL_MS / 10:
             errors.append(f"{n} nodes: an input costs a device's core {ms:.1f} ms, more than a tenth of a refresh "

@@ -76,7 +76,7 @@ private:
 std::vector<MissingValue> find_header_values_to_fetch(const PeerRecords &peer_records, const RequestHeaders &headers,
 	const std::map<int32_t, HeaderSource> &sources, const FetchTable *run_table, uint64_t now);
 
-// ---- memory budget: the most values fetched at once, for each local store
+// ---- memory budget: the most values fetched at once, for each local place
 // max_header_names limits the tokens alone: the headers may lack the request itself of every requester besides.
 inline uint64_t max_weights_names(const GroupConfig &group_config)
 {

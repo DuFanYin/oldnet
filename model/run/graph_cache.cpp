@@ -28,18 +28,18 @@ bool GraphCache::begin(KvCache &kv, const StepShape &sh, bool may, bool again)
 		drop(o, false);
 		o.shape = sh;
 	}
-	o.before = o.began;
-	o.began = ++clock;
+	o.before = o.last_step_number;
+	o.last_step_number = ++started_step_count;
 	o.stepping = true;
 	o.refused = false;
-	const size_t most = alone[sh.token_count > 1];
+	const size_t max_alone_bytes = alone[sh.token_count > 1];
 	const size_t has = std::max(o.bytes, o.would);
-	const size_t need = has ? has : most;  // what its graphs take, or would
+	const size_t need = has ? has : max_alone_bytes;  // what its graphs take, or would
 	// graphs of this shape kept by the step before: run, with any built beside them kept too
-	const bool keeps = may && cap > 0 && (again || o.bytes > 0) && most <= cap;
+	const bool keeps = may && cap > 0 && (again || o.bytes > 0) && max_alone_bytes <= cap;
 	if (keeps)
 		make_room(o, need);
-	if (most > cap || count_others_bytes(o) + need > cap) {  // its graphs, if any, go
+	if (max_alone_bytes > cap || count_others_bytes(o) + need > cap) {  // its graphs, if any, go
 		drop(o, true);
 		return false;
 	}
@@ -72,8 +72,8 @@ BuiltGraph *GraphCache::keep(const GraphKey &k, std::unique_ptr<BuiltGraph> &b)
 	if (o.refused)
 		return nullptr;
 	const size_t with = o.bytes + b->bytes;
-	size_t &most = alone[o.shape.token_count > 1];
-	most = std::max(most, with);
+	size_t &max_alone_bytes = alone[o.shape.token_count > 1];
+	max_alone_bytes = std::max(max_alone_bytes, with);
 	make_room(o, with);
 	if (count_others_bytes(o) + with > cap) {
 		o.refused = true;
@@ -102,7 +102,8 @@ void GraphCache::make_room(const KvCacheEntry &o, size_t need)
 	while (count_others_bytes(o) + need > cap) {
 		KvCacheEntry *old = nullptr;
 		for (auto &[id, s] : kv_caches)
-			if (!s.stepping && s.bytes > 0 && s.began < o.before && (!old || s.began < old->began))
+			if (!s.stepping && s.bytes > 0 && s.last_step_number < o.before &&
+				(!old || s.last_step_number < old->last_step_number))
 				old = &s;
 		if (!old)
 			return;
@@ -125,7 +126,7 @@ void GraphCache::drop(KvCacheEntry &o, bool is_evicted)
 		stats.evicted += n;
 }
 
-void GraphCache::gone(KvCache &kv)
+void GraphCache::on_destroyed(KvCache &kv)
 {
 	auto it = kv_caches.find(kv.id);
 	if (it == kv_caches.end())

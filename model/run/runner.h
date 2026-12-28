@@ -19,25 +19,26 @@
 namespace model {
 
 // A named intermediate tensor of a step, for checking. The names are llama.cpp's.
-struct Probe {
+struct WatchedTensor {
 	std::string name;
 	int64_t ne[4];
 	std::vector<float> data;
 };
 
 // The node's CPU, for a step that shares it with other requests' steps on the same Runner, each on a thread of its own.
-// A step lets the CPU go while it waits for the other nodes (Communicator), and between two ops when another step is to
-// go first: is_wanted is asked after every op, and let_go returns once the step has the CPU again.
+// A step yields the CPU while it waits for the other nodes (Communicator), and between two ops when another step is to
+// go first: is_wanted is asked after every op, and yield returns once the step has the CPU again.
 struct CpuTurn {
 	virtual ~CpuTurn() = default;
 	virtual bool is_wanted() = 0;
-	virtual void let_go() = 0;
+	virtual void yield() = 0;
 	ggml_backend_t backend = nullptr;  // that the step computes on: its own, of one thread
 };
 
 struct StepInput {
-	const int32_t *tokens = nullptr;      // token_count of them; for the shards that read a table
-	const float *hidden_state = nullptr;  // from the stage before (handed_floats a token); null in the first stage
+	const int32_t *tokens = nullptr;  // token_count of them; for the shards that read a table
+	const float *hidden_state =
+		nullptr;  // from the stage before (stage_output_floats a token); null in the first stage
 	int token_count = 0;
 	bool wants_all_positions = false;      // the head's input of every position, not of the last one alone
 	bool skips_head = false;               // no head's input: a chunk of the prompt before the last
@@ -55,7 +56,7 @@ struct StepInput {
 // A node counts those of STEP_TIMES_COUNTED under the same names (runtime/node/compute.h).
 #define STEP_TIMES_COUNTED(X) \
 	X(late_ns)         /* woken after the device had done the work */ \
-	X(gave)            /* times that the CPU was let go between two ops */ \
+	X(gave)            /* times that the CPU was yielded between two ops */ \
 	X(storage_ops)     /* reads of this node's storage */ \
 	X(ahead_ops)       /* of them, those of the next step's rows */ \
 	X(storage_wait_ns) /* the device's wait for rows read ahead; compute has it too */
@@ -67,29 +68,29 @@ struct StepTimes {
 };
 
 struct StepOutput {
-	std::vector<float> hidden_state;  // for the next stage; empty if the head's input was made
+	std::vector<float> hidden_state;  // for the next stage; empty if the head's input was produced
 	std::vector<float> head_input;    // [n_embd, 1 or token_count] of the last stage
 	bool is_left = false;             // nothing came out, and the KV cache is half written: it is to be dropped
 	StepTimes times;
 };
 
-// What a step exchanges with the other nodes. The device has made whatever leaves this node here
+// What a step exchanges with the other nodes. The device has produced whatever leaves this node here
 // (ComputeDevice). The same holds for what the Runner's functions return.
 //
 // The handoff is an all-reduce across two stages. The stage before gives what the next stage needs besides the sum
-// (hand_on) as soon as that is made, then its partial sum (give_handoff), and waits for nothing. The next stage's step
-// starts by waiting for the sum.
+// (give_stage_output) as soon as that is produced, then its partial sum (give_handoff), and waits for nothing. The next
+// stage's step starts by waiting for the sum.
 struct Communicator {
 	virtual ~Communicator() = default;
-	// An all-reduce: the number is the subgraph's in the step (Subgraph::ar_number). values holds this node's
-	// partial sum, its own share first (own_floats), and then the value of all of them: every node's own share by
-	// rank, then the rest added in the order of the ranks. The step may let the CPU go meanwhile. False: the step
-	// is to be left.
+	// An all-reduce: the number is the subgraph's in the step (Subgraph::allreduce_number). values holds this
+	// node's partial sum, its own share first (own_floats), and then the value of all of them: every node's own
+	// share by rank, then the rest added in the order of the ranks. The step may yield the CPU meanwhile. False:
+	// the step is to be left.
 	virtual bool exchange_sum(uint32_t number, std::vector<float> &values, size_t own_floats) = 0;
 	// After each sum and handoff, with the CPU held again: work on what came.
 	virtual bool finish_sum(uint32_t, std::vector<float> &) { return true; }
-	// handed: handed_floats a token (model/step/stage_plan.h).
-	virtual void hand_on(const std::vector<float> &handed) = 0;
+	// handed: stage_output_floats a token (model/step/stage_plan.h).
+	virtual void give_stage_output(const std::vector<float> &stage_output) = 0;
 	virtual void give_handoff(std::vector<float> &&partial_sum) = 0;
 	// The stage before's sum, in values of its size. False: the step is to be left.
 	virtual bool wait_for_handoff(std::vector<float> &values) = 0;
@@ -100,11 +101,11 @@ constexpr uint32_t handoff_number = 254;
 // Of the metadata of a graph as it is built.
 size_t graph_meta_bytes();
 
-// Told of each step as it goes, for checking: the experts that the router chose for each token of a layer, and what the
-// step hands on. If it wants probes, it is given the named intermediate tensors too, and no graph is kept.
+// Told of each step as it goes, for checking: the experts that the router chose for each token of a layer, and the
+// step's output. If it wants probes, it is given the named intermediate tensors too, and no graph is kept.
 struct StepWatch {
-	virtual bool wants_probes() const { return false; }
-	virtual void on_probe(Probe && /*probe*/) {}
+	virtual bool wants_tensors() const { return false; }
+	virtual void on_tensor(WatchedTensor && /*probe*/) {}
 	virtual void on_routed(int /*il*/, const std::vector<int32_t> & /*experts*/) {}
 	virtual void on_ended(const std::vector<float> & /*hidden*/) {}
 
@@ -191,11 +192,11 @@ private:
 	bool plan_has_handoff_ = true;  // what plan_ was made with
 	ComputeDevice host_;            // if the caller gives none
 	ComputeDevice &device_;
-	struct StepClock;
-	std::unique_ptr<StepClock> clock_;
+	struct StepTimer;
+	std::unique_ptr<StepTimer> step_timer_;
 	std::unique_ptr<BuiltGraph> head_graph_;  // for head_token_count_ tokens
 	int head_token_count_ = 0;
-	bool head_has_probes_ = false;
+	bool head_has_watched_tensors_ = false;
 
 	// A step's vectors. They go from one step to the next, so that they grow only once.
 	struct StepVectors {
@@ -210,15 +211,15 @@ private:
 		std::vector<int32_t> experts, own_experts;
 		void clear();
 	};
-	std::vector<StepVectors> spare_vectors_;  // of steps that ended
-	std::vector<std::unique_ptr<CarryBuffer>> spare_carries_;
+	std::vector<StepVectors> free_vectors_;  // of steps that ended
+	std::vector<std::unique_ptr<CarryBuffer>> free_carries_;
 
 	struct StepRun;       // a step under way
 	struct StepExecutor;  // what is done with each piece of a step: it is computed, or it is sized
 	struct ComputingExecutor;
 	struct SizingExecutor;
 	void check_step(const KvCache &kv_cache, const StepInput &input, const Communicator *communicator) const;
-	void carry_out_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator,
+	void execute_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator,
 		StepExecutor &executor);
 	bool walk_subgraphs(StepRun &step, StepExecutor &executor, uint64_t began_at);  // false: the step is left
 	void read_outputs(StepRun &step, StepExecutor &executor, const Subgraph &subgraph, BuiltGraph &graph);
@@ -232,8 +233,8 @@ private:
 	Scratch &own_scratch();                                        // made again if a step took it along
 	void set_inputs(const StepRun &step, BuiltGraph &graph);
 	void run_graph(StepRun &step, BuiltGraph &graph, uint64_t build_began_at);
-	bool wants_probes() const { return watch_ && watch_->wants_probes(); }
-	void tell_probes(const BuiltGraph &graph);
+	bool wants_tensors() const { return watch_ && watch_->wants_tensors(); }
+	void give_watched_tensors(const BuiltGraph &graph);
 	void give_scratch_back(StepRun &step);
 };
 

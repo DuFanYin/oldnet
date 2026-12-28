@@ -5,7 +5,7 @@ with something up:
 
 It reads back every namespace's addresses, routes, neighbours and qdiscs against the graph; and pings every node from
 every other (beyond 15 nodes, each the next), each reply's TTL (one router on the way) and round trip against the two
-links up's delays. Results in runs/emulator/cluster-<config name>-<time>/; exit status 1 if anything is off.
+uplinks's delays. Results in runs/emulator/cluster-<config name>-<time>/; exit status 1 if anything is off.
 """
 import json
 import subprocess
@@ -27,7 +27,7 @@ def tc_json(ns):
 
 
 def netem_differs(q, sh):
-    """what of netem q is not as sh says (a link up's or down's shaping)"""
+    """what of netem q is not as sh says (an uplink's or a downlink's shaping)"""
     if not q or q["kind"] != "netem":
         return "no netem"
     o = q["options"]
@@ -86,7 +86,7 @@ def ping(argv):
 
 def pings(t, cluster):
     """every pair of nodes (beyond 15 nodes, each node to the next): TTL 63, the router on the way; the least of three
-    round trips within the two links up's delays, each from its netem delay less to more its jitter"""
+    round trips within the two uplinks's delays, each from its netem delay less to more its jitter"""
     nodes = cluster["nodes"]
     if len(nodes) <= 15:
         pairs = [(a, b) for a in nodes for b in nodes if a is not b]

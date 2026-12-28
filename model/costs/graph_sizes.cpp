@@ -79,8 +79,8 @@ struct GraphSizer {
 	{
 		Sizing z;
 		z.keeps_graphs = keep;
-		const int mx_most = std::min(m.hp.n_used, (int)m.shard.n_exp);
-		for (z.expert_count = 0; z.expert_count <= mx_most; z.expert_count++) {
+		const int max_experts = std::min(m.hp.n_used, (int)m.shard.n_exp);
+		for (z.expert_count = 0; z.expert_count <= max_experts; z.expert_count++) {
 			size_step_at(r, kv, z, n_past, T, true);
 			if (heads)
 				size_step_at(r, kv, z, n_past, T, false);

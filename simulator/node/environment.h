@@ -24,7 +24,7 @@ namespace simulator {
 
 // Misbehaviour of the compute side that the protocol must tolerate.
 struct PlantedBugs {
-	double dropped_step_answer_rate = 0;  // chance that a dropped step still answers, with wrong data
+	double dropped_step_answer_probability = 0;  // chance that a dropped step still answers, with wrong data
 };
 
 struct SimulationConfig {
@@ -32,7 +32,7 @@ struct SimulationConfig {
 	PlantedBugs bugs;
 };
 
-struct StepTimings;
+struct SimulatedStepTimes;
 
 // One copy of each logged value, shared by all nodes. The nodes of a stage log the same values of a request, and those
 // of a long prompt are large. share() returns the given bytes, or the copy already kept if it has the same name and the
@@ -78,7 +78,7 @@ struct SimulationEnvironment {
 		return found != numbers_in_run.end() ? found->second : 0;
 	}
 	const device::ThreadCounters *counters = nullptr;  // measure the protocol's own work (null: not measured)
-	StepTimings *step_timings = nullptr;               // receives the times of each step (null: not kept)
+	SimulatedStepTimes *step_times = nullptr;          // receives the times of each step (null: not kept)
 
 	RunRecord record{ queue };  // the hash, the events, the failed checks
 	LogValuePool log_value_pool;

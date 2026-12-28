@@ -14,7 +14,7 @@ from pathlib import Path
 from common import line
 from experiments.run import RUNS, cli
 from experiments.run.measure import counts_of
-from experiments.run.report import Still, core_lines, device_time, held_up, load_seen, report, stood_still
+from experiments.run.report import Still, core_lines, device_time, find_delayed_tokens, load_seen, report, stood_still
 
 RUNS_TRIED = ()   # none yet: the processes write events since the last run; the next run goes here
 # a node's counts lines: two as a node wrote them, the steps' made up
@@ -128,10 +128,10 @@ class Regenerated(unittest.TestCase):
             return {"core_behind_ns": behind_s * 1e9, "prompt_late_ns": late_s * 1e9,
                     "prompt_compute_ns": compute_s * 1e9}
 
-        held = device_time({0: node(0.2, 0.05), 1: node(0.4, 0.05)}, 50.0, True, rest=0.005)
-        self.assertIn("0.60% of the 50.0 s of requests", held[0])
-        self.assertIn("the most a node 0.80% (node 1); nodes over 1%: 0", held[0])
-        self.assertTrue(held[1].startswith("  the device's time: held (padding woken late 0.50%, loops"))
+        on_time = device_time({0: node(0.2, 0.05), 1: node(0.4, 0.05)}, 50.0, True, rest=0.005)
+        self.assertIn("0.60% of the 50.0 s of requests", on_time[0])
+        self.assertIn("the most a node 0.80% (node 1); nodes over 1%: 0", on_time[0])
+        self.assertTrue(on_time[1].startswith("  the device's time: held (padding woken late 0.50%, loops"))
         loops = device_time({0: node(0.2, 0.05), 1: node(1.0, 0.05)}, 50.0, True)
         self.assertIn("NOT held", loops[1])
         self.assertIn("nodes over 1%: 1", loops[0])
@@ -162,14 +162,14 @@ class Regenerated(unittest.TestCase):
         logs = {0: log(0, 5, (10.0, 1, 0.01), (20.0, 2, 0.71), (30.0, 3, 0.72)),     # shards 4 to 7: stage 1
                 1: log(1, 6, (11.0, 1, 0.0), (21.0, 2, 0.69), (31.0, 3, 0.70)),
                 2: log(2, 5, (12.0, 1, 0.0), (22.0, 2, 0.0), (32.0, 3, 0.0)),        # it did not compute then
-                3: log(3, 9, (10.5, 1, 0.0), (20.5, 2, 0.0), (30.5, 3, 0.4)) +       # stage 2; then started again
+                3: log(3, 9, (10.5, 1, 0.0), (20.5, 2, 0.0), (30.5, 3, 0.4)) +       # stage 2; then restarted
                    log(3, 9, (45.0, 1, 0.0))}
         still, rest = stood_still(logs, 4)
         self.assertEqual([(x.start, x.end, x.stage, round(x.s, 3)) for x in still],
                          [(11.0, 20.0, 1, 0.7), (20.5, 30.5, 2, 0.4)])
         self.assertAlmostEqual(rest, 0.03 / 10)
         came = [(1, 5.0, [12.0, 20.1, 20.4, 31.0]), (2, 31.0, [40.0])]
-        self.assertEqual(held_up(still, came), [(1, 1), (1, 2), (1, 4)])
+        self.assertEqual(find_delayed_tokens(still, came), [(1, 1), (1, 2), (1, 4)])
 
 
 if __name__ == "__main__":

@@ -11,9 +11,9 @@ namespace simulator {
 
 namespace {
 
-// Each use of the seed for a node's lives has its own stream.
+// Each use of the seed for a node's power epochs has its own stream.
 constexpr uint64_t boot_stream = 0x626f6f74;
-constexpr uint64_t life_stream = 0x64726177;
+constexpr uint64_t nonce_stream = 0x64726177;
 
 WorkMeter::Input input_kind(ModelOnLayout::DatagramContent content)
 {
@@ -56,7 +56,7 @@ SimulatedNode::SimulatedNode(SimulationEnvironment &env, Network &network, int i
 
 void SimulatedNode::drop_process_state()
 {
-	device.held_datagrams.clear();
+	device.waiting_datagrams.clear();
 	device.calls_on_resume.clear();
 	device.reset_core();
 	compute.reset();
@@ -69,8 +69,8 @@ void SimulatedNode::start()
 		return mix64(env_.seed ^ stream, (uint64_t)device.id << 32 | number);
 	};
 	device.incarnation++;
-	const uint64_t life = ++device.life;
-	device.power = Power::up;
+	const uint64_t power_epoch = ++device.power_epoch;
+	device.power = Power::running;
 	// Its device boots. The clock starts at 1 to 5 s, whatever it was before.
 	device.booted_at = env_.queue.now;
 	device.clock_at_boot = s_to_ns(1) + draw(boot_stream, device.incarnation) % s_to_ns(4);
@@ -82,14 +82,15 @@ void SimulatedNode::start()
 		env_.layout, env_.model.shape, env_.settings, device.id, *device.io, compute, storage);
 	WorkMeter::ProtocolSection section(device.meter, WorkMeter::Input::answer);
 	// The nonce is drawn from the seed, so that the same seed gives the same run.
-	const Incarnation incarnation{ .number = device.incarnation, .nonce = (uint32_t)draw(life_stream, life) };
+	const Incarnation incarnation{ .number = device.incarnation,
+		.nonce = (uint32_t)draw(nonce_stream, power_epoch) };
 	device.node->start(device.local_time(), incarnation, storage.shards, storage.tables);
 }
 
 void SimulatedNode::power_off()
 {
 	device.power = Power::off;
-	device.life++;
+	device.power_epoch++;
 	drop_process_state();
 }
 
@@ -107,8 +108,8 @@ void SimulatedNode::freeze()
 
 void SimulatedNode::resume(EndpointHost &hosts)
 {
-	device.power = Power::up;
-	for (HeldDatagram &datagram : std::exchange(device.held_datagrams, {}))
+	device.power = Power::running;
+	for (WaitingDatagram &datagram : std::exchange(device.waiting_datagrams, {}))
 		hosts.deliver(device.id, datagram.from, std::move(datagram.bytes));
 	for (const std::function<void()> &call : std::exchange(device.calls_on_resume, {}))
 		call();
@@ -136,7 +137,7 @@ void SimulatedNode::receive(int from, std::vector<char> &&datagram)
 {
 	if (device.power == Power::stopped) {
 		if (!device.is_frozen)
-			device.held_datagrams.push_back({ .from = from, .bytes = std::move(datagram) });
+			device.waiting_datagrams.push_back({ .from = from, .bytes = std::move(datagram) });
 		return;
 	}
 	const WorkMeter::Input kind = input_kind(env_.model.content_of(datagram));

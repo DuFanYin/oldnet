@@ -14,7 +14,7 @@ struct WorkMeter {
 	// The kinds of input. message, piece, bulk_piece: a datagram, by what it carries (ModelOnLayout::content_of).
 	// answer: from the compute side or the storage. noted_answer: from the storage, one that the node only notes,
 	// such as a value written. link: the call that the node asks for its uplink
-	// (SimulatedDevice::schedule_link_call).
+	// (SimulatedDevice::schedule_link_wakeup).
 	enum class Input : uint8_t { message, piece, bulk_piece, tick, answer, link, noted_answer };
 	static constexpr int input_kind_count = 7;
 

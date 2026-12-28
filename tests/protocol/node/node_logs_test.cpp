@@ -1,5 +1,5 @@
 // Tests of one node (protocol/node/node.h): what goes into the logs of its requests, how steps are replayed from a log,
-// how a log is backfilled, and how its values are given to others. Also the tokens that a request's header lacks.
+// how a log is backfilled, and how its values are provided to others. Also the tokens that a request's header lacks.
 #include <cstdint>
 #include <cstdlib>
 #include <format>
@@ -19,7 +19,7 @@ using namespace node_tests;
 namespace {
 
 // Node 1, on the last of two stages of one shard, computes step 0 of a request and has all its inputs. What the step
-// takes and makes goes into the request's log at stage 1.
+// takes and produces goes into the request's log at stage 1.
 struct AtStep0 : OneNode {
 	const RequestId request_a{ 5, 2 };
 	const LogId log{ .request = request_a, .stage = 1 };
@@ -77,8 +77,8 @@ TEST(node_logs_each_value_of_a_step_once)
 }
 
 // The lane of node 1 computed step 0 of request a, went to request b, and has a again. The inputs of step 0 are read
-// from the storage and asked of nobody, and what the step makes is not written again. Step 1 is not in the log, so its
-// input is asked for.
+// from the storage and asked of nobody, and what the step produces is not written again. Step 1 is not in the log, so
+// its input is asked for.
 TEST(node_replays_the_logged_steps_in_a_run_without_a_kv_cache)
 {
 	AtStep0 fixture;
@@ -87,15 +87,15 @@ TEST(node_replays_the_logged_steps_in_a_run_without_a_kv_cache)
 	fixture.finish_log_writes(fixture.storage.log_writes.size());
 	CHECK(fixture.storage.log_writes.size() == 3 && fixture.storage.log_reads.empty());
 	fixture.switch_to_request(short_request(request_b, 22));
-	fixture.net.sent.clear();
+	fixture.network.sent.clear();
 	set_computed_request(fixture.last_node_message, fixture.request_a);
 	fixture.last_node_message.request_reports.push_back(ended_report(request_b));
 	fixture.hear_last_node();
 	CHECK(fixture.lane.record().kv_cache_step == before_first_step &&
 		fixture.storage.log_reads ==
 			(LogValues{ { fixture.log, fixture.input }, { fixture.log, fixture.head_sum } }));
-	CHECK(!fixture.net.asked_any(fixture.input) && !fixture.net.asked_any(fixture.head_sum) &&
-		fixture.net.asked_any(stage_output_name(fixture.request_a, 0, 1)));
+	CHECK(!fixture.network.asked_any(fixture.input) && !fixture.network.asked_any(fixture.head_sum) &&
+		fixture.network.asked_any(stage_output_name(fixture.request_a, 0, 1)));
 	CHECK(fixture.compute.jobs.size() == 1);
 	fixture.finish_log_read(fixture.log, fixture.input, stage_output_bytes(11, 'a'));
 	CHECK(fixture.compute.jobs.size() == 2 && fixture.lane.is_in_memory(fixture.input));
@@ -108,12 +108,12 @@ TEST(node_replays_the_logged_steps_in_a_run_without_a_kv_cache)
 	CHECK(fixture.lane.is_in_memory(token_name(fixture.request_a, 0)) &&
 		!fixture.lane.is_in_memory(fixture.head_sum));
 	CHECK(fixture.storage.log_writes.size() == 3 && fixture.storage.log_reads.size() == 2);
-	CHECK(!fixture.net.asked_any(fixture.input) && !fixture.net.asked_any(fixture.head_sum));
+	CHECK(!fixture.network.asked_any(fixture.input) && !fixture.network.asked_any(fixture.head_sum));
 }
 
 // Node 6, on stage 2 of four, has made step 0 and loses its KV cache: it reads the step's input from its log again.
 // Then node 2 says that it is on the same shard, so node 6 may leave, and moves to the vacant shard 0. Its memory holds
-// nothing of stage 2, but it still gives stage 2's values from its log.
+// nothing of stage 2, but it still provides stage 2's values from its log.
 TEST(node_has_a_finished_steps_values_only_in_its_log)
 {
 	OneNode fixture({ .layout = make_block_layout(4, 1, 9, 1), .id = 6 });
@@ -190,18 +190,18 @@ TEST(node_backfills_its_log_from_the_nodes_of_its_stage)
 	hear_log_through(7, 9);
 	for (int32_t step = 0; step < 5; step++)
 		for (const ValueName &name : shared_inputs(request_a, step)) {
-			CHECK(fixture.net.asked(7, name), name.str());
+			CHECK(fixture.network.asked(7, name), name.str());
 			for (int node : { 0, 1, 4, 5 })
-				CHECK(!fixture.net.asked(node, name));
+				CHECK(!fixture.network.asked(node, name));
 		}
-	CHECK(!fixture.net.asked(7, stage_output_name(request_a, 0, 5)) && fixture.storage.log_writes.empty());
+	CHECK(!fixture.network.asked(7, stage_output_name(request_a, 0, 5)) && fixture.storage.log_writes.empty());
 	for (int32_t step = 0; step < 5; step++)
 		for (const ValueName &name : shared_inputs(request_a, step))
 			fixture.receive_value(name, shared_input_bytes(name));
 	CHECK(fixture.storage.log_writes.size() == 15 &&
 		fixture.storage.log_writes.front().log == (LogId{ request_a, 1 }));
 	fixture.tick();
-	CHECK(!fixture.net.asked(
+	CHECK(!fixture.network.asked(
 		7, stage_output_name(request_a, 0, 5)));  // the storage has not written the first five yet
 	hear_log_through(3, 9);
 	fixture.finish_log_writes(15);
@@ -209,19 +209,20 @@ TEST(node_backfills_its_log_from_the_nodes_of_its_stage)
 	std::map<int, int> asked_of;  // by node: how many values of the next five steps it is asked for
 	for (int32_t step = 5; step < 10; step++)
 		for (const ValueName &name : shared_inputs(request_a, step)) {
-			const int node = fixture.net.asked(7, name) ? 7 : 3;
+			const int node = fixture.network.asked(7, name) ? 7 : 3;
 			const int other_node = 10 - node;
 			asked_of[node]++;
-			CHECK(fixture.net.asked(node, name) && !fixture.net.asked(other_node, name), name.str());
+			CHECK(fixture.network.asked(node, name) && !fixture.network.asked(other_node, name),
+				name.str());
 		}
 	CHECK(asked_of[3] + asked_of[7] == 15 && std::abs(asked_of[3] - asked_of[7]) == 1);
-	CHECK(!fixture.net.asked_any(stage_output_name(request_a, 0, 10)) &&
+	CHECK(!fixture.network.asked_any(stage_output_name(request_a, 0, 10)) &&
 		fixture.lane.record().kv_cache_step == no_step);
 
 	hear_log_through(7, 6);
 	hear_log_through(3, 6);
 	const auto is_step_asked = [&](int32_t step) {
-		return fixture.net.asked_any(stage_output_name(request_a, 0, step));
+		return fixture.network.asked_any(stage_output_name(request_a, 0, step));
 	};
 	for (int k = 0; k < 8; k++)  // what they said before counts until the next refresh interval
 		fixture.tick();
@@ -234,7 +235,7 @@ TEST(node_backfills_its_log_from_the_nodes_of_its_stage)
 		}
 	};
 	hear_both_for(fixture.settings.refresh_interval_ms);
-	fixture.net.sent.clear();
+	fixture.network.sent.clear();
 	hear_both_for(4 * fixture.settings.retry_interval_ms);
 	CHECK(is_step_asked(5) && is_step_asked(6) && !is_step_asked(7) && !is_step_asked(8));
 }
@@ -257,7 +258,7 @@ TEST(node_backfills_no_more_steps_than_its_storage_can_take)
 	const auto steps_asked = [&](const RequestId &request) {
 		int steps = 0;
 		for (int32_t step = 0; step < 10; step++)
-			steps += fixture.net.asked(7, stage_output_name(request, 0, step));
+			steps += fixture.network.asked(7, stage_output_name(request, 0, step));
 		return steps;
 	};
 	const auto finish_step_writes = [&](int32_t step) {
@@ -307,13 +308,13 @@ TEST(node_backfills_its_log_with_the_provider_slots_its_weights_leave)
 	};
 	// How many ranges of that shard, and how many steps of its log, it asks anyone for now.
 	const auto check_asked = [&](int32_t shard, size_t ranges, size_t steps) {
-		fixture.net.sent.clear();
+		fixture.network.sent.clear();
 		for (int k = 0; k < 8; k++) {
 			fixture.tick();
 			hear_stage_peer();
 		}
 		std::set<ValueName> ranges_asked, steps_asked;
-		for (const Sent &datagram : fixture.net.sent)
+		for (const Sent &datagram : fixture.network.sent)
 			for (const Ask &ask : datagram.asks)
 				if (ask.name.kind == ValueKind::stage_output)
 					steps_asked.insert(ask.name);
@@ -349,7 +350,7 @@ TEST(node_backfills_its_log_with_the_provider_slots_its_weights_leave)
 	check_asked(other, 2, 0);
 }
 
-// ---- what its logs hold, given to those who ask
+// ---- what its logs hold, provided to those who ask
 
 // The value read stays in memory until a lost piece of it can no longer be asked for again. An ask with only_if_held
 // set is served too, since a value in the log is held. If the value cannot be read, the storage is wiped and the
@@ -359,7 +360,7 @@ TEST(node_reads_a_logged_value_once_for_all_who_ask)
 	AtStep0 fixture;
 	const RequestId request_b{ 6, 1 };
 	const auto sent_count = [&](const ValueName &name) {
-		return fixture.net.count_pieces(fixture.last_node, name);
+		return fixture.network.count_pieces(fixture.last_node, name);
 	};
 	const auto ask = [&](const ValueName &name) { fixture.hear_asks({ Ask{ name } }); };
 	fixture.finish_stage_output();
@@ -383,10 +384,10 @@ TEST(node_reads_a_logged_value_once_for_all_who_ask)
 		sent_count(fixture.input) == 0);
 	fixture.finish_log_read(fixture.log, fixture.input, stage_output_bytes(11, 'a'));
 	CHECK(sent_count(fixture.input) == 1);
-	ask(fixture.input);  // not given: the ask crossed the value on its way
+	ask(fixture.input);  // not provided: the ask crossed the value on its way
 	CHECK(sent_count(fixture.input) == 1);
 	fixture.now += ms_to_ns(2 * fixture.settings.retry_interval_ms - 5);
-	// An ask so much later means that the value was lost. It is still in memory, and is given with no read.
+	// An ask so much later means that the value was lost. It is still in memory, and is provided with no read.
 	ask(fixture.input);
 	CHECK(sent_count(fixture.input) == 2 && fixture.storage.log_reads.size() == 1 &&
 		fixture.node.memory_bytes() > 0);
@@ -434,8 +435,8 @@ TEST(node_sends_every_range_asked_for_of_a_logged_value)
 	fixture.finish_log_writes(fixture.storage.log_writes.size());
 	const auto sent_pieces = [&] {  // the pieces given
 		std::vector<uint32_t> pieces;
-		for (const Sent &datagram : fixture.net.sent)
-			if (datagram.to == fixture.last_node && datagram.carries(fixture.output))
+		for (const Sent &datagram : fixture.network.sent)
+			if (datagram.to == fixture.last_node && datagram.is_piece_of(fixture.output))
 				pieces.push_back(datagram.piece->offset / piece_bytes);
 		std::sort(pieces.begin(), pieces.end());
 		return pieces;
@@ -456,10 +457,10 @@ TEST(node_sends_every_range_asked_for_of_a_logged_value)
 	CHECK(sent_pieces() == (std::vector<uint32_t>{ 0, 2, 4 }));
 }
 
-// Stage 0's output is in the logs of both stages, as the node made it on stage 0 and took it on stage 1. It is read
+// Stage 0's output is in the logs of both stages, as the node produced it on stage 0 and took it on stage 1. It is read
 // from one of them, once. If the storage cannot read it, the other log is not tried, because the whole storage is
 // wiped. A value that is not written yet can be asked for all the same. If the request ends while a value is read,
-// those who wait for it are told at once, and nobody is given what was read.
+// those who wait for it are told at once, and nobody is provided what was read.
 TEST(node_provides_logged_values_of_a_request_it_no_longer_computes)
 {
 	const RequestId request_a{ 5, 2 }, request_b{ 6, 1 };
@@ -486,7 +487,8 @@ TEST(node_provides_logged_values_of_a_request_it_no_longer_computes)
 			fixture.finish_log_read(of_stage_0, input, stage_output_bytes(11, 'a'));
 		else
 			fixture.fail_log_read(of_stage_0, input);
-		CHECK(fixture.net.count_pieces(0, input) == can_read && fixture.net.count_pieces(2, input) == can_read);
+		CHECK(fixture.network.count_pieces(0, input) == can_read &&
+			fixture.network.count_pieces(2, input) == can_read);
 		CHECK(fixture.storage.log_reads.size() == 1 && fixture.storage.restarts == !can_read);
 	}
 	// not written yet, and the lane computes b
@@ -500,14 +502,14 @@ TEST(node_provides_logged_values_of_a_request_it_no_longer_computes)
 	hear_ask(fixture, 0);
 	CHECK(fixture.storage.log_reads == (LogValues{ { log, input } }));
 	// a ends meanwhile
-	fixture.net.sent.clear();
+	fixture.network.sent.clear();
 	fixture.last_node_message.request_reports = { ended_report(request_a) };
 	fixture.hear_last_node();
 	CHECK(!fixture.node.logs().find(log));
-	CHECK(std::any_of(fixture.net.sent.begin(), fixture.net.sent.end(),
+	CHECK(std::any_of(fixture.network.sent.begin(), fixture.network.sent.end(),
 		[](const Sent &datagram) { return datagram.to == 0; }));
 	fixture.finish_log_read(log, input, stage_output_bytes(11, 'a'));
-	CHECK(fixture.net.count_pieces(0, input) == 0 && fixture.storage.restarts == 0);
+	CHECK(fixture.network.count_pieces(0, input) == 0 && fixture.storage.restarts == 0);
 	const uint64_t memory_before = fixture.node.memory_bytes();
 	fixture.advance(ms_to_ns(2 * fixture.settings.tick_ms));
 	CHECK(fixture.node.memory_bytes() < memory_before);
@@ -520,16 +522,16 @@ TEST(node_judges_an_ask_by_when_it_arrived)
 	AtStep0 fixture;
 	fixture.finish_stage_output();
 	fixture.hear_asks({ Ask{ fixture.output } });
-	CHECK(fixture.net.count_pieces(fixture.output) == 1);
+	CHECK(fixture.network.count_pieces(fixture.output) == 1);
 	fixture.finish_step(33);
 	fixture.hear_asks({ Ask{ fixture.output } });
-	CHECK(fixture.net.count_pieces(fixture.output) == 1 &&
+	CHECK(fixture.network.count_pieces(fixture.output) == 1 &&
 		fixture.storage.log_reads == (LogValues{ { fixture.log, fixture.output } }));
 	fixture.now += ms_to_ns(3 * fixture.settings.retry_interval_ms);  // the ask has not expired yet
 	fixture.finish_log_read(fixture.log, fixture.output, Bytes(4, 'h'));
-	CHECK(fixture.net.count_pieces(fixture.output) == 1);
+	CHECK(fixture.network.count_pieces(fixture.output) == 1);
 	fixture.hear_asks({ Ask{ fixture.output } });
-	CHECK(fixture.net.count_pieces(fixture.output) == 2 && fixture.storage.log_reads.size() == 1);
+	CHECK(fixture.network.count_pieces(fixture.output) == 2 && fixture.storage.log_reads.size() == 1);
 }
 
 // The value is held, with nothing queued before it. Or it is held in the log and still to be read. Or it is not held
@@ -547,11 +549,11 @@ TEST(node_answers_whether_it_holds_a_value_or_keeps_the_ask)
 		std::vector<Ask> asks;
 		for (const ValueName &name : names)
 			asks.push_back(Ask{ name });
-		fixture.net.sent.clear();
+		fixture.network.sent.clear();
 		fixture.last_node_message.wants_answer = true;
 		fixture.hear_asks(asks);
 		fixture.last_node_message.wants_answer = false;
-		return fixture.net.answers_to(fixture.last_node);
+		return fixture.network.answers_to(fixture.last_node);
 	};
 	fixture.finish_stage_output();
 	CHECK(ask_for({ fixture.output, later, other }) ==
@@ -564,15 +566,15 @@ TEST(node_answers_whether_it_holds_a_value_or_keeps_the_ask)
 	CHECK(!fixture.lane.is_in_memory(fixture.input) && fixture.node.logs().find(fixture.log) &&
 		fixture.node.logs().find(fixture.log)->contains(fixture.input));
 	CHECK(ask_for({ fixture.input }) ==
-		(Answers{ { .name = fixture.input, .is_held = true, .is_reading = true } }));
+		(Answers{ { .name = fixture.input, .is_held = true, .is_preparing = true } }));
 	CHECK(fixture.storage.log_reads.size() == 1);
 	fixture.finish_log_read(fixture.log, fixture.input, stage_output_bytes(11, 'a'));
 	CHECK(ask_for({ fixture.input, other }) == (Answers{ held_answer(fixture.input), Answer{ other } }));
 }
 
 // The limit keeps what the node holds in memory for others from growing with their number. Three nodes ask for the same
-// three values, and one of them for a fourth. Each value is read once, in the order asked for, and given to every node
-// that asked for it.
+// three values, and one of them for a fourth. Each value is read once, in the order asked for, and provided to every
+// node that asked for it.
 TEST(node_reads_three_logged_values_at_a_time)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1) });
@@ -599,7 +601,7 @@ TEST(node_reads_three_logged_values_at_a_time)
 		std::vector<Ask> asked;
 		for (const ValueName &name : names)
 			asked.push_back(Ask{ name });
-		fixture.net.sent.clear();
+		fixture.network.sent.clear();
 		fixture.hear({ .node = node,
 				     .shard = node % 2,
 				     .is_loaded = false,
@@ -607,26 +609,27 @@ TEST(node_reads_three_logged_values_at_a_time)
 				     .wants_answer = true,
 				     .echo = Stamp{} },
 			1000);
-		return fixture.net.answers_to(node);
+		return fixture.network.answers_to(node);
 	};
 	const std::vector<ValueName> three{ logged_values[2], logged_values[0], logged_values[1] };
 	for (int node : { 3, 5, 7 }) {
 		const std::vector<Answer> answers = hear_ask(node, three);
 		CHECK(answers.size() == 3);
 		for (size_t index = 0; index < 3; index++)
-			CHECK(answers[index] == (Answer{ .name = three[index], .is_held = true, .is_reading = true }));
+			CHECK(answers[index] ==
+				(Answer{ .name = three[index], .is_held = true, .is_preparing = true }));
 	}
 	CHECK(hear_ask(7, { logged_values[3] }).size() == 1);
 	CHECK(fixture.storage.log_reads ==
 		(LogValues{ { log, logged_values[2] }, { log, logged_values[0] }, { log, logged_values[1] } }));
-	fixture.net.sent.clear();
+	fixture.network.sent.clear();
 	for (size_t k = 0; k < fixture.storage.log_reads.size() && k < 10; k++)
 		fixture.finish_log_read(log, fixture.storage.log_reads[k].name, stage_output_bytes(11, 'a'));
 	CHECK(fixture.storage.log_reads ==
 		(LogValues{ { log, logged_values[2] }, { log, logged_values[0] }, { log, logged_values[1] },
 			{ log, logged_values[3] } }));
 	std::map<ValueName, std::vector<int>> sent_to;
-	for (const Sent &datagram : fixture.net.sent)
+	for (const Sent &datagram : fixture.network.sent)
 		if (datagram.piece && !datagram.piece->parity_count)
 			sent_to[datagram.piece->name].push_back(datagram.to);
 	for (const ValueName &name : three)
@@ -639,7 +642,7 @@ TEST(node_reads_three_logged_values_at_a_time)
 // Node 1 is on the last stage, where no step takes a token. It asks for the missing tokens only of a node that says it
 // has more of them, at most max_header_names at once, with background priority. Once every token is in the storage, the
 // run ends and the request's logs are dropped, though nobody said that the request ended. The node still reports the
-// tokens, and gives them from its storage.
+// tokens, and provides them from its storage.
 TEST(node_fetches_the_tokens_missing_from_a_request_header)
 {
 	const RequestId request_a{ 5, 1 };
@@ -659,7 +662,7 @@ TEST(node_fetches_the_tokens_missing_from_a_request_header)
 		.record = { .has_request = true } };
 	const auto hear_token_count = [&](int32_t tokens) {
 		message.request_reports = { { request_a, tokens } };
-		fixture.net.sent.clear();
+		fixture.network.sent.clear();
 		fixture.hear(message);
 	};
 	const auto token = [&](int32_t step) {
@@ -667,15 +670,16 @@ TEST(node_fetches_the_tokens_missing_from_a_request_header)
 		append_int(bytes, 100 + step);
 		return make_piece(token_name(request_a, step), bytes, 0);
 	};
-	const auto receive_token = [&](int32_t token_count,
-					   int32_t step) {  // it says how many it has, and gives the token of that step
+	const auto receive_token =
+		[&](int32_t token_count,
+			int32_t step) {  // it says how many it has, and provides the token of that step
 		hear_token_count(token_count);
 		fixture.receive_piece(message.node, token(step));
 	};
 	// The tokens asked for since. They are all asked of the other node, and as background.
 	const auto asked = [&] {
 		std::set<int32_t> steps;
-		for (const Sent &datagram : fixture.net.sent)
+		for (const Sent &datagram : fixture.network.sent)
 			for (const Ask &ask : datagram.asks)
 				if (ask.name.kind == ValueKind::token) {
 					CHECK(datagram.to == message.node && ask.priority == Priority::background);
@@ -691,7 +695,7 @@ TEST(node_fetches_the_tokens_missing_from_a_request_header)
 	CHECK(fixture.lane.record().first_missing_token_step == token_total - 5 && fixture.lane.run_number() == 1);
 	hear_token_count(token_total);
 	CHECK(asked() == last_five);
-	// Node 3 gives none of them. Node 2 says that it has as many, and is asked a retry interval later.
+	// Node 3 provides none of them. Node 2 says that it has as many, and is asked a retry interval later.
 	message.node = 2;
 	hear_token_count(token_total);
 	CHECK(asked().empty());
@@ -711,12 +715,12 @@ TEST(node_fetches_the_tokens_missing_from_a_request_header)
 	CHECK(fixture.storage.logs_dropped == std::vector<LogId>{ log } && !fixture.node.logs().find(log));
 	CHECK(fixture.node.request_headers().consecutive_token_count(request_a) == token_total &&
 		fixture.lane.record() == LaneRecord{});
-	// Asked for a token, it reads it from its storage and gives it.
+	// Asked for a token, it reads it from its storage and provides it.
 	const ValueName asked_token = token_name(request_a, 7);
 	message.asks = { Ask{ asked_token } };
 	hear_token_count(0);
 	CHECK(fixture.storage.header_reads.back() == asked_token);
-	fixture.net.sent.clear();
+	fixture.network.sent.clear();
 	fixture.finish_log_read(header_log_id(request_a), asked_token, token(7).bytes);
-	CHECK(fixture.net.count_pieces(2, asked_token) >= 1);
+	CHECK(fixture.network.count_pieces(2, asked_token) >= 1);
 }

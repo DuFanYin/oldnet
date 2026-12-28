@@ -11,7 +11,7 @@ from . import facts, link, replay, snapshot, survival
 
 HOUR = 3600
 TOKENS = 2048
-SNAPSHOT_S = link.value_s(snapshot.most_bytes(TOKENS))  # a snapshot got of another node, as much for one more taken
+SNAPSHOT_S = link.value_s(snapshot.max_bytes(TOKENS))  # a snapshot got of another node, as much for one more taken
 WARM_S = 1800  # the nodes come and go for this long before the request drawn begins
 GIVEN_UP = 6  # a request not done in so many times what it takes with nobody gone is given up
 
@@ -20,7 +20,7 @@ class World:
     """a layout and its times, seconds: `token` with no shard behind, R a shard's weights read, step one replayed,
     pull(m, j) a shard pulled of m nodes by j at once; F, T and C as in link"""
 
-    def __init__(s, G, P, N, token, R, step, pull, F=4.0, T=1.0, C=0.25, c=facts.STORE):
+    def __init__(s, G, P, N, token, R, step, pull, F=4.0, T=1.0, C=0.25, c=facts.SHARDS_PER_NODE):
         s.G, s.P, s.S, s.N, s.token, s.R, s.step, s.pull, s.F, s.T, s.C = G, P, G * P, N, token, R, step, pull, F, T, C
         cut = survival.block_starts(s.S, c)
         s.block = [b for b in range(len(cut) - 1) for _ in range(cut[b], cut[b + 1])]
@@ -29,7 +29,7 @@ class World:
 def target(k, token):
     s, (G, P, S) = link.settings(), facts.layout()
     F, T = s["failure_timeout_ms"] / 1e3, s["refresh_interval_ms"] / 1e3
-    return World(G, P, S * k, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.meet_s())
+    return World(G, P, S * k, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.gossip_interval_s())
 
 
 def schedule(nodes, A, B, horizon, rng, start=0.0, steady=False):
@@ -83,7 +83,7 @@ class Run:
         s.behind = set()  # the shards that are
         for n in nodes:
             s.place(n, n % w.S, True)
-        for x in range(w.S):  # what the destruction emptied, filled before the request
+        for x in range(w.S):  # what the destruction vacated, filled before the request
             if not s.on[x]:
                 n = s.matched({x}).get(x)
                 if n is None:
@@ -274,7 +274,7 @@ class Run:
 
 def drawn(k, X, A, B, token, among, seed, tokens=TOKENS, snapshot=0):
     """one draw: X of the nodes destroyed, the others coming and going WARM_S before the request, a token `among` them
-    but for the stops; its pace against `token`, with nobody gone, its longest stop, shards emptied an hour, whether
+    but for the stops; its pace against `token`, with nobody gone, its longest stop, shards vacated an hour, whether
     done"""
     rng = random.Random(seed)
     w = target(k, among)

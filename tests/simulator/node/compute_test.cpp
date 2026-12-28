@@ -1,5 +1,5 @@
 // Tests of the made-up compute side (simulator/node/compute.h): the time of a step, as the profile gives it; that a
-// stage's output is given before the step ends; the bytes that it makes; and that it reports every breach of the
+// stage's output is given before the step ends; the bytes that it produces; and that it reports every breach of the
 // contract of ComputeSide (protocol/io/compute.h) once. If it stopped looking for breaches, no run would show it.
 #include <format>
 #include <functional>
@@ -92,7 +92,7 @@ struct DrivenCompute {
 		node(0).compute.give_allreduce_input(run_number, 0, 0, 0, std::move(input));
 	}
 
-	const std::vector<std::string> &reported() const { return cluster->env.record.failures; }
+	const std::vector<std::string> &reported() const { return cluster->env.record.failed_checks; }
 	// This is the only failure reported since the test began.
 	void check_reported(const std::string &what) const
 	{
@@ -108,7 +108,7 @@ struct DrivenCompute {
 
 // ---- what it reports of the protocol
 
-// Step 0 of the request to its end, with the partial sums that the stage's nodes would make. There is nothing to
+// Step 0 of the request to its end, with the partial sums that the stage's nodes would produce. There is nothing to
 // report.
 TEST(compute_reports_nothing_for_a_correct_step)
 {
@@ -244,11 +244,11 @@ TEST(compute_reports_slices_of_two_sizes)
 		"64, 72 and 0 bytes of it are the rank's own");
 }
 
-// ---- what it makes
+// ---- what it produces
 
 // What the nodes' logs hold of step 2, the prompt's last, and of step 3. A run checks its nodes against the reference,
-// which makes its values with the same functions. These numbers depend on neither.
-TEST(compute_makes_the_values_written_down)
+// which produces its values with the same functions. These numbers depend on neither.
+TEST(compute_produces_the_values_written_down)
 {
 	SimulateOptions options;
 	options.G = 2;
@@ -314,8 +314,8 @@ TEST(compute_takes_the_time_the_profile_gives_a_step)
 	model.stage_token_ms = { 8, 7 };
 	CHECK(model.step_duration_ms(0) == 110 && model.step_duration_ms(0, 8) == 166 &&
 		model.step_duration_ms(1, 2) == 92);
-	CHECK(model.step_duration_ms(0, 8, { .reads = 2 }) == 266 &&
-		model.step_duration_ms(0, 8, { .reads = 2, .ops = 3 }) == 200 + 3 * 66);
+	CHECK(model.step_duration_ms(0, 8, { .read_ratio = 2 }) == 266 &&
+		model.step_duration_ms(0, 8, { .read_ratio = 2, .op_ratio = 3 }) == 200 + 3 * 66);
 	auto total = [&](double head_ms) {
 		SimulateOptions with_head_ms = options;
 		with_head_ms.config.model.head_ms = head_ms;
@@ -353,15 +353,15 @@ TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 
 		cluster.run_until(s_to_ns(60), [&] { return cluster.process_of_request(1)->has_all_tokens(); });
 		CHECK(cluster.process_of_request(1)->tokens().tokens == cluster.env.references.at(1).tokens);
-		CHECK(cluster.env.record.failures.empty(), cluster.env.record.failures[0]);
+		CHECK(cluster.env.record.failed_checks.empty(), cluster.env.record.failed_checks[0]);
 		CHECK(without_tables.compute.counts.remote_row_count > 0);
 		CHECK(cluster.nodes[3].compute.counts.remote_row_count == 0);
 	}
 }
 
-// A stage gives its output as soon as it is made and computes its partial sum of the handoff after that. The next stage
-// has the output in the meantime, so a token comes sooner, by at most the time that computing took. With one shard a
-// stage there is no handoff, and nothing changes.
+// A stage gives its output as soon as it is produced and computes its partial sum of the handoff after that. The next
+// stage has the output in the meantime, so a token comes sooner, by at most the time that computing took. With one
+// shard a stage there is no handoff, and nothing changes.
 TEST(compute_gives_the_stage_output_before_the_step_ends)
 {
 	const auto token_ms = [](int P, double tail_ms) {

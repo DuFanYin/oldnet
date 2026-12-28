@@ -16,7 +16,7 @@ using namespace device;
 
 namespace runtime {
 
-OpCosts OpSamples::make_least_costs(const std::vector<OpSamples> &runs, int max_tokens, uint64_t single_op_ns)
+OpCosts OpSamples::make_min_costs(const std::vector<OpSamples> &runs, int max_tokens, uint64_t single_op_ns)
 {
 	OpCosts costs;
 	costs.max_tokens = max_tokens;
@@ -85,8 +85,8 @@ std::vector<MeasuredKind> kinds_of(const std::vector<const ggml_tensor *> &weigh
 			kinds.push_back({ { (int)w->type, buffer_type_of(w), w->ne[0], w->ne[2] > 1, {}, {} }, w });
 			continue;
 		}
-		const size_t bytes = matrix_bytes(w), most = matrix_bytes(same->weights);
-		if (bytes > most || (bytes == most && strcmp(w->name, same->weights->name) < 0))
+		const size_t bytes = matrix_bytes(w), max_bytes = matrix_bytes(same->weights);
+		if (bytes > max_bytes || (bytes == max_bytes && strcmp(w->name, same->weights->name) < 0))
 			same->weights = w;
 	}
 	return kinds;
@@ -118,7 +118,7 @@ private:
 	ggml_tensor *first_rows(int64_t rows);     // of the weights, of every expert
 	ggml_tensor *times_columns(ggml_tensor *rows, int columns);
 	void fill_inputs();
-	uint64_t least_cpu(ggml_tensor *product, int runs = 8);
+	uint64_t min_cpu_ns(ggml_tensor *product, int runs = 8);
 
 	ggml_backend_t backend_;
 	SingleOp &single_op_;
@@ -197,8 +197,8 @@ KindBench::~KindBench()
 int64_t KindBench::whole_groups(size_t bytes) const
 {
 	const int64_t rows = std::max<int64_t>(8, (int64_t)(bytes / weights_->nb[1]) / 8 * 8);
-	const int64_t most = weights_->ne[1] / 8 * 8;
-	return std::min(rows, most > 0 ? most : weights_->ne[1]);
+	const int64_t max_rows = weights_->ne[1] / 8 * 8;
+	return std::min(rows, max_rows > 0 ? max_rows : weights_->ne[1]);
 }
 
 ggml_tensor *KindBench::first_rows(int64_t rows)
@@ -233,7 +233,7 @@ void KindBench::fill_inputs()
 	ggml_backend_tensor_set(chosen_, experts.data(), 0, ggml_nbytes(chosen_));
 }
 
-uint64_t KindBench::least_cpu(ggml_tensor *product, int runs)
+uint64_t KindBench::min_cpu_ns(ggml_tensor *product, int runs)
 {
 	product->flags |= GGML_TENSOR_FLAG_COMPUTE;  // as building a graph marks its nodes
 	uint64_t least = UINT64_MAX;
@@ -242,15 +242,15 @@ uint64_t KindBench::least_cpu(ggml_tensor *product, int runs)
 	return least;
 }
 
-uint64_t KindBench::measure_single_op() { return least_cpu(nothing_, 64); }
+uint64_t KindBench::measure_single_op() { return min_cpu_ns(nothing_, 64); }
 
 void KindBench::measure_by_columns(MatmulCosts::Kind &kind, uint64_t single_op_ns)
 {
 	const double fewer_bytes = (double)((size_t)fewer_rows_ * weights_->nb[1]);
 	const double more_bytes = (double)((size_t)more_rows_ * weights_->nb[1]);
 	for (int c = 0; c < max_columns_; c++) {
-		const uint64_t more_ns = least_cpu(more_[(size_t)c]);
-		const uint64_t fewer_ns = fewer_rows_ ? least_cpu(fewer_[(size_t)c]) : single_op_ns;
+		const uint64_t more_ns = min_cpu_ns(more_[(size_t)c]);
+		const uint64_t fewer_ns = fewer_rows_ ? min_cpu_ns(fewer_[(size_t)c]) : single_op_ns;
 		const double byte_ns =
 			more_ns > fewer_ns ? (double)(more_ns - fewer_ns) / (more_bytes - fewer_bytes) : 0;
 		kind.byte_ns.push_back(byte_ns);
@@ -269,7 +269,7 @@ void KindBench::measure_fixed_of_experts(MatmulCosts::Kind &kind, uint64_t singl
 		// each expert chosen is so by every token; there are fewer when the kind has not so many
 		const double bytes = (double)std::min(experts, weights_->ne[2]) * expert_bytes;
 		kind.fixed_ns.push_back(std::max(0.0,
-			(double)least_cpu(product) - (double)single_op_ns - bytes * kind.byte_ns[(size_t)tokens - 1]));
+			(double)min_cpu_ns(product) - (double)single_op_ns - bytes * kind.byte_ns[(size_t)tokens - 1]));
 	}
 }
 

@@ -17,7 +17,7 @@ namespace {
 
 const RequestId r1{ 9, 1 }, r2{ 9, 2 };
 
-struct Store : NodeStorage {
+struct Storage : NodeStorage {
 	std::vector<std::pair<LogId, ValueName>> put, read;
 	std::vector<LogId> dropped;
 	void append_log(const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>>) override
@@ -138,7 +138,7 @@ TEST(log_records_every_value_that_is_logged_says_it_does)
 
 TEST(log_holds_a_value_once_it_is_put_and_writes_it_once)
 {
-	Store store;
+	Storage storage;
 	const LogId id{ r1, 1 };
 	Log log(id);
 	const ValueName a0 = stage_output_name(r1, 0, 0), b0 = sum_name(r1, 1, 0, 0), a1 = stage_output_name(r1, 0, 1),
@@ -148,40 +148,40 @@ TEST(log_holds_a_value_once_it_is_put_and_writes_it_once)
 			return std::nullopt;
 		return std::vector<ValueName>{ stage_output_name(r1, 0, step), sum_name(r1, 1, 0, step) };
 	} };
-	log.append(a0, bytes('a'), store);
-	log.append(a0, bytes('a'), store);
-	CHECK(store.put.size() == 1 && store.put[0].first == id && store.put[0].second == a0);
+	log.append(a0, bytes('a'), storage);
+	log.append(a0, bytes('a'), storage);
+	CHECK(storage.put.size() == 1 && storage.put[0].first == id && storage.put[0].second == a0);
 	CHECK(log.is_unwritten(a0) && log.contains(a0) &&
 		log.update_progress(4, log_names, checks).shared_through == before_first_step &&
 		putting_bytes(log) == 4);
-	log.append(b0, bytes('b'), store);
+	log.append(b0, bytes('b'), storage);
 	// put is enough: it need not be written
 	CHECK(log.update_progress(4, log_names, checks).shared_through == 0 && putting_bytes(log) == 8);
-	log.mark_written(a0);
+	log.record_written(a0);
 	CHECK(log.contains(a0) && !log.is_unwritten(a0) && putting_bytes(log) == 4);
-	log.append(a0, bytes('a'), store);  // written already: not put again
-	log.mark_written(b1);               // never put: ignored
-	CHECK(store.put.size() == 2 && !log.contains(b1) && putting_bytes(log) == 4);
-	log.append(b1, bytes('d'), store);
+	log.append(a0, bytes('a'), storage);  // written already: not put again
+	log.record_written(b1);               // never put: ignored
+	CHECK(storage.put.size() == 2 && !log.contains(b1) && putting_bytes(log) == 4);
+	log.append(b1, bytes('d'), storage);
 	CHECK(log.update_progress(4, log_names, checks).shared_through == 0);  // step 1 lacks a1
-	log.append(a1, bytes('c'), store);
+	log.append(a1, bytes('c'), storage);
 	CHECK(log.update_progress(4, log_names, checks).shared_through == 1 && log.contains(a0) && log.contains(b1));
-	log.drop(store);
-	CHECK(store.dropped == std::vector<LogId>{ id } && !log.contains(a0) && log.unwritten_values().empty() &&
+	log.drop(storage);
+	CHECK(storage.dropped == std::vector<LogId>{ id } && !log.contains(a0) && log.unwritten_values().empty() &&
 		log.update_progress(4, log_names, checks).shared_through == before_first_step);
 	Log restored(id);
 	restored.restore({ a0, b0, a1 });
 	CHECK(restored.contains(a1) && !restored.contains(b1) &&
 		restored.update_progress(4, log_names, checks).shared_through == 0);
-	restored.append(b0, bytes('b'), store);
-	CHECK(store.put.size() == 4);
+	restored.append(b0, bytes('b'), storage);
+	CHECK(storage.put.size() == 4);
 }
 
 // A name that a passed step did not have is not held, whatever the later steps have. A partial sum of the handoff is
 // held for its own shard alone.
 TEST(log_keeps_the_names_a_passed_step_had)
 {
-	Store store;
+	Storage storage;
 	Log log(LogId{ r1, 0 });
 	// What a step (0 to 3) puts in the log: table rows only while `rows` is true.
 	bool rows = true;
@@ -198,13 +198,13 @@ TEST(log_keeps_the_names_a_passed_step_had)
 	const auto log_names = [&] { return LoggedNamesByStep{ { .shard = shard, .storage_version = rows }, names }; };
 	for (int32_t step = 0; step < 2; step++)
 		for (const ValueName &name : *names(step))
-			log.append(name, bytes('a'), store);
+			log.append(name, bytes('a'), storage);
 	// step 2 lacks all of its values
 	CHECK(log.update_progress(1, log_names(), checks) == (LogProgress{ 1, 1 }));
 	rows = false;  // the storage holds the tables from step 2 on
 	for (int32_t step = 2; step < 4; step++)
 		for (const ValueName &name : *names(step))
-			log.append(name, bytes('a'), store);
+			log.append(name, bytes('a'), storage);
 	CHECK(log.update_progress(1, log_names(), checks) == (LogProgress{ 3, 3 }) &&
 		log.contains(table_rows_name(r1, 0, 1)) && !log.contains(table_rows_name(r1, 0, 2)) &&
 		!log.contains(table_rows_name(r1, 0, 3)));
@@ -221,7 +221,7 @@ TEST(log_keeps_the_names_a_passed_step_had)
 // ends a count.
 TEST(log_counts_shared_values_and_partial_sums_separately)
 {
-	Store store;
+	Storage storage;
 	Log log(LogId{ r1, 0 });
 	const LoggedNamesByStep log_names{ {}, [&](int32_t step) -> std::optional<std::vector<ValueName>> {
 		return step > 5 ? std::nullopt
@@ -229,21 +229,21 @@ TEST(log_counts_shared_values_and_partial_sums_separately)
 					  partial_sum_name(r1, 1, handoff_allreduce, step) });
 	} };
 	for (int32_t step = 0; step < 4; step++)
-		log.append(stage_output_name(r1, 0, step), bytes('a'), store);
+		log.append(stage_output_name(r1, 0, step), bytes('a'), storage);
 	CHECK(log.update_progress(1, log_names, checks) == (LogProgress{ 3, before_first_step }));
-	log.append(partial_sum_name(r1, 1, handoff_allreduce, 1), bytes('a'), store);
+	log.append(partial_sum_name(r1, 1, handoff_allreduce, 1), bytes('a'), storage);
 	CHECK(log.update_progress(1, log_names, checks) == (LogProgress{ 3, before_first_step }));
-	log.append(partial_sum_name(r1, 1, handoff_allreduce, 0), bytes('a'), store);
+	log.append(partial_sum_name(r1, 1, handoff_allreduce, 0), bytes('a'), storage);
 	CHECK(log.update_progress(1, log_names, checks) == (LogProgress{ 3, 1 }) &&
 		log.update_progress(0, log_names, checks) == (LogProgress{ 3, before_first_step }));
 	for (int32_t step = 2; step < 5; step++)
-		log.append(partial_sum_name(r1, 1, handoff_allreduce, step), bytes('a'), store);
+		log.append(partial_sum_name(r1, 1, handoff_allreduce, step), bytes('a'), storage);
 	CHECK(log.update_progress(1, log_names, checks) == (LogProgress{ 3, 4 }));
 }
 
 TEST(log_checks_an_incomplete_step_again_when_its_names_change)
 {
-	Store store;
+	Storage storage;
 	Log log(LogId{ r1, 0 });
 	const auto log_names = [&](bool with_sum) {
 		return LoggedNamesByStep{ { .shard = 0, .storage_version = with_sum },
@@ -255,7 +255,7 @@ TEST(log_checks_an_incomplete_step_again_when_its_names_change)
 				: std::vector<ValueName>{ stage_output_name(r1, 0, step) };
 		} };
 	};
-	log.append(stage_output_name(r1, 0, 0), bytes('a'), store);
+	log.append(stage_output_name(r1, 0, 0), bytes('a'), storage);
 	CHECK(log.update_progress(0, log_names(true), checks).shared_through == before_first_step &&
 		log.update_progress(0, log_names(true), checks).shared_through == before_first_step);
 	CHECK(log.update_progress(0, log_names(false), checks).shared_through == 0);
@@ -265,7 +265,7 @@ TEST(log_checks_an_incomplete_step_again_when_its_names_change)
 // log for a replay, though a step before them has none.
 TEST(log_progress_does_not_count_table_rows)
 {
-	Store store;
+	Storage storage;
 	Log log(LogId{ r1, 0 });
 	const LoggedNamesByStep log_names{ {}, [&](int32_t step) -> std::optional<std::vector<ValueName>> {
 		return step > 5 ? std::nullopt
@@ -273,24 +273,24 @@ TEST(log_progress_does_not_count_table_rows)
 					  table_rows_name(r1, 0, step), stage_output_name(r1, 0, step) });
 	} };
 	for (int32_t step = 0; step < 4; step++)
-		log.append(stage_output_name(r1, 0, step), bytes('a'), store);
+		log.append(stage_output_name(r1, 0, step), bytes('a'), storage);
 	CHECK(log.update_progress(1, log_names, checks).shared_through == 3 &&
 		!log.contains(table_rows_name(r1, 0, 0)));
 	for (int32_t step : { 0, 1, 3 }) {
-		log.append(table_rows_name(r1, 0, step), bytes('r'), store);
+		log.append(table_rows_name(r1, 0, step), bytes('r'), storage);
 		CHECK(log.update_progress(1, log_names, checks).shared_through == 3 &&
 			log.contains(table_rows_name(r1, 0, step)));
 	}
 	CHECK(!log.contains(table_rows_name(r1, 0, 2)));
 	Log rows_only(LogId{ r1, 0 });
-	rows_only.append(table_rows_name(r1, 0, 0), bytes('r'), store);
+	rows_only.append(table_rows_name(r1, 0, 0), bytes('r'), storage);
 	CHECK(rows_only.empty() && rows_only.update_progress(1, log_names, checks) == LogProgress{});
 }
 
 // At a stage without a handoff no step has a partial sum, and still no step past the first incomplete one is looked at.
 TEST(log_progress_costs_only_the_steps_it_advances)
 {
-	Store store;
+	Storage storage;
 	Log log(LogId{ r1, 2 });
 	int steps_asked = 0;
 	const LoggedNamesByStep log_names{ {}, [&](int32_t step) -> std::optional<std::vector<ValueName>> {
@@ -299,25 +299,25 @@ TEST(log_progress_costs_only_the_steps_it_advances)
 				   : std::nullopt;
 	} };
 	CHECK(log.update_progress(7, log_names, skips).shared_through == before_first_step && steps_asked <= 2);
-	log.append(stage_output_name(r1, 1, 0), bytes('a'), store);
-	log.append(stage_output_name(r1, 1, 1), bytes('a'), store);
+	log.append(stage_output_name(r1, 1, 0), bytes('a'), storage);
+	log.append(stage_output_name(r1, 1, 1), bytes('a'), storage);
 	steps_asked = 0;
 	// the two steps, and the next one
 	CHECK(log.update_progress(7, log_names, skips).shared_through == 1 && steps_asked <= 3,
 		std::format("{} steps asked", steps_asked));
 	steps_asked = 0;
-	log.append(stage_output_name(r1, 1, 3), bytes('a'), store);
+	log.append(stage_output_name(r1, 1, 3), bytes('a'), storage);
 	CHECK(log.update_progress(7, log_names, skips).shared_through == 1 && steps_asked == 0);
 	// when verifying, the step is looked at again and lacks the same value
 	CHECK(log.update_progress(7, log_names, checks).shared_through == 1 && steps_asked == 1);
 	steps_asked = 0;
-	log.append(stage_output_name(r1, 1, 2), bytes('a'), store);
+	log.append(stage_output_name(r1, 1, 2), bytes('a'), storage);
 	CHECK(log.update_progress(7, log_names, checks).shared_through == 3);
 }
 
 TEST(logs_are_restored_found_read_and_dropped_by_request)
 {
-	Store store;
+	Storage storage;
 	Logs logs;
 	logs.restore({ StoredLog{ LogId{ r1, 0 }, { stage_output_name(r1, 0, 0) } }, StoredLog{ LogId{ r1, 2 }, {} },
 		StoredLog{ LogId{ r2, 1 }, {} } });
@@ -325,40 +325,40 @@ TEST(logs_are_restored_found_read_and_dropped_by_request)
 		logs.find(LogId{ r1, 0 })->contains(stage_output_name(r1, 0, 0)) && !logs.find(LogId{ r1, 1 }));
 	CHECK(!logs.find(LogId{ r1, 0 })->empty() && logs.find(LogId{ r1, 0 })->partial_sum_shards().empty() &&
 		logs.find(LogId{ r1, 2 })->empty());
-	logs.put(LogId{ r1, 1 }, stage_output_name(r1, 0, 1), bytes('x'), store);
-	logs.put(LogId{ r2, 1 }, stage_output_name(r2, 0, 1), bytes('y'), store);
+	logs.put(LogId{ r1, 1 }, stage_output_name(r1, 0, 1), bytes('x'), storage);
+	logs.put(LogId{ r2, 1 }, stage_output_name(r2, 0, 1), bytes('y'), storage);
 	CHECK(logs.all().size() == 4 && putting_bytes(logs) == 8);
 	// the last used log comes first, and putting a value again counts as a use
 	CHECK(logs.by_last_use().size() == 4 && logs.by_last_use()[0] == logs.find(LogId{ r2, 1 }) &&
 		logs.by_last_use()[1] == logs.find(LogId{ r1, 1 }));
-	logs.put(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), bytes('z'), store);
+	logs.put(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), bytes('z'), storage);
 	CHECK(logs.by_last_use()[0] == logs.find(LogId{ r1, 0 }) &&
 		logs.by_last_use()[1] == logs.find(LogId{ r2, 1 }) && putting_bytes(logs) == 8);
 	CHECK(logs.find_log_with(stage_output_name(r1, 0, 0)) == logs.find(LogId{ r1, 0 }) &&
 		logs.find_log_with(stage_output_name(r1, 0, 1)) == logs.find(LogId{ r1, 1 }));
 	CHECK(!logs.find_log_with(stage_output_name(r1, 0, 2)) && !logs.find_log_with(stage_output_name(r2, 0, 0)));
-	logs.find(LogId{ r1, 1 })->mark_written(stage_output_name(r1, 0, 1));
+	logs.find(LogId{ r1, 1 })->record_written(stage_output_name(r1, 0, 1));
 	CHECK(putting_bytes(logs) == 4 && logs.find_log_with(stage_output_name(r1, 0, 1)) == logs.find(LogId{ r1, 1 }));
 	// one read at a time; another one after the storage has answered; none for a value that no log holds
-	CHECK(logs.start_read(stage_output_name(r1, 0, 0), false, store) &&
-		logs.start_read(stage_output_name(r1, 0, 0), true, store) &&
+	CHECK(logs.start_read(stage_output_name(r1, 0, 0), false, storage) &&
+		logs.start_read(stage_output_name(r1, 0, 0), true, storage) &&
 		logs.is_reading(stage_output_name(r1, 0, 0)));
-	CHECK(!logs.start_read(stage_output_name(r1, 0, 2), false, store) &&
+	CHECK(!logs.start_read(stage_output_name(r1, 0, 2), false, storage) &&
 		!logs.is_reading(stage_output_name(r1, 0, 2)));
-	CHECK(store.read ==
+	CHECK(storage.read ==
 		(std::vector<std::pair<LogId, ValueName>>{ { LogId{ r1, 0 }, stage_output_name(r1, 0, 0) } }));
 	CHECK(logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), true));
 	CHECK(!logs.is_reading(stage_output_name(r1, 0, 0)) &&
-		logs.start_read(stage_output_name(r1, 0, 0), false, store) && store.read.size() == 2 &&
+		logs.start_read(stage_output_name(r1, 0, 0), false, storage) && storage.read.size() == 2 &&
 		logs.drop_version() == 0);
 	// the read failed and the log holds the value: finish_read says so, and the log is as it was
 	CHECK(!logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), false));
 	CHECK(!logs.is_reading(stage_output_name(r1, 0, 0)) && logs.find_log_with(stage_output_name(r1, 0, 0)) &&
 		logs.drop_version() == 0);
-	CHECK(logs.start_read(stage_output_name(r1, 0, 0), false, store) && store.read.size() == 3);
-	logs.drop_logs_through(r1, store);
+	CHECK(logs.start_read(stage_output_name(r1, 0, 0), false, storage) && storage.read.size() == 3);
+	logs.drop_logs_through(r1, storage);
 	CHECK(logs.all().size() == 1 && logs.find(LogId{ r2, 1 }) &&
-		store.dropped == (std::vector<LogId>{ LogId{ r1, 0 }, LogId{ r1, 1 }, LogId{ r1, 2 } }) &&
+		storage.dropped == (std::vector<LogId>{ LogId{ r1, 0 }, LogId{ r1, 1 }, LogId{ r1, 2 } }) &&
 		logs.drop_version() == 3);
 	// the log was dropped while the value was read: this does not matter
 	CHECK(logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), false));
@@ -366,19 +366,19 @@ TEST(logs_are_restored_found_read_and_dropped_by_request)
 
 TEST(log_counts_a_step_as_unwritten_until_all_its_values_are_written)
 {
-	Store store;
+	Storage storage;
 	Logs logs;
 	Log log(LogId{ r1, 1 });
 	CHECK(log.count_unwritten_steps(9) == 0);
-	log.append(stage_output_name(r1, 0, 0), bytes('a'), store);
-	log.append(sum_name(r1, 1, 0, 0), bytes('b'), store);
-	log.append(stage_output_name(r1, 0, 1), bytes('c'), store);
-	log.append(stage_output_name(r1, 0, 5), bytes('d'), store);  // backfilled ahead
+	log.append(stage_output_name(r1, 0, 0), bytes('a'), storage);
+	log.append(sum_name(r1, 1, 0, 0), bytes('b'), storage);
+	log.append(stage_output_name(r1, 0, 1), bytes('c'), storage);
+	log.append(stage_output_name(r1, 0, 5), bytes('d'), storage);  // backfilled ahead
 	CHECK(log.count_unwritten_steps(2) == 2 && log.count_unwritten_steps(1) == 1 &&
 		log.count_unwritten_steps(0) == 0 && log.count_unwritten_steps(6) == 3);
-	log.mark_written(stage_output_name(r1, 0, 0));
+	log.record_written(stage_output_name(r1, 0, 0));
 	CHECK(log.count_unwritten_steps(2) == 2);
-	log.mark_written(sum_name(r1, 1, 0, 0));
+	log.record_written(sum_name(r1, 1, 0, 0));
 	CHECK(log.count_unwritten_steps(2) == 1);
 }
 
@@ -389,19 +389,19 @@ TEST(logs_give_the_former_shards_a_node_is_asked_for)
 	const int32_t node = 0, own_stage = layout.stage(layout.home_shard(node));
 	const int stage_a = (own_stage + 1) % 3, stage_b = (own_stage + 2) % 3;
 	const int32_t shard = layout.shard(stage_a, 1);
-	Store store;
+	Storage storage;
 	Logs logs;
 	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs).empty() &&
 		logs.count_unwritten_steps() == 0);
-	logs.put(LogId{ r1, own_stage }, stage_output_name(r1, 0, 0), bytes('a'), store);
+	logs.put(LogId{ r1, own_stage }, stage_output_name(r1, 0, 0), bytes('a'), storage);
 	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs).empty());
-	logs.put(LogId{ r1, stage_b }, stage_output_name(r1, 0, 0), bytes('b'), store);
+	logs.put(LogId{ r1, stage_b }, stage_output_name(r1, 0, 0), bytes('b'), storage);
 	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs) ==
 		std::vector<int32_t>{ layout.shard(stage_b, 0) });
-	logs.put(LogId{ r1, stage_a }, partial_sum_name(r1, shard, handoff_allreduce, 1), bytes('c'), store);
+	logs.put(LogId{ r1, stage_a }, partial_sum_name(r1, shard, handoff_allreduce, 1), bytes('c'), storage);
 	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs) ==
 		(std::vector<int32_t>{ shard, layout.shard(stage_b, 0) }));
-	logs.put(LogId{ r1, stage_b }, stage_output_name(r1, 0, 1), bytes('d'), store);  // now the last used
+	logs.put(LogId{ r1, stage_b }, stage_output_name(r1, 0, 1), bytes('d'), storage);  // now the last used
 	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs) ==
 		(std::vector<int32_t>{ layout.shard(stage_b, 0), shard }));
 	// the node is on that stage now

@@ -12,7 +12,7 @@ from pathlib import Path
 from experiments import BUILD, ROOT, playback
 from experiments.playback import timeline
 
-# nodes destroyed, one started again, one stopped for a while, a cut: every kind of thing done to a run
+# nodes destroyed, one restarted, one stopped for a while, a cut: every kind of thing done to a run
 RUN = ("--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --n-gen 12 --fault kill:4@10 "
        "--fault kill:13@10 --fault restart:5@3-8 --fault stop:7@6-9 --fault cut:0-2@4-6")
 

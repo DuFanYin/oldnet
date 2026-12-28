@@ -43,7 +43,7 @@ const tests = {
     assert.deepEqual([...c.count], [2, 2, 2, 2]);
     assert.deepEqual([...c.copies()], [2, 2, 2, 2]);
     assert.deepEqual([c.has(5, 1), c.has(5, 2)], [true, false]);
-    assert.deepEqual(p.said, {steps: false, stores: true});
+    assert.deepEqual(p.recorded, {steps: false, stores: true});
     assert.equal(c.stands(), null);
   },
 
@@ -173,7 +173,7 @@ const tests = {
                     ev(5, 'ready', {node: 1, shard: 1}), ev(6, 'ready', {node: 4, shard: 2}),
                     ev(7, 'token', {n: 2}), ev(7, 'done'), ev(7.5, 'end', {result: {alive: 6}})];
     const p = Timeline.parse([run, ...events].map(x => JSON.stringify(x)).join('\n')), c = new Timeline.Cursor(p);
-    assert.deepEqual(p.said, {steps: false, stores: false});
+    assert.deepEqual(p.recorded, {steps: false, stores: false});
     assert.deepEqual([c.seek(1).alive, c.nReady, c.empty], [8, 8, 0]);
     assert.deepEqual([c.seek(3.7).alive, c.empty, c.part(), c.stands(), c.copies(), c.has(0, 0), c.way(0)],
                      [5, 1, 0, null, null, null, null]);
@@ -190,7 +190,7 @@ const tests = {
 function ofARun(file) {
   const text = fs.readFileSync(file, 'utf8'), p = Timeline.parse(text), c = new Timeline.Cursor(p).seek(p.duration);
   const end = p.events.findLast(e => e.e === 'end');
-  assert.deepEqual(p.said, {steps: true, stores: true}, file);
+  assert.deepEqual(p.recorded, {steps: true, stores: true}, file);
   if (end?.alive !== undefined) assert.equal(c.alive, Number(end.alive), `${file}: the nodes that run`);
   if (end?.done !== undefined) assert.equal(c.done, end.done === '1', `${file}: every request answered`);
   assert.equal(c.tokens, p.tokens.length, `${file}: the tokens`);

@@ -103,7 +103,7 @@ public:
 	void write_range(const ValueName &range, std::vector<char> &&bytes, NodeStorage &storage);
 	// The storage has written a range. Once every range of the object being pulled is written, the storage holds
 	// the object, and the pull ends.
-	void mark_range_written(const ValueName &range, NodeStorage &storage);
+	void record_range_written(const ValueName &range, NodeStorage &storage);
 
 	// Memory budget: the ranges on their way or waiting to be written (ranges_to_fetch, with ranges_per_provider
 	// ranges from each of Link::max_providers nodes), and one bit per range of the largest object

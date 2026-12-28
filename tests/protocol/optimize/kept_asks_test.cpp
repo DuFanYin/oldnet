@@ -36,7 +36,7 @@ bool is_refresh_confirmed(OneProvider &fixture, int32_t node, const KeptAskRefre
 // Node 1 asks for the output of stage 0 for step 3, and no node is known to hold it. By the layout its counterpart is
 // node 0, which was never heard from. When node 0 has failed, node 2 stands in for it. Once a stand-in answers it is
 // judged by its record like any other node, and of two equal ones the counterpart is taken.
-TEST(kept_asks_a_stand_in_ranks_below_any_answering_producer_until_it_answers)
+TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 {
 	// Node 4 will produce step 3 next, or as its fourth step.
 	for (int32_t kv_cache_step : { 2, -1 }) {
@@ -48,7 +48,7 @@ TEST(kept_asks_a_stand_in_ranks_below_any_answering_producer_until_it_answers)
 			fixture.make_asks();
 			fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value), false, fixture.now);
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
-				LocalStore::run, missing_value, fetch, fixture.now);
+				LocalPlace::run, missing_value, fetch, fixture.now);
 			return std::pair{ choice.node, choice.is_soon };
 		};
 		CHECK(choose() == std::pair(0, true));
@@ -76,7 +76,7 @@ TEST(kept_asks_a_stand_in_ranks_below_any_answering_producer_until_it_answers)
 // This is so for the head's partial sum and for table rows. Only what a node said since the value went missing counts:
 // it may have switched since an earlier record. A node that computes nothing may still take the request up. A stage's
 // output is different: whatever request the node computes, it will produce that when it comes to this one.
-TEST(kept_asks_what_a_node_gives_for_its_own_request_alone_is_not_left_with_one_computing_another)
+TEST(kept_asks_what_a_node_provides_for_its_own_request_alone_is_not_left_with_one_computing_another)
 {
 	const RequestId other_request{ 6, 1 };
 	enum class Record { before, since, none_since };
@@ -109,7 +109,7 @@ TEST(kept_asks_what_a_node_gives_for_its_own_request_alone_is_not_left_with_one_
 				receive_from_0(record == Record::since ? other_request : RequestId{});
 			fixture.make_asks();
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
-				LocalStore::run, missing_value, fetch, fixture.now);
+				LocalPlace::run, missing_value, fetch, fixture.now);
 			const bool is_for_its_request_alone = kind != ValueKind::stage_output;
 			CHECK(choice.node == (is_for_its_request_alone && record == Record::since ? 2 : 0),
 				std::format("{} {}: {}", (int)record, (int)kind, choice.node));
@@ -170,7 +170,7 @@ TEST(kept_asks_are_repeated_together_once_per_refresh_interval)
 	CHECK(names_asked_of(outgoing, 0) == names && outgoing.refreshes.empty());
 }
 
-// The node sent the earlier value first, so what is still missing of it a jitter span later was lost. A parity as the
+// The node sent the earlier value first, so what is still missing of it a max jitter later was lost. A parity as the
 // first piece shows the same about the other values, but nothing about its own.
 TEST(kept_asks_a_value_produced_before_one_that_arrived_is_asked_for_as_lost)
 {
@@ -187,7 +187,7 @@ TEST(kept_asks_a_value_produced_before_one_that_arrived_is_asked_for_as_lost)
 		CHECK(fixture.make_asks().all.empty());
 		fixture.receive_piece(0, next, 4 * piece_bytes, 0, parity);
 		CHECK(fixture.make_asks().all.empty());
-		fixture.now += fixture.env.config.link.jitter_ns;
+		fixture.now += fixture.env.config.link.max_jitter_ns;
 		bool is_asked_as_lost = false;
 		const OutgoingAsks outgoing = fixture.make_asks();
 		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
@@ -221,7 +221,7 @@ TEST(kept_asks_a_value_produced_together_with_one_that_is_here_is_late)
 		}
 	CHECK(!partial_sums.empty() && nodes_asked_for(outgoing, stage_output).size() == 1);
 	CHECK(nodes_asked_for(advance(fixture.retry_interval), stage_output).empty());
-	fixture.lane.store_value(partial_sums[0], std::vector<char>(8, 'p'));
+	fixture.lane.put_value(partial_sums[0], std::vector<char>(8, 'p'));
 	CHECK(nodes_asked_for(advance(1), stage_output).empty());
 	CHECK(nodes_asked_for(advance(fixture.retry_interval - 1), stage_output).empty());
 	for (int k = 0; k < 3; k++)
@@ -357,7 +357,7 @@ TEST(kept_asks_a_refresh_covers_only_kept_asks_with_nothing_new)
 		const uint64_t refresh_at = fixture.now + fixture.timing.refresh_interval;
 		fixture.now += fixture.retry_interval;
 		CHECK(names_asked_of(fixture.make_asks(), 0).empty());
-		fixture.now = refresh_at - fixture.env.config.link.jitter_ns;
+		fixture.now = refresh_at - fixture.env.config.link.max_jitter_ns;
 		fixture.receive_record(0, before_first_step);
 		CHECK(names_asked_of(fixture.make_asks(), 0).empty());
 		// `next` is produced after `first`: when a piece of it comes, what is missing of `first` was lost.
@@ -388,9 +388,9 @@ TEST(kept_asks_a_piece_of_another_priority_does_not_prove_a_loss)
 	fixture.receive_answer(0, first, false, true);
 	const auto find_lost = [&](Priority priority) {
 		std::vector<ValueName> names;
-		for (const FetchHook::Deadline &deadline : fixture.kept_ask_fetcher.on_piece(LocalStore::run, next,
+		for (const FetchHook::Deadline &deadline : fixture.kept_ask_fetcher.on_piece(LocalPlace::run, next,
 			     FetchTable::PieceResult{
-				     .is_accepted = true, .is_first = true, .priority = priority, .whole = {} },
+				     .is_used = true, .is_first = true, .priority = priority, .whole = {} },
 			     0, fixture.now))
 			names.push_back(deadline.name);
 		return names;
@@ -436,7 +436,7 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 	OneProvider fixture(make_config(GroupConfig{}.range_bytes, 0, 0.5));
 	fixture.start_run();
 	fixture.hosted_shard.restore({}, { 0, 1 });
-	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalStore::run);
+	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
 	const Env &env = fixture.env;
 	const int32_t max_run_asks = (int32_t)KeptAskProvider::max_count(env.layout, env.config);
 	const int32_t max_stored_asks = (int32_t)KeptAskTable::max_count_for_uplink(env.own_link, env.retry_interval());
@@ -461,9 +461,9 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 		fixture.count_kept_by_hook() == (size_t)max_run_asks &&
 		fixture.count_kept(stored_asks) == (size_t)max_stored_asks && fixture.on_demand_values.all().empty());
 	CHECK(!fixture.receive_ask(1, produced, Priority::step, true).is_ask_kept);
-	fixture.lane.store_value(produced, encode_stage_output({ 7 }, std::vector<char>(2 * piece_size, 'p')));
+	fixture.lane.put_value(produced, encode_stage_output({ 7 }, std::vector<char>(2 * piece_size, 'p')));
 	fixture.local_values.start_reads(fixture.now);
-	CHECK(fixture.store.rows.size() == 1 && fixture.store.rows[0].first == stored_rows);
+	CHECK(fixture.storage.rows.size() == 1 && fixture.storage.rows[0].first == stored_rows);
 	std::map<int32_t, std::set<ValueName>> received;
 	for (int ticks = 0; ticks < 400 && (ticks == 0 || fixture.uplink.next_wakeup_at() != 0); ticks++) {
 		fixture.run_tick(received);
@@ -493,13 +493,13 @@ TEST(kept_ask_provider_not_attached_keeps_nothing)
 	CHECK(fixture.receive_ask(1, produced) == Answer{ produced } &&
 		fixture.receive_ask(1, head_partial_sum) == Answer{ head_partial_sum } &&
 		fixture.on_demand_values.all().contains(head_partial_sum));
-	CHECK(fixture.count_kept(fixture.provider.promised_asks(LocalStore::run)) == 0 &&
+	CHECK(fixture.count_kept(fixture.provider.promised_asks(LocalPlace::run)) == 0 &&
 		fixture.count_kept_by_hook() == 0);
 	Datagram datagram;
 	datagram.sender = 1;
 	datagram.kept_ask_refresh = KeptAskRefresh{ 1, name_digest(produced) };
 	CHECK(!fixture.provider.answer_asks(datagram, fixture.node_record, fixture.now).refresh_answer);
-	fixture.lane.store_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+	fixture.lane.put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 	CHECK(fixture.answer_kept_asks().empty() && fixture.uplink.next_wakeup_at() == 0);
 }
 
@@ -512,10 +512,10 @@ TEST(kept_ask_provider_an_ask_is_kept_in_one_table_only)
 	fixture.start_run();
 	fixture.hosted_shard.restore({}, { 0 });
 	const ValueName rows = table_rows_name(fixture.request, 0, 1);  // of the first token generated
-	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalStore::run);
+	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
 	CHECK(fixture.receive_ask(1, rows).is_ask_kept && !stored_asks.find(rows, 1) &&
 		fixture.kept_ask_provider.expected_refresh_from(1) == (KeptAskRefresh{ 1, name_digest(rows) }));
-	fixture.headers.store_value(token_name(fixture.request, 0), encode_token(5));
+	fixture.headers.put_value(token_name(fixture.request, 0), encode_token(5));
 	fixture.answer_kept_asks();
 	CHECK(fixture.receive_ask(1, rows).is_held && stored_asks.find(rows, 1) &&
 		fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{});
@@ -540,14 +540,14 @@ TEST(kept_ask_provider_a_refresh_extends_all_asks_of_its_sender)
 			second = stage_output_name(fixture.request, 0, 4),
 			third = stage_output_name(fixture.request, 0, 5),
 			stored_rows = table_rows_name(fixture.request, 0, 0);
-	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalStore::run);
+	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
 	CHECK(fixture.receive_ask(1, first).is_ask_kept && fixture.receive_ask(1, second).is_ask_kept &&
 		fixture.receive_ask(2, first).is_ask_kept && fixture.receive_ask(1, stored_rows).is_held);
 	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) ==
 			(KeptAskRefresh{ 2, name_digest(first) ^ name_digest(second) }) &&
 		fixture.kept_ask_provider.expected_refresh_from(2) == (KeptAskRefresh{ 1, name_digest(first) }) &&
 		fixture.kept_ask_provider.expected_refresh_from(3) == KeptAskRefresh{});
-	fixture.lane.store_value(first, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+	fixture.lane.put_value(first, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 	fixture.answer_kept_asks();
 	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) == (KeptAskRefresh{ 1, name_digest(second) }) &&
 		fixture.kept_ask_provider.expected_refresh_from(2) == KeptAskRefresh{});
@@ -623,14 +623,14 @@ TEST(kept_ask_provider_a_stored_value_goes_only_to_an_asker_that_repeats_its_ask
 		fixture.start_run();
 		const ValueName stored_value = stage_output_name(other_request, 0, 0),
 				produced = stage_output_name(fixture.request, 0, 3);
-		fixture.store_in_log(LogId{ other_request, 0 }, stored_value, std::vector<char>(piece_size, 'x'));
+		fixture.put_in_log(LogId{ other_request, 0 }, stored_value, std::vector<char>(piece_size, 'x'));
 		CHECK(fixture.receive_ask(1, stored_value).is_held && fixture.receive_ask(2, produced).is_ask_kept);
 		std::map<int32_t, std::set<ValueName>> received;
 		fixture.run_tick(received);
-		CHECK(received.empty() && fixture.store.log_reads.size() == 1);
+		CHECK(received.empty() && fixture.storage.log_reads.size() == 1);
 		fixture.now += fixture.timing.ask_expires_after(fixture.link) + is_late;
 		CHECK(fixture.timing.ask_expires_after(fixture.link) + 1 < fixture.timing.kept_ask_expires_after());
-		fixture.lane.store_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+		fixture.lane.put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 		for (int k = 0; k < 10; k++) {
 			fixture.run_tick(received);
 			fixture.now += fixture.timing.tick_interval;

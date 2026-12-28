@@ -12,7 +12,7 @@ using namespace protocol;
 
 namespace {
 
-struct Store : NodeStorage {  // a storage that ignores everything
+struct Storage : NodeStorage {  // a storage that ignores everything
 	void append_log(const LogId &, const ValueName &, std::shared_ptr<const std::vector<char>>) override {}
 	void drop_log(const LogId &) override {}
 	void write_mark(const RequestMark &) override {}
@@ -23,17 +23,17 @@ struct Store : NodeStorage {  // a storage that ignores everything
 
 // Headers that have the request itself of each of these requesters, and no token.
 struct HeldRequests {
-	Store store;
+	Storage storage;
 	Logs logs;
 	std::vector<ValueName> came;
-	RequestHeaders headers{ logs, store, 2048, came };
+	RequestHeaders headers{ logs, storage, 2048, came };
 	explicit HeldRequests(std::initializer_list<int32_t> requesters)
 	{
 		for (int32_t requester : requesters) {
 			const RequestId request{ requester, 1 };
 			const RequestReport reports[] = { { request, 0 } };
 			headers.merge_reports(1, reports, 0, [](int32_t) { return true; });
-			headers.store_value(request_name(request), encode_request(Request{ request, 3, 8, { 5 } }));
+			headers.put_value(request_name(request), encode_request(Request{ request, 3, 8, { 5 } }));
 		}
 	}
 };
@@ -109,7 +109,7 @@ TEST(request_reporter_takes_requesters_in_turn_for_each_known_node)
 }
 
 // If the news is the requester whose request this node computes, which is reported anyway, the turn goes on.
-TEST(request_reporter_reports_news_without_using_up_a_turn)
+TEST(request_reporter_reports_news_without_going_on_in_the_round)
 {
 	HeldRequests held{ 20, 21, 22 };
 	RequestReporter reporter(4);
@@ -126,7 +126,7 @@ TEST(request_reporter_reports_news_without_using_up_a_turn)
 
 // In place of the one that the node computes for, if that is reported already or there is none, comes the one that it
 // last reported. A requester is told the highest number only after a node was heard.
-TEST(request_reporter_reports_the_turn_its_own_and_the_peers_requester)
+TEST(request_reporter_reports_the_next_of_the_round_its_own_and_the_peers_requester)
 {
 	const HeldRequests held{ 20, 21, 22 };
 	const int32_t first = held.headers.next_requester(-1), second = held.headers.next_requester(first),

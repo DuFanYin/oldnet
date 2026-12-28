@@ -21,7 +21,7 @@ constexpr int32_t no_shard = -1;
 constexpr int no_stage = -1;
 constexpr int32_t no_token = -1;
 constexpr int16_t no_slice = -1;
-// The number of the handoff, the all-reduce that a stage before the last ends each step with: this stage makes the
+// The number of the handoff, the all-reduce that a stage before the last ends each step with: this stage produces the
 // partial sums, the next stage sums them. A stage's own all-reduces are numbered from 0.
 constexpr uint8_t handoff_allreduce = 254;
 constexpr uint8_t head_allreduce = 255;   // the head's: an argmax over every shard's rows of the head
@@ -54,7 +54,7 @@ enum class ValueKind : uint8_t {
 	token,         // Y(i): the token that step i yields
 	stage_output,  // H(g, i): stage g's output of step i (the last stage's is the head's input)
 	partial_sum,   // A(q, j, i): shard q's partial sum of all-reduce j of step i
-	sum,           // S(g, j, i): the sum of all-reduce j of step i at stage g (stage g + 1 makes the handoff's)
+	sum,           // S(g, j, i): the sum of all-reduce j of step i at stage g (stage g + 1 produces the handoff's)
 	weights,       // W(q, r): range r of shard q's weights; belongs to no request
 	table_rows,    // R(g, i): the rows of stage g's tables that step i reads
 	tables,        // T(g, r): range r of stage g's tables; belongs to no request
@@ -181,8 +181,8 @@ inline bool can_be_sliced(const ValueName &name)
 // What an ask is for. An uplink sends a lower class only when nothing of a higher one is queued. The class goes with
 // the ask and not with the name, because one node's step may wait for a sum that another node only backfills into its
 // log.
-// - step: a step waits for the value. It is an input of the current step or of the next ones, an input of a value made
-//   for another node, or the request being computed.
+// - step: a step waits for the value. It is an input of the current step or of the next ones, an input of a value
+//   produced for another node, or the request being computed.
 // - background: no step waits for it yet: what the logs and headers lack, and the first copy of the weights of the
 //   shard the node is on.
 // - extra_copy: any other copy of weights, and tables.

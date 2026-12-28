@@ -247,7 +247,7 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 	CHECK(needs_slot(for_log) && full.choose_target(for_log, last_fetch).node == -1);
 }
 
-// The values that no step waits for are counted over all local stores. A value that is already being fetched stays with
+// The values that no step waits for are counted over all local places. A value that is already being fetched stays with
 // its provider.
 TEST(fetch_target_is_the_holder_asked_for_the_least)
 {

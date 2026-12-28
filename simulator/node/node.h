@@ -37,7 +37,7 @@ struct SimulatedNode {
 	void stop();                       // its process does not run; its kernel still queues what arrives
 	void freeze();                     // its kernel does not run either: what arrives is lost
 	void resume(EndpointHost &hosts);  // it runs again and takes, through hosts, what its kernel queued
-	void wipe();                       // only while off: empties its storage, incarnation included
+	void wipe();                       // only while off: wipes its storage, incarnation included
 	// Gives its process a datagram, in turn on the core. While it is stopped its kernel holds the datagram, or
 	// loses it if frozen.
 	void receive(int from, std::vector<char> &&datagram);

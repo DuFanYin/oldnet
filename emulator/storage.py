@@ -12,7 +12,7 @@ The mounts are told from others' by their source's name, as the namespaces are b
 import subprocess
 from pathlib import Path
 
-from emulator.netns import each_ns
+from emulator.netns import each_netns
 
 SOURCE = "oldnet-storage"
 
@@ -50,4 +50,4 @@ def unmount():
         except OSError:
             pass
         return None
-    return len(targets), [x for x in each_ns(one, targets) if x]
+    return len(targets), [x for x in each_netns(one, targets) if x]

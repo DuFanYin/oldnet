@@ -2,7 +2,7 @@
 // The figure. Every mark in it is a node, and a node looks the same wherever it is drawn: grey when it is ready, green
 // at work (all of it from when it begins a step until it is through it; as it gets a shard's weights, as much of it as
 // its storage has of them), dark when its process has ended, an outline with a broken edge while its process is
-// stopped, and in a broken rose frame while a path of its is cut. A colour has one meaning, and changes at once when
+// stopped, and in a broken rose frame while a path of its is cut. A color has one meaning, and changes at once when
 // the node does, by the run's events; only what has just computed leaves a short trace, for the eye to follow the way
 // the computation goes.
 //
@@ -26,7 +26,7 @@ const Figure = (() => {
   const BESIDE = 202;                       // px, on each side of the ring: the requester is on the right
   let drawn = null;                         // the last drawing: its geometry and its run (hit)
 
-  function colours() {
+  function colors() {
     const s = getComputedStyle(document.documentElement);
     const v = name => s.getPropertyValue(name).trim();
     return {ground: v('--ground'), panel: v('--panel'), line: v('--line'), strong: v('--line-strong'), text: v('--text'),
@@ -69,9 +69,9 @@ const Figure = (() => {
     return g;
   }
 
-  function arrow(ctx, [x0, y0], [x1, y1], colour, alpha) {
+  function arrow(ctx, [x0, y0], [x1, y1], color, alpha) {
     const long = Math.hypot(x1 - x0, y1 - y0), ux = (x1 - x0) / long, uy = (y1 - y0) / long, bx = x1 - 7 * ux, by = y1 - 7 * uy;
-    ctx.globalAlpha = alpha; ctx.strokeStyle = ctx.fillStyle = colour;
+    ctx.globalAlpha = alpha; ctx.strokeStyle = ctx.fillStyle = color;
     ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(bx, by); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(bx - 4 * uy, by + 4 * ux); ctx.lineTo(bx + 4 * uy, by - 4 * ux); ctx.closePath(); ctx.fill();
     ctx.globalAlpha = 1;
@@ -79,7 +79,7 @@ const Figure = (() => {
 
   // view: {wall: seconds, speed: run seconds a wall second, hover: {node, shard}, -1 for none}
   function draw(ctx, w, h, dpr, p, c, view) {
-    const k = colours(), g = geometry(w, h, p);
+    const k = colors(), g = geometry(w, h, p);
     const wallAge = t => (c.t - t) / view.speed;          // how long ago, in the watcher's seconds
     const left = (t, seconds) => Math.max(0, 1 - wallAge(t) / seconds);       // 1 as it happens, 0 after so long
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -87,15 +87,15 @@ const Figure = (() => {
     ctx.lineWidth = 1;
 
     drawn = {g, p};
-    const fill = (colour, alpha) => { ctx.globalAlpha = alpha; ctx.fillStyle = colour; ctx.fill(); ctx.globalAlpha = 1; };
-    const edge = (colour, width = 1) => { ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.stroke(); ctx.lineWidth = 1; };
+    const fill = (color, alpha) => { ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1; };
+    const edge = (color, width = 1) => { ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); ctx.lineWidth = 1; };
 
     // the stages: a sector each, its number outside; one whose nodes compute is lit, and leaves a trace of a tenth of
     // a second. So does a node: at work from when it begins a step until it is through it
     const stands = c.stands(), cut = c.severed(), glow = new Float64Array(p.G);
     for (let st = 0; st < p.G; st++) glow[st] = c.working[st] ? 1 : 0.6 * left(c.workedAt[st], 0.1);
     const work = n => c.computing[n] ? 1 : 0.6 * left(c.throughAt[n], 0.1);
-    const broken = (dash, colour, width) => { ctx.setLineDash(dash); edge(colour, width); ctx.setLineDash([]); };
+    const broken = (dash, color, width) => { ctx.setLineDash(dash); edge(color, width); ctx.setLineDash([]); };
     ctx.font = `10px ${k.face}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (let st = 0; st < p.G; st++) {
       const a0 = g.start(st), a1 = a0 + g.sector - g.gap, am = g.middle(st);
@@ -104,8 +104,8 @@ const Figure = (() => {
       if (glow[st] > 0) fill(k.mint, 0.1 * glow[st]);
       const here = st === stands?.stage, how = !here ? k.line : stands.lacks ? k.rose : k.text;
       edge(how, here ? 1.5 : 1);
-      const number = colour => {
-        ctx.fillStyle = colour;
+      const number = color => {
+        ctx.fillStyle = color;
         ctx.fillText(String(st).padStart(2, '0'), g.cx + (g.r1 + 14) * Math.cos(am), g.cy + (g.r1 + 14) * Math.sin(am));
       };
       number(here ? how : k.dim);
@@ -239,5 +239,5 @@ const Figure = (() => {
     return none;
   }
 
-  return {draw, hit, colours};
+  return {draw, hit, colors};
 })();

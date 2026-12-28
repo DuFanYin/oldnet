@@ -26,16 +26,16 @@ Network::Network(const Layout &layout, const NetworkConfig &network_config, Even
 	  events_(events),
 	  hosts_(hosts),
 	  seed_(seed),
-	  up_free_at_((size_t)layout.N, 0),
-	  down_free_at_((size_t)layout.N, 0)
+	  uplink_free_at_((size_t)layout.N, 0),
+	  downlink_free_at_((size_t)layout.N, 0)
 {
 }
 
 void Network::add_requester()
 {
 	requester_count_++;
-	up_free_at_.push_back(0);
-	down_free_at_.push_back(0);
+	uplink_free_at_.push_back(0);
+	downlink_free_at_.push_back(0);
 	// A requester added after a cut is on neither side of it.
 	for (auto &[id, cut] : cuts_) {
 		cut.first_side.push_back(0);
@@ -160,20 +160,20 @@ uint64_t Network::unloaded_latency_ns(size_t bytes) const
 		bits / (config.down_mbit * 1e6) * 1e9);
 }
 
-uint64_t Network::take_link_up(int from, size_t bytes)
+uint64_t Network::occupy_uplink(int from, size_t bytes)
 {
 	const uint64_t carried_ns = link_ns(bytes, config.up_mbit);
-	if (up_busy_ns.size() <= (size_t)from)
-		up_busy_ns.resize((size_t)from + 1);
-	up_busy_ns[(size_t)from] += carried_ns;
-	uint64_t &free_at = up_free_at_[(size_t)from];
+	if (uplink_busy_ns.size() <= (size_t)from)
+		uplink_busy_ns.resize((size_t)from + 1);
+	uplink_busy_ns[(size_t)from] += carried_ns;
+	uint64_t &free_at = uplink_free_at_[(size_t)from];
 	free_at = std::max(free_at, events_.now) + carried_ns;
 	return free_at;
 }
 
-uint64_t Network::take_link_down(int to, size_t bytes)
+uint64_t Network::occupy_downlink(int to, size_t bytes)
 {
-	uint64_t &free_at = down_free_at_[(size_t)to];
+	uint64_t &free_at = downlink_free_at_[(size_t)to];
 	free_at = std::max(free_at, events_.now) + link_ns(bytes, config.down_mbit);
 	return free_at;
 }
@@ -192,36 +192,36 @@ void Network::send(int from, int to, std::vector<char> &&datagram)
 	if (is_node(from) && !hosts_.is_running(from))
 		return;
 	if (!is_endpoint(to) || to == from) {
-		hosts_.record_failure(from, std::format("a datagram to endpoint {}, which there is not", to));
+		hosts_.record_failed_check(from, std::format("a datagram to endpoint {}, which there is not", to));
 		return;
 	}
 	if (is_node(from) && !is_node(to) && !hosts_.knows_address(from, to)) {
 		unknown_address_count++;
-		dropped_count++;
+		lost_count++;
 		return;
 	}
-	const uint64_t up_at = take_link_up(from, datagram.size());
+	const uint64_t up_at = occupy_uplink(from, datagram.size());
 	if (on_send)
 		on_send(from, to, datagram);
 	if (!can_reach(from, to) || draw_loss(from, datagram.size(), up_at)) {
-		dropped_count++;
+		lost_count++;
 		return;
 	}
-	Rng &random = stream(rng_net_, network_stream, from);
-	uint64_t &last_down_at = last_down_at_by_path_[(uint64_t)(uint32_t)from << 32 | (uint32_t)to];
+	Rng &random = stream(rng_network_, network_stream, from);
+	uint64_t &last_down_at = last_downlink_at_by_path_[(uint64_t)(uint32_t)from << 32 | (uint32_t)to];
 	last_down_at = std::max(up_at + (uint64_t)(config.delay_ms * 1e6) + draw_jitter(random), last_down_at);
-	Flight flight{ .sender = from, .receiver = to, .up_at = up_at };
-	if (config.duplicate_rate > 0 && random.uniform() < config.duplicate_rate) {
+	Flight flight{ .sender = from, .receiver = to, .leaves_uplink_at = up_at };
+	if (config.duplicate_probability > 0 && random.uniform() < config.duplicate_probability) {
 		flight.copy_delay_ns = 1 + (uint64_t)(unloaded_latency_ns(datagram.size()) * random.uniform());
 		duplicated_count++;
 	}
-	if (config.late_rate > 0 && random.uniform() < config.late_rate)
+	if (config.late_probability > 0 && random.uniform() < config.late_probability)
 		flight.late_ns = (uint64_t)(config.max_late_s * 1e9 * random.uniform());
 	flight.datagram = std::move(datagram);
 	put_in_flight(std::move(flight), last_down_at);
 }
 
-void Network::put_in_flight(Flight &&flight, uint64_t down_at)
+void Network::put_in_flight(Flight &&flight, uint64_t downlink_at)
 {
 	uint32_t id = (uint32_t)flights_.size();
 	if (free_flights_.empty()) {
@@ -231,15 +231,15 @@ void Network::put_in_flight(Flight &&flight, uint64_t down_at)
 		free_flights_.pop_back();
 		flights_[id] = std::move(flight);
 	}
-	events_.push(down_at, EventKind::datagram_at_link_down, (int32_t)id);
+	events_.push(downlink_at, EventKind::datagram_at_downlink, (int32_t)id);
 }
 
-void Network::drop_unsent(int endpoint)
+void Network::lose_unsent(int endpoint)
 {
 	for (Flight &flight : flights_)
-		if (flight.sender == endpoint && flight.up_at > events_.now)
+		if (flight.sender == endpoint && flight.leaves_uplink_at > events_.now)
 			flight.is_unsent = true;
-	uint64_t &free_at = up_free_at_[(size_t)endpoint];
+	uint64_t &free_at = uplink_free_at_[(size_t)endpoint];
 	free_at = std::min(free_at, events_.now);
 }
 
@@ -254,10 +254,10 @@ void Network::reach_downlink(uint32_t id)
 	const Flight &flight = flights_[id];
 	if (flight.is_unsent) {
 		take_out(id);
-		dropped_count++;
+		lost_count++;
 		return;
 	}
-	const uint64_t through_at = take_link_down(flight.receiver, flight.datagram.size());
+	const uint64_t through_at = occupy_downlink(flight.receiver, flight.datagram.size());
 	if (flight.copy_delay_ns)
 		events_.call_at(through_at + *flight.copy_delay_ns,
 			[this, copy = flight]() mutable { arrive(std::move(copy)); });
@@ -271,7 +271,7 @@ void Network::arrive(Flight &&flight)
 	const int from = flight.sender, to = flight.receiver;
 	// The path may have broken while the datagram was in flight. What became of the sender does not matter.
 	if (!is_path_open(from, to, Counted::every_cut) || !hosts_.has_process(to) || !hosts_.can_take_datagrams(to)) {
-		dropped_count++;
+		lost_count++;
 		return;
 	}
 	if (is_node(to) && !is_node(from))
@@ -282,7 +282,7 @@ void Network::arrive(Flight &&flight)
 void Network::on_event(const Event &event)
 {
 	switch (event.kind) {
-	case EventKind::datagram_at_link_down:
+	case EventKind::datagram_at_downlink:
 		reach_downlink((uint32_t)event.subject);
 		break;
 	case EventKind::datagram_delivered:

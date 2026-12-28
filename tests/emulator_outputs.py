@@ -53,7 +53,7 @@ def EMULATOR():
         "main": cli_main.main,
         "select": cli_main.select,
         "noise_lines": noise.noise_lines,
-        "held": signals.held,
+        "held": signals.deferred_signals,
         "checks": {**{name: (checks_main.main, [name]) for name in checks_main.CHECKS},
                    "scale": (scale.main, ["--nodes", "8", "40", "--idle", "1"])},
         "records": record,          # the module whose ROOT is where the checks' records go (runs/)
@@ -184,7 +184,7 @@ def updown(E, out):
         d.mkdir(parents=True)
         with tempfile.TemporaryDirectory() as tmp:
             k = Kernel(tmp, "ccd0")
-            k.fail_ns = fail
+            k.fail_netns = fail
             said = []
             rec = Path(tmp) / "record"
             rec.mkdir()
@@ -308,19 +308,19 @@ def experiments_run(E, out):
             for name, args in runs.items():
                 a = cli.options(args, checking=False)
                 if a.emulate and a.cpus:
-                    cfg, most, ends = emulation_config(a, ccd_and_core_of(E["parse_list"](a.cpus)))
+                    cfg, max_per_thread, ends = emulation_config(a, ccd_and_core_of(E["parse_list"](a.cpus)))
                     (d / f"{name}.toml").write_text(E["to_toml"](cfg))
                     cluster = E["layout"](cfg)
                     (d / f"{name}.json").write_text(dump(cluster))
-                    text = [f"most on a thread {most}"]
+                    text = [f"most on a thread {max_per_thread}"]
                     text += [f"process {p} node {p} thread {x['cpus']}" for p, x in enumerate(cluster["nodes"][:a.N])]
                     text += [f"probe end {k} node {p} thread {cluster['nodes'][p]['cpus']}" for k, p in enumerate(ends)]
                     (d / f"{name}.placed").write_text("\n".join(text) + "\n")
-                place_ = mock.Mock(pad=cli.cpu_lines(a.device) if a.emulate else [], device=a.device,
-                                   ip=lambda i: f"10.1.{i // 128}.{2 * (i % 128) + 1}")
+                launcher_ = mock.Mock(pad=cli.cpu_lines(a.device) if a.emulate else [], device=a.device,
+                                      ip=lambda i: f"10.1.{i // 128}.{2 * (i % 128) + 1}")
                 pd = Path(tmp) / name
                 pd.mkdir()
-                plan = cli.write_plan(a, pd, place_, 0)
+                plan = cli.write_plan(a, pd, launcher_, 0)
                 (d / f"{name}.plan").write_text(k.text((pd / plan.name).read_text()))
 
 
@@ -332,9 +332,9 @@ def run_cuts(E, out):
     with tempfile.TemporaryDirectory() as tmp:
         k = Kernel(tmp, "ccd0")
         with k.patched():
-            place = EmulatedLauncher(mock.Mock(cluster=E["layout"](configs(E)["wan32"])), {}, [], [])
+            launcher = EmulatedLauncher(mock.Mock(cluster=E["layout"](configs(E)["wan32"])), {}, [], [])
             for _, what, which in events:
-                place.cut(which, cuts[which], what != "heal")
+                launcher.cut(which, cuts[which], what != "heal")
         (out / "run" / "cuts.txt").write_text("".join(t + "--\n" for t in k.batches[("ip", "wan")]))
 
 

@@ -56,8 +56,8 @@ RunInputsKey make_run_inputs_key(const Lane &lane, const HostedShard &hosted_sha
 // Which values of an all-reduce the run holds. It needs the sum, or every partial sum. Each value has a position, so
 // that one that arrives is looked up alone.
 //
-// In slices (Allreduce::is_sliced), `sum` is the slice of the sum that this shard's rank makes, `partial_sums` are that
-// rank's slices of the other shards' partial sums, and `slices` are the other slices of the sum.
+// In slices (Allreduce::is_sliced), `sum` is the slice of the sum that this shard's rank produces, `partial_sums` are
+// that rank's slices of the other shards' partial sums, and `slices` are the other slices of the sum.
 struct AllreduceState {
 	struct AllreduceValue {
 		ValueName name;
@@ -68,7 +68,7 @@ struct AllreduceState {
 	// The whole sum is held: nothing is missing, and the other fields are not kept up to date.
 	bool is_done = false;
 	AllreduceValue sum;
-	// The other shards' partial sums. At the head's all-reduce, first those that this shard gathers to make its
+	// The other shards' partial sums. At the head's all-reduce, first those that this shard gathers to produce its
 	// own.
 	std::vector<AllreduceValue> partial_sums;
 	uint32_t gathered_count = 0;  // how many of them are gathered

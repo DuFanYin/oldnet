@@ -242,7 +242,7 @@ static int32_t last_step(const GroundTruth &truth, uint32_t request, const Nodes
 	return last;
 }
 
-int32_t GroundTruth::last_step_made(uint32_t request, const std::vector<int> &nodes) const
+int32_t GroundTruth::last_produced_step(uint32_t request, const std::vector<int> &nodes) const
 {
 	return last_step(*this, request, nodes, SearchedLogs::header);
 }

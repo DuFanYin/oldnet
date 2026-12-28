@@ -16,10 +16,10 @@ namespace {
 
 // The name, asker and outcome of each finished ask.
 using Outcomes = std::vector<std::tuple<ValueName, int32_t, KeptAskTable::Outcome>>;
-Outcomes outcomes(const std::vector<KeptAskTable::FinishedAsk> &finished)
+Outcomes outcomes(const std::vector<KeptAskTable::EndedAsk> &ended)
 {
 	Outcomes result;
-	for (const KeptAskTable::FinishedAsk &one : finished)
+	for (const KeptAskTable::EndedAsk &one : ended)
 		result.emplace_back(one.name, one.asker, one.outcome);
 	return result;
 }
@@ -31,7 +31,7 @@ TEST(kept_ask_table_keeps_no_more_asks_than_its_limit)
 {
 	OneProvider fixture;
 	fixture.start_run();
-	KeptAskTable table(fixture.env, fixture.verify, fixture.local_values, LocalStore::run, 3);
+	KeptAskTable table(fixture.env, fixture.verify, fixture.local_values, LocalPlace::run, 3);
 	const ValueName name = stage_output_name(fixture.request, 0, 3);
 	const auto add_ask = [&](int32_t node) { return table.add(Ask{ name }, node, 100); };
 	CHECK(add_ask(1) && add_ask(2) && add_ask(3) && !add_ask(4) && !add_ask(5));
@@ -45,7 +45,7 @@ TEST(kept_ask_table_keeps_no_more_asks_than_its_limit)
 TEST(kept_ask_table_a_later_ask_replaces_the_ranges_and_the_priority)
 {
 	OneProvider fixture;
-	KeptAskTable table(fixture.env, fixture.verify, fixture.local_values, LocalStore::run, 1);
+	KeptAskTable table(fixture.env, fixture.verify, fixture.local_values, LocalPlace::run, 1);
 	const ValueName name = stage_output_name(other_request, 0, 1);
 	CHECK(table.add(Ask{ name, 0, 10, false, Priority::step }, 1, 300) &&
 		table.add(Ask{ name, 20, 5, false, Priority::step }, 1, 300));
@@ -58,31 +58,31 @@ TEST(kept_ask_table_a_later_ask_replaces_the_ranges_and_the_priority)
 }
 
 // Asks finish by name and then by asker, in whatever order they were added. The table has room for five.
-TEST(kept_ask_table_an_ask_finishes_as_available_expired_or_unavailable)
+TEST(kept_ask_table_an_ask_ends_as_available_expired_or_unavailable)
 {
 	OneProvider fixture;
 	fixture.start_run();
-	KeptAskTable table(fixture.env, fixture.verify, fixture.local_values, LocalStore::run, 5);
+	KeptAskTable table(fixture.env, fixture.verify, fixture.local_values, LocalPlace::run, 5);
 	const ValueName one = stage_output_name(fixture.request, 0, 3), two = stage_output_name(fixture.request, 0, 4),
 			three = stage_output_name(fixture.request, 0, 5);
 	const uint64_t start = fixture.now, expires_after = fixture.timing.kept_ask_expires_after();
 	for (const auto &[name, asker, asked_at] : { std::tuple(three, 3, start + 2), std::tuple(one, 2, start),
 		     std::tuple(two, 1, start + 1), std::tuple(one, 1, start), std::tuple(two, 4, start) })
 		table.add(Ask{ name, 0, 8 }, asker, asked_at);
-	CHECK(table.take_finished(fixture.take_held_changes(), fixture.node_record, start + expires_after).empty());
-	fixture.lane.store_value(two, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
-	const std::vector<KeptAskTable::FinishedAsk> available =
-		table.take_finished(fixture.take_held_changes(), fixture.node_record, start + expires_after);
+	CHECK(table.take_ended(fixture.take_held_changes(), fixture.node_record, start + expires_after).empty());
+	fixture.lane.put_value(two, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+	const std::vector<KeptAskTable::EndedAsk> available =
+		table.take_ended(fixture.take_held_changes(), fixture.node_record, start + expires_after);
 	CHECK(outcomes(available) ==
 			(Outcomes{ { two, 1, KeptAskTable::Outcome::available },
 				{ two, 4, KeptAskTable::Outcome::available } }) &&
 		available[0].kept_ask.last_asked_at == start + 1 && available[0].kept_ask.ranges.size() == 1);
 	CHECK(!table.find(two, 1) && !table.find(two, 4) && table.find(one, 1) && table.find(one, 2));
-	CHECK(outcomes(table.take_finished({}, fixture.node_record, start + expires_after + 1)) ==
+	CHECK(outcomes(table.take_ended({}, fixture.node_record, start + expires_after + 1)) ==
 		(Outcomes{ { one, 1, KeptAskTable::Outcome::expired }, { one, 2, KeptAskTable::Outcome::expired } }));
-	CHECK(table.take_finished({}, fixture.node_record, start + expires_after + 2).empty() && table.find(three, 3));
+	CHECK(table.take_ended({}, fixture.node_record, start + expires_after + 2).empty() && table.find(three, 3));
 	fixture.node_record.is_loaded = false;
-	CHECK(outcomes(table.take_finished({}, fixture.node_record, start + expires_after + 2)) ==
+	CHECK(outcomes(table.take_ended({}, fixture.node_record, start + expires_after + 2)) ==
 			(Outcomes{ { three, 3, KeptAskTable::Outcome::unavailable } }) &&
 		!table.find(three, 3));
 	// None of the five takes room any more.
@@ -92,10 +92,10 @@ TEST(kept_ask_table_an_ask_finishes_as_available_expired_or_unavailable)
 }
 
 // Its ask for a token, its ask about another request and the ask of another node stay.
-TEST(kept_ask_table_drops_an_askers_step_asks_when_it_leaves_the_request)
+TEST(kept_ask_table_drops_an_askers_step_asks_when_it_switches_requests)
 {
 	OneProvider fixture;
-	KeptAskTable table(fixture.env, fixture.verify, fixture.local_values, LocalStore::logs, 10);
+	KeptAskTable table(fixture.env, fixture.verify, fixture.local_values, LocalPlace::logs, 10);
 	const ValueName step = stage_output_name(fixture.request, 0, 3), token = token_name(fixture.request, 2),
 			other = stage_output_name(other_request, 0, 3);
 	for (const auto &[name, asker] :

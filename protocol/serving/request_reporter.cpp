@@ -15,15 +15,15 @@ void RequestReporter::update_news(uint64_t now, uint64_t refresh_interval)
 }
 
 int32_t RequestReporter::take_requester_for(
-	int32_t node, bool remembers_turn, int32_t own_requester, const RequestHeaders &headers)
+	int32_t node, bool remembers_requester, int32_t own_requester, const RequestHeaders &headers)
 {
 	if (news_requester_ != no_node && news_requester_ != own_requester)
 		return news_requester_;
-	const int32_t last = remembers_turn ? last_reported_[(size_t)node] : no_node;
+	const int32_t last = remembers_requester ? last_reported_[(size_t)node] : no_node;
 	int32_t requester = headers.next_requester(last);
 	if (requester == own_requester)
 		requester = headers.next_requester(requester);
-	if (remembers_turn)
+	if (remembers_requester)
 		last_reported_[(size_t)node] = requester;
 	return requester;
 }

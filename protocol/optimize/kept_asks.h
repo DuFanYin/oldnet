@@ -1,4 +1,4 @@
-// Kept asks (OptimizationSwitches::kept_asks). A value that no node is known to hold is asked of the node that will
+// Kept asks (Optimizations::kept_asks). A value that no node is known to hold is asked of the node that will
 // produce it. That node keeps the ask and sends the value the moment it has it.
 //
 // That a node will produce a value is a forecast, so it decides only where an ask waits. A node that is known to hold
@@ -45,20 +45,20 @@ public:
 	{
 		return names * bytes_per_name + (uint64_t)layout.G * sizeof(int32_t);
 	}
-	ProducerChoice choose_producer(
-		LocalStore store, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) override;
-	ExtraSearch choose_extra_search(
-		LocalStore store, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) override;
-	std::vector<Ask> take_asks_to_repeat(LocalStore store, const MissingValue &missing_value,
+	ProducerChoice choose_producer(LocalPlace local_place, const MissingValue &missing_value,
+		const FetchState &fetch, uint64_t now) override;
+	ExtraSearch choose_extra_search(LocalPlace local_place, const MissingValue &missing_value,
+		const FetchState &fetch, uint64_t now) override;
+	std::vector<Ask> take_asks_to_repeat(LocalPlace local_place, const MissingValue &missing_value,
 		const FetchState &fetch, bool says_something_new, uint64_t now) override;
 	std::map<int32_t, CombinedRefresh> take_refreshes() override;
-	void on_answer(LocalStore store, const Answer &answer, const AnswerSource &source) override;
+	void on_answer(LocalPlace local_place, const Answer &answer, const AnswerSource &source) override;
 	void on_answer(const KeptAskRefresh::Answer &answer, const AnswerSource &source) override;
-	std::vector<Deadline> on_piece(LocalStore store, const ValueName &name, const FetchTable::PieceResult &result,
-		int32_t sender, uint64_t now) override;
-	std::vector<Deadline> on_value_stored(const ValueName &name, uint64_t now) override;
+	std::vector<Deadline> on_piece(LocalPlace local_place, const ValueName &name,
+		const FetchTable::PieceResult &result, int32_t sender, uint64_t now) override;
+	std::vector<Deadline> on_value_put(const ValueName &name, uint64_t now) override;
 	void on_nodes_changed(const std::vector<int32_t> &nodes) override;
-	void on_fetch_ended(LocalStore store, const ValueName &name) override;
+	void on_fetch_ended(LocalPlace local_place, const ValueName &name) override;
 	void on_run_changed() override;
 
 private:
@@ -80,28 +80,28 @@ private:
 	};
 	// What a node is to a value it does not hold. not_producer: it is not expected to produce it. unconfirmed: it
 	// stands in for a failed counterpart, and nothing fresh is known of it (Holders::is_stand_in). later, soon: it
-	// is expected to produce it. The order matters: a greater rank is preferred.
-	enum class ProducerRank : uint8_t { not_producer, unconfirmed, later, soon };
-	struct RankedProducer {
+	// is expected to produce it. The order matters: a greater preference is preferred.
+	enum class ProducerPreference : uint8_t { not_producer, unconfirmed, later, soon };
+	struct PreferredProducer {
 		int32_t node = no_node;
-		ProducerRank rank = ProducerRank::not_producer;
+		ProducerPreference preference = ProducerPreference::not_producer;
 	};
 
 	// By the node's record (Graph::will_produce).
-	ProducerRank rank_by_record(int32_t node, const ValueName &name, uint64_t now) const;
-	// The rank of a node of which nothing fresh is known, or which is unresponsive.
-	ProducerRank rank_of_silent_node(
+	ProducerPreference preference_by_record(int32_t node, const ValueName &name, uint64_t now) const;
+	// The preference for a node of which nothing fresh is known, or which is unresponsive.
+	ProducerPreference preference_for_silent_node(
 		int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
-	ProducerRank rank_to_leave_ask_with(
+	ProducerPreference preference_to_leave_ask_with(
 		int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
 	// The node to leave the ask with (its node is no_node: none).
-	RankedProducer find_producer(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	PreferredProducer find_producer(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
 	bool is_producer_behind(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
 	int32_t last_produced_step(int stage) const;
 	void record_produced(int32_t shard, int32_t step);  // a node on this shard computed this step
 	static bool is_ask_kept_by(int32_t node, const KeptAskState &kept_ask, const FetchState &fetch);
 	// The ask, if the node keeps it (nullptr otherwise).
-	const FetchState *find_fetch_kept_by(int32_t node, LocalStore store, const ValueName &name) const;
+	const FetchState *find_fetch_kept_by(int32_t node, LocalPlace local_place, const ValueName &name) const;
 	// The names of all asks this node keeps. nullopt: one message cannot replace them, because one has something
 	// new to say, or was kept in another incarnation of the node.
 	std::optional<std::set<ValueName>> names_to_refresh(int32_t node) const;
@@ -113,8 +113,8 @@ private:
 	const RequestHeaders &request_headers_;
 	const Fetcher &fetcher_;
 
-	// By LocalStore, then by name asked for.
-	std::array<std::map<ValueName, KeptAskState>, local_store_count> states_;
+	// By LocalPlace, then by name asked for.
+	std::array<std::map<ValueName, KeptAskState>, local_place_count> states_;
 	// By stage: the farthest step known to be computed there, over all that nodes said during the run. A node whose
 	// KV cache includes a step proves the step for its own stage and for every earlier one, so an earlier stage is
 	// never behind a later one. This never goes back: a step once computed stays so, whatever becomes of the node.
@@ -136,7 +136,7 @@ public:
 	bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now) override;
 	void drop_ask(const ValueName &name, int32_t asker) override;
 	RefreshResult check_refresh(const KeptAskRefresh &refresh, int32_t asker) const override;
-	std::vector<KeptAskTable::FinishedAsk> take_finished(
+	std::vector<KeptAskTable::EndedAsk> take_ended(
 		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now) override;
 	void drop_step_asks(int32_t asker, const RequestId &request) override;
 	void on_run_changed() override;

@@ -14,7 +14,7 @@ from emulator.host import parse_list
 from experiments.llama import model_check
 from experiments.run import cli
 from experiments.run.placement import default_cpus
-from experiments.run.procs import clock_of
+from experiments.run.procs import core_ghz_of
 
 
 def host64():
@@ -101,10 +101,10 @@ class DeviceSpec(unittest.TestCase):
     def test_clock(self):
         """the costs are the host's ns at the clock calibrate says it measured them at, its last line and no plan's:
         the device's CPU is taken at that clock, its core's costs at the one they were measured at"""
-        ghz, table = clock_of("products 8 8\nproduct 1\nops 8\nop 2\nclock 4.5000\n")
+        ghz, table = core_ghz_of("products 8 8\nproduct 1\nops 8\nop 2\nclock 4.5000\n")
         self.assertEqual((ghz, table), (4.5, ["products 8 8", "product 1", "ops 8", "op 2"]))
         with self.assertRaises(ValueError):
-            clock_of("products 8 8\nop 2\n")
+            core_ghz_of("products 8 8\nop 2\n")
         a = cli.options(self.ARGS, checking=False)
         self.assertEqual(cli.device_of(a, ghz)["pad"], "pad 17 17 0.5")
         self.assertEqual(cli.device_of(a, ghz)["core"], a.device["core"])
@@ -143,9 +143,9 @@ class DeviceSpec(unittest.TestCase):
     def plan(self, args):
         """the plan's lines experiments.run writes for args, on a made-up place of the device's padding"""
         a = cli.options(self.ARGS + args, checking=False)
-        place = mock.Mock(pad=cli.cpu_lines(a.device), ip=lambda i: "10.0.0.1")
+        launcher = mock.Mock(pad=cli.cpu_lines(a.device), ip=lambda i: "10.0.0.1")
         with tempfile.TemporaryDirectory() as d:
-            return (Path(d) / cli.write_plan(a, Path(d), place, 0).name).read_text().splitlines()
+            return (Path(d) / cli.write_plan(a, Path(d), launcher, 0).name).read_text().splitlines()
 
     ARGS = Options.ARGS
 
@@ -168,7 +168,7 @@ class DeviceSpec(unittest.TestCase):
         self.assertIn("link_up_mbit 10", self.plan(["--up-mbit", "10"]))
         self.assertFalse([x for x in lines if x.startswith("set link_") or x.startswith("datagram_max")])
         # emulated, tc netem gives the links their rates and delay; on the host they have none: no delay, and the
-        # link up's rate only the protocol's own pace (protocol/node/messages.cpp, Node::send_ready_pieces), as
+        # uplink's rate only the protocol's own pace (protocol/node/messages.cpp, Node::send_ready_pieces), as
         # everywhere
         on_host = cli.options(["--stages", "2", "--shards-per-stage", "2"], checking=False)
         with tempfile.TemporaryDirectory() as d:
@@ -180,10 +180,10 @@ class DeviceSpec(unittest.TestCase):
         """--dilation D, emulated only, 1 or more: the run's plan says it, with its origin (log_t0); a plan with no
         origin (the budget's) says nothing of it"""
         a = cli.options(self.ARGS + ["--dilation", "2"], checking=False)
-        place = mock.Mock(pad=cli.cpu_lines(a.device), ip=lambda i: "10.0.0.1")
+        launcher = mock.Mock(pad=cli.cpu_lines(a.device), ip=lambda i: "10.0.0.1")
         with tempfile.TemporaryDirectory() as d:
-            self.assertIn("dilation 2", cli.plan_lines(a, Path(d), place, 5))
-            self.assertFalse([x for x in cli.plan_lines(a, Path(d), place, 0) if x.startswith("dilation")])
+            self.assertIn("dilation 2", cli.plan_lines(a, Path(d), launcher, 5))
+            self.assertFalse([x for x in cli.plan_lines(a, Path(d), launcher, 0) if x.startswith("dilation")])
         self.assertFalse([x for x in self.plan([]) if x.startswith("dilation")])
         with self.assertRaises(SystemExit):
             cli.options(self.ARGS + ["--dilation", "0.5"], checking=False)
@@ -206,7 +206,7 @@ class DeviceSpec(unittest.TestCase):
             raise config.ConfigError("enough")
 
         with mock.patch("emulator.config.build", side_effect=build), self.assertRaises(SystemExit):
-            with procs.place_of(a, "/runs/a-run", None, []):
+            with procs.launcher_of(a, "/runs/a-run", None, []):
                 pass
         self.assertEqual(seen[0]["emulation"], {"dilation": 1, "rdt": False, "burn": True})
         self.assertEqual(seen[0]["storage"], {"dir": "/runs/a-run", "each": "8192K"})

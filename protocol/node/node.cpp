@@ -33,7 +33,7 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	  verifier_(settings.verify != 0, [id](const std::string &what) { print_mismatch(id, what); }),
 	  membership_(env, changes_.changed_nodes),
 	  uplink_(env.timing, env.own_link,
-		  make_switches(settings).parity ? env.timing.max_parity_group(env.own_link) : 0,
+		  make_optimizations(settings).parity ? env.timing.max_parity_group(env.own_link) : 0,
 		  env.config.range_bytes),
 	  hosted_shard_(env),
 	  request_headers_(logs_, storage_, env.config.n_ctx, changes_.new_header_values),
@@ -44,7 +44,7 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	  fetcher_(env, verifier_, membership_.peer_records, membership_.placement, hosted_shard_, storage_,
 		  request_headers_, lane_, changes_)
 {
-	if (make_switches(settings).kept_asks) {
+	if (make_optimizations(settings).kept_asks) {
 		provider_.attach(&kept_ask_provider_.emplace(env, verifier_, local_values_));
 		fetcher_.attach(&kept_ask_fetcher_.emplace(
 			env, membership_.peer_records, lane_, hosted_shard_, request_headers_, fetcher_));
@@ -109,10 +109,10 @@ void Node::input(uint64_t now, ComputeAnswer &&answer)
 		lane_.on_step_done(answer.ticket.step, std::move(answer.result));
 		break;
 	case ComputeAnswer::Kind::head_partial_sum:
-		// The value is of the shard whose weights made it, so those must still be loaded.
+		// The value is of the shard whose weights produced it, so those must still be loaded.
 		if (!is_current(answer.ticket, AnswerScope::run) || hosted_shard_.loaded_shard() == no_shard)
 			return;
-		lane_.store_on_demand_value(
+		lane_.put_on_demand_value(
 			on_demand_values_->finish_head(answer.ticket.step, now_), std::move(answer.bytes));
 		break;
 	case ComputeAnswer::Kind::kv_cache_lost:
@@ -128,7 +128,7 @@ void Node::input(uint64_t now, ComputeAnswer &&answer)
 	reconcile();
 }
 
-// If the storage cannot read a value it holds, the node cannot give what it said it holds, and a log with a step
+// If the storage cannot read a value it holds, the node cannot provide what it said it holds, and a log with a step
 // missing cannot rebuild a KV cache past that step. So the whole storage counts as lost, and the process comes back as
 // a wiped node does (spec/decisions/log-replay-partial-view: AfterUnreadableStep).
 void Node::input(uint64_t now, StorageAnswer &&answer)
@@ -144,7 +144,7 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 		reconcile();
 		break;
 	case StorageAnswer::Kind::range_written:
-		hosted_shard_.mark_range_written(answer.range, storage_);
+		hosted_shard_.record_range_written(answer.range, storage_);
 		reconcile();
 		break;
 	case StorageAnswer::Kind::rows_read:
@@ -163,7 +163,7 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 			if (request_headers_.record_token_written(answer.log, answer.value))
 				reconcile();
 		} else if (Log *log = logs_.find(answer.log)) {
-			log->mark_written(answer.value);
+			log->record_written(answer.value);
 		}
 		break;
 	case StorageAnswer::Kind::mark_written:
@@ -177,7 +177,7 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 			storage_.wipe_and_restart();
 		// The lane may need the value too, whoever it was read for.
 		if (answer.ok)
-			lane_.store_logged_value(answer.value, answer.data);
+			lane_.put_logged_value(answer.value, answer.data);
 		local_values_.finish_log_read(answer.value, answer.ok, std::move(answer.data), now_);
 		reconcile();
 		break;
@@ -237,12 +237,12 @@ void Node::reconcile()
 			if (name.kind == ValueKind::table_rows)
 				taken_changes.held_changed.push_back(name);
 		tell_value_will_not_come(
-			provider_.answer_kept_asks(LocalStore::run, taken_changes.held_changed, node_record_, now_));
+			provider_.answer_kept_asks(LocalPlace::run, taken_changes.held_changed, node_record_, now_));
 	}
 	tell_value_will_not_come(provider_.answer_kept_asks(
-		LocalStore::weights, ChangeList::take(changes_.weights_read_for_peers), node_record_, now_));
+		LocalPlace::weights, ChangeList::take(changes_.weights_read_for_peers), node_record_, now_));
 	tell_value_will_not_come(provider_.answer_kept_asks(
-		LocalStore::logs, ChangeList::take(changes_.logs_read_for_peers), node_record_, now_));
+		LocalPlace::logs, ChangeList::take(changes_.logs_read_for_peers), node_record_, now_));
 	taken_changes.changed_nodes = membership_.take_changed_nodes(now_);
 	verifier_.check([&] { return membership_.find_liveness_mismatch(now_) == no_node; }, [&] {
 		return std::format("node {} has failed by the placement but not by the liveness, or the reverse",
@@ -282,11 +282,11 @@ bool Node::take_own_rows()
 	const std::optional<ValueName> rows = lane_.find_missing_rows();
 	if (!rows)
 		return false;
-	if (const RunValues::Bytes bytes = local_values_.find_bytes(LocalStore::run, *rows, Priority::step)) {
+	if (const RunValues::Bytes bytes = local_values_.find_bytes(LocalPlace::run, *rows, Priority::step)) {
 		lane_.take_own_rows(*rows, *bytes);
 		return true;
 	}
-	local_values_.request_value(LocalStore::run, *rows, env.id, Priority::step, now_);
+	local_values_.record_ask(LocalPlace::run, *rows, env.id, Priority::step, now_);
 	return false;
 }
 
@@ -324,8 +324,8 @@ void Node::drop_kv_cache()
 		lane_.drop_kv_cache();
 }
 
-// Drops what the run need not keep (Lane::drop_unneeded_values), and what it made for others once no one has asked for
-// it for a failure timeout.
+// Drops what the run need not keep (Lane::drop_unneeded_values), and what it produced for others once no one has asked
+// for it for a failure timeout.
 void Node::drop_unneeded_values()
 {
 	lane_.drop_unneeded_values(on_demand_values_->asked_head_steps(), on_demand_values_->version());
@@ -409,9 +409,9 @@ std::string Node::describe_waiting() const
 	const bool is_loaded = hosted_shard_.loaded_shard() == hosted_shard_.current_shard();
 	std::string line = std::format(
 		"node {}: shard {}{}", env.id, hosted_shard_.current_shard(), is_loaded ? "" : " (not loaded)");
-	line += fetcher_.describe_waiting(LocalStore::weights, now_);
+	line += fetcher_.describe_waiting(LocalPlace::weights, now_);
 	if (lane_.run())
-		line += lane_.describe_waiting() + fetcher_.describe_waiting(LocalStore::run, now_);
+		line += lane_.describe_waiting() + fetcher_.describe_waiting(LocalPlace::run, now_);
 	return line;
 }
 

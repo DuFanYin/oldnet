@@ -9,7 +9,7 @@
 //   --gen <file>       the tokens a run of nodes must give: each --prompt cut into chunks of at most
 //                      --chunk-len tokens, then --n-gen generated, the prompts computed at once
 //   --graph-cap MIB    the nodes' cap on the graphs they keep (0 keeps none)
-//   --yield N          every step lets its node go mid-graph after every N ops (a node's threads 1)
+//   --yield N          every step yields its node's CPU mid-graph after every N ops (a node's threads 1)
 // --graph-cap and --yield must leave the tokens unchanged.
 //       from every bit before them: two runs of a prompt cut into steps differently compare bit for bit
 #include <cerrno>

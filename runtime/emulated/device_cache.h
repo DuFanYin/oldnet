@@ -24,7 +24,7 @@ private:
 	};
 	std::list<Range> by_use_;                                     // the most recent first
 	std::map<uintptr_t, std::list<Range>::iterator> by_address_;  // by where a range begins; they do not overlap
-	size_t held_bytes_ = 0;
+	size_t cached_bytes_ = 0;
 	void evict(size_t max_kept_bytes);
 };
 
@@ -46,7 +46,7 @@ inline uint64_t DeviceCache::touch(uintptr_t begin, uintptr_t end)
 	if (end <= begin)
 		return 0;
 	// The ranges that overlap this one become one with it.
-	uint64_t held = 0;
+	uint64_t cached_bytes = 0;
 	uintptr_t joined_begin = begin, joined_end = end;
 	auto it = by_address_.upper_bound(begin);
 	if (it != by_address_.begin())
@@ -57,21 +57,21 @@ inline uint64_t DeviceCache::touch(uintptr_t begin, uintptr_t end)
 			++it;
 			continue;
 		}
-		held += std::min(range.end, end) - std::max(range.begin, begin);
+		cached_bytes += std::min(range.end, end) - std::max(range.begin, begin);
 		joined_begin = std::min(joined_begin, range.begin);
 		joined_end = std::max(joined_end, range.end);
-		held_bytes_ -= range.end - range.begin;
+		cached_bytes_ -= range.end - range.begin;
 		by_use_.erase(it->second);
 		it = by_address_.erase(it);
 	}
-	const uint64_t cold = (end - begin) - held;
+	const uint64_t cold = (end - begin) - cached_bytes;
 	if (joined_end - joined_begin > max_bytes) {  // it streams through the cache
 		clear();
 		return cold;
 	}
 	by_use_.push_front({ joined_begin, joined_end });
 	by_address_[joined_begin] = by_use_.begin();
-	held_bytes_ += joined_end - joined_begin;
+	cached_bytes_ += joined_end - joined_begin;
 	evict(max_bytes);
 	return cold;
 }
@@ -80,10 +80,10 @@ inline void DeviceCache::fill(uint64_t bytes) { evict(bytes >= max_bytes ? 0 : m
 
 inline void DeviceCache::evict(size_t max_kept_bytes)
 {
-	while (held_bytes_ > max_kept_bytes) {
+	while (cached_bytes_ > max_kept_bytes) {
 		const Range range = by_use_.back();
 		by_address_.erase(range.begin);
-		held_bytes_ -= range.end - range.begin;
+		cached_bytes_ -= range.end - range.begin;
 		by_use_.pop_back();
 	}
 }
@@ -92,7 +92,7 @@ inline void DeviceCache::clear()
 {
 	by_use_.clear();
 	by_address_.clear();
-	held_bytes_ = 0;
+	cached_bytes_ = 0;
 }
 
 }  // namespace runtime

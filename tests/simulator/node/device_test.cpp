@@ -15,7 +15,7 @@ using namespace simulator;
 // A datagram costs the core the kernel's work and the protocol's. The protocol's work depends on what it carries: a
 // message, a piece of a value that a step takes, or a piece of weights or tables. For a message the run's plan reckons
 // with the same cost that the core is charged.
-TEST(device_charges_a_datagram_by_what_it_carries)
+TEST(device_charges_a_datagram_by_its_content)
 {
 	SimulateOptions options;
 	options.G = 2, options.P = 1, options.requests = 0;
@@ -31,9 +31,9 @@ TEST(device_charges_a_datagram_by_what_it_carries)
 		.noted_answer = 30 };
 	const auto sim = build(options, 1);
 	SimulatedNode &node = sim->nodes[0];
-	const uint32_t group = sim->env.model.group_id;
+	const uint32_t group_id = sim->env.model.group_id;
 	const auto piece = [&](const ValueName &name) {
-		return encode_piece(Piece{ name, 0, 100, std::vector<char>(100, 'x') }, 1, group);
+		return encode_piece(Piece{ name, 0, 100, std::vector<char>(100, 'x') }, 1, group_id);
 	};
 	const std::vector<char> says(100, 'x'), value = piece(stage_output_name(RequestId{ 77, 1 }, 0, 3)),
 						weights = piece(weights_name(1, 0)), tables = piece(tables_name(0, 0));

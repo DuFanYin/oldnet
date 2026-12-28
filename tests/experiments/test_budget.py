@@ -14,7 +14,7 @@ from experiments.run.measure import logged_of
 
 MIB = 1 << 20
 PLE_LAYER = 1                   # the model's PLE layer (its table: 10.7 GiB, in its stage's storage)
-DATAGRAM = 2304                 # what the kernel charges a UDP socket for a datagram (runtime/net.h)
+DATAGRAM = 2304                 # what the kernel charges a UDP socket for a datagram (runtime/udp_socket.h)
 # a stage line's numbers after G, P, its index, first, last
 BUDGET_KEYS = ("held", "experts", "kv_cache", "kept", "flight", "graphs", "network", "serving",
                "node_tables", "pulled", "scratch", "fixed", "pages", "load_buffers", "fixed_loading", "load_pages",
@@ -73,12 +73,12 @@ class Layouts(unittest.TestCase):
         its roster's entry); 16 requesters heard, an entry each, 320 bytes, and the place of its request among
         the headers, 352; of the request it computes, its header: 8 bytes a
         position, as it came and as it is read, and a token a position, 48 each; of each of the 16 requesters, a
-        request on its way in pieces: 4 bytes a position and 20 before them, and a parity, 896; the pieces its link
-        up gives in a timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 48 bytes each; the places on it of
+        request on its way in pieces: 4 bytes a position and 20 before them, and a parity, 896; the pieces its
+        uplink gives in a timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 48 bytes each; the places on it of
         the values given last, each a piece's at least, which stay for four times the 73 ms until an ask is said again:
-        814, 208 bytes each; the five slots of its link down, 16 bytes each; and the asks it keeps
+        814, 208 bytes each; the five slots of its downlink, 16 bytes each; and the asks it keeps
         (KeptAskTable::max_count), 160 bytes each: for what is in its storage, of its shard's weights, of its logs and
-        of its lane, as many each as its link up gives pieces in the 73 ms until an ask is said again, 203; for what it
+        of its lane, as many each as its uplink gives pieces in the 73 ms until an ask is said again, 203; for what it
         is to make, what those who take it ask for were it the one node of its shard left, as many of each other shard
         as a shard has nodes (two at the least): P - 1 others its part and its slice of the sum of each all-reduce (two
         a layer, a third in the PLE layer) and of the handoff's, of the step they compute and of the next; P the
@@ -130,18 +130,18 @@ class Layouts(unittest.TestCase):
         item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in datagrams, what the link carries each way
         in two ticks of 25 ms (488 at 100 Mbit/s down, 97 at 20 up), one more, and the messages of that time
         (max_messages_at_once: 241 on 14 x 16 of a node a shard, whatever the nodes), the datagrams going out twice
-        (held until the core has sent them). What a node pulls into its storage (HostedShard::max_memory_bytes): two
-        ranges on their way of each of as many nodes as its link down takes links up at once (100 / 20: 5), and one more
-        come and waiting to be written while one is written, 512 KiB each and what a value held costs, 192 bytes; and a
-        bit a range of the largest whole it may pull, stage 0's tables of 12.06 GB, 23004 ranges, 2876 bytes"""
-        most = {k: max(s["peak"] for s in self.layout[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
-        self.assertAlmostEqual(most[14, 16], 199.97, places=2)
-        self.assertAlmostEqual(most[24, 8], 205.75, places=2)
-        self.assertAlmostEqual(most[13, 16], 245.50, places=2)
+        (that wait until the core has sent them). What a node pulls into its storage (HostedShard::max_memory_bytes):
+        two ranges on their way of each of as many nodes as its downlink takes uplinks at once (100 / 20: 5), and one
+        more come and waiting to be written while one is written, 512 KiB each and what a value held costs, 192 bytes;
+        and a bit a range of the largest whole it may pull, stage 0's tables of 12.06 GB, 23004 ranges, 2876 bytes"""
+        max_peak_mib = {k: max(s["peak"] for s in self.layout[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
+        self.assertAlmostEqual(max_peak_mib[14, 16], 199.97, places=2)
+        self.assertAlmostEqual(max_peak_mib[24, 8], 205.75, places=2)
+        self.assertAlmostEqual(max_peak_mib[13, 16], 245.50, places=2)
         self.assertEqual(self.layout[14, 16][0]["network"], ((488 + 1 + 241) + 2 * (97 + 1 + 241)) * DATAGRAM)
         a_range = 512 << 10
-        ranges_most = max(-(-s[k] // a_range) for s in self.layout[14, 16] for k in ("held", "tables"))  # 23004
-        self.assertEqual(self.layout[14, 16][0]["pulled"], (2 * 5 + 2 - 1) * (a_range + 192) + (ranges_most + 7) // 8)
+        max_ranges = max(-(-s[k] // a_range) for s in self.layout[14, 16] for k in ("held", "tables"))  # 23004
+        self.assertEqual(self.layout[14, 16][0]["pulled"], (2 * 5 + 2 - 1) * (a_range + 192) + (max_ranges + 7) // 8)
         fit = budgets(memory_mib=200)
         for k in ((14, 16), (24, 8), (13, 16)):
             self.assertEqual(max(s["peak"] for s in fit[k]), max(s["peak"] for s in self.layout[k]))
@@ -150,13 +150,14 @@ class Layouts(unittest.TestCase):
         """of at most 256 nodes four layouts fit 200 MiB: 40 x 4 (a layer a stage), 12.50 MiB to spare, and those of
         16 nodes a stage whose stages are of three layers at most, 16, 15 and 14 of them, 0.25, 0.15 and 0.03 MiB to
         spare. 32 x 8 takes 0.47 MiB more than there is"""
-        most = {k: max(s["peak"] for s in st) / MIB for k, st in budgets(memory_mib=200).items()}
-        self.assertEqual(sorted(most, key=most.get)[:5], [(40, 4), (16, 16), (15, 16), (14, 16), (32, 8)])
-        self.assertAlmostEqual(most[40, 4], 187.50, delta=0.006)
-        self.assertAlmostEqual(most[16, 16], 199.75, delta=0.006)
-        self.assertEqual({k for k in most if most[k] < 200}, {(40, 4), (16, 16), (15, 16), (14, 16)})
-        self.assertAlmostEqual(most[14, 16], 199.97, delta=0.006)
-        self.assertAlmostEqual(most[32, 8], 200.47, delta=0.006)
+        max_peak_mib = {k: max(s["peak"] for s in st) / MIB for k, st in budgets(memory_mib=200).items()}
+        self.assertEqual(sorted(max_peak_mib, key=max_peak_mib.get)[:5],
+                         [(40, 4), (16, 16), (15, 16), (14, 16), (32, 8)])
+        self.assertAlmostEqual(max_peak_mib[40, 4], 187.50, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[16, 16], 199.75, delta=0.006)
+        self.assertEqual({k for k in max_peak_mib if max_peak_mib[k] < 200}, {(40, 4), (16, 16), (15, 16), (14, 16)})
+        self.assertAlmostEqual(max_peak_mib[14, 16], 199.97, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[32, 8], 200.47, delta=0.006)
 
     def test_division(self):
         """14 x 16 with 200 MiB: the fastest at a prompt that fits, 2, 3 x 12, 2 (stage 0's PLE layer waits at an
@@ -266,8 +267,8 @@ class Refused(unittest.TestCase):
         duo256m) is refused, whatever the memory. A socket holds what its link carries in two ticks of 25 ms, in
         datagrams of the least MTU, one more and the messages of that time (max_messages_at_once), the kernel charging
         2304 bytes each and a socket asking half what it counts: at 1000 Mbit/s down, 4882 datagrams, one, and 213
-        messages (2 x 4 on 12 nodes, 50 links up to one down), 5096, 5870592 bytes to receive, over; at 20 up 97, one
-        and 213, 358272 to send; at the network's 100 down, 123 messages (five links up to one down): 612, 705024, and
+        messages (2 x 4 on 12 nodes, 50 uplinks to one down), 5096, 5870592 bytes to receive, over; at 20 up 97, one
+        and 213, 358272 to send; at the network's 100 down, 123 messages (five uplinks to one down): 612, 705024, and
         221, 254592"""
         refused, budget = self.check(2, 4, "--nodes", "12", "--node-mem", "100000", "--down-mbit", "1000")
         why = "a UDP socket's receive buffer asks 5870592 bytes, more than the device's net.core.rmem_max, 4194304"

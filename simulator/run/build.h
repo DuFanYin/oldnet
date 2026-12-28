@@ -42,7 +42,7 @@ RecoveryBound recovery_bound_of(
 RecoveryRates rates_of(
 	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
 // The longest a run may take.
-uint64_t latest_end_ns(const SimulateOptions &options, const SimulatedCluster &cluster);
+uint64_t latest_end_at(const SimulateOptions &options, const SimulatedCluster &cluster);
 // How long after its start a request's last token is due at the latest, in seconds, if nothing is lost. It is the time
 // of its steps through every stage and the head, on the nodes the run starts with (rates_of), times what the oracle
 // allows for steady steps (max_ratio_of). A scenario uses it to place a fault after a request is made, whatever the

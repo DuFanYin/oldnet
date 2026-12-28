@@ -1,4 +1,4 @@
-// Tests of the fetching side (protocol/exchange/fetcher.h): which local store takes a piece, how asks are packed into
+// Tests of the fetching side (protocol/exchange/fetcher.h): which local place takes a piece, how asks are packed into
 // datagrams, and what holds whatever an attached optimization answers (FetchHook).
 #include <algorithm>
 #include <cstdint>
@@ -25,64 +25,64 @@ struct Attached : FetchHook {
 	std::map<ValueName, int> choice_counts;  // how often it was asked for a producer, by value
 	std::set<ValueName> ended_values;        // the values whose fetch ended
 	ProducerChoice choose_producer(
-		LocalStore, const MissingValue &missing_value, const FetchState &, uint64_t) override
+		LocalPlace, const MissingValue &missing_value, const FetchState &, uint64_t) override
 	{
 		choice_counts[missing_value.name]++;
 		return choice;
 	}
-	ExtraSearch choose_extra_search(LocalStore, const MissingValue &, const FetchState &, uint64_t) override
+	ExtraSearch choose_extra_search(LocalPlace, const MissingValue &, const FetchState &, uint64_t) override
 	{
 		return {};
 	}
 	std::vector<Ask> take_asks_to_repeat(
-		LocalStore, const MissingValue &, const FetchState &, bool, uint64_t) override
+		LocalPlace, const MissingValue &, const FetchState &, bool, uint64_t) override
 	{
 		return {};
 	}
 	std::map<int32_t, CombinedRefresh> take_refreshes() override { return {}; }
-	void on_answer(LocalStore, const Answer &, const AnswerSource &) override {}
+	void on_answer(LocalPlace, const Answer &, const AnswerSource &) override {}
 	void on_answer(const KeptAskRefresh::Answer &, const AnswerSource &) override {}
 	std::vector<Deadline> on_piece(
-		LocalStore, const ValueName &, const FetchTable::PieceResult &, int32_t, uint64_t) override
+		LocalPlace, const ValueName &, const FetchTable::PieceResult &, int32_t, uint64_t) override
 	{
 		return {};
 	}
-	std::vector<Deadline> on_value_stored(const ValueName &, uint64_t) override { return {}; }
+	std::vector<Deadline> on_value_put(const ValueName &, uint64_t) override { return {}; }
 	void on_nodes_changed(const std::vector<int32_t> &) override {}
-	void on_fetch_ended(LocalStore, const ValueName &name) override { ended_values.insert(name); }
+	void on_fetch_ended(LocalPlace, const ValueName &name) override { ended_values.insert(name); }
 	void on_run_changed() override {}
 };
 
 }  // namespace
 
-TEST(fetcher_gives_a_piece_to_the_local_stores_that_lack_it)
+TEST(fetcher_gives_a_piece_to_the_local_places_that_are_missing_it)
 {
 	OneLane node;
 	const RequestId other{ 6, 1 };  // a request this lane does not compute
-	const auto accepting_stores = [&](const ValueName &name) {
-		std::vector<LocalStore> out;
-		for (LocalStore store : all_local_stores)
-			if (accepts_name(store, name, node.lane, node.headers))
-				out.push_back(store);
+	const auto accepting_local_places = [&](const ValueName &name) {
+		std::vector<LocalPlace> out;
+		for (LocalPlace local_place : all_local_places)
+			if (can_use(local_place, name, node.lane, node.headers))
+				out.push_back(local_place);
 		return out;
 	};
 	const ValueName output = stage_output_name(node.request, 0, 1), token = token_name(node.request, 1);
-	CHECK(accepting_stores(weights_name(0, 0)) == std::vector<LocalStore>{ LocalStore::weights } &&
-		accepting_stores(tables_name(0, 0)) == std::vector<LocalStore>{ LocalStore::weights });
+	CHECK(accepting_local_places(weights_name(0, 0)) == std::vector<LocalPlace>{ LocalPlace::weights } &&
+		accepting_local_places(tables_name(0, 0)) == std::vector<LocalPlace>{ LocalPlace::weights });
 	// there is no run yet
-	CHECK(accepting_stores(output).empty() &&
-		accepting_stores(request_name(node.request)) == std::vector<LocalStore>{ LocalStore::logs });
+	CHECK(accepting_local_places(output).empty() &&
+		accepting_local_places(request_name(node.request)) == std::vector<LocalPlace>{ LocalPlace::logs });
 	node.begin_request();
-	CHECK(accepting_stores(output) == std::vector<LocalStore>{ LocalStore::run } &&
-		accepting_stores(stage_output_name(other, 0, 1)).empty());
-	CHECK(accepting_stores(request_name(node.request)) ==
-			(std::vector<LocalStore>{ LocalStore::logs, LocalStore::run }) &&
-		accepting_stores(token) == (std::vector<LocalStore>{ LocalStore::logs, LocalStore::run }));
-	CHECK(accepting_stores(token_name(other, 1)) == std::vector<LocalStore>{ LocalStore::logs });
-	node.store_request();
-	CHECK(accepting_stores(request_name(node.request)).empty());  // its header has it
-	node.lane.store_value(output, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
-	CHECK(accepting_stores(output).empty());
+	CHECK(accepting_local_places(output) == std::vector<LocalPlace>{ LocalPlace::run } &&
+		accepting_local_places(stage_output_name(other, 0, 1)).empty());
+	CHECK(accepting_local_places(request_name(node.request)) ==
+			(std::vector<LocalPlace>{ LocalPlace::logs, LocalPlace::run }) &&
+		accepting_local_places(token) == (std::vector<LocalPlace>{ LocalPlace::logs, LocalPlace::run }));
+	CHECK(accepting_local_places(token_name(other, 1)) == std::vector<LocalPlace>{ LocalPlace::logs });
+	node.put_request();
+	CHECK(accepting_local_places(request_name(node.request)).empty());  // its header has it
+	node.lane.put_value(output, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
+	CHECK(accepting_local_places(output).empty());
 }
 
 TEST(fetcher_packs_asks_into_datagrams)
@@ -181,7 +181,7 @@ TEST(fetcher_pulls_from_as_many_nodes_as_store_the_weights)
 	const int max_providers = group_config.link.max_providers();
 	const auto count_providers = [&] {
 		asker.make_asks();
-		return (int)std::as_const(asker.fetcher).find_table(LocalStore::weights)->size() /
+		return (int)std::as_const(asker.fetcher).find_table(LocalPlace::weights)->size() /
 			HostedShard::ranges_per_provider;
 	};
 	CHECK(count_providers() == 1);
@@ -234,7 +234,7 @@ TEST(fetcher_sends_an_ask_at_a_new_priority_at_once)
 	asker.start_run();
 	const ValueName name = stage_output_name(asker.request, 0, 2);
 	const auto listed_priority = [&] {
-		const FetchTable &table = *std::as_const(asker.fetcher).find_table(LocalStore::run);
+		const FetchTable &table = *std::as_const(asker.fetcher).find_table(LocalPlace::run);
 		const FetchState *fetch = table.find(name);
 		return fetch ? std::optional(table.missing_value(*fetch).priority) : std::nullopt;
 	};
@@ -243,7 +243,7 @@ TEST(fetcher_sends_an_ask_at_a_new_priority_at_once)
 		listed_priority() == Priority::background);
 	asker.receive_answer(3, name, false);
 	hook.choice = { .node = 0, .is_soon = true, .is_ask_kept = true };
-	asker.lane.store_value(
+	asker.lane.put_value(
 		stage_output_name(asker.request, 0, 0), encode_stage_output({ 11 }, std::vector<char>(8, 'h')));
 	asker.advance();
 	asker.lane.on_step_done(0, StepResult{ true, 33 });
@@ -290,7 +290,7 @@ TEST(fetcher_tells_the_hook_which_fetches_ended)
 	hook.choice = { .node = 0, .is_soon = true };
 	CHECK(nodes_asked_for(asker.make_asks(), name).size() == 1);
 	hook.ended_values.clear();
-	asker.lane.store_value(name, encode_stage_output({ 11 }, std::vector<char>(8, 'h')));
+	asker.lane.put_value(name, encode_stage_output({ 11 }, std::vector<char>(8, 'h')));
 	asker.make_asks();
 	CHECK(hook.ended_values == std::set<ValueName>{ name });
 }

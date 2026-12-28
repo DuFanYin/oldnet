@@ -36,7 +36,7 @@ public:
 	// The node to leave the ask for a due value with. If it is nobody, the exchange chooses without it
 	// (Fetcher::choose_target).
 	virtual ProducerChoice choose_producer(
-		LocalStore store, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) = 0;
+		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) = 0;
 	// The node asked is not known to hold the value. Whether to ask others for it as well, in case they hold it
 	// already. likely_nodes: Holders::likely_other_holders. next_candidate: the next one of the round
 	// (Holders::next_extra_candidate).
@@ -44,10 +44,10 @@ public:
 		bool likely_nodes = false, next_candidate = false;
 	};
 	virtual ExtraSearch choose_extra_search(
-		LocalStore store, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) = 0;
+		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) = 0;
 	// The ask was just sent to the producer it is left with. says_something_new: it told the node something the
 	// node had not been told. Returns the other asks to repeat to that node with it.
-	virtual std::vector<Ask> take_asks_to_repeat(LocalStore store, const MissingValue &missing_value,
+	virtual std::vector<Ask> take_asks_to_repeat(LocalPlace local_place, const MissingValue &missing_value,
 		const FetchState &fetch, bool says_something_new, uint64_t now) = 0;
 	// Called once everything that was due is asked. For each node: a refresh, sent in place of the asks for these
 	// names.
@@ -65,7 +65,7 @@ public:
 		uint64_t echo = 0;
 	};
 	// Called before FetchTable::record_answer.
-	virtual void on_answer(LocalStore store, const Answer &answer, const AnswerSource &source) = 0;
+	virtual void on_answer(LocalPlace local_place, const Answer &answer, const AnswerSource &source) = 0;
 	virtual void on_answer(const KeptAskRefresh::Answer &answer, const AnswerSource &source) = 0;
 	// A time by which a value must be looked at.
 	struct Deadline {
@@ -74,30 +74,30 @@ public:
 	};
 	// A piece of the value was accepted from node `sender`. Returns loss deadlines of other values: what is missing
 	// of them at that time was lost on its way from that node (FetchTable::set_loss_deadline).
-	virtual std::vector<Deadline> on_piece(LocalStore store, const ValueName &name,
+	virtual std::vector<Deadline> on_piece(LocalPlace local_place, const ValueName &name,
 		const FetchTable::PieceResult &result, int32_t sender, uint64_t now) = 0;
 	// The value was put in the run's memory. Returns the values to look at no later than the time given, even if
 	// they are suspended.
-	virtual std::vector<Deadline> on_value_stored(const ValueName &name, uint64_t now) = 0;
+	virtual std::vector<Deadline> on_value_put(const ValueName &name, uint64_t now) = 0;
 	// What these nodes say has changed (there may be none). Called whenever the run's missing values are brought up
 	// to date. The first call of a run names every node heard so far.
 	virtual void on_nodes_changed(const std::vector<int32_t> &nodes) = 0;
-	// The value arrived or is not wanted any more. Told before the next asks of its store.
-	virtual void on_fetch_ended(LocalStore store, const ValueName &name) = 0;
+	// The value arrived or is not wanted any more. Told before the next asks of its local place.
+	virtual void on_fetch_ended(LocalPlace local_place, const ValueName &name) = 0;
 	// The lane's run was replaced or ended.
 	virtual void on_run_changed() = 0;
 };
 
-// The providing side. It is asked about values that the lane's run neither holds, nor can read from storage or make on
-// demand. With nothing attached, no ask for one is kept.
+// The providing side. It is asked about values that the lane's run neither holds, nor can read from storage or produce
+// on demand. With nothing attached, no ask for one is kept.
 class ProvideHook {
 public:
 	virtual ~ProvideHook() = default;
 	// Node `asker` asks for such a value. Returns whether the ask is kept, which the answer says
 	// (Answer::is_ask_kept). node_record: this node's own.
 	virtual bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now) = 0;
-	// Provider keeps this ask itself from here on, because the value can be read from storage or made on demand. No
-	// effect if the hook does not keep it.
+	// Provider keeps this ask itself from here on, because the value can be read from storage or produced on
+	// demand. No effect if the hook does not keep it.
 	virtual void drop_ask(const ValueName &name, int32_t asker) = 0;
 	// `asker` says in one message that all the asks it left here still stand. Returns the answer and, if that is
 	// right, those asks: each is then handled as if it had been repeated.
@@ -106,9 +106,9 @@ public:
 		std::vector<Ask> repeated_asks;
 	};
 	virtual RefreshResult check_refresh(const KeptAskRefresh &refresh, int32_t asker) const = 0;
-	// Removes and returns the kept asks that are finished (KeptAskTable::take_finished). Provider sends the values
+	// Removes and returns the kept asks that are finished (KeptAskTable::take_ended). Provider sends the values
 	// that are here.
-	virtual std::vector<KeptAskTable::FinishedAsk> take_finished(
+	virtual std::vector<KeptAskTable::EndedAsk> take_ended(
 		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now) = 0;
 	// `asker` does not compute this request any more: its asks about the request's steps are dropped. Its asks for
 	// the request itself and for tokens stay.

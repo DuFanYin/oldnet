@@ -27,7 +27,7 @@ using namespace runtime;
 // the duo256m (device/spec.h) with its CPU emulated: 21.4 times the host's, both kinds of op
 inline DeviceSpec duo()
 {
-	DeviceSpec d = duo256m();
+	DeviceSpec d = make_duo256m();
 	d.extra_ns_per_op_ns = d.extra_ns_per_other_ns = 21.4;
 	return d;
 }

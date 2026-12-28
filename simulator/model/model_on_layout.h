@@ -28,8 +28,8 @@ struct ModelOnLayout {
 	{
 		return layout.P > 1 && (!fake_model.stage_allreduces.empty() || fake_model.allreduce_count > 0);
 	}
-	bool hands_off_last_sum(int stage) const { return is_tensor_parallel() && stage < layout.G - 1; }
-	bool waits_for_handoff(int stage) const { return stage > 0 && hands_off_last_sum(stage - 1); }
+	bool has_handoff(int stage) const { return is_tensor_parallel() && stage < layout.G - 1; }
+	bool waits_for_handoff(int stage) const { return stage > 0 && has_handoff(stage - 1); }
 	// The model's shape as the nodes and requesters get it: for each stage the all-reduces of a step, the handoff,
 	// the size of its output, weights and tables, and how many earlier tokens its table rows depend on.
 	protocol::ModelShape shape;
@@ -44,14 +44,14 @@ struct ModelOnLayout {
 	// A step computes before each all-reduce of its stage, the handoff included, and once more at the end.
 	int compute_stretch_count(int stage) const
 	{
-		return stage_allreduce_count(stage) + (hands_off_last_sum(stage) ? 1 : 0) + 1;
+		return stage_allreduce_count(stage) + (has_handoff(stage) ? 1 : 0) + 1;
 	}
 	// How long one stretch of compute of a step takes, on a device so much slower than the nominal one. All
 	// stretches of a step are equally long.
-	// after_output_ns: what is left of the last two stretches once the stage's output is made. It is the same
+	// after_output_ns: what is left of the last two stretches once the stage's output is produced. It is the same
 	// share of a step on every device.
-	double compute_stretch_ns(int stage, int token_count, const device::SlowerKind &slower = {}) const;
-	double after_output_ns(int stage, int token_count, const device::SlowerKind &slower = {}) const;
+	double compute_stretch_ns(int stage, int token_count, const device::DeviceSlowdown &device_slowdown = {}) const;
+	double after_output_ns(int stage, int token_count, const device::DeviceSlowdown &device_slowdown = {}) const;
 	// What a datagram carries, which decides the work it costs a device: a message that says something; a piece of
 	// a value that a step takes; or a piece of weights or tables (bulk_piece).
 	enum class DatagramContent : uint8_t { message, piece, bulk_piece };

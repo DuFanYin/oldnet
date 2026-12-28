@@ -45,7 +45,7 @@ inline std::vector<char> make_value(uint64_t hash, size_t size)
 	return bytes;
 }
 // The 8 bytes at `offset` of a value that begins with the first `hash_bytes` bytes of the hash (at most 8) and is zero
-// after them. With it digest_words() reads a value that was never made. The last word it reads may begin inside the
+// after them. With it digest_words() reads a value that was never produced. The last word it reads may begin inside the
 // hash: it does in a value of 9 to 15 bytes.
 inline uint64_t word_at(uint64_t hash, size_t hash_bytes, size_t offset)
 {
@@ -56,7 +56,7 @@ inline uint64_t word_at(uint64_t hash, size_t hash_bytes, size_t offset)
 		memcpy(&word, bytes + offset, 8);
 	return word;
 }
-// digest(make_value(hash, size)), without making the value.
+// digest(make_value(hash, size)), without producing the value.
 inline uint64_t digest_of_value(uint64_t hash, size_t size)
 {
 	return digest_words(size < 8 ? 8 : size, [hash](size_t offset) { return word_at(hash, 8, offset); });
@@ -106,8 +106,8 @@ inline std::vector<char> make_partial_sum(uint64_t hash, size_t size, size_t own
 	}
 	return bytes;
 }
-// The digest of one slice of the added bytes of make_partial_sum(hash, ...), without making them. added: how many added
-// bytes the partial sum has in all.
+// The digest of one slice of the added bytes of make_partial_sum(hash, ...), without producing them. added: how many
+// added bytes the partial sum has in all.
 inline uint64_t digest_of_slice(uint64_t hash, size_t added, int slice, int P)
 {
 	const protocol::ByteRange slice_range = protocol::slice_range(added, slice, P);

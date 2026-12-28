@@ -33,7 +33,7 @@ TEST(kind_has_its_nodes_each_once_and_what_it_gives_other_than_the_nominal_devic
 		{ "old:5,1-2,2:mem-gbs=0.25,storage-mbs=10,storage-ms=0", "small-2:0:mem-mb=150.5" }, 6, false);
 	CHECK(kinds.size() == 2 && kinds[0].name == "old" && kinds[0].nodes == (std::vector<int>{ 1, 2, 5 }) &&
 		kinds[1].name == "small-2" && kinds[1].nodes == std::vector<int>{ 0 });
-	const DeviceSpec nominal = duo256m();
+	const DeviceSpec nominal = make_duo256m();
 	DeviceSpec spec = nominal;
 	for (const auto &[option, value] : kinds[0].options)
 		option->set(spec, value);

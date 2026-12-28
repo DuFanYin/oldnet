@@ -39,9 +39,10 @@ std::string buffer_refusal(const char *what, int64_t asked, int64_t limit, const
 std::string buffers_refusal(const UdpBuffers &buffers)
 {
 	const device::SocketLimits &limits = buffers.limits;
-	for (const std::string &why : { buffer_refusal("a UDP socket's receive buffer", buffers.in / 2,
+	for (const std::string &why : { buffer_refusal("a UDP socket's receive buffer", buffers.receive_bytes / 2,
 						limits.max_receive_bytes, "rmem_max"),
-		     buffer_refusal("a UDP socket's send buffer", buffers.out / 2, limits.max_send_bytes, "wmem_max") })
+		     buffer_refusal(
+			     "a UDP socket's send buffer", buffers.send_bytes / 2, limits.max_send_bytes, "wmem_max") })
 		if (!why.empty())
 			return why;
 	return "";
@@ -49,9 +50,9 @@ std::string buffers_refusal(const UdpBuffers &buffers)
 
 uint64_t network_bound(const UdpBuffers &udp)
 {
-	uint64_t bytes = (uint64_t)(udp.in + udp.out);
+	uint64_t bytes = (uint64_t)(udp.receive_bytes + udp.send_bytes);
 	// The runtime holds the datagrams until the core has sent them: at most what leaves at once.
-	bytes += (uint64_t)udp.out;
+	bytes += (uint64_t)udp.send_bytes;
 	return bytes;
 }
 

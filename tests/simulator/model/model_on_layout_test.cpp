@@ -33,8 +33,7 @@ TEST(model_on_layout_takes_each_stages_times_and_values_from_the_profile)
 	const auto near = [](double a, double b) { return std::abs(a - b) < 1e-3; };
 	CHECK(model.shape.stages[0].allreduces == (std::vector<AllreduceBytes>{ { 0, 8192 }, { 512, 32 } }) &&
 		model.shape.stages[1].allreduces == (std::vector<AllreduceBytes>{ { 0, 100 } }));
-	CHECK(model.hands_off_last_sum(0) && !model.hands_off_last_sum(1) &&
-		model.shape.stages[0].weights_bytes == 105500000);
+	CHECK(model.has_handoff(0) && !model.has_handoff(1) && model.shape.stages[0].weights_bytes == 105500000);
 	CHECK(near(model.compute_stretch_ns(0, 1) * 4, 110e6) && near(model.compute_stretch_ns(1, 1) * 2, 85e6) &&
 		near(model.compute_stretch_ns(0, 3) * 4, 126e6));
 }

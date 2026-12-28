@@ -65,12 +65,12 @@ class Counts(unittest.TestCase):
 
 
 class Memory(unittest.TestCase):
-    # what a MemoryWatch saw: two nodes when all were ready (pids 100 and 101), and node 1 started again during the
+    # what a MemoryWatch saw: two nodes when all were ready (pids 100 and 101), and node 1 restarted during the
     # run (pid 200). Of each process the most of its peak, resident, anonymous, socket and kernel memory, of those
     # three at one look, of its file pages and the dirty among them, MiB
-    MOST = {(0, 100): (150, 149, 140, 2, 1, 143, 0, 0), (1, 101): (118, 118, 111, 0, 0.5, 111.5, 0, 0),
-            (1, 200): (130, 130, 120, 1, 1, 122, 0, 0)}
-    STATE = {"most": [[i, pid, [round(x * MIB) for x in v]] for (i, pid), v in MOST.items()],
+    MAX_MEMORY = {(0, 100): (150, 149, 140, 2, 1, 143, 0, 0), (1, 101): (118, 118, 111, 0, 0.5, 111.5, 0, 0),
+                  (1, 200): (130, 130, 120, 1, 1, 122, 0, 0)}
+    STATE = {"most": [[i, pid, [round(x * MIB) for x in v]] for (i, pid), v in MAX_MEMORY.items()],
              "first": [[0, 100, 117 * MIB], [1, 101, 118 * MIB], [1, 200, 130 * MIB]], "reset": [100, 101],
              "cg_peak": [], "cg_stall": [], "cgroups": True}
 

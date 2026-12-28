@@ -17,8 +17,8 @@
 #   mutants   the checks catch a protocol broken on purpose (tests/mutations/): the simulator built with
 #             broken_protocol.patch; the suite's two requesters of one number (u12) must not be as predicted, and the
 #             oracle must say that a request stands still; and with nothing lost, that a node is idle with all its
-#             next step takes. The protocol's unit tests built with broken_resources.patch: the test of what a link
-#             down is asked for at once, the one of what a datagram has room for, and the two of what is read for
+#             next step takes. The protocol's unit tests built with broken_resources.patch: the test of what a
+#             downlink is asked for at once, the one of what a datagram has room for, and the two of what is read for
 #             others class by class, must fail
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it (tests/layers.py)

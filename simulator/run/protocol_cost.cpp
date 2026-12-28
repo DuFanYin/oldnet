@@ -57,7 +57,7 @@ struct MeasuredWork {
 	double max_core_share = 0;
 	int busiest_device = no_node;
 	double charged_share_sum = 0;
-	double max_instructions_per_second = 0;
+	double max_instructions_per_s = 0;
 	double max_input_ms = 0;
 };
 
@@ -96,7 +96,7 @@ static MeasuredWork measured_work(const SimulatedCluster &cluster)
 		all.charged_share_sum += of_the_run((double)device.meter.charged_ns);
 		all.instructions += instructions;
 		const double a_second = run_ns > 0 ? instructions / (run_ns / 1e9) : 0;
-		all.max_instructions_per_second = std::max(all.max_instructions_per_second, a_second);
+		all.max_instructions_per_s = std::max(all.max_instructions_per_s, a_second);
 	}
 	return all;
 }
@@ -131,7 +131,7 @@ static void print_totals(const SimulatedCluster &cluster, const MeasuredWork &wo
 		"noted {:.0f}; a device's inputs a second on average: messages {:.0f}, pieces {:.0f}, bulk pieces {:.0f}, ticks "
 		"{:.1f}, calls {:.1f}, link calls {:.1f}, notes {:.1f}",
 		100 * work.max_core_share, work.busiest_device, 100 * work.core_share_sum / devices,
-		100 * work.charged_share_sum / devices, work.max_instructions_per_second / 1e6,
+		100 * work.charged_share_sum / devices, work.max_instructions_per_s / 1e6,
 		steps > 0 ? work.instructions / devices / steps / 1e3 : 0,
 		work.instructions > 0 ? work.cycles / work.instructions : 0, mean(InputKind::message),
 		mean(InputKind::tick), mean(InputKind::answer), mean(InputKind::piece), mean(InputKind::bulk_piece),

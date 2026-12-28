@@ -109,14 +109,14 @@ __attribute__((optimize("fp-contract=off"))) static void ple_conv_rows(ggml_tens
 	}
 }
 
-ggml_tensor *ModelOps::probe(ggml_tensor *t, const char *name, int il)
+ggml_tensor *ModelOps::watch(ggml_tensor *t, const char *name, int il)
 {
-	if (probes) {
+	if (watched_tensors) {
 		std::string n = il >= 0 ? std::format("{}-{}", name, il) : std::string(name);
 		ggml_tensor *keep = t->view_src ? ggml_cont(ctx, t) : t;
 		ggml_set_name(keep, n.c_str());
 		ggml_set_output(keep);
-		probes->push_back({ n, keep });
+		watched_tensors->push_back({ n, keep });
 	}
 	return t;
 }
@@ -130,16 +130,16 @@ ggml_tensor *ModelOps::grouped_norm(ggml_tensor *x, ggml_tensor *w)
 }
 
 ModelOps::Mix ModelOps::hc_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_tensor *w_up,
-	bool has_inject, bool fused, int probe_il)
+	bool has_inject, bool fused, int watched_il)
 {
-	ggml_tensor *xn = hc_norm(x, w_norm, probe_il);
-	return hc_up(xn, hc_down(xn, w_down), w_up, has_inject, fused, probe_il);
+	ggml_tensor *xn = hc_norm(x, w_norm, watched_il);
+	return hc_up(xn, hc_down(xn, w_down), w_up, has_inject, fused, watched_il);
 }
 
-ggml_tensor *ModelOps::hc_norm(ggml_tensor *x, ggml_tensor *w_norm, int probe_il)
+ggml_tensor *ModelOps::hc_norm(ggml_tensor *x, ggml_tensor *w_norm, int watched_il)
 {
 	ggml_tensor *xn = ggml_reshape_2d(ctx, grouped_norm(x, w_norm), hp.hc * hp.n_embd, T);
-	return probe_il >= 0 ? probe(xn, "hc_norm", probe_il) : xn;
+	return watched_il >= 0 ? watch(xn, "hc_norm", watched_il) : xn;
 }
 
 ggml_tensor *ModelOps::hc_down(ggml_tensor *xn, ggml_tensor *w_down, int64_t share_lo)
@@ -156,9 +156,9 @@ ggml_tensor *ModelOps::hc_down(ggml_tensor *xn, ggml_tensor *w_down, int64_t sha
 }
 
 ModelOps::Mix ModelOps::hc_up(ggml_tensor *xn, ggml_tensor *li, ggml_tensor *w_up, bool has_inject, bool fused,
-	int probe_il, int64_t share_lo)
+	int watched_il, int64_t share_lo)
 {
-	auto pr = [&](ggml_tensor *t, const char *n) { return probe_il >= 0 ? probe(t, n, probe_il) : t; };
+	auto pr = [&](ggml_tensor *t, const char *n) { return watched_il >= 0 ? watch(t, n, watched_il) : t; };
 	const int hc = hp.hc;
 	const int64_t n = w_up->ne[1] / hc;  // the share of n_embd mixed
 	GGML_ASSERT(n * hc == w_up->ne[1] && share_lo >= 0 && share_lo + n <= hp.n_embd && (fused || n == hp.n_embd));
@@ -200,12 +200,12 @@ ggml_tensor *ModelOps::hc_combine(ggml_tensor *res, ggml_tensor *block, ggml_ten
 ModelOps::MoeRoute ModelOps::route_logits(ggml_tensor *logits, int il)
 {
 	const int n_used = hp.n_used;
-	ggml_tensor *probs = probe(ggml_soft_max(ctx, logits), "ffn_moe_probs", il);
+	ggml_tensor *probs = watch(ggml_soft_max(ctx, logits), "ffn_moe_probs", il);
 	ggml_tensor *sel = ggml_argsort_top_k(ctx, probs, n_used);  // [n_used, T]
 	ggml_tensor *wts = ggml_get_rows(ctx, ggml_reshape_3d(ctx, probs, 1, hp.n_expert, T), sel);
 	wts = ggml_reshape_2d(ctx, wts, n_used, T);
 	ggml_tensor *sum = ggml_clamp(ctx, ggml_sum_rows(ctx, wts), 6.103515625e-5f, INFINITY);
-	wts = ggml_reshape_3d(ctx, probe(ggml_div(ctx, wts, sum), "ffn_moe_weights_norm", il), 1, n_used, T);
+	wts = ggml_reshape_3d(ctx, watch(ggml_div(ctx, wts, sum), "ffn_moe_weights_norm", il), 1, n_used, T);
 	if (hp.w_scale != 0.0f && hp.w_scale != 1.0f)
 		wts = ggml_scale(ctx, wts, hp.w_scale);
 	return { sel, wts };
@@ -215,22 +215,22 @@ ggml_tensor *ModelOps::experts(const LayerWeights &l, ggml_tensor *x, ggml_tenso
 {
 	const int n = ids->ne[0];
 	ggml_tensor *x3 = ggml_reshape_3d(ctx, x, hp.n_embd, 1, T);
-	ggml_tensor *up = probe(ggml_mul_mat_id(ctx, l.up_exps, x3, ids), "ffn_moe_up", il);
-	ggml_tensor *gt = probe(ggml_mul_mat_id(ctx, l.gate_exps, x3, ids), "ffn_moe_gate", il);
-	ggml_tensor *sw = probe(ggml_swiglu_split(ctx, gt, up), "ffn_moe_swiglu", il);
-	ggml_tensor *ex = probe(ggml_mul_mat_id(ctx, l.down_exps, sw, ids), "ffn_moe_down", il);  // [n_embd, n, T]
-	ex = probe(ggml_mul(ctx, ex, wts), "ffn_moe_weighted", il);
+	ggml_tensor *up = watch(ggml_mul_mat_id(ctx, l.up_exps, x3, ids), "ffn_moe_up", il);
+	ggml_tensor *gt = watch(ggml_mul_mat_id(ctx, l.gate_exps, x3, ids), "ffn_moe_gate", il);
+	ggml_tensor *sw = watch(ggml_swiglu_split(ctx, gt, up), "ffn_moe_swiglu", il);
+	ggml_tensor *ex = watch(ggml_mul_mat_id(ctx, l.down_exps, sw, ids), "ffn_moe_down", il);  // [n_embd, n, T]
+	ex = watch(ggml_mul(ctx, ex, wts), "ffn_moe_weighted", il);
 	ggml_tensor *out = ggml_view_2d(ctx, ex, hp.n_embd, T, ex->nb[2], 0);
 	for (int e = 1; e < n; e++)
 		out = ggml_add(ctx, out, ggml_view_2d(ctx, ex, hp.n_embd, T, ex->nb[2], e * ex->nb[1]));
-	return probe(out, "ffn_moe_out", il);
+	return watch(out, "ffn_moe_out", il);
 }
 
 ggml_tensor *ModelOps::shared(const LayerWeights &l, ggml_tensor *x, int il)
 {
 	ggml_tensor *sh = ggml_mul_mat(
 		ctx, l.down_sh, ggml_swiglu_split(ctx, ggml_mul_mat(ctx, l.gate_sh, x), ggml_mul_mat(ctx, l.up_sh, x)));
-	return probe(ggml_mul(ctx, sh, ggml_sigmoid(ctx, ggml_mul_mat(ctx, l.gate_inp_sh, x))), "ffn_shexp_gated", il);
+	return watch(ggml_mul(ctx, sh, ggml_sigmoid(ctx, ggml_mul_mat(ctx, l.gate_inp_sh, x))), "ffn_shexp_gated", il);
 }
 
 ggml_tensor *ModelOps::l2norm(ggml_tensor *x)
@@ -252,7 +252,7 @@ ggml_tensor *ModelOps::with_history(ggml_tensor *state, ggml_tensor *x3, std::ve
 ModelOps::DeltaNetInputs ModelOps::deltanet_in(const LayerWeights &l, ggml_tensor *x, int il)
 {
 	const int S = hp.ssm_state, Hv = hp.ssm_vheads, qkv = hp.qkv_dim();
-	ggml_tensor *qkvz = probe(ggml_mul_mat(ctx, l.qkvz, x), "linear_attn_qkvz", il);  // [qkv + S*Hv, T]
+	ggml_tensor *qkvz = watch(ggml_mul_mat(ctx, l.qkvz, x), "linear_attn_qkvz", il);  // [qkv + S*Hv, T]
 	ggml_tensor *qkv3 = ggml_view_3d(ctx, qkvz, qkv, T, 1, qkvz->nb[1], qkvz->nb[1] * T, 0);
 	ggml_tensor *z = ggml_view_2d(ctx, qkvz, S * Hv, T, qkvz->nb[1], ggml_row_size(qkvz->type, qkv));
 	ggml_tensor *ba = ggml_mul_mat(ctx, l.ba, x);  // [2*Hv, T]
@@ -269,22 +269,22 @@ ggml_tensor *ModelOps::deltanet_recur(const LayerWeights &l, KvCache &kv, int il
 {
 	const int S = hp.ssm_state, Hk = hp.ssm_kheads, Hv = hp.ssm_vheads, qkv = hp.qkv_dim();
 	ggml_tensor *conv_in = with_history(kv.conv[il], qkv3, stores);
-	ggml_tensor *co = probe(ggml_silu(ctx, ggml_ssm_conv(ctx, conv_in, l.conv1d)), "conv_output_silu", il);
+	ggml_tensor *co = watch(ggml_silu(ctx, ggml_ssm_conv(ctx, conv_in, l.conv1d)), "conv_output_silu", il);
 	const size_t nb1 = ggml_row_size(co->type, qkv);
 	ggml_tensor *q = ggml_view_4d(ctx, co, S, Hk, T, 1, ggml_row_size(co->type, S), nb1, nb1 * T, 0);
 	ggml_tensor *k = ggml_view_4d(
 		ctx, co, S, Hk, T, 1, ggml_row_size(co->type, S), nb1, nb1 * T, ggml_row_size(co->type, S * Hk));
 	ggml_tensor *v = ggml_view_4d(
 		ctx, co, S, Hv, T, 1, ggml_row_size(co->type, S), nb1, nb1 * T, ggml_row_size(co->type, 2 * S * Hk));
-	q = probe(l2norm(q), "q_conv_predelta", il);
-	k = probe(l2norm(k), "k_conv_predelta", il);
+	q = watch(l2norm(q), "q_conv_predelta", il);
+	k = watch(l2norm(k), "k_conv_predelta", il);
 	ggml_tensor *s4 = ggml_reshape_4d(ctx, kv.ssm[il], S, S, Hv, 1);
 	ggml_tensor *r = ggml_gated_delta_net_ext(ctx, q, k, v, g, beta, s4, nullptr, nullptr, nullptr, nullptr, false);
 	ggml_tensor *o = ggml_view_4d(ctx, r, S, Hv, T, 1, ggml_row_size(r->type, S), ggml_row_size(r->type, S * Hv),
 		ggml_row_size(r->type, S * Hv * T), 0);
 	ggml_tensor *ns = ggml_view_4d(ctx, r, S, S, Hv, 1, ggml_row_size(r->type, S), ggml_row_size(r->type, S * S),
 		ggml_row_size(r->type, S * S * Hv), ggml_row_size(r->type, S * Hv * T));
-	probe(o, "attn_output", il);
+	watch(o, "attn_output", il);
 	stores.push_back(ggml_cpy(ctx, ns, s4));
 	return o;
 }
@@ -298,8 +298,8 @@ ggml_tensor *ModelOps::deltanet(
 	ggml_tensor *z4 =
 		ggml_view_4d(ctx, d.z, S, Hv, T, 1, ggml_row_size(d.z->type, S), d.z->nb[1], d.z->nb[1] * T, 0);
 	ggml_tensor *on = ggml_mul(ctx, norm(o, l.ssm_norm), ggml_sigmoid(ctx, z4));
-	ggml_tensor *fo = probe(ggml_reshape_2d(ctx, on, S * Hv, T), "final_output", il);
-	return probe(ggml_mul_mat(ctx, l.ssm_out, fo), "linear_attn_out", il);
+	ggml_tensor *fo = watch(ggml_reshape_2d(ctx, on, S * Hv, T), "final_output", il);
+	return watch(ggml_mul_mat(ctx, l.ssm_out, fo), "linear_attn_out", il);
 }
 
 ggml_tensor *ModelOps::rope(ggml_tensor *x, ggml_tensor *pos)
@@ -313,7 +313,7 @@ ggml_tensor *ModelOps::qsa_mask(ggml_cgraph *gf, const LayerWeights &l, KvCache 
 	ggml_tensor *pos, const QsaInputs &qi, int n_kv)
 {
 	const int D = hp.idx_dim, H = hp.idx_heads, kp = hp.kpool;
-	ggml_tensor *k_raw = probe(ggml_mul_mat(ctx, l.idx_k, x), "indexer_k_raw", il);  // [D, T]
+	ggml_tensor *k_raw = watch(ggml_mul_mat(ctx, l.idx_k, x), "indexer_k_raw", il);  // [D, T]
 	ggml_tensor *raw = ggml_set_rows(ctx, kv.idx_raw[il], k_raw, qi.k_idxs);         // reads below go through it
 	ggml_build_forward_expand(gf, raw);
 	ggml_tensor *pool = kv.idx_pool[il];
@@ -326,15 +326,15 @@ ggml_tensor *ModelOps::qsa_mask(ggml_cgraph *gf, const LayerWeights &l, KvCache 
 		}
 		ggml_tensor *pk = norm(ggml_scale(ctx, sum, 1.0f / (float)kp), l.idx_k_norm);
 		pk = ggml_reshape_2d(ctx, rope(ggml_reshape_3d(ctx, pk, D, 1, qi.n_new), qi.new_pos), D, qi.n_new);
-		probe(pk, "indexer_pool_k_new", il);
+		watch(pk, "indexer_pool_k_new", il);
 		pool = ggml_set_rows(ctx, pool, pk, qi.new_rows);
 		ggml_build_forward_expand(gf, pool);
 	}
 	ggml_tensor *keys = ggml_reshape_3d(ctx, ggml_get_rows(ctx, pool, qi.pool_ids), D, 1, qi.n_pool);
 	ggml_tensor *q = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, l.idx_q, x), D, H, T);
-	q = probe(rope(norm(q, l.idx_q_norm), pos), "indexer_q", il);
+	q = watch(rope(norm(q, l.idx_q_norm), pos), "indexer_q", il);
 	ggml_tensor *w = ggml_fill(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, H, T), 1.0f / sqrtf((float)D));
-	ggml_tensor *score = probe(ggml_lightning_indexer(ctx, q, keys, w, qi.pool_mask), "indexer_score", il);
+	ggml_tensor *score = watch(ggml_lightning_indexer(ctx, q, keys, w, qi.pool_mask), "indexer_score", il);
 	ggml_tensor *top = ggml_top_k(ctx, score, qi.n_top);
 	ggml_tensor *keep = ggml_fill(ctx, ggml_new_tensor_1d(ctx, GGML_TYPE_F16, n_kv), 0.0f);
 	return ggml_top_k_mask(ctx, keep, top, score, qi.pool_idxs, qi.tail_idxs);  // F16 [n_kv, T]
@@ -354,9 +354,9 @@ ggml_tensor *ModelOps::attention(ggml_cgraph *gf, const LayerWeights &l, KvCache
 		ggml_cont_2d(ctx, ggml_view_3d(ctx, qg, D, H, T, es * D * 2, es * D * 2 * H, es * D), D * H, T);
 	ggml_tensor *k = norm(ggml_reshape_3d(ctx, ggml_mul_mat(ctx, l.wk, x), D, Hkv, T), l.k_norm);
 	ggml_tensor *v = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, l.wv, x), D, Hkv, T);
-	q = probe(rope(q, pos), "Qcur", il);
-	k = probe(rope(k, pos), "Kcur", il);
-	probe(v, "Vcur", il);
+	q = watch(rope(q, pos), "Qcur", il);
+	k = watch(rope(k, pos), "Kcur", il);
+	watch(v, "Vcur", il);
 	ggml_tensor *kc = kv.k[il], *vc = kv.v[il];
 	// store this step's keys and values first: the attention below reads the cache
 	ggml_build_forward_expand(gf, ggml_set_rows(ctx, kc, ggml_reshape_2d(ctx, k, D * Hkv, T), kv_idx));
@@ -367,8 +367,8 @@ ggml_tensor *ModelOps::attention(ggml_cgraph *gf, const LayerWeights &l, KvCache
 		ctx, ggml_view_3d(ctx, vc, D, Hkv, n_kv, ggml_row_size(vc->type, D), vc->nb[1], 0), 0, 2, 1, 3);
 	ggml_tensor *a = ggml_flash_attn_ext(
 		ctx, ggml_permute(ctx, q, 0, 2, 1, 3), kview, vview, mask, 1.0f / sqrtf((float)D), 0.0f, 0.0f);
-	a = probe(ggml_reshape_2d(ctx, a, D * H, T), "attn_pregate", il);
-	return probe(ggml_mul_mat(ctx, l.wo, ggml_mul(ctx, a, ggml_sigmoid(ctx, gate))), "attn_output", il);
+	a = watch(ggml_reshape_2d(ctx, a, D * H, T), "attn_pregate", il);
+	return watch(ggml_mul_mat(ctx, l.wo, ggml_mul(ctx, a, ggml_sigmoid(ctx, gate))), "attn_output", il);
 }
 
 ggml_tensor *ModelOps::ple(
@@ -439,14 +439,14 @@ ggml_tensor *head_input_graph(ModelOps &g, const Model &m, ggml_tensor *res, boo
 	ggml_tensor *r = res;
 	if (!all_positions && T > 1)
 		r = ggml_view_3d(g.ctx, res, g.hp.n_embd, g.hp.hc, 1, res->nb[1], res->nb[2], res->nb[2] * (T - 1));
-	ModelOps hg{ g.ctx, g.hp, (int)r->ne[2], g.probes };
-	return g.probe(
+	ModelOps hg{ g.ctx, g.hp, (int)r->ne[2], g.watched_tensors };
+	return g.watch(
 		hg.hc_mix(ggml_cont(g.ctx, r), m.out_norm, m.out_down, m.out_up, false, false).cur, "result_norm");
 }
 
 ggml_tensor *head_rows_graph(ModelOps &g, const Model &m, ggml_tensor *input)
 {
-	return g.probe(ggml_mul_mat(g.ctx, m.output, input), "result_output");
+	return g.watch(ggml_mul_mat(g.ctx, m.output, input), "result_output");
 }
 
 // (ggml's custom op keeps its function first in the op's parameters: ggml-impl.h, ggml_custom_op_params)

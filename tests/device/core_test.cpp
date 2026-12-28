@@ -31,9 +31,9 @@ TEST(core_timeline_does_low_work_where_no_high_work_runs)
 	core.add_high_work(100, 10);
 	core.add_high_work(105, 10);
 	core.add_high_work(200, 5);
-	CHECK(core.low_work_end(90, 5) == 95 && core.low_work_end(130, 10) == 140);
-	CHECK(core.low_work_end(90, 50) == 160 && core.low_work_end(110, 5) == 125);
-	CHECK(core.low_work_end(90, 100) == 215);
+	CHECK(core.low_work_ends_at(90, 5) == 95 && core.low_work_ends_at(130, 10) == 140);
+	CHECK(core.low_work_ends_at(90, 50) == 160 && core.low_work_ends_at(110, 5) == 125);
+	CHECK(core.low_work_ends_at(90, 100) == 215);
 	CHECK(core.idle_ns(90, 210) == 95 && core.idle_ns(120, 200) == 80);
 	CHECK(core.idle_ns(110, 115) == 0 && core.idle_ns(110, 110) == 0);
 }
@@ -54,7 +54,7 @@ TEST(core_timeline_keeps_high_work_only_from_where_low_work_runs)
 }
 
 // 1500 ps an instruction. A message taken in is a datagram and the protocol's average work on it.
-TEST(core_costs_are_charged_only_where_a_device_says_one)
+TEST(core_costs_are_charged_only_where_a_device_gives_one)
 {
 	const CoreCosts costs{
 		.datagram_in_ns = 100, .datagram_out_ns = 50, .instruction_ps = 1500, .message_instructions = 1000

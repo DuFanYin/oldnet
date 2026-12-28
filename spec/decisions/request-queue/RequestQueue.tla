@@ -13,8 +13,8 @@
 (*   takes its number itself, tells any node, and counts for itself the      *)
 (*   nodes that wrote it                                                     *)
 (* In worlds of: two or three nodes, one or two requesters of one or two     *)
-(* requests, of one or two tokens; a token made by one node or by two; up to *)
-(* two stops or restarts, one cut, two storages emptied.                     *)
+(* requests, of one or two tokens; a token produced by one node or by two;   *)
+(* up to two kills or restarts, one cut, two storages wiped.                 *)
 (* Checked: 25 worlds to the end, the largest of 6,228,066 distinct states;  *)
 (* two worlds NOT to the end, which is no pass                               *)
 (* (2-nodes-2-requesters-delayed-1-restart,                                  *)
@@ -29,22 +29,22 @@
 (* request's name, with the requester's, and its place: the least number     *)
 (* is computed first, of the same number the least requester. A number a     *)
 (* requester says ends whatever it asked for under a smaller one; to end a   *)
-(* request with no other to ask for, it says its next number with no         *)
+(* request with no other to ask for, it says its chosen number with no       *)
 (* request behind it (an empty number).                                      *)
 (*                                                                           *)
 (* Each node keeps in its storage a header: of every requester one entry,    *)
 (* the greatest number it heard of, whether it has that request itself, and  *)
 (* the tokens made of it. Two entries of one requester join to the greater   *)
 (* number. What a node puts in its storage is written later: it says, gives  *)
-(* and is counted for only what is written, and a stop loses what was put    *)
+(* and is counted for only what is written, and a kill loses what was put    *)
 (* and not written. A number new to a node that came with the request itself *)
-(* may be written first, the request after it, with a stop between the two.  *)
+(* may be written first, the request after it, with a kill between the two.  *)
 (*                                                                           *)
 (* A request a node has, not computed to its last token, is queued at that   *)
 (* node. Of its queue a node computes the first, but for those that a node   *)
 (* it hears says it holds every token of: of such a one it takes the tokens. *)
 (* The others wait, their headers kept, and to change what it computes a     *)
-(* node lets go of its run (the KV cache) alone. With none to compute it     *)
+(* node drops its run (the KV cache) alone. With none to compute it          *)
 (* keeps the run it holds.                                                   *)
 (*                                                                           *)
 (* What a node says to another: the entry of a request it has, each in its   *)
@@ -60,17 +60,17 @@
 (* it so to the next.                                                        *)
 (*                                                                           *)
 (* No time and no messages, only the order of events. To hear is an act: a   *)
-(* node joins into its header one thing that another, up and on the same     *)
-(* side of a cut, says. Of a request it may hear the name alone, the request *)
-(* itself coming later. The tokens of a request it has a node asks for by    *)
-(* name (Fetched, ../../exchange/fetch/), an act of its own. How many tokens *)
-(* a node holds of a request goes with what it says, and is taken as known   *)
-(* at once to all that hear it. A token is made by NodesPerToken nodes at    *)
-(* once (one a shard), up, on one side, each computing the request. With     *)
-(* NodesPerToken = 1 a node computes at each step what it is to compute      *)
-(* then; with NodesPerToken > 1 each node holds a run of its own and takes   *)
-(* up another as a step of its own, so the nodes that are to make a token    *)
-(* together may hold different runs.                                         *)
+(* node joins into its header one thing that another, running and on the     *)
+(* same side of a cut, says. Of a request it may hear the name alone, the    *)
+(* request itself coming later. The tokens of a request it has a node asks   *)
+(* for by name (Fetched, ../../exchange/fetch/), an act of its own. How many *)
+(* tokens a node holds of a request goes with what it says, and is taken as  *)
+(* known at once to all that hear it. A token is produced by NodesPerToken   *)
+(* nodes at once (one a shard), running, on one side, each computing the     *)
+(* request. With NodesPerToken = 1 a node computes at each step what it is   *)
+(* to compute then; with NodesPerToken > 1 each node holds a run of its own  *)
+(* and takes up another as a step of its own, so the nodes that are to       *)
+(* produce a token together may hold different runs.                         *)
 (*                                                                           *)
 (* With HearsCompletionLater, that another holds every token of a request is *)
 (* not known at once. Each node keeps what it heard, of whom                 *)
@@ -78,7 +78,7 @@
 (* anything else. And a node takes another as failed for a while after the   *)
 (* two can hear one another again, until a word of that one with an echo of  *)
 (* its own comes (declared_failed). What is checked then is that a node does *)
-(* not let go of a request it is still to compute for one that is computed   *)
+(* not drop a request it is still to compute for one that is computed        *)
 (* already: it would replay the first from its log later, for nothing. "No   *)
 (* node that is present says it holds every token" is a denial; right after  *)
 (* a request came, and right after nodes hear one another again, it is only  *)
@@ -87,8 +87,8 @@
 (* came, or since the last node that held it whole counted no more           *)
 (* (TimeoutBegins). With none in hand that is still to be computed it need   *)
 (* not wait. A node computes what is the first for it as things are after    *)
-(* each act (ChooseRuns), and a token is made by one node (NodesPerToken =   *)
-(* 1).                                                                       *)
+(* each act (ChooseRuns), and a token is produced by one node (NodesPerToken *)
+(* = 1).                                                                     *)
 (*                                                                           *)
 (* The timeout is not a number. That it went by is an act, possible only     *)
 (* once what every node that n hears says now came to n, and none of them is *)
@@ -107,34 +107,35 @@ CONSTANTS
     MaxRequests,          \* a requester has at most MaxRequests requests, one after another
     TokenCount,           \* the tokens of a request
     MaxNumber,            \* numbers go up to MaxNumber
-    NodesPerToken,        \* the nodes a token takes: NodesPerToken up nodes of one side, each computing the request
+    NodesPerToken,        \* the nodes a token takes: NodesPerToken running nodes of one side, each computing the
+                          \* request
     RequiredWriters,      \* the nodes that must have told a requester that they wrote its number
     TellsAnyNode,         \* TRUE: a requester tells its number to any node, now one, now another; FALSE: to one after
                           \* another in a fixed order, requester q to node q first (TalksTo). That a node wrote it, it
                           \* hears of any
     NameMayComeFirst,     \* TRUE: the name of a request may be heard before the request itself; FALSE: they come
                           \* together
-    WritesLater,          \* TRUE: what a node puts is written later; FALSE: at once (for a world with no stop, where it
+    WritesLater,          \* TRUE: what a node puts is written later; FALSE: at once (for a world with no kill, where it
                           \* is the same)
     RequestersEnd,        \* TRUE: a requester takes its tokens and says that it ended its request; FALSE: never
-    MaxStops,             \* at most MaxStops stops
-    StoppedRestart,       \* TRUE: a node that stopped starts again, with what its storage holds; FALSE: it stays down
+    MaxKills,             \* at most MaxKills kills
+    KilledRestart,        \* TRUE: a node that was killed restarts, with what its storage holds; FALSE: it stays down
                           \* for good
-    NodesThatMayStop,     \* the nodes that may stop
+    NodesThatMayBeKilled,  \* the nodes that may be killed
     MaxCuts,              \* at most MaxCuts times the nodes are parted into two sides
-    MaxWipes,             \* at most MaxWipes storages emptied
+    MaxWipes,             \* at most MaxWipes storages wiped
     HearsCompletionLater  \* TRUE: that a node holds every token of a request another comes to know by hearing it say
                           \* so; FALSE: it is known at once to whoever can hear that node
 
 ASSUME /\ {N, RequesterCount, MaxRequests, TokenCount, MaxNumber, NodesPerToken, RequiredWriters} \subseteq Nat \ {0}
        /\ NodesPerToken <= N /\ RequiredWriters <= N
-       /\ {TellsAnyNode, NameMayComeFirst, WritesLater, RequestersEnd, StoppedRestart, HearsCompletionLater}
+       /\ {TellsAnyNode, NameMayComeFirst, WritesLater, RequestersEnd, KilledRestart, HearsCompletionLater}
               \subseteq BOOLEAN
-       /\ {MaxStops, MaxCuts, MaxWipes} \subseteq Nat /\ NodesThatMayStop \subseteq 0 .. N - 1
-       /\ (WritesLater \/ MaxStops = 0) /\ (HearsCompletionLater => NodesPerToken = 1)
+       /\ {MaxKills, MaxCuts, MaxWipes} \subseteq Nat /\ NodesThatMayBeKilled \subseteq 0 .. N - 1
+       /\ (WritesLater \/ MaxKills = 0) /\ (HearsCompletionLater => NodesPerToken = 1)
 
 VARIABLES
-    is_up,                    \* [n]: n runs
+    is_running,               \* [n]: n runs
     side,                     \* [n]: the side of a cut n is on (0 or 1); all on 0 when there is no cut
     headers,                  \* [n]: n's header as n holds it: what it put in its storage, written or not; n acts on it
     written_headers,          \* [n]: n's header as written in its storage: what n says, gives and is counted for
@@ -147,31 +148,31 @@ VARIABLES
     completion_heard_since,   \* [n][m]: n takes m as failed, and heard m say since that it holds one whole, without an
                               \* echo of n's
     awaits_timeout,           \* [n][q]: q's request is to be computed at n, and not for the timeout yet
-    has_heard_node,           \* [n]: n heard another node since it last started, or since its storage was last emptied
+    has_heard_node,           \* [n]: n heard another node since it last started, or since its storage was last wiped
     reported_number,          \* [n]: the greatest number others reported to n since then, if it is greater than those n
                               \* has written (0: it is not)
     highest_ended_number,     \* a record, [n]: of each requester, the greatest number n learned it ended, since its
-                              \* storage was last emptied: as n was to write it, before letting go of anything
+                              \* storage was last wiped: as n was to write it, before dropping anything
                               \* (HeadersAfterChange), where what is put is written at once; as written, with
                               \* WritesLater
     request_number,           \* [q]: the number requester q says (0: none yet)
     request_index,            \* [q]: how many requests q had: its number is the last one's, unless is_number_empty[q]
     is_number_empty,          \* [q]: q's number has no request behind it: q says by it that its last request ended
     is_talking,               \* [q]: q is talking, saying its number
-    told_writers,             \* [q]: the nodes that told q they wrote its number (until they are RequiredWriters)
+    writers_of_announced,     \* [q]: the nodes that told q they wrote its number (until they are RequiredWriters)
     is_accepted,              \* [q]: they were RequiredWriters: q's request was accepted, or is known to have ended
     tokens_taken,             \* [r]: the tokens of request r its requester took, from the first on
     got_wrong_token,          \* a requester was given a token of another request
     number_known_everywhere,  \* (a record) the greatest number that was written at every node when a storage was
-                              \* emptied
-    stops, cuts, wipes
+                              \* wiped
+    kills, cuts, wipes
 
-world == <<is_up, side, number_known_everywhere, stops, cuts, wipes>>
+world == <<is_running, side, number_known_everywhere, kills, cuts, wipes>>
 node_state == <<headers, written_headers, has_heard_node, reported_number, highest_ended_number>>
 hearing == <<heard_complete, declared_failed, completion_heard_since>>
 \* a requester's: the number it says; who told it that they wrote it; what it got
 saying == <<request_number, request_index, is_number_empty>>
-acceptance == <<told_writers, is_accepted>>
+acceptance == <<writers_of_announced, is_accepted>>
 received == <<tokens_taken, got_wrong_token>>
 requester == <<saying, is_talking, acceptance, received>>
 vars == <<world, node_state, held_run, awaits_timeout, hearing, requester>>
@@ -180,8 +181,8 @@ Nodes == 0 .. N - 1
 Requesters == 0 .. RequesterCount - 1
 \* a requester's requests, its first, its second ...: what they are to it. The nodes know numbers
 Requests == Requesters \X (1 .. MaxRequests)
-\* the sets of nodes that make a token together
-TokenMakerGroups == {makers \in SUBSET Nodes : Cardinality(makers) = NodesPerToken}
+\* the sets of nodes that produce a token together
+TokenProducerGroups == {producers \in SUBSET Nodes : Cardinality(producers) = NodesPerToken}
 
 \* a request's name: its requester and its number
 NoRequest == <<-1, 0>>
@@ -210,10 +211,10 @@ JoinedEntry(a, w) ==
 HeardEntry(w, itself) == IF itself THEN w ELSE [w EXCEPT !.tokens = -1, !.index = 0]
 MayComeItself == IF NameMayComeFirst THEN BOOLEAN ELSE {TRUE}
 
-\* what a node does with its header as it changes: nothing more. (Broken variants let go of some of it)
+\* what a node does with its header as it changes: nothing more. (Broken variants drop some of it)
 HeadersAfterChange(h) == h
 
-\* q's request is queued in h: the request itself is here, and its last token is not made
+\* q's request is queued in h: the request itself is here, and its last token is not produced
 Queued(h) == {q \in Requesters : h[q].tokens >= 0 /\ h[q].tokens < TokenCount}
 \* the first of the requests of X (requesters: each has one)
 FirstOf(h, X) ==
@@ -221,7 +222,7 @@ FirstOf(h, X) ==
                                                \A x \in X : x = q \/ ComesBefore(NameOf(h, q), NameOf(h, x)))
 
 \* n and m hear one another: both up, on the same side
-CanHear(n, m) == is_up[n] /\ is_up[m] /\ side[n] = side[m]
+CanHear(n, m) == is_running[n] /\ is_running[m] /\ side[n] = side[m]
 \* what node m says, as written
 SaidHeaders(m) == written_headers[m]
 
@@ -266,7 +267,7 @@ AnsweredRequests(n, m) == {q \in TellableRequests(n) : SaidHeaders(m)[q].number 
 \* the greatest number m knows, which goes with all it says: of its entries, and of what others reported to it. (The
 \* entries alone do not do: one word of another brings few of them)
 GreatestKnownNumber(m) == Max(GreatestNumber(written_headers[m]), reported_number[m])
-\* m tells it to a requester once it heard one other node: one whose storage was emptied does not know what numbers are
+\* m tells it to a requester once it heard one other node: one whose storage was wiped does not know what numbers are
 \* used
 MayReport(m) == has_heard_node[m]
 
@@ -275,10 +276,10 @@ TookAllTokens(q) == request_index[q] > 0 /\ tokens_taken[<<q, request_index[q]>>
 \* r's requester ended it
 IsEnded(r) == r[2] < request_index[r[1]] \/ (r[2] = request_index[r[1]] /\ TookAllTokens(r[1]))
 
-\* what n lets go of when it stops computing q's request, which is still queued, for another: nothing of the header (its
+\* what n drops when it is killed computing q's request, which is still queued, for another: nothing of the header (its
 \* run, the KV cache, goes by itself)
 HeadersAfterDisplacing(h, q) == h
-\* what a node that stopped has of its header when it starts again: all that is written
+\* what a node that was killed has of its header when it restarts: all that is written
 HeadersAfterRestart(d) == d
 
 \* what is put in the headers is written later or at once. What others reported to a node is kept only while it is
@@ -288,9 +289,9 @@ HighestEndedNumbers(n, d) == [q \in Requesters |-> Max(highest_ended_number[n][q
 PutHeaders(new_headers, new_reported) ==
     LET changed == [n \in Nodes |-> IF new_headers[n] = headers[n] THEN new_headers[n]
                                     ELSE HeadersAfterChange(new_headers[n])]
-        on_disk == IF WritesLater THEN written_headers ELSE changed
-    IN /\ headers' = changed /\ written_headers' = on_disk
-       /\ reported_number' = [n \in Nodes |-> ReportedIfGreater(on_disk[n], new_reported[n])]
+        on_storage == IF WritesLater THEN written_headers ELSE changed
+    IN /\ headers' = changed /\ written_headers' = on_storage
+       /\ reported_number' = [n \in Nodes |-> ReportedIfGreater(on_storage[n], new_reported[n])]
        /\ highest_ended_number' = IF WritesLater THEN highest_ended_number
                                   ELSE [n \in Nodes |-> HighestEndedNumbers(n, new_headers[n])]
 
@@ -300,13 +301,13 @@ TimeoutBegins(n, q, same) == ~same \/ q \notin ToCompute(n, headers[n])
 \* after an act with HearsCompletionLater: whose timeout begins, and what each node computes
 MarkAwaitingTimeout ==
     awaits_timeout' = [n \in Nodes |-> [q \in Requesters |->
-                         LET same == is_up[n] /\ headers[n][q].number = headers'[n][q].number
+                         LET same == is_running[n] /\ headers[n][q].number = headers'[n][q].number
                              /\ headers[n][q].tokens >= 0 IN
-                         /\ is_up'[n] /\ q \in ToCompute(n, headers[n])'
+                         /\ is_running'[n] /\ q \in ToCompute(n, headers[n])'
                          /\ TimeoutBegins(n, q, same) \/ awaits_timeout[n][q]]]
 ChooseRuns ==
     held_run' = [n \in Nodes |->
-                   IF ~is_up'[n] THEN NoRequest
+                   IF ~is_running'[n] THEN NoRequest
                    ELSE LET to_compute == ToCompute(n, headers[n])' IN
                         IF to_compute # {} THEN RequestToComputeHolding(headers'[n], to_compute, awaits_timeout'[n],
                                                                         held_run[n])
@@ -323,7 +324,7 @@ NoNode == [m \in Nodes |-> FALSE]
 
 -----------------------------------------------------------------------------
 Init ==
-    /\ is_up = [n \in Nodes |-> TRUE]
+    /\ is_running = [n \in Nodes |-> TRUE]
     /\ side = [n \in Nodes |-> 0]
     /\ headers = [n \in Nodes |-> EmptyHeaders]
     /\ written_headers = [n \in Nodes |-> EmptyHeaders]
@@ -338,12 +339,12 @@ Init ==
     /\ request_index = [q \in Requesters |-> 0]
     /\ is_number_empty = [q \in Requesters |-> FALSE]
     /\ is_talking = [q \in Requesters |-> FALSE]
-    /\ told_writers = [q \in Requesters |-> {}]
+    /\ writers_of_announced = [q \in Requesters |-> {}]
     /\ is_accepted = [q \in Requesters |-> FALSE]
     /\ tokens_taken = [r \in Requests |-> 0]
     /\ got_wrong_token = FALSE
     /\ number_known_everywhere = 0
-    /\ stops = 0 /\ cuts = 0 /\ wipes = 0
+    /\ kills = 0 /\ cuts = 0 /\ wipes = 0
 
 \* n hears a word of m: of q's request, its entry and, with HearsCompletionLater, whether m has every token; or of none
 \* (-1); and the greatest number m knows. echo: the word echoes one of n's, so n takes m as failed no more. The request
@@ -387,17 +388,17 @@ AllWordsArrived(n) ==
         CanHear(n, m) => ~declared_failed[n][m] /\ \A q \in Requesters : heard_complete[n][m][q] = CompletionSaid(m, q)
 \* the timeout went by since n last heard m: n takes it as failed. The same for what m said since it was so taken
 DeclareFailed(n, m) ==
-    /\ HearsCompletionLater /\ n # m /\ is_up[n] /\ ~CanHear(n, m) /\ ~declared_failed[n][m] /\ AllWordsArrived(n)
+    /\ HearsCompletionLater /\ n # m /\ is_running[n] /\ ~CanHear(n, m) /\ ~declared_failed[n][m] /\ AllWordsArrived(n)
     /\ declared_failed' = [declared_failed EXCEPT ![n][m] = TRUE]
     /\ UNCHANGED <<world, node_state, requester, heard_complete, completion_heard_since>> /\ UpdateRuns({})
 ForgetCompletionHeard(n, m) ==
-    /\ completion_heard_since[n][m] /\ is_up[n] /\ ~CanHear(n, m)
+    /\ completion_heard_since[n][m] /\ is_running[n] /\ ~CanHear(n, m)
     /\ completion_heard_since' = [completion_heard_since EXCEPT ![n][m] = FALSE]
     /\ UNCHANGED <<world, node_state, requester, heard_complete, declared_failed>> /\ UpdateRuns({})
 \* the timeout went by since it began for a request at n
 TimeoutElapsed(n) == AllWordsArrived(n)
 TimeoutPasses(n, q) ==
-    /\ awaits_timeout[n][q] /\ is_up[n] /\ TimeoutElapsed(n)
+    /\ awaits_timeout[n][q] /\ is_running[n] /\ TimeoutElapsed(n)
     /\ awaits_timeout' = [awaits_timeout EXCEPT ![n][q] = FALSE]
     /\ UNCHANGED <<world, node_state, requester, hearing>> /\ ChooseRuns
 
@@ -415,29 +416,29 @@ NumbersWrittenFirst(d, h) ==
                           THEN [h[q] EXCEPT !.tokens = -1, !.index = 0] ELSE h[q]]
 \* what n put is written: its storage answers; all of it, or the numbers before the requests that came with them
 Write(n) ==
-    /\ WritesLater /\ is_up[n] /\ written_headers[n] # headers[n]
+    /\ WritesLater /\ is_running[n] /\ written_headers[n] # headers[n]
     /\ \E d \in {headers[n], NumbersWrittenFirst(written_headers[n], headers[n])} :
        /\ written_headers' = [written_headers EXCEPT ![n] = d]
        /\ reported_number' = [reported_number EXCEPT ![n] = ReportedIfGreater(d, @)]
        /\ highest_ended_number' = [highest_ended_number EXCEPT ![n] = HighestEndedNumbers(n, d)]
     /\ UNCHANGED <<world, headers, has_heard_node, requester, hearing>> /\ UpdateRuns({})
 
-\* with NodesPerToken > 1: n takes up the run of the request it is to compute, letting go of the run it held; with none
+\* with NodesPerToken > 1: n takes up the run of the request it is to compute, dropping the run it held; with none
 \* to compute it keeps that
 SwitchRun(n) ==
-    /\ NodesPerToken > 1 /\ is_up[n] /\ RequestToCompute(n, headers[n]) \notin {NoRequest, held_run[n]}
+    /\ NodesPerToken > 1 /\ is_running[n] /\ RequestToCompute(n, headers[n]) \notin {NoRequest, held_run[n]}
     /\ held_run' = [held_run EXCEPT ![n] = RequestToCompute(n, headers[n])]
     /\ PutHeaders([headers EXCEPT ![n] = IF \E q \in Queued(@) : NameOf(@, q) = held_run[n]
                                          THEN HeadersAfterDisplacing(@, held_run[n][1]) ELSE @], reported_number)
     /\ UNCHANGED <<world, has_heard_node, requester, hearing, awaits_timeout>>
 
-\* the makers, up, on one side, each computing q's request, make its next token, into their headers
-MakeToken(makers, q) ==
-    /\ \A maker \in makers : is_up[maker] /\ q \in Queued(headers[maker]) /\ headers[maker][q].tokens >= 0
-                             /\ Computing(maker) = NameOf(headers[maker], q)
-    /\ \A maker, other \in makers : side[maker] = side[other] /\ headers[maker][q].number = headers[other][q].number
-                                    /\ headers[maker][q].tokens = headers[other][q].tokens
-    /\ PutHeaders([n \in Nodes |-> IF n \in makers THEN [headers[n] EXCEPT ![q].tokens = @ + 1] ELSE headers[n]],
+\* the producers, running, on one side, each computing q's request, produce its next token, into their headers
+ProduceToken(producers, q) ==
+    /\ \A producer \in producers : is_running[producer] /\ q \in Queued(headers[producer]) /\ headers[producer][q].tokens >= 0
+                             /\ Computing(producer) = NameOf(headers[producer], q)
+    /\ \A producer, other \in producers : side[producer] = side[other] /\ headers[producer][q].number = headers[other][q].number
+                                    /\ headers[producer][q].tokens = headers[other][q].tokens
+    /\ PutHeaders([n \in Nodes |-> IF n \in producers THEN [headers[n] EXCEPT ![q].tokens = @ + 1] ELSE headers[n]],
                   reported_number)
     /\ UNCHANGED <<world, has_heard_node, requester, hearing>> /\ UpdateRuns({})
 
@@ -445,34 +446,34 @@ MakeToken(makers, q) ==
 (* The requester: nothing it does is taken to happen                         *)
 
 \* the number q takes, having heard x reported: greater than x, and than any it used
-NextNumber(q, x) == Max(x, request_number[q]) + 1
+ChosenNumber(q, x) == Max(x, request_number[q]) + 1
 
 \* requester q tells its number to node n: to one after another, in an order of its own, leaving one that told it that
 \* it wrote it, and passing over one that does not answer. (An empty number goes round among the nodes only to those
 \* that have a request of q's: that enough of them write it is q's own doing)
 TalksTo(q, n) ==
     LET turn(m) == (m - q) % N IN
-    TellsAnyNode \/ (n \notin told_writers[q]
-                     /\ \A m \in Nodes : turn(m) < turn(n) => m \in told_writers[q] \/ ~is_up[m])
+    TellsAnyNode \/ (n \notin writers_of_announced[q]
+                     /\ \A m \in Nodes : turn(m) < turn(n) => m \in writers_of_announced[q] \/ ~is_running[m])
 
 \* q says a number of its own: whatever it asked for before has ended
-SayNumber(q, number, index, is_empty) ==
+AnnounceNumber(q, number, index, is_empty) ==
     /\ request_number' = [request_number EXCEPT ![q] = number] /\ request_index' = [request_index EXCEPT ![q] = index]
     /\ is_number_empty' = [is_number_empty EXCEPT ![q] = is_empty]
     /\ is_talking' = [is_talking EXCEPT ![q] = TRUE]
-    /\ told_writers' = [told_writers EXCEPT ![q] = {}] /\ is_accepted' = [is_accepted EXCEPT ![q] = FALSE]
+    /\ writers_of_announced' = [writers_of_announced EXCEPT ![q] = {}] /\ is_accepted' = [is_accepted EXCEPT ![q] = FALSE]
 
 \* q has its next request, and hears node n report a number: it takes its own. When the nodes come to hear of it is
 \* HearRequester's: soon, or long after
 StartRequest(q, n) ==
-    /\ request_index[q] < MaxRequests /\ is_up[n] /\ MayReport(n) /\ NextNumber(q, GreatestKnownNumber(n)) <= MaxNumber
-    /\ SayNumber(q, NextNumber(q, GreatestKnownNumber(n)), request_index[q] + 1, FALSE)
+    /\ request_index[q] < MaxRequests /\ is_running[n] /\ MayReport(n) /\ ChosenNumber(q, GreatestKnownNumber(n)) <= MaxNumber
+    /\ AnnounceNumber(q, ChosenNumber(q, GreatestKnownNumber(n)), request_index[q] + 1, FALSE)
     /\ UNCHANGED <<world, node_state, hearing, received>> /\ UpdateRuns({})
 
-\* q, which took its last token, says so by its next number, with no request behind it: it need hear no node for that
+\* q, which took its last token, says so by its chosen number, with no request behind it: it need hear no node for that
 EndRequest(q) ==
     /\ RequestersEnd /\ TookAllTokens(q) /\ ~is_number_empty[q] /\ request_number[q] < MaxNumber
-    /\ SayNumber(q, request_number[q] + 1, request_index[q], TRUE)
+    /\ AnnounceNumber(q, request_number[q] + 1, request_index[q], TRUE)
     /\ UNCHANGED <<world, node_state, hearing, received>> /\ UpdateRuns({})
 
 \* q falls silent, at any time; or talks again, while there is something it wants
@@ -485,12 +486,13 @@ TalkAgain(q) ==
     /\ is_talking' = [is_talking EXCEPT ![q] = TRUE]
     /\ UNCHANGED <<world, node_state, hearing, saying, acceptance, received>> /\ UpdateRuns({})
 
-\* q takes the next token of its request, of a node that is up and has it written; with the last it has done talking
+\* q takes the next token of its request, of a node that is running and has it written; with the last it has done
+\* talking
 TakeToken(q) ==
     /\ RequestersEnd /\ request_number[q] > 0 /\ ~is_number_empty[q] /\ ~TookAllTokens(q)
     /\ LET r == <<q, request_index[q]>> IN
        \E n \in Nodes :
-          /\ is_up[n] /\ SaidHeaders(n)[q].number = request_number[q] /\ SaidHeaders(n)[q].tokens > tokens_taken[r]
+          /\ is_running[n] /\ SaidHeaders(n)[q].number = request_number[q] /\ SaidHeaders(n)[q].tokens > tokens_taken[r]
           /\ tokens_taken' = [tokens_taken EXCEPT ![r] = @ + 1]
           /\ is_talking' = [is_talking EXCEPT ![q] = @ /\ tokens_taken[r] + 1 < TokenCount]
           /\ got_wrong_token' = (got_wrong_token \/ SaidHeaders(n)[q].index # request_index[q])
@@ -501,7 +503,7 @@ Admits(q) == TRUE
 
 \* n hears requester q, which says its number, and the request itself with it or not yet
 HearRequester(n, q) ==
-    /\ is_up[n] /\ TalksTo(q, n) /\ is_talking[q] /\ Admits(q)
+    /\ is_running[n] /\ TalksTo(q, n) /\ is_talking[q] /\ Admits(q)
     /\ \E itself \in (IF is_number_empty[q] THEN {FALSE} ELSE MayComeItself) :
        LET w == [number |-> request_number[q], tokens |-> IF itself THEN 0
                                                           ELSE -1, index |-> IF itself THEN request_index[q] ELSE 0] IN
@@ -515,10 +517,10 @@ EnoughWriters(X) == Cardinality(X) >= RequiredWriters
 \* q hears node n say that it wrote q's number, with the request itself if there is one. With the last it needs q was
 \* told: the network relies on it no more, and it falls silent
 HearWrote(q, n) ==
-    /\ is_up[n] /\ is_talking[q] /\ ~is_accepted[q] /\ n \notin told_writers[q]
+    /\ is_running[n] /\ is_talking[q] /\ ~is_accepted[q] /\ n \notin writers_of_announced[q]
     /\ SaidHeaders(n)[q].number = request_number[q] /\ (is_number_empty[q] \/ SaidHeaders(n)[q].tokens >= 0)
-    /\ LET writers == told_writers[q] \cup {n} IN
-       /\ told_writers' = [told_writers EXCEPT ![q] = IF EnoughWriters(writers) THEN {} ELSE writers]
+    /\ LET writers == writers_of_announced[q] \cup {n} IN
+       /\ writers_of_announced' = [writers_of_announced EXCEPT ![q] = IF EnoughWriters(writers) THEN {} ELSE writers]
        /\ is_accepted' = [is_accepted EXCEPT ![q] = EnoughWriters(writers)]
        /\ is_talking' = [is_talking EXCEPT ![q] = ~EnoughWriters(writers)]
     /\ UNCHANGED <<world, node_state, hearing, saying, received>> /\ UpdateRuns({})
@@ -526,11 +528,11 @@ HearWrote(q, n) ==
 -----------------------------------------------------------------------------
 (* Faults                                                                    *)
 
-\* n stops: what it put and did not write is lost, its run, and what it had in memory of others' reports
-Stop(n) ==
-    /\ n \in NodesThatMayStop /\ is_up[n] /\ stops < MaxStops
-    /\ is_up' = [is_up EXCEPT ![n] = FALSE]
-    /\ stops' = stops + 1
+\* n is killed: what it put and did not write is lost, its run, and what it had in memory of others' reports
+Kill(n) ==
+    /\ n \in NodesThatMayBeKilled /\ is_running[n] /\ kills < MaxKills
+    /\ is_running' = [is_running EXCEPT ![n] = FALSE]
+    /\ kills' = kills + 1
     /\ headers' = [headers EXCEPT ![n] = HeadersAfterRestart(written_headers[n])]
     /\ written_headers' = [written_headers EXCEPT ![n] = HeadersAfterRestart(written_headers[n])]
     /\ heard_complete' = [heard_complete EXCEPT ![n] = NoCompletionHeard]
@@ -539,18 +541,18 @@ Stop(n) ==
     /\ has_heard_node' = [has_heard_node EXCEPT ![n] = FALSE] /\ reported_number' = [reported_number EXCEPT ![n] = 0]
     /\ UNCHANGED <<side, number_known_everywhere, cuts, wipes, highest_ended_number, requester>> /\ UpdateRuns({n})
 
-\* n starts again, with what its storage holds
+\* n restarts, with what its storage holds
 Restart(n) ==
-    /\ StoppedRestart /\ ~is_up[n]
-    /\ is_up' = [is_up EXCEPT ![n] = TRUE]
-    /\ UNCHANGED <<side, number_known_everywhere, stops, cuts, wipes, node_state, requester, hearing>> /\ UpdateRuns({})
+    /\ KilledRestart /\ ~is_running[n]
+    /\ is_running' = [is_running EXCEPT ![n] = TRUE]
+    /\ UNCHANGED <<side, number_known_everywhere, kills, cuts, wipes, node_state, requester, hearing>> /\ UpdateRuns({})
 
 \* the greatest number that came to every node: each wrote that number of its requester, or a greater one; now, or as a
-\* storage was emptied before
+\* storage was wiped before
 NumberKnownEverywhere ==
     Max(number_known_everywhere, MaxOf({MinOf({written_headers[n][q].number : n \in Nodes}) : q \in Requesters}))
 
-\* n's storage is emptied, n up or down: n has nothing of any header
+\* n's storage is wiped, n running or down: n has nothing of any header
 Wipe(n) ==
     /\ wipes < MaxWipes /\ (headers[n] # EmptyHeaders \/ written_headers[n] # EmptyHeaders)
     /\ headers' = [headers EXCEPT ![n] = EmptyHeaders]
@@ -561,35 +563,35 @@ Wipe(n) ==
     /\ has_heard_node' = [has_heard_node EXCEPT ![n] = FALSE] /\ reported_number' = [reported_number EXCEPT ![n] = 0]
     /\ highest_ended_number' = [highest_ended_number EXCEPT ![n] = [q \in Requesters |-> 0]]
     /\ wipes' = wipes + 1 /\ number_known_everywhere' = NumberKnownEverywhere
-    /\ UNCHANGED <<is_up, side, stops, cuts, requester>> /\ UpdateRuns({n})
+    /\ UNCHANGED <<is_running, side, kills, cuts, requester>> /\ UpdateRuns({n})
 
 \* the nodes of cut_off are parted from the others
 CutInTwo(cut_off) ==
     /\ cuts < MaxCuts /\ \A n \in Nodes : side[n] = 0
     /\ side' = [n \in Nodes |-> IF n \in cut_off THEN 1 ELSE 0]
     /\ cuts' = cuts + 1
-    /\ UNCHANGED <<is_up, number_known_everywhere, stops, wipes, node_state, requester, hearing>> /\ UpdateRuns({})
+    /\ UNCHANGED <<is_running, number_known_everywhere, kills, wipes, node_state, requester, hearing>> /\ UpdateRuns({})
 
 Heal ==
     /\ \E n \in Nodes : side[n] # 0
     /\ side' = [n \in Nodes |-> 0]
-    /\ UNCHANGED <<is_up, number_known_everywhere, stops, cuts, wipes, node_state, requester, hearing>>
+    /\ UNCHANGED <<is_running, number_known_everywhere, kills, cuts, wipes, node_state, requester, hearing>>
     /\ UpdateRuns({})
 
 -----------------------------------------------------------------------------
-\* what the network does by itself, including that a node that stopped starts again (StoppedRestart) and a cut heals
+\* what the network does by itself, including that a node that was killed restarts (KilledRestart) and a cut heals
 NetworkActs ==
     \/ \E n, m \in Nodes : Hear(n, m) \/ DeclareFailed(n, m) \/ ForgetCompletionHeard(n, m)
     \/ \E n \in Nodes, q \in Requesters : TimeoutPasses(n, q)
     \/ \E n, m \in Nodes, q \in Requesters : TakeTokens(n, m, q)
     \/ \E n \in Nodes : Write(n) \/ SwitchRun(n) \/ Restart(n)
-    \/ \E makers \in TokenMakerGroups, q \in Requesters : MakeToken(makers, q)
+    \/ \E producers \in TokenProducerGroups, q \in Requesters : ProduceToken(producers, q)
     \/ \E n \in Nodes, q \in Requesters : HearRequester(n, q) \/ HearWrote(q, n)
     \/ Heal
 
 Next ==
     \/ NetworkActs
-    \/ \E n \in Nodes : Stop(n) \/ Wipe(n)
+    \/ \E n \in Nodes : Kill(n) \/ Wipe(n)
     \* node 0 stays on side 0: a cut is a set of the other nodes (the same cut with the sides named the other way round
     \* is the same world)
     \/ \E cut_off \in (SUBSET (Nodes \ {0})) \ {{}} : CutInTwo(cut_off)
@@ -617,7 +619,7 @@ AtRest == ~ENABLED NetworkActs
 PossibleHeaders == [Requesters -> [number : 0 .. MaxNumber, tokens : -1 .. TokenCount, index : 0 .. MaxRequests]]
 
 TypeOK ==
-    /\ is_up \in [Nodes -> BOOLEAN] /\ side \in [Nodes -> {0, 1}] /\ number_known_everywhere \in 0 .. MaxNumber
+    /\ is_running \in [Nodes -> BOOLEAN] /\ side \in [Nodes -> {0, 1}] /\ number_known_everywhere \in 0 .. MaxNumber
     /\ headers \in [Nodes -> PossibleHeaders] /\ written_headers \in [Nodes -> PossibleHeaders]
     /\ held_run \in [Nodes -> (Requesters \X (1 .. MaxNumber)) \cup {NoRequest}]
     /\ has_heard_node \in [Nodes -> BOOLEAN]
@@ -629,26 +631,26 @@ TypeOK ==
     /\ request_number \in [Requesters -> 0 .. MaxNumber] /\ request_index \in [Requesters -> 0 .. MaxRequests]
     /\ is_number_empty \in [Requesters -> BOOLEAN]
     /\ is_talking \in [Requesters -> BOOLEAN] /\ is_accepted \in [Requesters -> BOOLEAN]
-    /\ told_writers \in [Requesters -> SUBSET Nodes] /\ tokens_taken \in [Requests -> 0 .. TokenCount]
+    /\ writers_of_announced \in [Requesters -> SUBSET Nodes] /\ tokens_taken \in [Requests -> 0 .. TokenCount]
     /\ got_wrong_token \in BOOLEAN
-    /\ stops \in 0 .. MaxStops /\ cuts \in 0 .. MaxCuts /\ wipes \in 0 .. MaxWipes
+    /\ kills \in 0 .. MaxKills /\ cuts \in 0 .. MaxCuts /\ wipes \in 0 .. MaxWipes
 
 \* r is its requester's request now
 IsCurrent(r) == request_index[r[1]] = r[2] /\ ~is_number_empty[r[1]]
 \* ... and was accepted
 IsAccepted(r) == IsCurrent(r) /\ is_accepted[r[1]]
-\* r is computed to its last token, which is written in the storage of a node that is up
-IsDone(r) == IsCurrent(r) /\ \E n \in Nodes : is_up[n] /\ written_headers[n][r[1]].number = request_number[r[1]]
+\* r is computed to its last token, which is written in the storage of a node that is running
+IsComplete(r) == IsCurrent(r) /\ \E n \in Nodes : is_running[n] /\ written_headers[n][r[1]].number = request_number[r[1]]
                                               /\ written_headers[n][r[1]].tokens = TokenCount
 
 \* an accepted request is computed to its last token, or its requester ends it: whether the requester speaks or not
-AcceptedIsDoneOrEnded == \A r \in Requests : IsAccepted(r) ~> (IsDone(r) \/ IsEnded(r))
+AcceptedIsCompleteOrEnded == \A r \in Requests : IsAccepted(r) ~> (IsComplete(r) \/ IsEnded(r))
 
-\* no lane is taken for ever: in the end nothing is queued at any node that is up (a request queued is computed to its
-\* last token or ended; requests are finitely many)
-QueuesDrain == <>[](\A n \in Nodes : is_up[n] => Queued(headers[n]) = {})
+\* no lane is taken for ever: in the end nothing is queued at any node that is running (a request queued is computed to
+\* its last token or ended; requests are finitely many)
+QueuesDrain == <>[](\A n \in Nodes : is_running[n] => Queued(headers[n]) = {})
 
-\* what a node has written only grows (unless its storage is emptied): a requester's number; of the same number, the
+\* what a node has written only grows (unless its storage is wiped): a requester's number; of the same number, the
 \* request itself, then its tokens
 WrittenGrows ==
     [][\A n \in Nodes, q \in Requesters : wipes' = wipes =>
@@ -657,7 +659,7 @@ WrittenGrows ==
             /\ written_headers[n][q].tokens <= written_headers'[n][q].tokens]_vars
 
 \* an ended request is not brought back to life: a node that has written that a requester is at a number has it so ever
-\* after (unless its storage is emptied)
+\* after (unless its storage is wiped)
 EndedStays == [][\A n \in Nodes, q \in Requesters :
                     wipes' = wipes => written_headers[n][q].number <= written_headers'[n][q].number]_vars
 
@@ -668,50 +670,50 @@ NoEndedRequestRevived ==
 
 \* a request keeps its place: once a number came to every node, any number a requester takes on hearing a node report is
 \* greater. So of a request that came to all, what is before it is what was there, and of each requester at the most the
-\* one request it had taken a number for by then: it only grows less. (The premise, where storages are emptied: the
-\* first word a node hears after it is not of another that was emptied and heard none since. Checked with one emptied)
-RequestKeepsItsPlace == \A q \in Requesters, n \in Nodes : is_up[n] /\ MayReport(n)
-                                                           => NextNumber(q, GreatestKnownNumber(n))
+\* one request it had taken a number for by then: it only grows less. (The premise, where storages are wiped: the
+\* first word a node hears after it is not of another that was wiped and heard none since. Checked with one wiped)
+RequestKeepsItsPlace == \A q \in Requesters, n \in Nodes : is_running[n] /\ MayReport(n)
+                                                           => ChosenNumber(q, GreatestKnownNumber(n))
                                                               > NumberKnownEverywhere
 
 \* a node is taken off a request it is still to compute for another it is to compute, never for one a node it hears says
-\* it holds every token of: it would let go of its run, and take up in its place one of which it only wants the tokens
+\* it holds every token of: it would drop its run, and take up in its place one of which it only wants the tokens
 NoNeedlessSwitch ==
     [][\A n \in Nodes :
-         (/\ is_up[n] /\ is_up'[n] /\ Computing(n)' \notin {NoRequest, Computing(n)}
+         (/\ is_running[n] /\ is_running'[n] /\ Computing(n)' \notin {NoRequest, Computing(n)}
           /\ \E q \in ToCompute(n, headers[n])' : NameOf(headers'[n], q) = Computing(n))
          => Computing(n)'[1] \notin CompleteElsewhere(n, headers[n])']_vars
 
-UpNodes == {n \in Nodes : is_up[n]}
+RunningNodes == {n \in Nodes : is_running[n]}
 \* The same at rest. As every behavior comes to what the network does no more, and may stay there for good (the
-\* requesters silent, no more faults), AcceptedIsDoneOrEnded and QueuesDrain hold if and only if what they ask for holds
-\* in every state at rest (AcceptedIsDoneOrEnded: given that what is written of an accepted request's tokens is not
-\* emptied after it is done, else
-\* AcceptedDoneAtRest asks more). These are invariants, and are checked far faster (what each asks for is looked at
+\* requesters silent, no more faults), AcceptedIsCompleteOrEnded and QueuesDrain hold if and only if what they ask for
+\* holds in every state at rest (AcceptedIsCompleteOrEnded: given that what is written of an accepted request's tokens
+\* is not wiped after it is done, else
+\* AcceptedCompleteAtRest asks more). These are invariants, and are checked far faster (what each asks for is looked at
 \* first: whether a state is at rest takes longest to tell)
-AcceptedAreDoneOrEnded == \A r \in Requests : IsAccepted(r) => IsDone(r) \/ IsEnded(r)
-AcceptedDoneAtRest == AcceptedAreDoneOrEnded \/ ~AtRest
-IsDrained == \A n \in Nodes : is_up[n] => Queued(headers[n]) = {}
+AcceptedAreCompleteOrEnded == \A r \in Requests : IsAccepted(r) => IsComplete(r) \/ IsEnded(r)
+AcceptedCompleteAtRest == AcceptedAreCompleteOrEnded \/ ~AtRest
+IsDrained == \A n \in Nodes : is_running[n] => Queued(headers[n]) = {}
 DrainedAtRest == IsDrained \/ ~AtRest
 \* a requester that goes on talking is told, while there are as many nodes as must tell it; and its request is computed,
 \* while there are as many as a token takes
 TalkersAreServed ==
     \A q \in Requesters : is_talking[q] =>
-        /\ is_accepted[q] \/ Cardinality(UpNodes) < RequiredWriters
-        /\ is_number_empty[q] \/ IsDone(<<q, request_index[q]>>) \/ Cardinality(UpNodes) < NodesPerToken
+        /\ is_accepted[q] \/ Cardinality(RunningNodes) < RequiredWriters
+        /\ is_number_empty[q] \/ IsComplete(<<q, request_index[q]>>) \/ Cardinality(RunningNodes) < NodesPerToken
 TalkersServedAtRest == TalkersAreServed \/ ~AtRest
 \* the three in one, so that whether a state is at rest is asked once
-AllAtRest == (AcceptedAreDoneOrEnded /\ IsDrained /\ TalkersAreServed) \/ ~AtRest
-\* a request that ended is let go of: no node has a request of a requester that some node knows to be at a greater
+AllAtRest == (AcceptedAreCompleteOrEnded /\ IsDrained /\ TalkersAreServed) \/ ~AtRest
+\* a request that ended is dropped: no node has a request of a requester that some node knows to be at a greater
 \* number. (That it ended need not come to a node that has nothing of it)
 EndedDroppedAtRest ==
-    \/ \A q \in Requesters, n, m \in Nodes : is_up[n] /\ is_up[m] /\ written_headers[n][q].tokens >= 0
+    \/ \A q \in Requesters, n, m \in Nodes : is_running[n] /\ is_running[m] /\ written_headers[n][q].tokens >= 0
                                              => written_headers[m][q].number <= written_headers[n][q].number
     \/ ~AtRest
 
-\* With HearsCompletionLater. n lets go of a request it is still to compute, for another
-LeavesUnfinishedRun(n) ==
-    /\ is_up[n] /\ is_up'[n] /\ held_run'[n] \notin {NoRequest, held_run[n]}
+\* With HearsCompletionLater. n drops a request it is still to compute, for another
+SwitchesFromUnfinishedRun(n) ==
+    /\ is_running[n] /\ is_running'[n] /\ held_run'[n] \notin {NoRequest, held_run[n]}
     /\ \E q \in ToCompute(n, headers[n])' : NameOf(headers'[n], q) = held_run[n]
 RequestNames == Requesters \X (1 .. MaxNumber)
 \* a node that n can hear holds every token of request r, whether n heard so or not
@@ -724,13 +726,13 @@ CompletionHeardFromFailed(n, r) ==
                            /\ heard_complete[n][m][r[1]] = r[2] /\ declared_failed[n][m]
                            /\ completion_heard_since[n][m]
 \* a node does not go back to a request that is done
-NoSwitchToDone ==
+NoSwitchToComplete ==
     [][\A n \in Nodes, r \in RequestNames :
-           LeavesUnfinishedRun(n) /\ held_run'[n] = r
+           SwitchesFromUnfinishedRun(n) /\ held_run'[n] = r
                => ~(CompleteAtHeardNode(n, r) /\ CompleteAtHeardNode(n, r)')]_vars
-NoSwitchToSaidDone ==
+NoSwitchToSaidComplete ==
     [][\A n \in Nodes, r \in RequestNames :
-           LeavesUnfinishedRun(n) /\ held_run'[n] = r => ~CompletionHeardFromFailed(n, r)']_vars
+           SwitchesFromUnfinishedRun(n) /\ held_run'[n] = r => ~CompletionHeardFromFailed(n, r)']_vars
 
 \* What the requester of a request may observe (Ideal, ../../observed/ideal/): it gets the request's tokens one after
 \* another, and no other request's; and every one of them if it goes on wanting that request, says so until it is told,

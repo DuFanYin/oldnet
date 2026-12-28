@@ -58,8 +58,8 @@ class Link(unittest.TestCase):
                 network.link_of(bad, system_link())
 
     def test_netem(self):
-        """the link up: the delay and its spread, the loss at random or in runs (Gilbert's model, as the simulator draws
-        it: into the bad state at loss / (1 - loss) / burst, out at 1 / burst), the rate; the link down: its rate"""
+        """the uplink: the delay and its spread, the loss at random or in runs (Gilbert's model, as the simulator draws
+        it: into the bad state at loss / (1 - loss) / burst, out at 1 / burst), the rate; the downlink: its rate"""
         up = network.dilate(network.link_of({}, system_link()), 1)["up"]
         self.assertEqual(network.up_args(up), "limit 100000 delay 22000.0us 2000.0us loss random 0.1% rate 20000000bit")
         self.assertEqual(network.up_args(dict(up, loss="0%")), "limit 100000 delay 22000.0us 2000.0us rate 20000000bit")

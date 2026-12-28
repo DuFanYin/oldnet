@@ -1,5 +1,5 @@
 // The numbers of the made-up model: how long a step takes, how large its values are, and what the protocol's own work
-// costs. fake_values.h makes the values themselves.
+// costs. fake_values.h produces the values themselves.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -49,8 +49,8 @@ struct FakeModel {
 	std::vector<double> stage_ops_ms;
 	double token_ms = 13;                // each further token of a step
 	std::vector<double> stage_token_ms;  // by stage, measured (empty: token_ms on each)
-	// By stage, measured with one token: with a handoff, the part of a step after the stage's output is made. It
-	// computes the partial sum of the handoff. Empty: nothing.
+	// By stage, measured with one token: with a handoff, the part of a step after the stage's output is produced.
+	// It computes the partial sum of the handoff. Empty: nothing.
 	std::vector<double> stage_after_output_ms;
 	size_t output_bytes_per_token = 32768;               // a stage's output, per token
 	size_t output_bytes_per_token_with_handoff = 32784;  // the same with a handoff, without the handoff's sum
@@ -63,7 +63,8 @@ struct FakeModel {
 	// 0.022 ms on average.
 	double max_callback_delay_ms = 0.05;
 	bool is_first_load_free = true;  // a node's first load at the start of a run takes no time
-	double base_memory_mb = 168, memory_per_token_kb = 224, compute_graph_mb = 1, kv_cache_kb = 6;  // of a process
+	double base_memory_mib = 168, memory_per_token_kib = 224, compute_graph_mib = 1,
+	       kv_cache_kib = 6;  // of a process
 	// A shard's weights in a storage: read to load the shard, pulled from other nodes.
 	double shard_mb = 30;
 	double tables_mb = 30;                                 // a stage's tables in a storage, pulled in the same way
@@ -73,14 +74,16 @@ struct FakeModel {
 	int row_history_tokens = 2;
 	// How long a step takes on a stage. Reading the weights takes the same time for any number of tokens; the rest
 	// is ops. slower: how much slower the device is than the nominal one.
-	double step_duration_ms(int stage, int token_count = 1, const device::SlowerKind &slower = {}) const
+	double step_duration_ms(
+		int stage, int token_count = 1, const device::DeviceSlowdown &device_slowdown = {}) const
 	{
 		const auto of_stage = [stage](const std::vector<double> &by_stage, double each) {
 			return stage >= 0 && stage < (int)by_stage.size() ? by_stage[(size_t)stage] : each;
 		};
-		const double read_ms = slower.reads * of_stage(stage_read_ms, step_ms);
-		const double ops_ms = slower.ops * of_stage(stage_ops_ms, 0);
-		const double more_tokens_ms = slower.ops * of_stage(stage_token_ms, token_ms) * (token_count - 1);
+		const double read_ms = device_slowdown.read_ratio * of_stage(stage_read_ms, step_ms);
+		const double ops_ms = device_slowdown.op_ratio * of_stage(stage_ops_ms, 0);
+		const double more_tokens_ms =
+			device_slowdown.op_ratio * of_stage(stage_token_ms, token_ms) * (token_count - 1);
 		return read_ms + ops_ms + more_tokens_ms;
 	}
 	// The rows of both tables that a step of so many tokens reads: how many, and their bytes as stored.

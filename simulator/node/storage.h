@@ -1,7 +1,7 @@
 // A node's storage, like the real one (runtime/node/disk_storage.h). It holds the weights of shards, the tables of
 // stages, and the requests' logs, headers and marks. The ranges of weights and tables take their time to read and
 // write, but their bytes are not kept: the made-up model has none.
-// Every read and write is a request in the queue of the device's storage (SimulatedDevice::request_storage), with the
+// Every read and write is a job in the queue of the device's storage (SimulatedDevice::add_storage_job), with the
 // tier of whoever waits for it. For the process a change counts at once; a logged value that is not written yet is read
 // from memory. What outlives the process is what was written. A restart keeps that; a wipe leaves nothing, and the node
 // pulls its weights and tables again.
@@ -31,15 +31,15 @@ struct FakeStorage : protocol::NodeStorage {
 	}
 	StoredObjects written_objects() const;  // what is left of them if the process goes now
 	// The values of the requests' logs, by name. logs: written. unwritten_logs: being written, each with its
-	// request to the storage. dropping_logs: dropped by the process, to be deleted in the storage's turn. The bytes
+	// job to the storage. dropping_logs: dropped by the process, to be deleted in the storage's turn. The bytes
 	// are shared with the node while it holds them, and with the other storages (LogValuePool).
 	using Bytes = LogValuePool::Bytes;
-	struct PendingLogWrite {
+	struct UnwrittenValue {
 		Bytes bytes;
-		uint64_t request_id = 0, put_at = 0;  // put_at: when it was put
+		uint64_t job_id = 0, put_at = 0;  // put_at: when it was put
 	};
 	std::map<protocol::LogId, std::map<protocol::ValueName, Bytes>> logs, dropping_logs;
-	std::map<protocol::LogId, std::map<protocol::ValueName, PendingLogWrite>> unwritten_logs;
+	std::map<protocol::LogId, std::map<protocol::ValueName, UnwrittenValue>> unwritten_logs;
 	protocol::RequestMarks marks;  // the written ones
 	// One more whenever logged values are lost or dropped; the oracle reads it.
 	uint64_t lost_log_version = 0;
@@ -54,7 +54,7 @@ struct FakeStorage : protocol::NodeStorage {
 	{
 	}
 	void drop_unwritten();  // the process goes: what was not written is lost, and so is what it asked for
-	void wipe();            // empties it: the logs, the marks, the weights and the tables
+	void wipe();            // wipes it: the logs, the marks, the weights and the tables
 	// Broken on purpose: all logs are lost, written or not, and the process is not told.
 	void lose_logs();
 	// The `unread` fault. The next log value that is read fails, and from then on every value of the same step of
@@ -70,7 +70,7 @@ struct FakeStorage : protocol::NodeStorage {
 	void raise_incarnation(uint32_t incarnation) override;
 	void read_range(const protocol::ValueName &range, uint64_t offset, size_t bytes) override;
 	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data) override;
-	void mark_object_stored(const protocol::ValueName &object) override;
+	void record_object_stored(const protocol::ValueName &object) override;
 	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens) override;
 	void append_log(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes) override;
 	void read_log(const protocol::LogId &id, const protocol::ValueName &name, bool is_for_step) override;
@@ -84,7 +84,7 @@ private:
 	SimulationEnvironment &env_;
 	SimulatedDevice &device_;
 	// Asks for one access of that many bytes, in its turn. `done` is called once it has ended. Returns the request.
-	uint64_t request_access(protocol::StorageTier tier, uint64_t bytes, std::function<void()> done);
+	uint64_t add_access_job(protocol::StorageTier tier, uint64_t bytes, std::function<void()> done);
 	void on_log_written(const protocol::LogId &id, const protocol::ValueName &name);
 	// A `bytes` of nullptr says that the value could not be read.
 	void give_log_value(const protocol::LogId &id, const protocol::ValueName &name, const Bytes &bytes);

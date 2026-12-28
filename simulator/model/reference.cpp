@@ -11,7 +11,7 @@ namespace simulator {
 namespace {
 
 // What a step takes from the sum at one of its all-reduces (digest_of_sum). It is worked out from the KV caches,
-// without making the bytes of the partial sums. The compute side does make them, so this checks it.
+// without producing the bytes of the partial sums. The compute side does produce them, so this checks it.
 uint64_t digest_from_partial_sums(const Layout &layout, int stage, const std::vector<uint64_t> &kv_caches,
 	uint64_t running_hash, int allreduce, const AllreduceBytes &bytes_per_token, int token_count)
 {
@@ -76,7 +76,7 @@ Reference compute_reference(const ModelOnLayout &model, uint32_t request, const 
 				running_hash = mix64(running_hash,
 					digest_from_partial_sums(layout, stage, kv_caches, running_hash, allreduce,
 						stage_shape.allreduces[(size_t)allreduce], token_count));
-			if (model.hands_off_last_sum(stage))
+			if (model.has_handoff(stage))
 				handoff_sum = digest_from_partial_sums(layout, stage, kv_caches, running_hash,
 					handoff_allreduce, stage_shape.handoff, token_count);
 			if (stage == layout.G - 1 && reference.steps.yields_token(step)) {

@@ -30,7 +30,7 @@ public:
 	using Bytes = std::shared_ptr<const std::vector<char>>;
 
 	// link: this node's own. max_parity_group: the most pieces one parity covers (0: no parity is sent).
-	// max_value_bytes: the size assumed for a value that is still being read or made.
+	// max_value_bytes: the size assumed for a value that is still being read or produced.
 	Uplink(const Timing &timing, const Link &link, uint32_t max_parity_group, uint64_t max_value_bytes);
 
 	// A datagram of `bytes` bytes goes to the link at `now`: the link is busy until it has sent it.
@@ -40,7 +40,7 @@ public:
 	}
 
 	// ---- what a node is asked for
-	// Node `asker` asks for a value that must first be read from storage or made on demand. The value gets its
+	// Node `asker` asks for a value that must first be read from storage or produced on demand. The value gets its
 	// place now, and its pieces are queued once it is there (enqueue_pieces).
 	void reserve_place(int32_t asker, const Ask &ask, uint64_t now);
 	// Queues the pieces of the window asked for, at the value's place. asked_at: when the ask arrived. asker_link:
@@ -62,10 +62,10 @@ public:
 	// All the bytes queued at this priority: what a value asked for now would have ahead of it.
 	uint32_t queued_bytes(Priority priority) const
 	{
-		return bytes_ahead_of(line_of(priority), line_of(priority).next_order);
+		return bytes_ahead_of(queue_of(priority), queue_of(priority).next_order);
 	}
-	// Whether a value still being read or made is ahead of everything queued at this priority.
-	bool is_reading_ahead_of_queue(Priority priority) const;
+	// Whether a value still being read or produced is ahead of everything queued at this priority.
+	bool is_preparing_ahead_of_queue(Priority priority) const;
 
 	// ---- what leaves
 	// Sends queued pieces, the highest priority first, but only as far ahead of the link as two late wakeups can
@@ -83,18 +83,18 @@ public:
 	void send_ready_pieces(uint64_t now, IsUnreachable is_unreachable, Send send)
 	{
 		while (link_free_at_ < now + 2 * timing_.max_wakeup_delay) {
-			PriorityLine *const line = first_waiting_line();
-			if (!line)
+			PieceQueue *const queue = first_waiting_queue();
+			if (!queue)
 				break;
-			const LeavingPiece next = take_first(*line);
+			const LeavingPiece next = take_first(*queue);
 			const QueuedPiece &piece = next.piece;
-			const bool is_awaited = is_step_line(*line) || is_still_asked(piece, now);
+			const bool is_awaited = is_step_queue(*queue) || is_still_asked(piece, now);
 			if (is_unreachable(piece.asker) || !is_awaited) {
 				parity_groups_.erase({ piece.asker, piece.name });
 				continue;
 			}
 			if (next.place && max_parity_group_ > 0)
-				extend_parity_group(piece, *line, next.key);
+				extend_parity_group(piece, *queue, next.key);
 			send(piece.asker, cut_piece(piece));
 			// send called occupy_link, so link_free_at_ is when this piece has left.
 			record_sent(piece, next.place);
@@ -136,12 +136,12 @@ private:
 	struct QueuePlace {
 		Priority priority = Priority::step;
 		uint64_t queue_order = 0;    // order within the priority: the lowest leaves first
-		uint64_t size = 0;           // the value's size (while is_reading: the size assumed)
+		uint64_t size = 0;           // the value's size (while is_preparing: the size assumed)
 		uint64_t sent_through = 0;   // the end of the furthest piece sent (at first: the first ask's offset)
 		uint64_t last_used_at = 0;   // when it was last asked for, or a piece of it left
 		uint64_t last_asked_at = 0;  // when it was last asked for
 		uint32_t queued_count = 0;   // how many of its pieces are queued
-		bool is_reading = false;     // the value is still being read from storage, or made
+		bool is_preparing = false;   // the value is still being read from storage, or produced
 	};
 	using PlaceKey = std::pair<int32_t, ValueName>;  // the asker, the value
 	using Places = std::map<PlaceKey, QueuePlace>;
@@ -158,12 +158,12 @@ private:
 		}
 	};
 	// The queue of one priority.
-	struct PriorityLine {
+	struct PieceQueue {
 		// the queued pieces and parities
-		std::map<QueueKey, QueuedPiece> queued;
+		std::map<QueueKey, QueuedPiece> entries;
 		struct OwedBytes {
 			uint64_t bytes = 0;
-			bool is_reading = false;  // as QueuePlace::is_reading
+			bool is_preparing = false;  // as QueuePlace::is_preparing
 		};
 		// what has yet to leave: of each place (under sequence number 0), and of each queued parity
 		std::map<QueueKey, OwedBytes> owed;
@@ -186,9 +186,9 @@ private:
 		QueuePlace *place = nullptr;
 	};
 
-	PriorityLine &line_of(Priority priority) { return lines_[(size_t)priority]; }
-	const PriorityLine &line_of(Priority priority) const { return lines_[(size_t)priority]; }
-	bool is_step_line(const PriorityLine &line) const { return &line == &lines_[(size_t)Priority::step]; }
+	PieceQueue &queue_of(Priority priority) { return queues_[(size_t)priority]; }
+	const PieceQueue &queue_of(Priority priority) const { return queues_[(size_t)priority]; }
+	bool is_step_queue(const PieceQueue &queue) const { return &queue == &queues_[(size_t)Priority::step]; }
 
 	// ---- the places
 	QueuePlace &find_or_add_place(int32_t asker, const Ask &ask, uint64_t size, uint64_t asked_at);
@@ -196,16 +196,16 @@ private:
 	void queue_piece(QueuePlace &place, const PlaceKey &key, uint32_t offset, const Bytes &bytes);
 	void update_owed(const QueuePlace &place);
 	Places::iterator erase_place(Places::iterator place);
-	static uint32_t bytes_ahead_of(const PriorityLine &line, uint64_t queue_order);
+	static uint32_t bytes_ahead_of(const PieceQueue &queue, uint64_t queue_order);
 
 	// ---- what leaves
-	PriorityLine *first_waiting_line();
-	LeavingPiece take_first(PriorityLine &line);
+	PieceQueue *first_waiting_queue();
+	LeavingPiece take_first(PieceQueue &queue);
 	bool is_still_asked(const QueuedPiece &piece, uint64_t now) const;
 	static Piece cut_piece(const QueuedPiece &piece);
 	void record_sent(const QueuedPiece &piece, QueuePlace *place);
-	void extend_parity_group(const QueuedPiece &piece, PriorityLine &line, const QueueKey &key);
-	void queue_parity(const QueuedPiece &piece, const ParityGroup &group, PriorityLine &line, const QueueKey &key);
+	void extend_parity_group(const QueuedPiece &piece, PieceQueue &queue, const QueueKey &key);
+	void queue_parity(const QueuedPiece &piece, const ParityGroup &group, PieceQueue &queue, const QueueKey &key);
 
 	const Timing timing_;
 	const Link link_;
@@ -213,7 +213,7 @@ private:
 	const uint64_t max_value_bytes_;
 	uint64_t link_free_at_ = 0;
 	Places places_;
-	std::array<PriorityLine, priority_count> lines_;
+	std::array<PieceQueue, priority_count> queues_;
 	// the sequence number of each queued piece (parities are not in it)
 	std::map<std::tuple<int32_t, ValueName, uint32_t>, uint64_t> sequence_by_piece_;
 	std::map<PlaceKey, ParityGroup> parity_groups_;

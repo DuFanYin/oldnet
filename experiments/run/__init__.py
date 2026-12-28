@@ -7,8 +7,8 @@
       --shards-per-node 8 --nodes 640
   docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
 
-Faults (faults.py), in the device's seconds after the requesters start: a node killed, started again at once or later
-with its storage kept or emptied, stopped for a while; emulated, paths between nodes cut both ways or one way. Prompts:
+Faults (faults.py), in the device's seconds after the requesters start: a node killed, restarted at once or later
+with its storage kept or wiped, stopped for a while; emulated, paths between nodes cut both ways or one way. Prompts:
 p0-p3, long0:M (the first M tokens of the first long one), or a file of token ids. A run passes when every request got
 the reference's tokens, no check failed at a node, none ended by itself, every fault happened; with --stops (the faults
 leave a shard no node can serve: survival-odds --draw ... --want

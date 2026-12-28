@@ -1,6 +1,6 @@
 // The logs of requests in a node's storage, one for each request and stage. A log holds the values that the node's
-// steps took from others and made there, and those it backfilled (is_logged). Each is handed to the storage as soon as
-// it is held.
+// steps took from others and produced there, and those it backfilled (is_logged). Each is handed to the storage as soon
+// as it is held.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -46,7 +46,7 @@ public:
 	// Passes the steps that are complete by now, and returns the last step passed (before_first_step: none). A step
 	// that lacks a value is looked at again only once that value is put or the key changes.
 	int32_t advance(const LoggedNamesByStep &log_names, const Verifier &verify);
-	bool empty() const { return last_step_ == before_first_step && later_names_.empty(); }
+	bool empty() const { return last_step_ == before_first_step && names_outside_spans_.empty(); }
 
 private:
 	struct StepSpan {
@@ -63,14 +63,14 @@ private:
 	int32_t last_step_ = before_first_step;
 	std::vector<StepSpan> spans_;  // ascending, without a gap from step 0 to last_step_
 	// Put, but in no span: names of steps not passed yet, and names that a passed step did not have.
-	std::set<ValueName> later_names_;
+	std::set<ValueName> names_outside_spans_;
 	// The value that step last_step_ + 1 was found to lack, with the names of key_ (nullopt: not known).
 	std::optional<ValueName> missing_name_;
 	CacheKey<LoggedNamesByStep::Key> key_;
 };
 
 // One log. Its values are counted in groups, each as far as it goes: the values that every node of the stage logs
-// alike; the partial sums of the handoff by shard, because only a shard's own nodes make them; and the table rows,
+// alike; the partial sums of the handoff by shard, because only a shard's own nodes produce them; and the table rows,
 // because a backfilled log has none.
 class Log {
 public:
@@ -84,7 +84,7 @@ public:
 	// Hands the value to the storage, unless it was put before.
 	void append(const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &storage);
 	// The storage has written a value. Ignored if the log does not wait for it.
-	void mark_written(const ValueName &name);
+	void record_written(const ValueName &name);
 	void drop(NodeStorage &storage);  // written or not
 
 	bool contains(const ValueName &name) const;  // put, whether written or not
@@ -161,7 +161,7 @@ private:
 	uint64_t version_ = 0;
 };
 
-// The shards whose values the node can give from its logs, the log used last first. A log with partial sums of the
+// The shards whose values the node can provide from its logs, the log used last first. A log with partial sums of the
 // handoff gives their shards. Any other that is not empty gives the first shard of its stage, for the values that all
 // nodes of the stage log alike. A stage that the node is at home on or is on now is left out then, because the node is
 // asked for its values anyway. shard: the shard the node is on (no_shard: none).

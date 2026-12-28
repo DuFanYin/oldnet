@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 from emulator import network
 from experiments.run import cli, faults
-from experiments.run.measure import let_go_in, logged_of
+from experiments.run.measure import logged_of, release_timeout_s
 from experiments.run.procs import Run
-from experiments.run.report import let_go
+from experiments.run.report import describe_release
 
 
 class Parse(unittest.TestCase):
@@ -23,7 +23,7 @@ class Parse(unittest.TestCase):
                                   (4.0, "cont", 3)])
         self.assertEqual(cuts, [])
 
-    def test_started_again(self):
+    def test_restarted(self):
         """at once, or a while after it was killed"""
         self.assertEqual(faults.parse(["restart:1@2", "wipe:3@4"], 8)[0], [(2.0, "restart", 1), (4.0, "wipe", 3)])
         self.assertEqual(faults.parse(["restart:1@2-5", "wipe:3@4-9.5"], 8)[0],
@@ -52,11 +52,12 @@ class Parse(unittest.TestCase):
         a = cli.options([*args, "--emulate", "host"], checking=False)
         self.assertEqual((len(a.faults), a.cuts[0].b), (2, (0, 2, 3, 4)))      # four nodes and a requester
 
-    def test_said(self):
+    def test_describe_events(self):
         cuts = faults.parse(["cut:1,5@2-12"], 6)[1]
-        self.assertEqual(faults.said("kill", [1, 2, 3], cuts, 2.04, 9.1234),
+        self.assertEqual(faults.describe_events("kill", [1, 2, 3], cuts, 2.04, 9.1234),
                          "  at 2.0 s (9.123 s in the logs): kill nodes 1-3")
-        self.assertEqual(faults.said("heal", [0], cuts, 12, 19.1), "  at 12.0 s (19.100 s in the logs): heal 1,5")
+        self.assertEqual(faults.describe_events("heal", [0], cuts, 12, 19.1),
+                         "  at 12.0 s (19.100 s in the logs): heal 1,5")
 
 
 class Happen(unittest.TestCase):
@@ -85,7 +86,7 @@ class Happen(unittest.TestCase):
             r.a, r.dir, r.killed, r.started = a, Path(d), set(), {}
             r.nodes = {i: self.Process(100 + i) for i in range(a.N)}
             first = dict(r.nodes)
-            r.place = SimpleNamespace(cut=lambda no, c, begins: cut.append((no, begins)))
+            r.launcher = SimpleNamespace(cut=lambda no, c, begins: cut.append((no, begins)))
             r.start_node = lambda i: r.nodes.__setitem__(i, self.Process(200 + i))
             said = []
             for what, which in (("kill", 2), ("restart", 3), ("wipe", 2), ("stop", 4), ("cont", 4), ("cut", 0),
@@ -103,15 +104,15 @@ class Happen(unittest.TestCase):
         self.assertEqual(cut, [(0, True), (1, True), (0, False)])
         self.assertEqual(r.nodes[4].got, [signal.SIGSTOP, signal.SIGCONT])
         self.assertEqual((r.nodes[2].pid, r.nodes[3].pid, r.killed), (202, 203, {102, 103}))
-        # one killed for good is not waited for; one started again is gone before the next starts
+        # one killed for good is not waited for; one restarted is gone before the next starts
         self.assertEqual((first[2].waited, first[3].waited), (False, True))
 
 
-class LetGo(unittest.TestCase):
+class Release(unittest.TestCase):
     def test_line(self):
-        self.assertEqual(let_go({"after": 1.25, "nodes": 9, "held": []}),
+        self.assertEqual(describe_release({"after": 1.25, "nodes": 9, "held": []}),
                          (True, "  held of the requests 1.2 s after the last was done: nothing, by the 9 nodes asked"))
-        ok, line = let_go({"after": 12.0, "nodes": 9, "held": [[3, 1, 1]]})
+        ok, line = describe_release({"after": 12.0, "nodes": 9, "held": [[3, 1, 1]]})
         self.assertFalse(ok)
         self.assertIn("node 3: 1 requests not told done, 1 KV caches", line)
 
@@ -120,10 +121,10 @@ class LetGo(unittest.TestCase):
         budget = ("numbers: failure_timeout_ms 5000, of 100 to 100 (...)\n"
                   "numbers: refresh_interval_ms 2000, of 25 to 1988\n"
                   "figures: F_ms 4000 F_least_ms 3211 T_ms 1000 T_least_ms 73 logs_token_bytes 1572864\nsplits: none\n")
-        self.assertEqual(let_go_in(budget), 12.0)
+        self.assertEqual(release_timeout_s(budget), 12.0)
         self.assertEqual(logged_of(budget), 1.5)
         with self.assertRaises(ValueError):
-            let_go_in("splits: none\n")
+            release_timeout_s("splits: none\n")
 
 
 class Router(unittest.TestCase):

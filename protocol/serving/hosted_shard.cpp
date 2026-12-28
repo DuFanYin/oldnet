@@ -126,7 +126,7 @@ void HostedShard::write_range(const ValueName &range, std::vector<char> &&bytes,
 	storage.write_range(range, (uint64_t)range.step * env_.config.range_bytes, std::move(bytes));
 }
 
-void HostedShard::mark_range_written(const ValueName &range, NodeStorage &storage)
+void HostedShard::record_range_written(const ValueName &range, NodeStorage &storage)
 {
 	if (!pull_progress_ || pull_progress_->object != stored_object_name(range))
 		return;
@@ -137,7 +137,7 @@ void HostedShard::mark_range_written(const ValueName &range, NodeStorage &storag
 	}
 	if (pull_progress_->written_count < pull_progress_->range_count)
 		return;
-	storage.mark_object_stored(pull_progress_->object);
+	storage.record_object_stored(pull_progress_->object);
 	std::set<int32_t> &stored = range.kind == ValueKind::weights ? stored_shards_ : stored_tables_;
 	if (stored.insert(range.stage_or_shard).second)
 		storage_version_++;

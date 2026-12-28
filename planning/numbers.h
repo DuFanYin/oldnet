@@ -72,7 +72,7 @@ struct Numbers {
 	struct Out {
 		std::string setting, why;
 	};
-	std::vector<Out> fails, costs;
+	std::vector<Out> broken_premises, costs;
 	void print(FILE *file, const Chosen &chosen) const;
 	// The same for a program: "name value name value ..". F, A and T are the failure timeout, what an answer takes,
 	// and the refresh interval.
@@ -82,7 +82,7 @@ struct Numbers {
 Numbers numbers(const Conditions &conditions, const Chosen &chosen);
 
 // Seconds until gossip has brought what one of the nodes says to all of them. It is also the age of the oldest news
-// that any node has of a live one. In a round, a gossip interval and one way, each node exchanges what it knows with
+// that any node has of a live one. In a round, a gossip interval and one way, each node gossips what it knows with
 // one other. So three times as many know it after each round, and the last few of N nodes take about ln ln N rounds
 // more (Karp et al., Randomized rumor spreading, 2000; measured to hold here with 321 to 1601 nodes).
 double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_delay_s);

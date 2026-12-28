@@ -58,7 +58,7 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 	StorageThread storage_thread(spec);
 	// The storage is busy with this until the test lets it go on, however long the loads take the host.
 	std::promise<void> may_go_on;
-	storage_thread.ask(protocol::StorageTier::others, device_ns(), [busy = may_go_on.get_future().share()] {
+	storage_thread.add_job(protocol::StorageTier::others, device_ns(), [busy = may_go_on.get_future().share()] {
 		busy.wait();
 		return StorageWork{};
 	}, [](uint64_t) {});
@@ -78,10 +78,10 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 	uint64_t bytes = 0;
 	// The host has read this load's weights, so it waits for the storage, or is about to.
 	const auto is_read = [&](uint32_t epoch) {
-		return slot->with_cpu(protocol::cpu_turn_order(1), [&](ShardSlot::Held &held) {
-			if (!held.runner() || held.load_epoch() != epoch)
+		return slot->with_cpu(protocol::cpu_turn_order(1), [&](ShardSlot::ShardOnCpu &shard) {
+			if (!shard.runner() || shard.load_epoch() != epoch)
 				return false;
-			bytes = held.model()->w.bytes;
+			bytes = shard.model()->w.bytes;
 			return true;
 		});
 	};

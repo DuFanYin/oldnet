@@ -71,12 +71,12 @@ not either, and `node` does not include `requester`.
 | | vacant_shards | rule | which spare node goes to a shard with no node on it, and whether this node should leave its own |
 | `serving/` | run_values | state | the values a run holds whole in memory |
 | | hosted_shard | state | the shard the node is on, which weights are loaded, and the weights and tables in its storage |
-| | log | state | for each request and stage, the values its steps took and made, in the storage |
+| | log | state | for each request and stage, the values its steps took and produced, in the storage |
 | | request_headers | state | for each requester, its latest request and the tokens made of it; which request to compute |
 | | request_reporter | state | which requests this node reports on, and to whom |
 | | lane | state | the lane, its run, the KV cache and the step computed from it, nested by lifetime; replay from the logs. In three files: `lane`, `lane_steps`, `lane_replay` |
 | | run_inputs | rule + cache | the names a step lacks, and since when each blocks it |
-| | on_demand_values | state | what a run does for others only when asked: it makes partial sums of the head, and gets the tokens that table rows lack |
+| | on_demand_values | state | what a run does for others only when asked: it produces partial sums of the head, and gets the tokens that table rows lack |
 | `exchange/` | reads_for_peers | state | what is read from storage for others |
 | | provider_slots | state | which nodes are asked for background values and extra copies, never more at once than the downlink takes |
 | | fetch_table | state | each missing value and how far fetching it is, with the pieces that have arrived |
@@ -102,7 +102,7 @@ knows, with who else holds it, which `membership/` knows. So it reads both, and 
 `serving/` in three ways only:
 
 - a value that has arrived whole is put where its name says: the run's memory, a request header, the storage;
-- a value that is made only when asked for, or table rows that lack a token, are noted as a job
+- a value that is produced only when asked for, or table rows that lack a token, are noted as a job
   (`OnDemandValues::record_ask`);
 - a value in a log or a header is marked as being read for the node that asks (`start_read`).
 
@@ -147,7 +147,7 @@ With every optimization off, the core still ends every request with the same tok
 only saves time. It may change an order, which node is asked first, when something is said or left unsaid, and whether
 one more piece is sent. It may not change a value, who holds what, an answer that a value is held or not, or a decision.
 
-Each node switches two of them for itself (`OptimizationSwitches`):
+Each node switches two of them for itself (`Optimizations`):
 
 - **Kept asks.** The node that will produce a value keeps the ask for it. The asker repeats the ask only once per
   refresh interval, and meanwhile looks for the value at other nodes. This decides for the core by a forecast, so it is

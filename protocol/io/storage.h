@@ -56,12 +56,12 @@ struct NodeStorage {
 
 	// ---- weights and tables
 	// All in ranges. offset: where the range begins in the whole object. read_range reads a range for another node
-	// and answers `range_read`. write_range writes a fetched range and answers `range_written`. mark_object_stored
-	// is called once every range of an object is written (whole: its range 0). Once that is written too, the
-	// storage holds the object across restarts.
+	// and answers `range_read`. write_range writes a fetched range and answers `range_written`.
+	// record_object_stored is called once every range of an object is written (whole: its range 0). Once that is
+	// written too, the storage holds the object across restarts.
 	virtual void read_range(const ValueName & /*range*/, uint64_t /*offset*/, size_t /*bytes*/) {}
 	virtual void write_range(const ValueName & /*range*/, uint64_t /*offset*/, std::vector<char> &&) {}
-	virtual void mark_object_stored(const ValueName & /*whole*/) {}
+	virtual void record_object_stored(const ValueName & /*object*/) {}
 	// Reads the table rows of the last token_count of `tokens`. rows: their name. The tokens before them are their
 	// history (ModelShape::StageShape::row_history_tokens). Answers `rows_read`, not ok if the storage does not
 	// hold the stage's tables.

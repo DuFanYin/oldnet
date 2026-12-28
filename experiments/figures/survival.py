@@ -10,7 +10,7 @@ from experiments.figures.style import INK2, MARK, S, end_labels, footer, save
 
 STAGES, P = 20, 16      # the target layout (protocol/base/layout.h, TargetLayout): 320 shards
 COPIES = (2, 3, 4, 5)   # nodes: S k, k copies of the model
-STORES = (3, 5, 8)      # shards a node stores
+SHARDS_PER_NODE = (3, 5, 8)      # shards a node stores
 
 
 def numbers(mode, N, c, args):
@@ -39,7 +39,7 @@ def fig_survival_odds():
     Ns = [S_ * k // 2 for k in range(3, 21)]   # S and a half to 10 S
     ax.plot(Ns, [100 * (1 - S_ / N) for N in Ns], color=INK2, lw=1.2, ls="--")
     items = [(Ns[-1], 100 * (1 - S_ / Ns[-1]), "every node left is needed")]
-    for color, c in zip(S, STORES, strict=False):
+    for color, c in zip(S, SHARDS_PER_NODE, strict=False):
         ys = [100 * numbers("--most", N, c, [0.99])[0.99] / N for N in Ns]
         ax.plot(Ns, ys, color=color, **MARK)
         items.append((Ns[-1], ys[-1], f"{c} shards a node"))

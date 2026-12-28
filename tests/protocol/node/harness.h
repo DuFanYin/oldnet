@@ -36,21 +36,21 @@ struct Sent : Datagram {
 		return std::any_of(asks.begin(), asks.end(), [&](const Ask &ask) { return ask.name == name; });
 	}
 	// Not a parity.
-	bool carries(const ValueName &name) const { return piece && piece->name == name && !piece->parity_count; }
+	bool is_piece_of(const ValueName &name) const { return piece && piece->name == name && !piece->parity_count; }
 };
 
-struct Net : NodeNetwork {
-	uint32_t group = 0;  // the node's
+struct NotedNetwork : NodeNetwork {
+	uint32_t group_id = 0;  // the node's
 	std::vector<Sent> sent;
 	std::map<int, Stamp> last_stamps;  // by receiver: the stamp of the last datagram that was no piece
 
 	void send(int to, Bytes &&bytes) override
 	{
 		Sent datagram;
-		if (std::optional<ReceivedPiece> received = decode_piece(bytes, group))
+		if (std::optional<ReceivedPiece> received = decode_piece(bytes, group_id))
 			datagram.piece = std::move(received->piece);
 		else {
-			static_cast<Datagram &>(datagram) = decode(bytes, group).value();
+			static_cast<Datagram &>(datagram) = decode(bytes, group_id).value();
 			last_stamps[to] = datagram.stamp;
 		}
 		datagram.to = to;
@@ -85,12 +85,12 @@ struct Net : NodeNetwork {
 	int count_pieces(int node, const ValueName &name) const
 	{
 		return (int)std::count_if(sent.begin(), sent.end(),
-			[&](const Sent &datagram) { return datagram.to == node && datagram.carries(name); });
+			[&](const Sent &datagram) { return datagram.to == node && datagram.is_piece_of(name); });
 	}
 	int count_pieces(const ValueName &name) const
 	{
 		return (int)std::count_if(
-			sent.begin(), sent.end(), [&](const Sent &datagram) { return datagram.carries(name); });
+			sent.begin(), sent.end(), [&](const Sent &datagram) { return datagram.is_piece_of(name); });
 	}
 	std::set<int> receivers() const
 	{
@@ -136,7 +136,7 @@ struct Storage : NodeStorage {
 	std::vector<ValueName> row_reads;
 	void read_range(const ValueName &range, uint64_t, size_t) override { range_reads.push_back(range); }
 	void write_range(const ValueName &range, uint64_t, Bytes &&) override { range_writes.push_back(range); }
-	void mark_object_stored(const ValueName &whole) override { stored_objects.push_back(whole); }
+	void record_object_stored(const ValueName &object) override { stored_objects.push_back(object); }
 	void read_table_rows(const ValueName &rows, int, std::vector<int32_t> &&) override
 	{
 		row_reads.push_back(rows);
@@ -251,7 +251,7 @@ struct NodeMessage {
 	std::optional<RequestId> computed_request = {};  // it reports this request, unless `request_reports` has others
 	LaneRecord record = {};
 	std::vector<RequestReport> request_reports = {};
-	uint32_t next_request_number = 0;
+	uint32_t lowest_free_request_number = 0;
 	std::vector<Ask> asks = {};
 	std::vector<Answer> answers = {};
 	bool wants_answer = false;
@@ -302,7 +302,7 @@ struct OneNode {
 	const Layout layout;
 	const int last_node;  // the node that speaks to it
 	Settings settings;
-	Net net;
+	NotedNetwork network;
 	Compute compute;
 	Storage storage;
 	Node node;
@@ -314,9 +314,9 @@ struct OneNode {
 		: layout(options.layout),
 		  last_node(options.layout.N - 1),
 		  settings(with_verify(options.settings)),
-		  node(layout, make_shape(options), settings, options.id, net, compute, storage)
+		  node(layout, make_shape(options), settings, options.id, network, compute, storage)
 	{
-		net.group = node.env.group_id;
+		network.group_id = node.env.group_id;
 		storage.found_logs = options.logs;
 		for (const StoredLog &log : options.logs)
 			add_found_header(log.id.request);
@@ -334,13 +334,13 @@ struct OneNode {
 	// ---- time goes on
 	uint64_t retry_interval() const { return ms_to_ns(settings.retry_interval_ms); }  // an answer has come by then
 	void advance(uint64_t ns) { node.input(now += ns, WakeupInput::tick); }
-	void tick() { advance(node.tick_ns()); }
+	void tick() { advance(node.tick_interval()); }
 	// What it sends that long after now, and nothing from before.
 	const std::vector<Sent> &sent_after(uint64_t ns)
 	{
-		net.sent.clear();
+		network.sent.clear();
 		advance(ns);
-		return net.sent;
+		return network.sent;
 	}
 	// One gossip interval later. The node then looks who is with it on its shard, and for vacant shards.
 	void advance_gossip_interval() { advance(node.env.timing.gossip_interval); }
@@ -402,7 +402,7 @@ struct OneNode {
 			Stamp{ .incarnation = node.membership().peer_records.incarnation, .time = now - 1 });
 		datagram.node_record.shard = message.shard;
 		datagram.node_record.is_loaded = message.is_loaded;
-		datagram.lowest_free_request_number = message.next_request_number;
+		datagram.lowest_free_request_number = message.lowest_free_request_number;
 		if (message.computed_request)
 			set_computed_request(datagram, *message.computed_request);
 		if (!message.request_reports.empty())
@@ -466,12 +466,12 @@ struct OneNode {
 		node.input(
 			now, ComputeAnswer::done(ticket(), StepResult{ token.has_value(), token.value_or(no_token) }));
 	}
-	void compute_step(std::optional<int32_t> token = {})  // its stage output is made, and the step is done
+	void compute_step(std::optional<int32_t> token = {})  // its stage output is produced, and the step is done
 	{
 		finish_stage_output();
 		finish_step(token);
 	}
-	// A partial sum of the head's all-reduce, made for others: it belongs to no KV cache.
+	// A partial sum of the head's all-reduce, produced for others: it belongs to no KV cache.
 	void finish_on_demand_head(int32_t step, char fill = 'm')
 	{
 		node.input(now,

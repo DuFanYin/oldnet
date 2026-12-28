@@ -183,15 +183,15 @@ bool Lane::is_in_memory(const ValueName &name) const
 	return find_value(name) != nullptr;
 }
 
-void Lane::store_value(const ValueName &name, std::vector<char> &&bytes)
+void Lane::put_value(const ValueName &name, std::vector<char> &&bytes)
 {
 	if (is_request_or_token(name)) {
-		request_headers_.store_value(name, std::move(bytes));
+		request_headers_.put_value(name, std::move(bytes));
 		return;
 	}
 	if (name.kind == ValueKind::stage_output && !decode_stage_output(bytes))
 		return;
-	run_->values.store(name, std::move(bytes), RunValues::RetainReason::step);
+	run_->values.put(name, std::move(bytes), RunValues::RetainReason::step);
 	changes_.run_value_puts.push_back(name);
 	if (is_on_shard() && is_logged(env_.layout, hosted_shard_.current_shard(), name))
 		logs_.put(own_log_id(), name, run_->values.share_bytes(name), storage_);
@@ -199,12 +199,12 @@ void Lane::store_value(const ValueName &name, std::vector<char> &&bytes)
 
 void Lane::take_own_rows(const ValueName &rows, const std::vector<char> &bytes)
 {
-	run_->values.store(rows, std::vector<char>(bytes), RunValues::RetainReason::step);
+	run_->values.put(rows, std::vector<char>(bytes), RunValues::RetainReason::step);
 }
 
-void Lane::store_on_demand_value(const ValueName &name, std::vector<char> &&bytes)
+void Lane::put_on_demand_value(const ValueName &name, std::vector<char> &&bytes)
 {
-	run_->values.store(name, std::move(bytes), RunValues::RetainReason::on_demand);
+	run_->values.put(name, std::move(bytes), RunValues::RetainReason::on_demand);
 }
 
 void Lane::drop_on_demand_values(const std::vector<ValueName> &names)
@@ -225,7 +225,7 @@ void Lane::drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, ui
 			on_demand_version };
 	};
 	const auto can_drop = [&](const ValueName &name, const RunValues::HeldValue &value) {
-		return can_leave_memory(asked_head_steps, name, value);
+		return can_drop_step_value(asked_head_steps, name, value);
 	};
 	if (run_->retain_key.matches(key())) {
 		verify_.check([&] {
@@ -239,7 +239,7 @@ void Lane::drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, ui
 	run_->retain_key.set(key());
 }
 
-bool Lane::can_leave_memory(
+bool Lane::can_drop_step_value(
 	const std::vector<int32_t> &asked_head_steps, const ValueName &name, const RunValues::HeldValue &value) const
 {
 	if (value.reason != RunValues::RetainReason::step)

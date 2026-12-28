@@ -108,8 +108,8 @@ void ShardSlot::load(
 {
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);
-		asked_ =
-			LoadRequest{ ++newest_, shard, load_epoch, is_stored, are_tables_stored, std::move(may_begin) };
+		pending_load_ = LoadJob{ ++latest_number_, shard, load_epoch, is_stored, are_tables_stored,
+			std::move(may_begin) };
 	}
 	changed_.notify_all();
 }
@@ -117,52 +117,52 @@ void ShardSlot::load(
 bool ShardSlot::wait_ns(uint64_t ns, uint64_t number)
 {
 	std::unique_lock<std::mutex> lock(mutex_);
-	return !changed_.wait_for(
-		lock, std::chrono::nanoseconds(host_span(ns)), [&] { return is_stopping_ || number != newest_; });
+	return !changed_.wait_for(lock, std::chrono::nanoseconds(host_duration(ns)),
+		[&] { return is_stopping_ || number != latest_number_; });
 }
 
 bool ShardSlot::is_wanted(uint64_t number)
 {
 	const std::lock_guard<std::mutex> lock(mutex_);
-	return !is_stopping_ && number == newest_;
+	return !is_stopping_ && number == latest_number_;
 }
 
 void ShardSlot::run()
 {
 	for (;;) {
-		LoadRequest request;
+		LoadJob job;
 		{
 			std::unique_lock<std::mutex> lock(mutex_);
-			changed_.wait(lock, [&] { return is_stopping_ || asked_.number; });
+			changed_.wait(lock, [&] { return is_stopping_ || pending_load_.number; });
 			if (is_stopping_)
 				return;
-			request = std::move(asked_);
-			asked_ = {};
+			job = std::move(pending_load_);
+			pending_load_ = {};
 		}
-		read(request);
+		read(job);
 	}
 }
 
-void ShardSlot::read(const LoadRequest &request)
+void ShardSlot::read(const LoadJob &job)
 {
-	while (!request.may_begin())
-		if (!wait_ns(1'000'000, request.number))
+	while (!job.may_begin())
+		if (!wait_ns(1'000'000, job.number))
 			return;
-	if (request.number != newest_)
+	if (job.number != latest_number_)
 		return;
 	const uint64_t began_at = device_ns();
 	{
 		const CpuHold hold(cpu_);
 		drop_model();
-		load_epoch_ = request.load_epoch;
-		if (request.is_stored) {
-			if (!load_model(request))
+		load_epoch_ = job.load_epoch;
+		if (job.is_stored) {
+			if (!load_model(job))
 				return;
-			make_runner(request);
+			make_runner(job);
 		}
 	}
-	if (!request.is_stored) {  // the protocol fetches a shard into the storage before it loads it
-		hooks_.loaded(request.load_epoch, false);
+	if (!job.is_stored) {  // the protocol fetches a shard into the storage before it loads it
+		hooks_.loaded(job.load_epoch, false);
 		return;
 	}
 	trim_memory();  // what the load used and freed
@@ -171,31 +171,31 @@ void ShardSlot::read(const LoadRequest &request)
 	const StorageWork read{
 		.accesses = model_->w.index.size(), .bytes = model_->w.bytes, .spent_ns = now - began_at
 	};
-	if (!storage_thread_.wait(protocol::StorageTier::others, now, read, [&] { return wait_ns(0, request.number); }))
+	if (!storage_thread_.wait(protocol::StorageTier::others, now, read, [&] { return wait_ns(0, job.number); }))
 		return;
-	log_loaded(request, began_at);
-	hooks_.loaded(request.load_epoch, true);
+	log_loaded(job, began_at);
+	hooks_.loaded(job.load_epoch, true);
 }
 
 // False: a newer load came, or stop, between two reads of the weights. This thread holds the CPU meanwhile, which no
 // step wants then.
-bool ShardSlot::load_model(const LoadRequest &request)
+bool ShardSlot::load_model(const LoadJob &job)
 {
-	const int stage = plan_.layout.stage(request.shard), rank = plan_.layout.rank(request.shard);
+	const int stage = plan_.layout.stage(job.shard), rank = plan_.layout.rank(job.shard);
 	spec_ = shard_spec(budget_.stages(), plan_.layout.P, stage, rank, vocab_);
 	model_ = std::make_unique<Model>();
-	if (model_->load(plan_.model, spec_, true, [&] { return !is_wanted(request.number); }))
+	if (model_->load(plan_.model, spec_, true, [&] { return !is_wanted(job.number); }))
 		return true;
 	model_.reset();
 	return false;
 }
 
-void ShardSlot::make_runner(const LoadRequest &request)
+void ShardSlot::make_runner(const LoadJob &job)
 {
 	if (make_device_)
 		compute_device_ = make_device_(*model_);
 	RunnerOptions options{ .device = compute_device_.get() };
-	options.are_rows_given = rows_source(request) == RowsSource::remote;
+	options.are_rows_given = rows_source(job) == RowsSource::remote;
 	if (plan_.graph_cap >= 0)
 		options.graph_cap = (size_t)plan_.graph_cap;
 	runner_ = std::make_unique<Runner>(*model_, backend_, options);
@@ -205,7 +205,7 @@ void ShardSlot::make_runner(const LoadRequest &request)
 	if (plan_.layout.P > 1 && allreduce_count >= protocol::head_allreduce)
 		throw std::runtime_error(std::format(
 			"node: shard {}: {} all-reduces a step: a value's name numbers them 0 to {}, the head's {}",
-			request.shard, allreduce_count, protocol::head_allreduce - 1, protocol::head_allreduce));
+			job.shard, allreduce_count, protocol::head_allreduce - 1, protocol::head_allreduce));
 }
 
 void ShardSlot::drop_model()
@@ -215,28 +215,27 @@ void ShardSlot::drop_model()
 	model_.reset();
 }
 
-ShardSlot::RowsSource ShardSlot::rows_source(const LoadRequest &request) const
+ShardSlot::RowsSource ShardSlot::rows_source(const LoadJob &job) const
 {
-	const int stage = plan_.layout.stage(request.shard);
+	const int stage = plan_.layout.stage(job.shard);
 	if (!plan_.layout.reads_tables(stage))
 		return RowsSource::nowhere;
-	return request.are_tables_stored && plan_.layout.assigns_tables(id_, stage) ? RowsSource::here
-										    : RowsSource::remote;
+	return job.are_tables_stored && plan_.layout.assigns_tables(id_, stage) ? RowsSource::here : RowsSource::remote;
 }
 
 // An event: the shard's layers, its rows of the head, its bytes, where its steps read their tables' rows, and how long
 // the load took, s.
-void ShardSlot::log_loaded(const LoadRequest &request, uint64_t began_at)
+void ShardSlot::log_loaded(const LoadJob &job, uint64_t began_at)
 {
 	static constexpr const char *source_names[] = { "nowhere", "here", "remote" };
 	hooks_.log(common::Line("loaded")
-			.put("shard", request.shard)
+			.put("shard", job.shard)
 			.put("first", spec_.first)
 			.put("last", spec_.last)
 			.put("head_lo", spec_.head_lo)
 			.put("head_hi", spec_.head_hi)
 			.put("bytes", (uint64_t)model_->w.bytes)
-			.put("rows", source_names[(int)rows_source(request)])
+			.put("rows", source_names[(int)rows_source(job)])
 			.put("s", (double)(device_ns() - began_at) / 1e9)
 			.str());
 }

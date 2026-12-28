@@ -10,7 +10,7 @@ using namespace protocol;
 namespace {
 
 const uint64_t failure_timeout = 4000, answer_time = 50, refresh_interval = 1000;
-// no tick: an answer takes the trip there and back
+// no tick: an answer takes the one-way delay there and back
 const Timing timing{ 0, refresh_interval, failure_timeout };
 const Link link{ answer_time / 2, 20 };
 
@@ -27,9 +27,9 @@ Datagram datagram_from(int32_t node, uint64_t stamp, uint64_t echo, int32_t kv_c
 
 int32_t kv_cache_step_of(const PeerRecord &peer) { return peer.lane.record.kv_cache_step; }
 
-// What a test takes a candidate for. ask_target prefers a holder, then a node that makes the value soon, then one that
-// makes it later. A counterpart that has said nothing counts as making it soon. With none of these it is the next
-// candidate in rotation.
+// What a test takes a candidate for. ask_target prefers a holder, then a node that produces the value soon, then one
+// that produces it later. A counterpart that has said nothing counts as producing it soon. With none of these it is the
+// next candidate in rotation.
 enum Role { nothing, producer, soon_producer, holder };
 struct Target {
 	int32_t node = -1;
@@ -306,7 +306,7 @@ TEST(peer_records_ignore_an_echo_of_another_incarnation)
 	CHECK(kv_cache_step_of(peer_records.records_by_node.at(5)) == 6);
 }
 
-// Here a node holds the value from KV cache step 9 on, and makes it from step 5 on.
+// Here a node holds the value from KV cache step 9 on, and produces it from step 5 on.
 TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 {
 	const uint64_t now = 10000;
@@ -330,8 +330,8 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	};
 	answers(1, 2, now - 10);                                // neither
 	peer_records.record_ask(2, now - failure_timeout - 1);  // timed out
-	answers(4, 6, now - 10);                                // makes it
-	answers(5, 7, now - 10);                                // makes it
+	answers(4, 6, now - 10);                                // produces it
+	answers(5, 7, now - 10);                                // produces it
 	answers(6, 9, now - 300);                               // holds it
 	answers(7, 9, now - 10);                                // holds it
 	CHECK(peer_records.has_timed_out(2, now) && !peer_records.find_fresh(3, now) &&
@@ -351,7 +351,7 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	};
 	CHECK(target_with_counterpart(all, -1, 0, 7).node == 7 && target_with_counterpart(all, -1, 1, 6).node == 6 &&
 		target_with_counterpart(all, 6, 1, 7).node == 6);
-	// The counterpart only makes it, does not answer, or is no candidate: a holder, by `rotation_offset`.
+	// The counterpart only produces it, does not answer, or is no candidate: a holder, by `rotation_offset`.
 	CHECK(target_with_counterpart(all, -1, 1, 4).node == 7 && target_with_counterpart(all, -1, 0, 2).node == 6 &&
 		target_with_counterpart(all, -1, 1, 99).node == 7);
 	// not heard: before a producer, not before a holder
@@ -422,10 +422,10 @@ TEST(peer_records_choose_a_soon_producer_before_a_later_one)
 		CHECK(peer_records.record_datagram(datagram_from(node, 1, now - 10, kv_cache_step), any_time));
 	}
 	const std::vector<int32_t> all{ 1, 2, 3, 4 }, producers{ 2, 3, 4 };
-	// The holder, although the counterpart or the node asked last will make the value soon.
+	// The holder, although the counterpart or the node asked last will produce the value soon.
 	Target chosen = target(all, 4, 0, 2);
 	CHECK(chosen.node == 1 && chosen.role == holder && target(all, -1, 1, 4).node == 1);
-	// No holder: of those that make it soon, the node asked last, else the counterpart; not one that makes it
+	// No holder: of those that produce it soon, the node asked last, else the counterpart; not one that produces it
 	// later.
 	chosen = target(producers, -1, 0, 2);
 	CHECK(chosen.node == 2);
@@ -437,7 +437,8 @@ TEST(peer_records_choose_a_soon_producer_before_a_later_one)
 	CHECK(chosen.node == 3 && chosen.role == producer && target({ 3 }, 3, 5, -1).node == 3);
 }
 
-// A counterpart that has said nothing is taken to make the value soon, until it is unresponsive or says how far it is.
+// A counterpart that has said nothing is taken to produce the value soon, until it is unresponsive or says how far it
+// is.
 TEST(peer_records_choose_an_unheard_counterpart_as_a_soon_producer)
 {
 	const uint64_t now = 10000;
@@ -454,7 +455,7 @@ TEST(peer_records_choose_an_unheard_counterpart_as_a_soon_producer)
 		return ask_target(peer_records, { 1, 2, 3 }, time, role_of, last_asked, 0, counterpart);
 	};
 	peer_records.record_ask(1, now - 10);
-	// node 1 makes it soon; 2 and 3 were not heard
+	// node 1 produces it soon; 2 and 3 were not heard
 	CHECK(peer_records.record_datagram(datagram_from(1, 1, now - 10, 7), any_time));
 	Target chosen = target(now, -1, 2);
 	CHECK(chosen.node == 2);
@@ -467,8 +468,8 @@ TEST(peer_records_choose_an_unheard_counterpart_as_a_soon_producer)
 	peer_records.record_ask(2, now);
 	CHECK(target(now + 4 * answer_time, 2, 2).node == 2 && target(now + 4 * answer_time + 1, 2, 2).node == 1 &&
 		target(now + failure_timeout - 20, -1, 2).node == 1);
-	// It answers, and what it says counts. It makes the value later: the other is asked. Soon: it is asked before
-	// the other.
+	// It answers, and what it says counts. It produces the value later: the other is asked. Soon: it is asked
+	// before the other.
 	CHECK(peer_records.record_datagram(datagram_from(2, 1, now, 5), any_time));
 	CHECK(target(now + 20, 2, 2).node == 1 && target(now + 20, -1, 2).node == 1);
 	CHECK(peer_records.record_datagram(datagram_from(2, 2, now, 7), any_time));

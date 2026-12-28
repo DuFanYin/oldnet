@@ -18,12 +18,13 @@ namespace simulator {
 // The times of the steps, for --account. For each step of a request and each stage, they are those of the node whose
 // step ended last: when its protocol asked for the step, when the step ended, how long it waited for the handoff of the
 // stage before, and how long and how often it waited at its other all-reduces, the head's included.
-struct StepTimings {
-	struct StepTiming {
-		uint64_t asked_at = 0, ended_at = 0, handoff_wait_ns = 0, allreduce_wait_ns = 0;
+struct SimulatedStepTimes {
+	struct StageStepTimes {
+		uint64_t started_at = 0, ended_at = 0, handoff_wait_ns = 0, allreduce_wait_ns = 0;
 		int allreduce_wait_count = 0, node = -1;
 	};
-	std::map<std::pair<uint32_t, int32_t>, std::vector<StepTiming>> steps;  // by request and step; then by stage
+	std::map<std::pair<uint32_t, int32_t>, std::vector<StageStepTimes>>
+		steps;  // by request and step; then by stage
 };
 
 // What a compute side holds. The oracle reads it; only the compute side writes it.
@@ -48,13 +49,13 @@ struct FakeComputeState {
 		bool is_reading_rows = false;
 		bool has_begun = false;
 		// What is computed next. head_rows: the last stage's layers are done and the head's input is given.
-		// handoff_partial_sum: the stage's output is made and given.
+		// handoff_partial_sum: the stage's output is produced and given.
 		enum class Part { layers, handoff_partial_sum, head_rows };
 		Part part = Part::layers;
 		std::optional<uint64_t> remaining_ns;  // what is left of its stretch, if that was interrupted
 		int32_t token = protocol::no_token;
 		uint64_t waiting_since = 0;  // when it last began to wait at an all-reduce
-		StepTimings::StepTiming times;
+		SimulatedStepTimes::StageStepTimes times;
 	};
 	int shard = -1;
 	uint32_t load_epoch = 0;
@@ -99,7 +100,7 @@ public:
 	void reset() { static_cast<FakeComputeState &>(*this) = FakeComputeState{}; }
 	void corrupt_kv_caches();
 	// For the report, over all its processes: the steps whose table rows came from another node, and the answers of
-	// dropped steps (PlantedBugs::dropped_step_answer_rate).
+	// dropped steps (PlantedBugs::dropped_step_answer_probability).
 	struct Counts {
 		uint64_t remote_row_count = 0, dropped_step_answer_count = 0;
 		uint64_t step_count = 0;  // steps computed to the end, even if the node no longer took the answer
@@ -165,7 +166,7 @@ private:
 
 	protocol::Ticket ticket_of(const protocol::StepJob &job) const;
 	void give_sum(const protocol::Ticket &ticket, uint32_t allreduce, std::vector<char> &&sum);
-	// The answers of dropped steps (PlantedBugs::dropped_step_answer_rate).
+	// The answers of dropped steps (PlantedBugs::dropped_step_answer_probability).
 	void maybe_answer_dropped_step(const FakeStep &step);
 	void answer_dropped_step(const protocol::Ticket &ticket, int allreduce, int token_count, bool yields_token,
 		uint64_t running_hash);

@@ -68,7 +68,7 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 
 	// the verdict
 	if (failure_timeout_s < result.timeout_s.min - 1e-9)
-		result.fails.push_back({ "failure_timeout_ms",
+		result.broken_premises.push_back({ "failure_timeout_ms",
 			std::format(
 				"a timeout of {:.0f} ms is less than the {:.0f} ms that leave {:.0f} ms (a half again, or as long as a node "
 				"may hear nothing before it judges anew) above the oldest word a node has of one that is there, {:.0f} "
@@ -80,13 +80,13 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 			std::format("a timeout of {:.0f} ms is more than the {:.0f} ms a node's replacement takes",
 				failure_timeout_s * 1e3, replaced_s * 1e3) });
 	if (refresh_interval_s < result.refresh_interval_s.min - 1e-9)
-		result.fails.push_back({ "refresh_interval_ms",
+		result.broken_premises.push_back({ "refresh_interval_ms",
 			std::format("a refresh interval of {:.0f} ms is less than the {:.0f} ms an answer takes",
 				refresh_interval_s * 1e3, retry_interval_s * 1e3) });
 	// The same premise as the timeout's least, for the refresh interval: a longer one leaves the oldest news of a
 	// live node older than the timeout.
 	else if (refresh_interval_s > result.refresh_interval_s.max + 1e-9)
-		result.fails.push_back({ "refresh_interval_ms",
+		result.broken_premises.push_back({ "refresh_interval_ms",
 			std::format(
 				"a refresh interval of {:.0f} ms is more than the {:.0f} ms that leave the oldest word a node has of one "
 				"that is there, {:.0f} ms old, within the timeout with a node that heard nothing that long and 4 A: a "
@@ -134,7 +134,7 @@ void Numbers::print(FILE *file, const Chosen &chosen) const
 	std::println(file,
 		"numbers: a parity for every {} pieces at most, none worth it for a run of fewer than {:.1f}",
 		parity_group, parity_from);
-	for (const Out &out : fails)
+	for (const Out &out : broken_premises)
 		std::println(file, "numbers: OUT of its range, and a premise of the rules fails: {}", out.why);
 	for (const Out &out : costs)
 		std::println(file, "numbers: out of its range, at a cost: {}", out.why);

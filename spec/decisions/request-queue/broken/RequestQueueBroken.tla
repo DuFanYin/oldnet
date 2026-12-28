@@ -16,10 +16,10 @@ LatestRequestFirst(n, h) ==
     IN IF held = {} \/ g \notin Queued(h) THEN NoRequest ELSE NameOf(h, g)
 
 \* a node that has a request computed to its last token takes every request before it as passed, and as ended
-DropBeforeFinished(h) ==
-    LET done == {q \in Requesters : h[q].tokens = TokenCount}
+DropBeforeComplete(h) ==
+    LET complete == {q \in Requesters : h[q].tokens = TokenCount}
         passed(q) == h[q].tokens >= 0 /\ h[q].tokens < TokenCount
-        /\ \E x \in done : ComesBefore(NameOf(h, q), NameOf(h, x))
+        /\ \E x \in complete : ComesBefore(NameOf(h, q), NameOf(h, x))
     IN [q \in Requesters |-> IF passed(q) THEN [number |-> h[q].number + 1, tokens |-> -1, index |-> 0] ELSE h[q]]
 
 \* the run a node holds is computed to its last token first: a request that comes first in the queue later does not
@@ -41,7 +41,7 @@ TiesBrokenByNodeId(n, h) ==
              \/ h[q].number < h[x].number
              \/ h[q].number = h[x].number /\ IF n % 2 = 0 THEN q < x ELSE x < q)
 
-\* a node that takes up another request lets go of the header of the one it computed, which is still queued
+\* a node that takes up another request drops the header of the one it computed, which is still queued
 DisplacedIsDropped(h, q) == [h EXCEPT ![q] = [@ EXCEPT !.tokens = -1, !.index = 0]]
 
 \* a name is queued, with the request itself or without
@@ -53,9 +53,9 @@ QueuedByNameAlone(h) == {q \in Requesters : h[q].number > 0 /\ h[q].tokens < Tok
 \* a node that hears another takes what that one says in the place of its own
 HeardEntryReplaces(a, w) == [w EXCEPT !.tokens = IF @ = -1 THEN -1 ELSE 0]
 
-\* the header is in memory alone: a node that starts again has none of it
+\* the header is in memory alone: a node that restarts has none of it
 NothingAfterRestart(d) == EmptyHeaders
-\* a number with no request behind it is in memory alone: a node that starts again has the rest of its header
+\* a number with no request behind it is in memory alone: a node that restarts has the rest of its header
 EndedNumbersLostOnRestart(d) == [q \in Requesters |-> IF d[q].tokens = -1 THEN NoEntry ELSE d[q]]
 
 \* a node keeps nothing of a requester whose request it has not
@@ -76,18 +76,18 @@ SaysUnwritten(m) == headers[m]
 (* What number a request takes, and when it is accepted                      *)
 
 \* the greatest number heard or used, not one more
-NextNumberNotRaised(q, x) == Max(1, Max(x, request_number[q]))
+ChosenNumberNotRaised(q, x) == Max(1, Max(x, request_number[q]))
 \* one more than those it used, whatever the nodes report
-NextNumberByOwnAlone(q, x) == request_number[q] + 1
+ChosenNumberByOwnAlone(q, x) == request_number[q] + 1
 \* one more than what the node reported, whatever it used
-NextNumberByReportAlone(q, x) == x + 1
+ChosenNumberByReportAlone(q, x) == x + 1
 \* a node reports the greatest number of its entries alone, not what others reported to it
 KnownNumberOfOwnEntries(m) == GreatestNumber(written_headers[m])
-\* a node reports with no other node heard: one whose storage was emptied knows of no number
+\* a node reports with no other node heard: one whose storage was wiped knows of no number
 AlwaysReports(m) == TRUE
 
 \* a requester stays with the first node that answers, though that one told it so already
-TalksToOneNode(q, n) == LET turn(m) == (m - q) % N IN \A m \in Nodes : turn(m) < turn(n) => ~is_up[m]
+TalksToOneNode(q, n) == LET turn(m) == (m - q) % N IN \A m \in Nodes : turn(m) < turn(n) => ~is_running[m]
 
 \* one node that wrote a request is enough
 OneWriterIsEnough(X) == TRUE
@@ -121,7 +121,7 @@ InitBeforeLoss ==
         start == [n \in Nodes |-> [q \in Requesters |-> IF q = 0 THEN IF n = 2 THEN itself_alone ELSE complete
                                                         ELSE IF q = 1 /\ n = 2 THEN itself_alone ELSE NoEntry]]
     IN
-    /\ is_up = [n \in Nodes |-> TRUE] /\ side = [n \in Nodes |-> 0]
+    /\ is_running = [n \in Nodes |-> TRUE] /\ side = [n \in Nodes |-> 0]
     /\ headers = start /\ written_headers = start
     /\ held_run = [n \in Nodes |-> IF n = 2 THEN <<1, 1>> ELSE <<0, 1>>]
     /\ heard_complete = [NoCompletionHeardByAll EXCEPT ![2][0][0] = 1]
@@ -131,10 +131,10 @@ InitBeforeLoss ==
     /\ highest_ended_number = [n \in Nodes |-> [q \in Requesters |-> 0]]
     /\ request_number = [q \in Requesters |-> 1] /\ request_index = [q \in Requesters |-> 1]
     /\ is_number_empty = [q \in Requesters |-> FALSE]
-    /\ is_talking = [q \in Requesters |-> FALSE] /\ told_writers = [q \in Requesters |-> {}]
+    /\ is_talking = [q \in Requesters |-> FALSE] /\ writers_of_announced = [q \in Requesters |-> {}]
     /\ is_accepted = [q \in Requesters |-> FALSE]
     /\ tokens_taken = [r \in Requests |-> 0] /\ got_wrong_token = FALSE /\ number_known_everywhere = 0
-    /\ stops = 0 /\ cuts = 0 /\ wipes = 0
+    /\ kills = 0 /\ cuts = 0 /\ wipes = 0
 SpecFromBeforeLoss == InitBeforeLoss /\ [][Next]_vars /\ Fairness
 
 \* that InitBeforeLoss is a state the model comes to: NotBeforeLoss must fail. (TowardBeforeLoss leaves out the states
@@ -142,10 +142,10 @@ SpecFromBeforeLoss == InitBeforeLoss /\ [][Next]_vars /\ Fairness
 NotBeforeLoss == ~InitBeforeLoss
 TowardBeforeLoss ==
     LET cell(n, q) == IF q = 0 \/ n = 2 THEN 1 ELSE 0
-        most(n, q) == IF q = 0 /\ n # 2 THEN TokenCount ELSE 0
+        max_tokens(n, q) == IF q = 0 /\ n # 2 THEN TokenCount ELSE 0
     IN
     /\ wipes = 0
-    /\ \A q \in Requesters : request_number[q] <= 1 /\ told_writers[q] = {} /\ ~is_accepted[q]
-    /\ \A n \in Nodes, q \in Requesters : headers[n][q].number <= cell(n, q) /\ headers[n][q].tokens <= most(n, q)
+    /\ \A q \in Requesters : request_number[q] <= 1 /\ writers_of_announced[q] = {} /\ ~is_accepted[q]
+    /\ \A n \in Nodes, q \in Requesters : headers[n][q].number <= cell(n, q) /\ headers[n][q].tokens <= max_tokens(n, q)
     /\ \A n, m \in Nodes, q \in Requesters : heard_complete[n][m][q] <= IF n = 2 /\ m = 0 /\ q = 0 THEN 1 ELSE 0
 =============================================================================

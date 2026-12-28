@@ -170,7 +170,7 @@ def fig_hardware():
 
 def fig_wan():
     """the network emulator/network.py builds, 32 nodes"""
-    write_svg("wan", page(W, PANEL_H + LEGEND_H, panel() + legend(PANEL_H + 20, W)))
+    write_svg("wan", svg_document(W, PANEL_H + LEGEND_H, panel() + legend(PANEL_H + 20, W)))
 
 
 # ---------------------------------------------------------------- the network
@@ -223,7 +223,7 @@ def legend(y, width):
                   "emulator/network.py build(), drawn by experiments/figures/diagrams.py</text>"]
 
 
-def page(width, height, body):
+def svg_document(width, height, body):
     return "\n".join([f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
                       f'viewBox="0 0 {width} {height}" font-family="{FONT}">',
                       f'<rect width="{width}" height="{height}" fill="{SURF}"/>', *body, "</svg>"]) + "\n"

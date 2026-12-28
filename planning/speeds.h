@@ -29,7 +29,7 @@ struct AllreduceWay {
 
 // How long a step of token_count tokens waits at an all-reduce, ms, on the busiest node of a stage of P shards.
 // per_token: the bytes of a node's partial sum. The link carries each way at its own rate, and the core takes each
-// datagram in as it comes. So the longest of the three counts: the link up, the link down or the core. Each round adds
+// datagram in as it comes. So the longest of the three counts: the uplink, the downlink or the core. Each round adds
 // one delay.
 inline double allreduce_ms(const device::NetworkSpec &network, int P, const protocol::AllreduceBytes &per_token,
 	int token_count, const AllreduceWay &way = {})
@@ -40,9 +40,10 @@ inline double allreduce_ms(const device::NetworkSpec &network, int P, const prot
 		protocol::is_slicing_sooner(
 			network.up_mbit, network.one_way_delay_ms(), P, bytes, own_bytes, way.is_handoff);
 	const protocol::AllreduceLoad load = protocol::allreduce_load(P, bytes, in_slices, own_bytes, way.is_handoff);
-	const double link_ms = std::max(load.up / network.up_mbit, load.down / network.down_mbit) * 8 / 1e3;
-	const double core_ms =
-		(load.in * (double)network.core.message_in_ns() + load.out * (double)network.core.datagram_out_ns) /
+	const double link_ms =
+		std::max(load.uplink_bytes / network.up_mbit, load.downlink_bytes / network.down_mbit) * 8 / 1e3;
+	const double core_ms = (load.received_datagrams * (double)network.core.message_in_ns() +
+				       load.sent_datagrams * (double)network.core.datagram_out_ns) /
 		1e6;
 	return std::max(link_ms, core_ms) + load.rounds * network.delay_ms;
 }

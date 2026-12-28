@@ -7,14 +7,14 @@ stops come about as Poisson streams, each of rate L and of D on average, so it g
 infinite-server queue's chance of none in service). D grows with the request: whoever comes on a shard computes every
 step again of its log.
 
-  emptied, many spares   S sum_j P(home left j) j (1 - u) u^(j - 1) / A   (a shard of j nodes loses its last), over
+  vacated, many spares   S sum_j P(home left j) j (1 - u) u^(j - 1) / A   (a shard of j nodes loses its last), over
                          1 - r: who fills it leaves its own shard with one less until it goes itself and comes back to
-                         its home, and r of the time that one is emptied before
+                         its home, and r of the time that one is vacated before
   ... few spares         (S - spare) / A, spare = M (1 - u) - S - 1
   ... D(p)               found and filled (shard_lost.found_s), the weights read, and pulled where few store a block,
                          p steps replayed at t_r, less half a token
-  its last one that computes gone, another there still replaying: as emptied, with the time a node replays for off,
-                         less those emptied; T(p) / 2
+  its last one that computes gone, another there still replaying: as vacated, with the time a node replays for off,
+                         less those vacated; T(p) / 2
   back                   T(p) = (R + p t_r) / (1 - t_r / t): a node back catches up with a request that goes on
   a token                more than with nobody gone: shards with unlike numbers of nodes (after_loss: its bound, by the
                          share of the stages with a shard short), and a value late
@@ -74,7 +74,7 @@ def among(k, X, A, B, token_s):
 
 
 def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
-    """Of S k nodes, X destroyed: u; the odds of enough nodes; shards emptied a second; a stop's length at the
+    """Of S k nodes, X destroyed: u; the odds of enough nodes; shards vacated a second; a stop's length at the
     request's first step; the pace over n tokens, of one with nobody gone. snapshot: had whoever comes on a shard a
     snapshot of its KV cache every so many steps, it would replay half as many on average, however long the request"""
     G, P, S = facts.layout()
@@ -178,7 +178,7 @@ def tables(draws=16, jobs=8):
 def main():
     G, P, S = facts.layout()
     t = token_time.MEASURED_DEFAULT_S
-    facts.head(f"{S} shards, each node storing {facts.STORE}; a token {t} s (measured)")
+    facts.print_heading(f"{S} shards, each node storing {facts.SHARDS_PER_NODE}; a token {t} s (measured)")
     for M in (S * 5 // 4, S * 2, S * 5 // 2, S * 3, S * 5):
         u = 0.0
         while u < 0.95 and binom_least(M, 1 - u - 0.001, S) >= 0.99:
@@ -198,7 +198,7 @@ def main():
             now, cut = (closed(k, X, up * HOUR, off * HOUR, t, n, e)[4] for e in (0, 128))
             key = f"snapshot_128_{S * k - X}{'_left' if X else ''}_up{up}h_off{off * 60:.0f}m_n{n}"
             facts.say(key, f"{now:.2f},{cut:.2f}", f"the pace over {n} tokens; with a snapshot every 128 steps")
-    # (replayed of the log, half the request on average, a shard emptied so often makes it a tenth slower)
+    # (replayed of the log, half the request on average, a shard vacated so often makes it a tenth slower)
     often = 0.1 / (replay.mean_step_s() * TOKENS / 2) * HOUR
     facts.say("snapshot_worth_a_tenth_emptied", f"{often:.1f}", f"shards emptied an hour, {TOKENS} tokens")
     tables()

@@ -22,8 +22,9 @@ uint64_t max_rows(const ModelData &data) { return data.rows_raw_embd + data.rows
 // reads no tables).
 BytesPerToken value_bytes(const ModelData &data, uint64_t rows)
 {
-	return BytesPerToken{ data.sums_token, data.allreduces_layer, data.ple_sum_token, data.partial_most_token,
-		data.hand_token, data.handoff_token, rows };
+	return BytesPerToken{ data.sums_bytes_per_token, data.allreduces_layer, data.ple_sum_bytes_per_token,
+		data.max_partial_sum_bytes_per_token, data.stage_output_bytes_per_token, data.handoff_bytes_per_token,
+		rows };
 }
 
 // Bytes of table rows per token that the node's stage reads: layer 0's and the PLE layer's. layout_with_tables: the
@@ -54,7 +55,7 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 		stored.node = node;
 		stored.shards = (int)layout.assigned_shards_by_node[(size_t)node].size();
 		for (int shard : layout.assigned_shards_by_node[(size_t)node])
-			stored.weights += budget.node.at((size_t)layout.stage(shard)).stage.held;
+			stored.weights += budget.node.at((size_t)layout.stage(shard)).stage.weights;
 		for (int stage : layout_with_tables.assigned_tables(node))
 			stored.tables += budget.node.at((size_t)stage).stage.tables;
 		stored.logs = fullest.logs;
@@ -81,7 +82,7 @@ ModelShape shape_of(const ModelData &data, const std::vector<int> &first, uint64
 	ModelShape shape((int)first.size() - 1);
 	for (size_t stage = 0; stage + 1 < first.size(); stage++) {
 		const StageCost cost = stage_cost(data, first[stage], first[stage + 1], graph_cap);
-		shape.stages[stage].weights_bytes = cost.held;
+		shape.stages[stage].weights_bytes = cost.weights;
 		shape.stages[stage].tables_bytes = cost.tables;
 		for (int layer = first[stage]; layer < first[stage + 1]; layer++)
 			shape.stages[stage].allreduces.append_range(data.layer[(size_t)layer].allreduces);
@@ -190,7 +191,7 @@ Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings
 		node.graphs = node.stage.graphs;
 		node.network = world.network_bytes;
 		node.for_peers = protocol_memory.for_peers;
-		node.tables = protocol_memory.bookkeeping;
+		node.bookkeeping = protocol_memory.bookkeeping;
 		node.pulling = protocol_memory.pulled_ranges;
 		budget.node.push_back(node);
 	}
@@ -277,10 +278,11 @@ Demands demands_of(const ModelData &data, const Layout &layout, const std::vecto
 		// The last all-reduce of such a stage is the handoff. The stage does not wait for its sum.
 		if (layout.P > 1 && stage + 1 < layout.G) {
 			stage_shape.allreduces.pop_back();
-			stage_shape.handoff.added = data.handoff_token;
+			stage_shape.handoff.added = data.handoff_bytes_per_token;
 		}
-		stage_shape.output_bytes_per_token = stage + 1 < layout.G ? data.hand_token : data.embd_token;
-		stage_shape.weights_bytes = cost.held;
+		stage_shape.output_bytes_per_token =
+			stage + 1 < layout.G ? data.stage_output_bytes_per_token : data.embd_bytes_per_token;
+		stage_shape.weights_bytes = cost.weights;
 		stage_shape.tables_bytes = cost.tables;
 		demands.reads_s.push_back(read_ms(speeds,
 						  cost.read - data.head_rows.read -
@@ -326,9 +328,9 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 			const device::DeviceSpec &device = devices.kinds[(size_t)kind].spec;
 			device::NetworkSpec own_network = network;
 			own_network.core = device.core;
-			const device::SlowerKind slower = devices.slower(kind);
-			const double compute_s = slower.reads * demands.reads_s[(size_t)stage] +
-				(demands.ops_s.empty() ? 0 : slower.ops * demands.ops_s[(size_t)stage]);
+			const device::DeviceSlowdown device_slowdown = devices.slowdown_of(kind);
+			const double compute_s = device_slowdown.read_ratio * demands.reads_s[(size_t)stage] +
+				(demands.ops_s.empty() ? 0 : device_slowdown.op_ratio * demands.ops_s[(size_t)stage]);
 			result.step_s = std::max(result.step_s,
 				stage_step(demands.shape, stage, compute_s, 1, layout.P, own_network, settings)
 					.duration_s);
@@ -386,8 +388,9 @@ std::string Budget::refusal() const
 				"request's logs {:.2f}), more than the device's storage, {:.2f} GB",
 				kind.who(), stored.node, stored.all() / 1e9, stored.shards, stored.weights / 1e9,
 				stored.tables / 1e9, stored.logs / 1e9, kind.storage / 1e9);
-	if (!numbers.fails.empty())
-		return std::format("{}: {}", numbers.fails.front().setting, numbers.fails.front().why);
+	if (!numbers.broken_premises.empty())
+		return std::format(
+			"{}: {}", numbers.broken_premises.front().setting, numbers.broken_premises.front().why);
 	for (const KindBudget &kind : kinds)
 		if (const std::string sockets_refusal = buffers_refusal(kind.udp); !sockets_refusal.empty())
 			return kind.who() + sockets_refusal;
@@ -404,11 +407,11 @@ void Budget::print(FILE *file) const
 		std::println(file,
 			"stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
 			"{:.2f}  read {:.2f}  tables {:.2f}",
-			stage_node.stage_index, stage_node.first, stage_node.last, mib(stage_node.stage.held),
+			stage_node.stage_index, stage_node.first, stage_node.last, mib(stage_node.stage.weights),
 			mib(stage_node.stage.kv_cache), mib(stage_node.values_kept), mib(stage_node.values_in_flight),
 			mib(stage_node.graphs), mib(stage_node.network), mib(stage_node.for_peers),
-			mib(stage_node.tables), mib(stage_node.pulling), mib(stage_node.stage.scratch),
-			mib(fixed_running), mib(stage_node.pages()), mib(stage_node.running()),
+			mib(stage_node.bookkeeping), mib(stage_node.pulling), mib(stage_node.stage.scratch),
+			mib(fixed_running), mib(stage_node.page_tables_bytes()), mib(stage_node.running()),
 			mib(stage_node.loading()), mib(stage_node.stage.load_bytes()), mib(fixed_loading),
 			mib(stage_node.peak()), mib(stage_node.stage.read), stage_node.stage.tables / 1073741824.0);
 	if (!layout_refused.empty())
@@ -421,13 +424,13 @@ void Budget::print(FILE *file) const
 		const std::string prefix = kind.who();
 		// what one socket requests: half of what the kernel counts
 		const std::string sockets_refusal = buffers_refusal(kind.udp);
-		const std::string verdict = !kind.udp.limits.is_said() ? "the plan says no limits (socket_max)"
+		const std::string verdict = !kind.udp.limits.is_given() ? "the plan says no limits (socket_max)"
 			: sockets_refusal.empty()
 			? std::format("the device's net.core.rmem_max {}, wmem_max {}: fit",
 				  kind.udp.limits.max_receive_bytes, kind.udp.limits.max_send_bytes)
 			: "DOES NOT FIT: " + sockets_refusal;
 		std::println(file, "{}sockets: a UDP socket asks at most {} bytes to receive, {} to send; {}", prefix,
-			kind.udp.in / 2, kind.udp.out / 2, verdict);
+			kind.udp.receive_bytes / 2, kind.udp.send_bytes / 2, verdict);
 		if (kind.memory) {
 			const bool fits = heaviest_node.peak() <= kind.memory;
 			std::println(file, "{}heaviest stage {}: {:.2f} MiB of {:.2f}: {} by {:.2f} MiB", prefix,
@@ -479,9 +482,9 @@ std::string Budget::figures() const
 	}) + hardest("stored_bytes", "storage_bytes", [](const KindBudget &kind) {
 		return std::pair{ kind.stored.all(), kind.storage };
 	}) + hardest("receive_bytes", "rmem_max", [](const KindBudget &kind) {
-		return std::pair{ (uint64_t)kind.udp.in / 2, (uint64_t)kind.udp.limits.max_receive_bytes };
+		return std::pair{ (uint64_t)kind.udp.receive_bytes / 2, (uint64_t)kind.udp.limits.max_receive_bytes };
 	}) + hardest("send_bytes", "wmem_max", [](const KindBudget &kind) {
-		return std::pair{ (uint64_t)kind.udp.out / 2, (uint64_t)kind.udp.limits.max_send_bytes };
+		return std::pair{ (uint64_t)kind.udp.send_bytes / 2, (uint64_t)kind.udp.limits.max_send_bytes };
 	});
 }
 

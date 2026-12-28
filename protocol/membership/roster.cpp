@@ -50,7 +50,7 @@ bool Roster::set_own_entry(const Incarnation &incarnation, int32_t shard, const 
 	own_entry_ = std::move(entry);
 	has_own_entry_ = has_own_entry_ || !matches_layout(own_entry_);
 	if (has_own_entry_)
-		store_entry(own_entry_);
+		put_entry(own_entry_);
 	return true;
 }
 
@@ -60,18 +60,18 @@ bool Roster::matches_layout(const RosterEntry &entry) const
 		entry.former_shards.empty();
 }
 
-void Roster::store_entry(const RosterEntry &entry)
+void Roster::put_entry(const RosterEntry &entry)
 {
-	StoredEntry &stored = entries_[entry.node];
-	if (stored.changed_in_version != 0) {
-		digest_ ^= stored.digest;
-		by_last_change_.erase(stored.changed_in_version);
+	KnownEntry &known = entries_[entry.node];
+	if (known.changed_in_version != 0) {
+		digest_ ^= known.digest;
+		by_last_change_.erase(known.changed_in_version);
 	}
-	stored.entry = entry;
-	stored.digest = roster_entry_digest(entry);
-	stored.changed_in_version = ++version_;
-	digest_ ^= stored.digest;
-	by_last_change_.emplace(stored.changed_in_version, entry.node);
+	known.entry = entry;
+	known.digest = roster_entry_digest(entry);
+	known.changed_in_version = ++version_;
+	digest_ ^= known.digest;
+	by_last_change_.emplace(known.changed_in_version, entry.node);
 	// In its own placement a node is always at its home, wherever it is. The placement serves to find other nodes.
 	const int32_t shard = entry.node == env_.id ? env_.layout.home_shard(env_.id) : entry.shard;
 	placement_.update_node(entry.node, shard, entry.former_shards, entry.storage_diff.extra_shards());
@@ -111,7 +111,7 @@ bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_in
 
 	const bool has_more = sync_state.is_unechoed() ? now - sync_state.sent_at >= env_.retry_interval()
 						       : has_unsent_entries(sync_state);
-	// If the peer sent entries and the rosters still differ, answering keeps the exchange going.
+	// If the peer sent entries and the rosters still differ, answering keeps the gossip going.
 	if (!has_more && datagram.roster_entries.empty()) {
 		// This node has nothing to send, and the peer sent nothing: the peer has what is missing here. It gets
 		// the digest alone, at most once per retry interval, so that it sends that.
@@ -132,9 +132,9 @@ void Roster::merge_entries(PeerSyncState &sync_state, const std::vector<RosterEn
 	for (const RosterEntry &received : entries) {
 		if (!env_.layout.is_node(received.node) || received.node == env_.id)
 			continue;
-		const RosterEntry *stored = find_entry(received.node);
-		if (!stored || received.is_later_than(*stored))
-			store_entry(received);
+		const RosterEntry *known = find_entry(received.node);
+		if (!known || received.is_later_than(*known))
+			put_entry(received);
 	}
 	if (was_told_all)
 		sync_state.sent_last_version = version_;
@@ -162,7 +162,7 @@ void Roster::reissue_own_entry(const std::vector<RosterEntry> &entries)
 		return;
 	own_entry_.version = own_version;
 	has_own_entry_ = true;
-	store_entry(own_entry_);
+	put_entry(own_entry_);
 }
 
 bool Roster::has_unsent_entries(const PeerSyncState &sync_state) const

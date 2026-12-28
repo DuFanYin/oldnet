@@ -31,10 +31,10 @@ Membership::Membership(const Env &env, std::vector<int32_t> &changed)
 {
 }
 
-bool Membership::move_past_roster_incarnation()
+bool Membership::raise_incarnation_past_roster()
 {
 	const std::optional<Incarnation> &other = roster.conflicting_incarnation();
-	return other && peer_records.move_past_incarnation(*other);
+	return other && peer_records.raise_incarnation_past(*other);
 }
 
 // ---- what comes in

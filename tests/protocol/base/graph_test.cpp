@@ -75,12 +75,13 @@ TEST(graph_candidates_follow_from_the_layout)
 	CHECK(graph.candidates(sum_name(r1, 0, 3, 5)) == stage_0);
 	CHECK(graph.candidates(sum_name(r1, 0, handoff_allreduce, 5)) == stage_1);
 	CHECK(graph.candidates(slice_name(sum_name(r1, 0, 3, 5), 1)) == stage_0);
-	// a stage output: the stage that makes it, then the next stage, which takes it; nothing takes the last stage's
+	// a stage output: the stage that produces it, then the next stage, which takes it; nothing takes the last
+	// stage's
 	CHECK(graph.candidates(stage_output_name(r1, 0, 5)) ==
 		(Candidates{ .producer_shards = { 0, 2, true }, .consumer_shards = { 2, 4, false } }));
 	const Candidates last = graph.candidates(stage_output_name(r1, 1, 5));
 	CHECK(last.producer_shards == (Shards{ 2, 4, true }) && last.consumer_shards.first >= last.consumer_shards.end);
-	// a token: the last stage makes it, stage 0 takes it, the requester has it; the request: every node and the
+	// a token: the last stage produces it, stage 0 takes it, the requester has it; the request: every node and the
 	// requester
 	CHECK(graph.candidates(token_name(r1, 5)) ==
 		(Candidates{ .producer_shards = { 2, 4, true }, .consumer_shards = { 0, 2, false }, .requester = 9 }));
@@ -104,7 +105,7 @@ TEST(graph_names_the_shard_that_produces_for_an_asker)
 	CHECK(graph.producer_shard_for(weights_name(1, 0), 1) == no_shard);
 }
 
-TEST(graph_every_stage_but_the_last_hands_off)
+TEST(graph_every_stage_but_the_last_has_a_handoff)
 {
 	const Graph graph(layout, make_config(layout));
 	CHECK(graph.stage_shards(1) == (std::vector<int32_t>{ 2, 3 }));
@@ -204,7 +205,7 @@ TEST(graph_producers_agree_with_what_steps_give)
 					CHECK(graph.is_produced_on(producer, partial_sum.shard()));
 				}
 			}
-			// the input is made by another stage: the one before, or for stage 0 the last
+			// the input is produced by another stage: the one before, or for stage 0 the last
 			if (inputs_outputs.input) {
 				const ProducerLocation producer = graph.producer_location(*inputs_outputs.input);
 				CHECK(producer.stage == (stage > 0 ? stage - 1 : 2) &&
@@ -522,7 +523,7 @@ TEST(graph_keeps_values_of_the_next_steps_in_memory)
 	CHECK(!stays(slice_name(sum, 1)) && !stays(other_partial_sum));
 	CHECK(stays(partial_sum_name(r1, 0, 3, 7)));  // the sum of this step is not held
 	CHECK(!stays(own_partial_sum, 6));
-	// its own partial sum of the handoff stays even when the handoff's sum is held, because the next stage makes
+	// its own partial sum of the handoff stays even when the handoff's sum is held, because the next stage produces
 	// that sum; another shard's belongs to no step of this shard
 	held_values.insert(sum_name(r1, 0, handoff_allreduce, 6));
 	CHECK(stays(partial_sum_name(r1, 1, handoff_allreduce, 6)) &&

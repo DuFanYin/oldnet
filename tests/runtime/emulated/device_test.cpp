@@ -67,7 +67,7 @@ TEST(device_of_a_node_is_of_its_own_kind)
 			CHECK(device->gate().opens_at() == arrived + want.in_ns);
 			network.send(0, numbered(0, 10));
 			CHECK(device->gate().opens_at() == arrived + want.in_ns + want.out_ns);
-			CHECK(real.sent.empty() && device->held_bytes() == 10);
+			CHECK(real.sent.empty() && device->waiting_bytes() == 10);
 		}
 
 		compute->work_outside_step([] {
@@ -96,7 +96,7 @@ TEST(device_is_only_what_the_plan_says_of_it)
 	CHECK(&device->network(real) == &real);
 	bool ran = false;
 	device->gate().take_datagram(device_ns(), [&] { ran = true; });
-	CHECK(ran && device->gate().is_open() && device->held_bytes() == 0);
+	CHECK(ran && device->gate().is_open() && device->waiting_bytes() == 0);
 }
 
 // A CPU is emulated by the host's costs. A plan that says such a CPU and no costs is refused as the device is made, not

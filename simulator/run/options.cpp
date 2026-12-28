@@ -105,8 +105,8 @@ constexpr NumberOption number_options[] = {
 	{ "--burst-ms", [](SimulateOptions &options, double value) { options.network.burst_ms = value; } },
 	{ "--jitter-ms", [](SimulateOptions &options, double value) { options.network.jitter_ms = value; } },
 	{ "--delay-ms", [](SimulateOptions &options, double value) { options.network.delay_ms = value; } },
-	{ "--dup", [](SimulateOptions &options, double value) { options.network.duplicate_rate = value; } },
-	{ "--late", [](SimulateOptions &options, double value) { options.network.late_rate = value; } },
+	{ "--dup", [](SimulateOptions &options, double value) { options.network.duplicate_probability = value; } },
+	{ "--late", [](SimulateOptions &options, double value) { options.network.late_probability = value; } },
 	{ "--late-s", [](SimulateOptions &options, double value) { options.network.max_late_s = value; } },
 	{ "--up-mbit", [](SimulateOptions &options, double value) { options.network.up_mbit = value; } },
 	{ "--down-mbit", [](SimulateOptions &options, double value) { options.network.down_mbit = value; } },
@@ -116,7 +116,9 @@ constexpr NumberOption number_options[] = {
 	{ "--cb-ms",
 		[](SimulateOptions &options, double value) { options.config.model.max_callback_delay_ms = value; } },
 	{ "--late-cb",
-		[](SimulateOptions &options, double value) { options.config.bugs.dropped_step_answer_rate = value; } },
+		[](SimulateOptions &options, double value) {
+	options.config.bugs.dropped_step_answer_probability = value;
+} },
 	// the run
 	{ "--seconds", [](SimulateOptions &options, double value) { options.time_limit_s = value; } },
 	{ "--protocol-cost", [](SimulateOptions &options, double value) { options.protocol_cost = value; } },
@@ -317,7 +319,7 @@ static std::string describe_network(const NetworkConfig &network_config)
 	if (network_config.burst_ms > 0)
 		text += std::format(" burst-ms {:g}", network_config.burst_ms);
 	text += std::format(" jitter-ms {:g} dup {:g} late {:g}", network_config.jitter_ms,
-		network_config.duplicate_rate, network_config.late_rate);
+		network_config.duplicate_probability, network_config.late_probability);
 	if (network_config.delay_ms != usual.delay_ms || network_config.up_mbit != usual.up_mbit ||
 		network_config.down_mbit != usual.down_mbit)
 		text += std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", network_config.delay_ms,
@@ -351,7 +353,7 @@ std::string describe(const SimulateOptions &options)
 	text += describe_requests(options);
 	text += "," + describe_network(options.network);
 	text += std::format(", cb-ms {:g} late-cb {:g}", options.config.model.max_callback_delay_ms,
-		options.config.bugs.dropped_step_answer_rate);
+		options.config.bugs.dropped_step_answer_probability);
 	text += describe_device(options.device);
 	for (const std::string &kind : options.kinds)
 		text += " kind " + kind;

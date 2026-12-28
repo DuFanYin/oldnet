@@ -47,8 +47,9 @@ Budget budget_with(const ModelData &data, uint64_t memory, const std::vector<int
 bool is_same_plan(const Budget &plan, const Budget &other)
 {
 	bool is_same = plan.first == other.first && plan.table_stages == other.table_stages &&
-		plan.node.size() == other.node.size() && plan.kinds[0].udp.in == other.kinds[0].udp.in &&
-		plan.kinds[0].udp.out == other.kinds[0].udp.out;
+		plan.node.size() == other.node.size() &&
+		plan.kinds[0].udp.receive_bytes == other.kinds[0].udp.receive_bytes &&
+		plan.kinds[0].udp.send_bytes == other.kinds[0].udp.send_bytes;
 	for (size_t stage = 0; is_same && stage < plan.node.size(); stage++)
 		is_same = plan.node[stage].first == other.node[stage].first &&
 			plan.node[stage].last == other.node[stage].last &&
@@ -136,12 +137,12 @@ TEST(budget_takes_no_division_that_does_not_fit_with_its_own_protocol_memory)
 {
 	ModelData data = make_data_with_a_slow_layer({});
 	for (int layer = 0; layer < 3; layer++)
-		data.layer[(size_t)layer].held = 5000;  // so the lightest has two layers on each stage
+		data.layer[(size_t)layer].weights = 5000;  // so the lightest has two layers on each stage
 	const std::vector<int> fastest = { 0, 3, 4 }, lightest = { 0, 2, 4 };
 	const Budget of_fastest = budget_with(data, 0, &fastest), of_lightest = budget_with(data, 0, &lightest);
 	const uint64_t enough = of_fastest.heaviest().peak(), least = of_lightest.heaviest().peak();
 	// The range: it fits there with the other's protocol memory.
-	const uint64_t range_begin = enough - (of_fastest.node[0].tables - of_lightest.node[0].tables);
+	const uint64_t range_begin = enough - (of_fastest.node[0].bookkeeping - of_lightest.node[0].bookkeeping);
 	CHECK(least < range_begin && range_begin + 10000 < enough, std::format("{} {} {}", least, range_begin, enough));
 	for (uint64_t memory = least; memory < enough + 2000; memory += 499) {
 		const Budget budget = budget_with(data, memory);
@@ -164,15 +165,15 @@ TEST(budget_takes_the_fastest_division_that_fits_with_its_own_protocol_memory)
 	ModelData data = make_data_with_a_slow_layer({});
 	for (int layer = 0; layer < 4; layer++)
 		data.layer[(size_t)layer].allreduces.assign(layer == 0 ? 3 : 2, AllreduceBytes{ 0, 4 });
-	data.layer[0].held = 30000;
-	data.layer[1].held = 6000;
-	data.layer[2].held = 13000;
+	data.layer[0].weights = 30000;
+	data.layer[1].weights = 6000;
+	data.layer[2].weights = 13000;
 	const std::vector<int> slowest = { 0, 1, 4 }, middle = { 0, 2, 4 }, fastest = { 0, 3, 4 };
 	const Budget of_slowest = budget_with(data, 0, &slowest), of_middle = budget_with(data, 0, &middle),
 		     of_fastest = budget_with(data, 0, &fastest);
 	// What a node takes under the division if the protocol takes what it does under the other one.
 	const auto peak_with = [](const Budget &budget, const Budget &other) {
-		return budget.heaviest().peak() + other.node[0].tables - budget.node[0].tables;
+		return budget.heaviest().peak() + other.node[0].bookkeeping - budget.node[0].bookkeeping;
 	};
 	// Enough for the slowest with any of them.
 	const uint64_t memory = peak_with(of_slowest, of_fastest) + 2000;
@@ -207,8 +208,8 @@ TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 	device::DeviceSpec device;  // no storage given: nothing is refused for it
 	const Budget budget = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
 	const NodeStored &stored = budget.kinds[0].stored;
-	const uint64_t block0 = 2 * budget.node[0].stage.held + budget.node[0].stage.tables,
-		       block1 = 2 * budget.node[1].stage.held + budget.node[1].stage.tables;
+	const uint64_t block0 = 2 * budget.node[0].stage.weights + budget.node[0].stage.tables,
+		       block1 = 2 * budget.node[1].stage.weights + budget.node[1].stage.tables;
 	CHECK(budget.fits() && budget.kinds[0].storage == 0 && stored.shards == 2 && stored.logs > 0 &&
 		budget.node[0].stage.tables > 0);
 	CHECK(stored.logs == (uint64_t)settings.n_ctx * stored.logs_token);
@@ -220,7 +221,7 @@ TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 					       .kinds[0]
 					       .stored;
 	CHECK(every_shard.shards == 4 &&
-		every_shard.weights == 2 * (budget.node[0].stage.held + budget.node[1].stage.held) &&
+		every_shard.weights == 2 * (budget.node[0].stage.weights + budget.node[1].stage.weights) &&
 		every_shard.tables == budget.node[0].stage.tables + budget.node[1].stage.tables &&
 		every_shard.logs == stored.logs);
 	// a storage just larger fits, one just smaller refuses the plan
@@ -353,8 +354,8 @@ TEST(budget_figures_give_each_amount_beside_its_limit)
 		budget.figures());
 	CHECK(has_figure("stored_bytes", budget.kinds[1].stored.all()) && has_figure("storage_bytes", 2000),
 		budget.figures());
-	CHECK(has_figure("receive_bytes", (uint64_t)budget.kinds[0].udp.in / 2) && has_figure("rmem_max", 1 << 20) &&
-			has_figure("wmem_max", 1 << 30),
+	CHECK(has_figure("receive_bytes", (uint64_t)budget.kinds[0].udp.receive_bytes / 2) &&
+			has_figure("rmem_max", 1 << 20) && has_figure("wmem_max", 1 << 30),
 		budget.figures());
 	const Budget without_limits = layout_budget(
 		data, layout, device::NetworkSpec{}, settings, UINT64_MAX, device::Devices(device::DeviceSpec{}));
@@ -363,13 +364,13 @@ TEST(budget_figures_give_each_amount_beside_its_limit)
 		without_limits.figures());
 }
 
-// Each all-reduce of a stage's layers is counted once. The last one of a stage that hands on is the handoff, at which
+// Each all-reduce of a stage's layers is counted once. The last one of a stage with a handoff is the handoff, at which
 // the stage does not wait. The last stage has no handoff.
 TEST(budget_demands_count_each_allreduce_once)
 {
 	const Settings settings;
 	ModelData data = make_data(settings);
-	data.handoff_token = 9;
+	data.handoff_bytes_per_token = 9;
 	// Layers 0 and 1, the PLE layer, have two and three all-reduces.
 	const std::vector<int> first_layers{ 0, 2, data.n_layer() };
 	const Demands demands = demands_of(data, make_block_layout(2, 2, 8, 2), first_layers, 1e-6);

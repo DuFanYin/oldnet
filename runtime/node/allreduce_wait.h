@@ -22,10 +22,10 @@ public:
 		bool operator==(const WaitedValue &) const = default;
 	};
 	// changed: signals what changes under the lock. cut: the ops before this one are left.
-	AllreduceWait(std::mutex &mutex, std::condition_variable &changed, const uint64_t &cut)
+	AllreduceWait(std::mutex &mutex, std::condition_variable &changed, const uint64_t &first_wanted_op)
 		: mutex_(mutex),
 		  changed_(changed),
-		  cut_(cut)
+		  first_wanted_op_(first_wanted_op)
 	{
 	}
 
@@ -33,7 +33,7 @@ public:
 	bool begin(uint64_t op_number, const WaitedValue &value)
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);
-		if (op_number < cut_)
+		if (op_number < first_wanted_op_)
 			return false;
 		op_number_ = op_number;
 		value_ = value;
@@ -62,8 +62,8 @@ public:
 	std::optional<protocol::AllreduceInput> wait()
 	{
 		std::unique_lock<std::mutex> lock(mutex_);
-		changed_.wait(lock, [&] { return last_ || slice_ || op_number_ < cut_; });
-		if (last_ || op_number_ < cut_) {
+		changed_.wait(lock, [&] { return last_ || slice_ || op_number_ < first_wanted_op_; });
+		if (last_ || op_number_ < first_wanted_op_) {
 			is_waiting_ = false;
 			slice_.reset();
 			return take(last_);
@@ -86,7 +86,7 @@ private:
 
 	std::mutex &mutex_;
 	std::condition_variable &changed_;
-	const uint64_t &cut_;
+	const uint64_t &first_wanted_op_;
 	uint64_t op_number_ = 0;
 	WaitedValue value_;
 	bool is_waiting_ = false;

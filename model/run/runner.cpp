@@ -102,14 +102,14 @@ void *Runner::Scratch::metadata()
 	return memory.data();
 }
 
-// Where a step's time goes, and what it asks of the device that it is computed on. If the step lets the CPU go, another
+// Where a step's time goes, and what it asks of the device that it is computed on. If the step yields the CPU, another
 // step may use both: its own times are put aside until it goes on.
-struct Runner::StepClock {
+struct Runner::StepTimer {
 	ComputeDevice &device;
 	StepTimes times;      // of the step under way
 	int token_count = 0;  // its tokens
 
-	explicit StepClock(ComputeDevice &device)
+	explicit StepTimer(ComputeDevice &device)
 		: device(device)
 	{
 	}
@@ -127,11 +127,11 @@ struct Runner::StepClock {
 		times.ahead_ops += reads.ahead;
 		times.storage_wait_ns += reads.wait_ns;
 	}
-	// Computes a graph. With a turn, the step lets the CPU go between two ops if another step wants it, and calls
-	// before_letting_go first. The clock is read before the device charges the work so far, so that the reading is
+	// Computes a graph. With a turn, the step yields the CPU between two ops if another step wants it, and calls
+	// before_yielding first. The clock is read before the device charges the work so far, so that the reading is
 	// part of that work.
 	void compute_graph(uint64_t build_began_at, ggml_backend_t backend, ggml_cgraph *graph, CpuTurn *turn,
-		const std::function<void()> &before_letting_go)
+		const std::function<void()> &before_yielding)
 	{
 		uint64_t away_ns = 0;
 		std::function<void()> between_ops;
@@ -139,8 +139,8 @@ struct Runner::StepClock {
 			between_ops = [&] {
 				if (!turn->is_wanted())
 					return;
-				before_letting_go();
-				away_ns += let_go_mid_graph(*turn);
+				before_yielding();
+				away_ns += yield_mid_graph(*turn);
 			};
 		const uint64_t began_at = device_ns();
 		device.compute(backend, graph, token_count, between_ops);
@@ -158,7 +158,7 @@ struct Runner::StepClock {
 		times.late_ns += wait.late_ns;
 	}
 	// Waits without the CPU, once the device has done the work so far. Returns what wait returns.
-	bool let_go(const std::function<bool()> &wait)
+	bool settle_and_wait(const std::function<bool()> &wait)
 	{
 		settle();
 		bool came = false;
@@ -199,10 +199,10 @@ private:
 		times.wait_ns += away_ns;
 		return away_ns;
 	}
-	uint64_t let_go_mid_graph(CpuTurn &turn)
+	uint64_t yield_mid_graph(CpuTurn &turn)
 	{
 		times.late_ns += device.wait_until_done().late_ns;
-		const uint64_t away_ns = wait_without_cpu([&] { turn.let_go(); });
+		const uint64_t away_ns = wait_without_cpu([&] { turn.yield(); });
 		times.gave++;
 		return away_ns;
 	}
@@ -216,7 +216,7 @@ Runner::Runner(Model &model, ggml_backend_t backend, const RunnerOptions &option
 	  scratch_(std::make_unique<Scratch>(backend)),
 	  graph_cache_(std::make_unique<GraphCache>()),
 	  device_(options.device ? *options.device : host_),
-	  clock_(std::make_unique<StepClock>(device_))
+	  step_timer_(std::make_unique<StepTimer>(device_))
 {
 	graph_cache_->cap = options.graph_cap;
 }
@@ -256,9 +256,9 @@ std::unique_ptr<CarryBuffer> Runner::make_carry(int token_count)
 std::unique_ptr<CarryBuffer> Runner::take_carry(int token_count)
 {
 	std::unique_ptr<CarryBuffer> carry;
-	if (!spare_carries_.empty()) {
-		carry = std::move(spare_carries_.back());
-		spare_carries_.pop_back();
+	if (!free_carries_.empty()) {
+		carry = std::move(free_carries_.back());
+		free_carries_.pop_back();
 	}
 	if (!carry || carry->max_token_count < token_count)
 		carry = make_carry(token_count);
@@ -352,14 +352,14 @@ void Runner::build_graph(BuiltGraph &graph, void *metadata, size_t metadata_byte
 	graph.ctx = ggml_init(params);
 	graph.gf = ggml_new_graph_custom(graph.ctx, node_count, false);
 	GraphBuilder builder{ graph,
-		ModelOps{ graph.ctx, hparams, token_count, wants_probes() ? &graph.named : nullptr }, hparams,
+		ModelOps{ graph.ctx, hparams, token_count, wants_tensors() ? &graph.named : nullptr }, hparams,
 		token_count, nullptr, false };
 	build(builder);
 	for (ggml_tensor *t : graph.outs)
 		ggml_build_forward_expand(graph.gf, t);
 	for (ggml_tensor *t : graph.stores)
 		ggml_build_forward_expand(graph.gf, t);
-	for (const auto &[name, t] : graph.named)  // probe copies of views (ModelOps::probe)
+	for (const auto &[name, t] : graph.named)  // watch copies of views (ModelOps::watch)
 		ggml_build_forward_expand(graph.gf, t);
 }
 
@@ -409,7 +409,7 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 	ggml_tensor *carried[c_n] = {};
 	std::unique_ptr<CarryBuffer> carry_buffer;
 
-	std::unique_ptr<Scratch> taken_scratch;  // the one that its graph is in, while it lets the CPU go
+	std::unique_ptr<Scratch> taken_scratch;  // the one that its graph is in, while it yields the CPU
 
 	StepRun(Runner &runner, KvCache &kv_cache, const StepInput &input, StepOutput &output,
 		Communicator *communicator, const StagePlan &plan)
@@ -424,18 +424,18 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 		for (int il = m.shard.first; il <= m.shard.last; il++)
 			has_attention = has_attention || !hp.is_recurrent(il);
 		index_shape = QsaInputs::shape(hp, n_past, T);
-		if (!runner.spare_vectors_.empty()) {
-			static_cast<StepVectors &>(*this) = std::move(runner.spare_vectors_.back());
-			runner.spare_vectors_.pop_back();
+		if (!runner.free_vectors_.empty()) {
+			static_cast<StepVectors &>(*this) = std::move(runner.free_vectors_.back());
+			runner.free_vectors_.pop_back();
 			StepVectors::clear();
 		}
 	}
 	~StepRun()
 	{
 		runner.give_scratch_back(*this);
-		runner.spare_vectors_.push_back(std::move(static_cast<StepVectors &>(*this)));
+		runner.free_vectors_.push_back(std::move(static_cast<StepVectors &>(*this)));
 		if (carry_buffer && carry_buffer->is_reused)
-			runner.spare_carries_.push_back(std::move(carry_buffer));
+			runner.free_carries_.push_back(std::move(carry_buffer));
 	}
 	StepRun(const StepRun &) = delete;
 	StepRun &operator=(const StepRun &) = delete;
@@ -454,7 +454,7 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 			runner.row_reader_.rows_for_step(kv.id, wanted, runner.device_, input.table_rows, rows);
 		if (!reads)
 			return false;
-		runner.clock_->count_row_reads(*reads);
+		runner.step_timer_->count_row_reads(*reads);
 		if (input.next_tokens && input.next_token_count > 0 && runner.row_reader_.can_read_ahead())
 			read_next_rows_ahead();
 		graph_inputs.data[in_embd] = rows[tab_embd].empty() ? nullptr : rows[tab_embd].data();
@@ -474,7 +474,7 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 		StepRows next;
 		step_rows(hp, m.tables, kv.tokens, input.next_token_count, next);
 		kv.tokens.resize(token_count);
-		runner.clock_->count_row_reads(runner.row_reader_.read_ahead(kv.id, next, runner.device_));
+		runner.step_timer_->count_row_reads(runner.row_reader_.read_ahead(kv.id, next, runner.device_));
 	}
 
 	StepShape shape() const
@@ -490,7 +490,7 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 			has_attention ? index_shape.n_new : 0, place, expert_count, flags };
 	}
 	// What a graph has besides its place: the first one reads the embeddings (1) or the stage before (2), and the
-	// last one makes the head's input or not (head_flags).
+	// last one produces the head's input or not (head_flags).
 	int flags_of(const Subgraph &subgraph) const
 	{
 		if (subgraph.kind == SubgraphKind::last)
@@ -514,7 +514,7 @@ struct Runner::StepExecutor {
 	virtual void read_output(BuiltGraph &graph, int index, std::vector<int32_t> &values) = 0;
 	// As the Communicator's, on the step's partial_sum. False: the step is left.
 	virtual bool exchange_sum(StepRun &step, const Subgraph &subgraph) = 0;
-	virtual void hand_on(StepRun &step) = 0;
+	virtual void give_stage_output(StepRun &step) = 0;
 	virtual void give_handoff(StepRun &step) = 0;
 	virtual bool wait_for_handoff(StepRun &step) = 0;
 	virtual int choose_own_experts(StepRun &step) = 0;  // of the router's choice: how many a token at most
@@ -599,7 +599,7 @@ struct Runner::ComputingExecutor final : Runner::StepExecutor {
 	bool begin_keeping(StepRun &step) override
 	{
 		return runner.graph_cache_->begin(
-			step.kv, step.shape(), !runner.wants_probes(), step.input.next_has_same_size);
+			step.kv, step.shape(), !runner.wants_tensors(), step.input.next_has_same_size);
 	}
 	bool read_data(StepRun &step) override { return step.read_data(); }
 	std::unique_ptr<CarryBuffer> take_carry(StepRun &step) override
@@ -655,30 +655,31 @@ struct Runner::ComputingExecutor final : Runner::StepExecutor {
 	{
 		if (!step.communicator)
 			return true;
-		const size_t own_floats = (size_t)subgraph.ar->own * step.T;
-		if (!runner.clock_->let_go([&] {
-			return step.communicator->exchange_sum(subgraph.ar_number, step.partial_sum, own_floats);
-		}) || !step.communicator->finish_sum(subgraph.ar_number, step.partial_sum))
+		const size_t own_floats = (size_t)subgraph.allreduce->own * step.T;
+		if (!runner.step_timer_->settle_and_wait([&] {
+			return step.communicator->exchange_sum(subgraph.allreduce_number, step.partial_sum, own_floats);
+		}) || !step.communicator->finish_sum(subgraph.allreduce_number, step.partial_sum))
 			return false;
 		if (own_floats && step.T > 1)
 			put_token_by_token(step.partial_sum, step.shares, own_floats, step.plan.P, step.T);
 		return true;
 	}
 
-	void hand_on(StepRun &step) override
+	void give_stage_output(StepRun &step) override
 	{
-		runner.clock_->let_output_go();
-		step.communicator->hand_on(step.output.hidden_state);
+		runner.step_timer_->let_output_go();
+		step.communicator->give_stage_output(step.output.hidden_state);
 	}
 	void give_handoff(StepRun &step) override
 	{
-		runner.clock_->let_output_go();
+		runner.step_timer_->let_output_go();
 		step.communicator->give_handoff(std::move(step.partial_sum));
 	}
 	bool wait_for_handoff(StepRun &step) override
 	{
-		return runner.clock_->let_go([&] { return step.communicator->wait_for_handoff(step.partial_sum); }) &&
-			step.communicator->finish_sum(handoff_number, step.partial_sum);
+		return runner.step_timer_->settle_and_wait([&] {
+			return step.communicator->wait_for_handoff(step.partial_sum);
+		}) && step.communicator->finish_sum(handoff_number, step.partial_sum);
 	}
 
 	int choose_own_experts(StepRun &step) override
@@ -734,7 +735,7 @@ struct Runner::SizingExecutor final : Runner::StepExecutor {
 	void read_output(BuiltGraph &, int, std::vector<float> &) override {}
 	void read_output(BuiltGraph &, int, std::vector<int32_t> &) override {}
 	bool exchange_sum(StepRun &, const Subgraph &) override { return true; }
-	void hand_on(StepRun &) override {}
+	void give_stage_output(StepRun &) override {}
 	void give_handoff(StepRun &) override {}
 	bool wait_for_handoff(StepRun &) override { return true; }
 	int choose_own_experts(StepRun &) override { return sizing.expert_count; }
@@ -785,28 +786,29 @@ void Runner::run_graph(StepRun &step, BuiltGraph &graph, uint64_t build_began_at
 	set_inputs(step, graph);
 	graph.ran = true;
 	CpuTurn *turn = step.input.cpu_turn;
-	// A graph that is not kept lies in the scratch, so the step takes the scratch along as it lets the CPU go.
+	// A graph that is not kept lies in the scratch, so the step takes the scratch along as it yields the CPU.
 	const bool is_in_scratch = graph.buf == nullptr;
-	clock_->compute_graph(build_began_at, turn && turn->backend ? turn->backend : backend_, graph.gf, turn, [&] {
+	step_timer_->compute_graph(
+		build_began_at, turn && turn->backend ? turn->backend : backend_, graph.gf, turn, [&] {
 		if (is_in_scratch && !step.taken_scratch)
 			step.taken_scratch = std::move(scratch_);
 	});
-	tell_probes(graph);
+	give_watched_tensors(graph);
 }
 
-void Runner::tell_probes(const BuiltGraph &graph)
+void Runner::give_watched_tensors(const BuiltGraph &graph)
 {
 	for (const auto &[name, tensor] : graph.named) {
 		if (tensor->type != GGML_TYPE_F32 || !ggml_is_contiguous(tensor))
 			throw std::runtime_error(std::format("probe {} is not contiguous f32", name));
-		Probe probe{ name, { tensor->ne[0], tensor->ne[1], tensor->ne[2], tensor->ne[3] },
+		WatchedTensor watched_tensor{ name, { tensor->ne[0], tensor->ne[1], tensor->ne[2], tensor->ne[3] },
 			std::vector<float>(ggml_nelements(tensor)) };
-		ggml_backend_tensor_get(tensor, probe.data.data(), 0, ggml_nbytes(tensor));
-		watch_->on_probe(std::move(probe));
+		ggml_backend_tensor_get(tensor, watched_tensor.data.data(), 0, ggml_nbytes(tensor));
+		watch_->on_tensor(std::move(watched_tensor));
 	}
 }
 
-void Runner::work_outside_step(const std::function<uint64_t()> &work) { clock_->work_outside_step(work); }
+void Runner::work_outside_step(const std::function<uint64_t()> &work) { step_timer_->work_outside_step(work); }
 
 void Runner::check_step(const KvCache &kv_cache, const StepInput &input, const Communicator *communicator) const
 {
@@ -829,7 +831,7 @@ void Runner::check_step(const KvCache &kv_cache, const StepInput &input, const C
 void Runner::run_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator)
 {
 	ComputingExecutor executor(*this);
-	carry_out_step(kv_cache, input, output, communicator, executor);
+	execute_step(kv_cache, input, output, communicator, executor);
 }
 
 namespace {
@@ -837,7 +839,7 @@ namespace {
 // While steps are sized nothing is exchanged.
 struct NoOtherNodes final : Communicator {
 	bool exchange_sum(uint32_t, std::vector<float> &, size_t) override { return true; }
-	void hand_on(const std::vector<float> &) override {}
+	void give_stage_output(const std::vector<float> &) override {}
 	void give_handoff(std::vector<float> &&) override {}
 	bool wait_for_handoff(std::vector<float> &) override { return true; }
 };
@@ -849,17 +851,17 @@ void Runner::size_step(KvCache &kv_cache, const StepInput &input, Sizing &sizing
 	SizingExecutor executor(*this, sizing);
 	NoOtherNodes others;
 	StepOutput output;
-	carry_out_step(kv_cache, input, output, &others, executor);
+	execute_step(kv_cache, input, output, &others, executor);
 }
 
-void Runner::carry_out_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator,
+void Runner::execute_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator,
 	StepExecutor &executor)
 {
 	const uint64_t began_at = device_ns();
 	check_step(kv_cache, input, communicator);
 	const std::shared_ptr<const StagePlan> step_plan = plan();  // the step keeps it if the model changes
 	StepRun step(*this, kv_cache, input, output, communicator, *step_plan);
-	clock_->begin(input.token_count);
+	step_timer_->begin(input.token_count);
 	step.keeps_graphs = executor.begin_keeping(step);
 	struct StepEnd {  // however the step ends
 		Runner &runner;
@@ -868,18 +870,18 @@ void Runner::carry_out_step(KvCache &kv_cache, const StepInput &input, StepOutpu
 		~StepEnd()
 		{
 			runner.graph_cache_->end(kv_cache_id);
-			output.times = runner.clock_->times;
+			output.times = runner.step_timer_->times;
 		}
 	} end{ *this, kv_cache.id, output };
 	if (!step.prepare(executor) || !walk_subgraphs(step, executor, began_at)) {
 		output.is_left = true;
 		return;
 	}
-	clock_->end();
+	step_timer_->end();
 	kv_cache.n_past += step.T;
 }
 
-// What the step goes on with is read back. What the stage hands on, besides the handoff's sum, leaves at once.
+// What the step goes on with is read back. The stage output, besides the handoff's sum, leaves at once.
 void Runner::read_outputs(StepRun &step, StepExecutor &executor, const Subgraph &subgraph, BuiltGraph &graph)
 {
 	switch (subgraph.kind) {
@@ -901,12 +903,12 @@ void Runner::read_outputs(StepRun &step, StepExecutor &executor, const Subgraph 
 	default:
 		executor.read_output(graph, 0, step.partial_sum);
 	}
-	if (subgraph.gives_handed) {
-		const int handed = (int)graph.outs.size() - 2;
-		executor.read_output(graph, handed, step.output.hidden_state);
-		executor.read_output(graph, handed + 1, step.added);
+	if (subgraph.gives_stage_output) {
+		const int stage_output = (int)graph.outs.size() - 2;
+		executor.read_output(graph, stage_output, step.output.hidden_state);
+		executor.read_output(graph, stage_output + 1, step.added);
 		step.output.hidden_state.insert(step.output.hidden_state.end(), step.added.begin(), step.added.end());
-		executor.hand_on(step);
+		executor.give_stage_output(step);
 	}
 }
 
@@ -918,9 +920,9 @@ bool Runner::walk_subgraphs(StepRun &step, StepExecutor &executor, uint64_t bega
 	if (step.carry_buffer)
 		for (int k = 0; k < c_n; k++)
 			step.carried[k] = step.carry_buffer->values[k];
-	clock_->count_setup(began_at);
-	if (step.plan.handed_in) {
-		step.partial_sum.assign((size_t)step.plan.handed_in->value(step.plan.P) * step.T, 0.0f);
+	step_timer_->count_setup(began_at);
+	if (step.plan.incoming_handoff) {
+		step.partial_sum.assign((size_t)step.plan.incoming_handoff->sum(step.plan.P) * step.T, 0.0f);
 		if (!executor.wait_for_handoff(step))
 			return false;
 	}
@@ -949,9 +951,9 @@ bool Runner::walk_subgraphs(StepRun &step, StepExecutor &executor, uint64_t bega
 				watch_->on_routed(subgraph.il, step.experts);
 			own_expert_count = executor.choose_own_experts(step);
 		}
-		if (subgraph.ar && !executor.exchange_sum(step, subgraph))
+		if (subgraph.allreduce && !executor.exchange_sum(step, subgraph))
 			return false;
-		if (subgraph.hands_on)
+		if (subgraph.is_handoff)
 			executor.give_handoff(step);
 	}
 	if (watch_)
@@ -979,10 +981,10 @@ std::unique_ptr<BuiltGraph> Runner::make_head_graph(int token_count)
 }
 
 // The graph is kept for the next call with as many tokens. An allocator of its own places it, for another step's graph
-// may lie in the scratch: that step let the CPU go in the middle of it.
+// may lie in the scratch: that step yielded the CPU in the middle of it.
 void Runner::compute_head(const float *input, int token_count, std::vector<float> &logits)
 {
-	if (!head_graph_ || head_token_count_ != token_count || head_has_probes_ != wants_probes()) {
+	if (!head_graph_ || head_token_count_ != token_count || head_has_watched_tensors_ != wants_tensors()) {
 		head_graph_.reset();
 		std::unique_ptr<BuiltGraph> graph = make_head_graph(token_count);
 		ggml_backend_buffer_type_t buffer_type = ggml_backend_get_default_buffer_type(backend_);
@@ -993,13 +995,13 @@ void Runner::compute_head(const float *input, int token_count, std::vector<float
 		graph->bytes = graph->mem.size() + move_out(*graph, to_place, buffer_type, allocator);
 		head_graph_ = std::move(graph);
 		head_token_count_ = token_count;
-		head_has_probes_ = wants_probes();
+		head_has_watched_tensors_ = wants_tensors();
 	}
 	BuiltGraph &graph = *head_graph_;
-	clock_->compute_outside_step(backend_, graph.gf, token_count,
+	step_timer_->compute_outside_step(backend_, graph.gf, token_count,
 		[&] { ggml_backend_tensor_set(graph.in[in_cur], input, 0, ggml_nbytes(graph.in[in_cur])); }, [&] {
 		read_tensor(graph.outs[0], logits);
-		tell_probes(graph);
+		give_watched_tensors(graph);
 	});
 }
 

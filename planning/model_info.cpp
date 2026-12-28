@@ -20,8 +20,8 @@
 //   options: [--division F1,F2,..] [--n-ctx N] [--shards-per-node C] [--graph-cap MIB|none] [--memory MIB]
 //            [--socket-max RMEM,WMEM] [--set NAME=VALUE]..
 //
-// - A layout is of the compute node the system is sized for (device::duo256m) on the default network, with the memory
-//   and the socket limits the options give. Without them nothing is refused for its memory or its sockets.
+// - A layout is of the compute node the system is sized for (device::make_duo256m) on the default network, with the
+//   memory and the socket limits the options give. Without them nothing is refused for its memory or its sockets.
 // - --division gives the first layer of each stage after the first (runtime::parse_division). Without it the budget
 //   divides the layers.
 // - --set gives a setting; the others are the defaults, then the times that follow from the network.
@@ -154,7 +154,7 @@ Options parse_options(int argc, char **argv)
 
 // What a layout's budget is reckoned for: every node's device, and the network with that device's core.
 struct Hardware {
-	device::DeviceSpec node = device::duo256m();
+	device::DeviceSpec node = device::make_duo256m();
 	device::NetworkSpec network;
 
 	explicit Hardware(const Options &options)
@@ -352,14 +352,15 @@ int print_sim_profile(const Options &options)
 		for (const AllreduceSpec &allreduce : stage.allreduces)
 			std::println("allreduce {} {} {}", node.stage_index, allreduce.own * sizeof(float),
 				allreduce.added * sizeof(float));
-		max_weights = std::max(max_weights, node.stage.held);
+		max_weights = std::max(max_weights, node.stage.weights);
 		max_tables = std::max(max_tables, node.stage.tables);
 	}
 	std::println("stage_ms {}", stage_ms);
 	std::println("step_ms {:.3f}", max_stage_ms);
 	std::println("head_ms {:.3f}", read_ms(speeds, data.head_rows.read));
-	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}", data.hand_token,
-		data.hand_token, data.handoff_token, data.embd_token, hparams.n_vocab);
+	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}",
+		data.stage_output_bytes_per_token, data.stage_output_bytes_per_token, data.handoff_bytes_per_token,
+		data.embd_bytes_per_token, hparams.n_vocab);
 	std::println("shard_mb {:.3f}\ntables_mb {:.3f}", max_weights / 1e6, max_tables / 1e6);
 	// a token reads one row of the embedding table, and one of the PLE table for each of its ple_heads
 	const uint64_t ple_heads = data.rows_raw_ple ? (uint64_t)hparams.ple_heads : 0;
@@ -393,14 +394,14 @@ int print_model_data(const Options &options)
 void print_stage_lines(const Budget &budget, int G, int P)
 {
 	for (const NodeBudget &node : budget.node) {
-		const uint64_t loading_pages = node.loading() - node.stage.held - node.stage.load_bytes() -
-			node.network - node.tables - node.pulling - fixed_loading;
+		const uint64_t loading_page_tables_bytes = node.loading() - node.stage.weights -
+			node.stage.load_bytes() - node.network - node.bookkeeping - node.pulling - fixed_loading;
 		std::print("stage {} {} {} {} {}", G, P, node.stage_index, node.first, node.last);
-		for (uint64_t bytes : { node.stage.held, node.stage.experts, node.stage.kv_cache, node.values_kept,
-			     node.values_in_flight, node.graphs, node.network, node.for_peers, node.tables,
-			     node.pulling, node.stage.scratch, fixed_running, node.pages(), node.stage.load_bytes(),
-			     fixed_loading, loading_pages, node.running(), node.loading(), node.peak(), node.stage.read,
-			     node.stage.tables })
+		for (uint64_t bytes : { node.stage.weights, node.stage.experts, node.stage.kv_cache, node.values_kept,
+			     node.values_in_flight, node.graphs, node.network, node.for_peers, node.bookkeeping,
+			     node.pulling, node.stage.scratch, fixed_running, node.page_tables_bytes(),
+			     node.stage.load_bytes(), fixed_loading, loading_page_tables_bytes, node.running(),
+			     node.loading(), node.peak(), node.stage.read, node.stage.tables })
 			std::print(" {}", bytes);
 		std::println();
 	}

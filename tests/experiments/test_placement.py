@@ -25,7 +25,7 @@ def stages(N, S, P):
 class Place(unittest.TestCase):
     def check(self, cpus, N, S, P, requesters):
         spread = order(cpus, host64(), "spread")
-        thread, most = place(spread, N, S, P, requesters)
+        thread, max_per_thread = place(spread, N, S, P, requesters)
         n = N + requesters
         self.assertEqual(len(thread), n)
         self.assertTrue(set(thread) <= set(cpus))
@@ -40,18 +40,18 @@ class Place(unittest.TestCase):
                 on[thread[i]] = on.get(thread[i], 0) + 1
             self.assertLessEqual(max(on.values()), math.ceil(len(ns) / len(cpus)), f"stage {g} unevenly spread")
             worst = max(worst, max(on.values()))
-        self.assertEqual(most, worst)
-        return thread, most
+        self.assertEqual(max_per_thread, worst)
+        return thread, max_per_thread
 
     def test_seven_threads_one_per_core(self):
         # 240 nodes of 14 stages of 16 and a requester on 7 threads: 35 processes a thread at most
-        thread, most = self.check(parse_list("1-7"), 240, 224, 16, 1)
+        thread, max_per_thread = self.check(parse_list("1-7"), 240, 224, 16, 1)
         self.assertEqual(max(thread.count(t) for t in range(1, 8)), 35)
-        self.assertEqual(most, 5)       # stage 0: 32 nodes on 7 threads
+        self.assertEqual(max_per_thread, 5)       # stage 0: 32 nodes on 7 threads
 
     def test_twenty_three_threads_512_nodes(self):
-        _, most = self.check(parse_list("1-23"), 512, 224, 16, 4)
-        self.assertEqual(most, 3)       # stages 0-3: 48 nodes on 23 threads
+        _, max_per_thread = self.check(parse_list("1-23"), 512, 224, 16, 4)
+        self.assertEqual(max_per_thread, 3)       # stages 0-3: 48 nodes on 23 threads
 
     def test_fewer_than_threads(self):
         # one process a thread, in the spread order: one thread of every core first

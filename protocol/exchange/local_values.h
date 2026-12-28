@@ -22,20 +22,20 @@
 
 namespace protocol {
 
-// The parts of a node that hold values. Each gives its values to other nodes, and has a FetchTable of its own for what
-// it lacks (Fetcher).
-enum class LocalStore : uint8_t {
+// The parts of a node that hold values. Each provides its values to other nodes, and has a FetchTable of its own for
+// what it lacks (Fetcher).
+enum class LocalPlace : uint8_t {
 	weights,  // the ranges of weights and tables in its storage
 	logs,     // the requests' logs and headers in its storage
-	run,      // the values of the lane's run: held in memory, made on demand, or table rows read by its tokens
+	run,      // the values of the lane's run: held in memory, produced on demand, or table rows read by its tokens
 };
-constexpr std::array all_local_stores{ LocalStore::weights, LocalStore::logs, LocalStore::run };
-constexpr size_t local_store_count = all_local_stores.size();
+constexpr std::array all_local_places{ LocalPlace::weights, LocalPlace::logs, LocalPlace::run };
+constexpr size_t local_place_count = all_local_places.size();
 
-// Whether the store takes a piece of this value or an answer about it, if it asked for it. weights: a value of no
+// Whether the local place takes a piece of this value or an answer about it, if it asked for it. weights: a value of no
 // request. logs: a request or a token that the stored headers lack. run: a value of the lane's request that neither the
 // run nor the stored headers have.
-bool accepts_name(LocalStore store, const ValueName &name, const Lane &lane, const RequestHeaders &headers);
+bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, const RequestHeaders &headers);
 
 class LocalValues {
 public:
@@ -45,25 +45,26 @@ public:
 	// The lane's run was replaced (nullptr: it ended).
 	void on_run_changed(OnDemandValues *on_demand_values) { on_demand_values_ = on_demand_values; }
 
-	// The store to ask for a name (nullopt: none has the value or will have it). Weights and tables have a store of
-	// their own. For a value of a request, in this order: the run, if it has the value or can have it read; the
-	// logs, if the value is in storage or already read from it; the run, if the lane computes this request.
-	std::optional<LocalStore> find_store(const ValueName &name) const;
+	// The local place to ask for a name (nullopt: none has the value or will have it). Weights and tables have a
+	// store of their own. For a value of a request, in this order: the run, if it has the value or can have it
+	// read; the logs, if the value is in storage or already read from it; the run, if the lane computes this
+	// request.
+	std::optional<LocalPlace> find_local_place(const ValueName &name) const;
 	// The value's bytes, shared with its pieces on the uplink (nullptr: they are not in memory). Of what was read
 	// from storage, only what was read for this priority.
-	RunValues::Bytes find_bytes(LocalStore store, const ValueName &name, Priority priority) const;
+	RunValues::Bytes find_bytes(LocalPlace local_place, const ValueName &name, Priority priority) const;
 	// Whether the value can be read from storage when asked for. weights: the storage holds the whole object. logs:
 	// the value, or for a slice the whole value, was given to the storage, written or not. run: the value is table
 	// rows, the storage holds the tables, and the tokens of the rows are here.
-	bool is_in_storage(LocalStore store, const ValueName &name) const;
-	// Whether the run makes the value once it is asked for, so that this node can answer that it holds it. This is
-	// so for the head's partial sum of this node's shard, with the weights loaded. The name must be of the lane's
-	// request, which is not checked here (find_store checks it).
-	bool can_produce_on_demand(LocalStore store, const ValueName &name) const;
-	// Whether the store has or will have a value that is not in memory: it is in storage, or, for the run, it is
-	// made on demand, or the run will come to it as it computes or gets a token (Graph::will_produce).
-	bool will_hold(LocalStore store, const NodeRecord &node_record, const ValueName &name) const;
-	// While this is the same, no name of the store for which will_hold() was true has become false.
+	bool is_in_storage(LocalPlace local_place, const ValueName &name) const;
+	// Whether the run produces the value once it is asked for, so that this node can answer that it holds it. This
+	// is so for the head's partial sum of this node's shard, with the weights loaded. The name must be of the
+	// lane's request, which is not checked here (find_local_place checks it).
+	bool can_produce_on_demand(LocalPlace local_place, const ValueName &name) const;
+	// Whether the local place has or will have a value that is not in memory: it is in storage, or, for the run, it
+	// is produced on demand, or the run will come to it as it computes or gets a token (Graph::will_produce).
+	bool will_hold(LocalPlace local_place, const NodeRecord &node_record, const ValueName &name) const;
+	// While this is the same, no name of the local place for which will_hold() was true has become false.
 	struct WillHoldKey {
 		int32_t shard = no_shard;
 		bool is_loaded = false;
@@ -73,14 +74,15 @@ public:
 		uint64_t placement_version = 0;
 		bool operator==(const WillHoldKey &) const = default;
 	};
-	WillHoldKey make_will_hold_key(LocalStore store, const NodeRecord &node_record) const;
+	WillHoldKey make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const;
 
 	// Node `asker` asks for a value that is not in memory. A stored value is queued to be read. A value the run
-	// makes on demand becomes a job, and so do table rows that lack a token (OnDemandValues::record_ask).
-	void request_value(LocalStore store, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
-	// Pieces of the value were given to node `asker`. What was read from storage is held a while longer, and a
-	// value made on demand counts as asked for again.
-	void record_provided(LocalStore store, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
+	// produces on demand becomes a job, and so do table rows that lack a token (OnDemandValues::record_ask).
+	void record_ask(LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
+	// Pieces of the value were provided to node `asker`. What was read from storage is held a while longer, and a
+	// value produced on demand counts as asked for again.
+	void record_provided(
+		LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
 	// Queues the table rows asked for whose last token has come, drops what was read and is not needed any more,
 	// then starts the queued reads: of the logs' values and the table rows first, then of the weights.
 	void start_reads(uint64_t now);

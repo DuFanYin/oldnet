@@ -104,7 +104,7 @@ TEST(faults_of_a_node_last_from_their_begin_to_their_end)
 		cluster->run_until(s_to_ns(2.6));
 		CHECK(cluster->is_running(4), kind);
 		// Going off adds one, and so does starting.
-		CHECK(node.device.life == (goes_off ? 3u : 1u), kind);
+		CHECK(node.device.power_epoch == (goes_off ? 3u : 1u), kind);
 	}
 }
 
@@ -313,8 +313,8 @@ TEST(faults_freeze_loses_what_arrives_and_stop_keeps_it)
 	Run frozen({ "--fault", "freeze:4@10-14" });
 	stopped.until(13.9);
 	frozen.until(13.9);
-	CHECK(!stopped.sim->nodes[4].device.held_datagrams.empty());
-	CHECK(frozen.sim->nodes[4].device.held_datagrams.empty());
+	CHECK(!stopped.sim->nodes[4].device.waiting_datagrams.empty());
+	CHECK(frozen.sim->nodes[4].device.waiting_datagrams.empty());
 	CHECK(!frozen.sim->is_running(4));
 	frozen.until(80);
 	CHECK(frozen.sim->is_running(4));
@@ -323,7 +323,7 @@ TEST(faults_freeze_loses_what_arrives_and_stop_keeps_it)
 
 // A read of a node's storage that fails (`unread`). There are two stages of one shard; nodes 1 and 3 are on stage 1.
 // Node 3 is off from 8 s to 12 s, so its log is shorter than node 1's. It asks node 1 for what it lacks, and node 1
-// reads that from its log. The first such read fails. Node 1's storage is emptied and its process started again at
+// reads that from its log. The first such read fails. Node 1's storage is wiped and its process restarted at
 // once, as after a wipe, and it pulls its shard from node 3. The request is done all the same.
 // Meanwhile node 1 fills its log from node 3. It gets the outputs of stage 0, but none of its own: it has no weights to
 // make them.
@@ -345,15 +345,15 @@ TEST(faults_unread_empties_the_storage_and_the_request_is_still_done)
 	};
 	run.until(12);
 	CHECK(cluster.wiped_storage_count == 0);
-	CHECK(node.device.life == 1);
+	CHECK(node.device.power_epoch == 1);
 	CHECK(logged(0) > 5);
 	CHECK(logged(1) > 5);
 
 	run.until(14);
 	CHECK(cluster.wiped_storage_count == 1);
 	CHECK(cluster.self_emptied_storage_count == 1);
-	CHECK(node.device.life == 3);
-	CHECK(node.device.power == Power::up);
+	CHECK(node.device.power_epoch == 3);
+	CHECK(node.device.power == Power::running);
 	CHECK(node.storage.shards.empty());
 	CHECK(logged(0) > 5);
 	CHECK(logged(1) == 0);
@@ -545,7 +545,7 @@ TEST(faults_that_power_off_a_node_before_its_start_keep_it_off)
 			CHECK(cluster->is_running(node.device.id), fault + " " + node.device.name());
 			CHECK(node.device.booted_at == s_to_ns(0.05), fault + " " + node.device.name());
 			// Going off adds one, and so does starting.
-			CHECK(node.device.life == 2, fault + " " + node.device.name());
+			CHECK(node.device.power_epoch == 2, fault + " " + node.device.name());
 		}
 	}
 }
@@ -563,7 +563,7 @@ TEST(faults_that_stop_a_node_before_its_start_delay_it_to_the_resume)
 		for (const SimulatedNode &node : cluster->nodes) {
 			CHECK(cluster->is_running(node.device.id), fault + " " + node.device.name());
 			CHECK(node.device.booted_at == s_to_ns(0.15), fault + " " + node.device.name());
-			CHECK(node.device.life == 1, fault + " " + node.device.name());
+			CHECK(node.device.power_epoch == 1, fault + " " + node.device.name());
 		}
 	}
 }

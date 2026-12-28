@@ -14,7 +14,7 @@ namespace planning {
 // The stage with the last layer also has the head's mix.
 struct StageCost {
 	int layers = 0;
-	uint64_t held = 0, experts = 0, read = 0, tables = 0;
+	uint64_t weights = 0, experts = 0, read = 0, tables = 0;
 	uint64_t kv_cache = 0;  // one request's
 	bool ple = false;       // the stage has the PLE layer
 	uint64_t scratch = 0;

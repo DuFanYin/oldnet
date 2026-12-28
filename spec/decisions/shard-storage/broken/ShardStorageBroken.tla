@@ -14,7 +14,7 @@ ReportsOneShardBesidesHome(n) ==
         ELSE {CHOOSE q \in besides_home : \A p \in besides_home : q <= p})
 
 \* a node's storage is taken to hold what the layout has it hold, whatever the node says
-HeardStoredShardsByLayout(n) == IF IsBelievedUp(n) THEN {HomeShard(n)} ELSE {}
+HeardStoredShardsByLayout(n) == IF IsBelievedRunning(n) THEN {HomeShard(n)} ELSE {}
 
 \* a node leaves its shard for another whether or not one stays there
 AlwaysSpared(n, q) == TRUE

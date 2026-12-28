@@ -17,7 +17,7 @@ struct ChosenCandidate {
 // Add the candidates one at a time, each with a preference (0: not a candidate). Only those with the highest preference
 // seen are kept. choose() takes one of them, in this order:
 // - the node asked last, so that a value keeps coming from one node;
-// - the asker's counterpart, which spreads the askers of a value over the nodes that make it;
+// - the asker's counterpart, which spreads the askers of a value over the nodes that produce it;
 // - the one at index `rotation_offset` modulo their number, which spreads the askers without a counterpart here.
 class CandidateChoice {
 public:

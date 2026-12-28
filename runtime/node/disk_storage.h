@@ -8,7 +8,7 @@
 //                   digest, 8
 //   requests        the requests' marks (RequestMark), 20 bytes each, little-endian: the requester, the number, the
 //                   first token's step, how many tokens to generate, and the digest of these, 4 each
-//   emptied         a mark: whoever finds it as it starts empties the storage first
+//   emptied         a mark: whoever finds it as it starts wipes the storage first
 //
 // What a kill cut short, at the end of a log or of the marks, is cut off as the process starts.
 //
@@ -32,9 +32,9 @@
 
 namespace runtime {
 
-// Each read and each write is a request to the storage's thread, of the tier of what waits for it, so the loop never
-// waits for the storage. A write that fails is as bad as a value that cannot be read: the storage is emptied, and the
-// process starts again.
+// Each read and each write is a job to the storage's thread, of the tier of what waits for it, so the loop never
+// waits for the storage. A write that fails is as bad as a value that cannot be read: the storage is wiped, and the
+// process restarts.
 class DiskStorage final : public protocol::NodeStorage {
 public:
 	// What the storage calls, given before anything is asked of it.
@@ -72,14 +72,14 @@ public:
 	void raise_incarnation(uint32_t incarnation) override;
 	void read_range(const protocol::ValueName &range, uint64_t offset, size_t bytes) override;
 	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data) override;
-	void mark_object_stored(const protocol::ValueName &whole) override;
+	void record_object_stored(const protocol::ValueName &object) override;
 	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens) override;
 	void append_log(const protocol::LogId &log, const protocol::ValueName &name,
 		std::shared_ptr<const std::vector<char>> bytes) override;
 	void read_log(const protocol::LogId &log, const protocol::ValueName &name, bool step) override;
 	void drop_log(const protocol::LogId &log) override;
 	void write_mark(const protocol::RequestMark &mark) override;
-	// From any thread. The storage is marked to be emptied, and the process starts again. The next process empties
+	// From any thread. The storage is marked to be wiped, and the process restarts. The next process wipes
 	// it before it reads anything, however this one ends: so no thread is left that could write into it. From here
 	// on nothing more is written, and nothing is told.
 	void wipe_and_restart() override;
@@ -92,7 +92,7 @@ private:
 	};
 	struct UnwrittenValue {
 		std::shared_ptr<const std::vector<char>> bytes;
-		uint64_t request = 0;  // its write, to the storage's thread
+		uint64_t job = 0;  // its write, to the storage's thread
 	};
 
 	std::string log_path(const protocol::LogId &log) const;
@@ -101,7 +101,7 @@ private:
 	void load_log_index();
 	void load_marks();
 
-	uint64_t ask(protocol::StorageTier tier, std::function<StorageWork()> start, std::function<void()> done);
+	uint64_t add_job(protocol::StorageTier tier, std::function<StorageWork()> start, std::function<void()> done);
 	void on_write_failed(const std::string &what);
 	StorageWork write_log_value(
 		const protocol::LogId &log, const protocol::ValueName &name, const std::vector<char> &bytes);

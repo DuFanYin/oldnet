@@ -10,7 +10,7 @@
 // calibrate's lines. --layers: the shard's layers, if not its stage's. --start-at: when the first step starts, ns of
 // CLOCK_MONOTONIC, for several programs to step at once. --ops: each op as it was charged (OpTrace), with --meter the
 // bytes that a counter file went up by. --graphs: each graph kept, and the budget's size of it, which must be the same.
-// It prints a header, then a line a step. hash: of all that the step gives: what the stage hands on and its partial sum
+// It prints a header, then a line a step. hash: of all that the step gives: the stage output and its partial sum
 // of the handoff, or the head's input.
 //
 // The host's CPU must not idle while its node sleeps, for it clocks down: run a burner on it at the lowest priority.
@@ -392,8 +392,8 @@ struct HostTimes {
 struct DoneStep {
 	int number = 0, token_count = 0;
 	HostTimes host;
-	uint64_t head_ns = 0;       // the head's rows, after a step of one token
-	uint64_t handed_on_ns = 0;  // when it handed on, since it began (0: it did not)
+	uint64_t head_ns = 0;             // the head's rows, after a step of one token
+	uint64_t stage_output_at_ns = 0;  // when it gave the stage output, since it began (0: it did not)
 	PadCounts device;
 	GraphStats graphs;
 };
@@ -438,7 +438,7 @@ StepLine line_of(const DoneStep &step, const StepOutput &output, const StandInCo
 		.put("head_ns", step.head_ns)
 		.put("ahead_ops", device.ahead_ops)
 		.put("storage_wait_ns", device.storage_wait_ns)
-		.put("handed_ns", step.handed_on_ns);
+		.put("handed_ns", step.stage_output_at_ns);
 	return line;
 }
 
@@ -457,7 +457,7 @@ public:
 		  tokens_(stand_in_tokens(
 			  (size_t)options.prompt_tokens + (size_t)options.decode_steps, model.hp.n_vocab)),
 		  hidden_state_(stand_in_hidden_state(
-			  (size_t)handed_floats(model.shard.shard_hparams, model.shard.P) * chunk_len))
+			  (size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P) * chunk_len))
 	{
 	}
 	bool is_done() const { return position_ == (int)tokens_.size(); }
@@ -472,7 +472,7 @@ public:
 		done.number = number_++;
 		done.token_count = token_count();
 		const StepInput input = next_input();
-		others_.handed_on_at = 0;
+		others_.stage_output_at = 0;
 		const HostTimes began = HostTimes::now();
 		runner_.run_step(kv_cache_, input, output_, has_others_ ? &others_ : nullptr);
 		done.host = HostTimes::now().since(began);
@@ -487,7 +487,7 @@ public:
 			runner_.compute_head(head_input.data(), 1, logits_);
 			done.head_ns = device_ns() - head_began;
 		}
-		done.handed_on_ns = others_.handed_on_at ? others_.handed_on_at - began.wall_ns : 0;
+		done.stage_output_at_ns = others_.stage_output_at ? others_.stage_output_at - began.wall_ns : 0;
 		position_ += done.token_count;
 		return done;
 	}

@@ -128,7 +128,8 @@ uint64_t Loop::next_due_at() const
 std::vector<int> Loop::wait_for_events(uint64_t until)
 {
 	const uint64_t now = device_ns();
-	const uint64_t wait_ns = until > now ? host_span(until - now) : 0;  // the device's time, as the kernel waits it
+	const uint64_t wait_ns =
+		until > now ? host_duration(until - now) : 0;  // the device's time, as the kernel waits it
 	const timespec timeout{ (time_t)(wait_ns / 1000000000), (long)(wait_ns % 1000000000) };
 	epoll_event events[max_events];
 	const int count = epoll_pwait2(epoll_, events, max_events, &timeout, nullptr);

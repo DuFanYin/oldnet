@@ -2,7 +2,7 @@
 
   1   gone: every node takes those destroyed as failed, F after the last word of each (link.last_word_s old as they
       went), whoever they are and however many
-  2   filled: each node works out the same matching of the nodes to spare to the shards with no node, once a meeting
+  2   filled: each node works out the same matching of the nodes to spare to the shards with no node, once a gossip
       period C, and goes if it is matched: a shard on average after C / 2, the last of v after C v / (v + 1). First go
       those that store the shard, then any
   3   the weights pulled: of a block of c shards left with m storers, the c - m nodes from outside ask those m: the
@@ -32,12 +32,12 @@ CELLS = {
 
 
 class World:
-    def __init__(s, k, c=facts.STORE):
+    def __init__(s, k, c=facts.SHARDS_PER_NODE):
         s.G, s.P, s.S = facts.layout()
         s.N = s.S * k
         starts = survival.block_starts(s.S, c)
         s.block = [b for b in range(len(starts) - 1) for _ in range(starts[b], starts[b + 1])]
-        s.F, s.C, s.R = link.settings()["failure_timeout_ms"] / 1e3, link.meet_s(), link.load_s()
+        s.F, s.C, s.R = link.settings()["failure_timeout_ms"] / 1e3, link.gossip_interval_s(), link.load_s()
 
 
 def draw(w, f, rng):
@@ -105,7 +105,7 @@ def cell(w, f, n=DRAWS, seed=7):
 
 def pulls_storing(k, f, c, n=DRAWS, seed=1):
     """Each node storing c shards, a share f of S k destroyed at random: of the feasible kill sets, the weights
-    pulled (a block of m nodes left covers min(m, c) of its empty shards; the rest come from outside and pull) and the
+    pulled (a block of m nodes left covers min(m, c) of its vacant shards; the rest come from outside and pull) and the
     slowest block's pull: the mean of the first, the median and nine in ten of the second."""
     G, P, S = facts.layout()
     N = S * k
@@ -133,34 +133,35 @@ def pulls_storing(k, f, c, n=DRAWS, seed=1):
 def main():
     G, P, S = facts.layout()
     w = World(5)
-    facts.head(f"{G} x {P}, each node storing {facts.STORE}; seconds from the fault")
+    facts.print_heading(f"{G} x {P}, each node storing {facts.SHARDS_PER_NODE}; seconds from the fault")
     facts.say("filled_one_s", f"{shard_lost.found_s():.2f}", "one shard with no node: another goes to it, on average")
     facts.say("filled_all_s", f"{w.F - link.last_word_s() + w.C:.2f}", "many: the last")
     assert f"{shard_lost.found_s():.2f}" == f"{facts.plan().numbers['find_s']:.2f}"
     for m in (1, 2, 3, 4):
-        j = facts.STORE - m
+        j = facts.SHARDS_PER_NODE - m
         facts.say(f"pull_left_{m}_s", f"{link.pull_s(m, j):.0f}", f"a block left with {m} storers, {j} pulling")
     facts.say("read_s", f"{w.R:.2f}")
     for N in (S, S * 5):
         facts.say(f"filled_bound_{N}_s", f"{bound(N, 1)[0]:.1f}", "found and filled at the most")
     facts.say("weights_bound_one_s", f"{bound(S, 1)[1]:.0f}", "a shard pulled, written and read at the most")
-    facts.head("320 shards: k nodes a shard, a share f destroyed; medians and nine in ten of the feasible")
+    facts.print_heading("320 shards: k nodes a shard, a share f destroyed; medians and nine in ten of the feasible")
     for k, f in [(k, f) for k, fs in CELLS.items() for f in fs]:
         w = World(k)
         X = int(f * w.N + 0.5)
         rs = cell(w, f)
         m = lambda v: f"{st.median(v):.0f},{quantile(v, 0.9):.0f}"  # noqa: E731
         key = f"k{k}_f{round(f * 100)}"
-        facts.say(f"{key}_finish", f"{facts.odds(w.N, facts.STORE, X):.2f}")
+        facts.say(f"{key}_finish", f"{facts.odds(w.N, facts.SHARDS_PER_NODE, X):.2f}")
         facts.say(f"{key}_moved", f"{st.median(r['moves'] for r in rs):.0f}")
-        facts.say(f"{key}_worst_block", "/".join(f"{x:.2f}" for x in survival.worst_block(w.N, facts.STORE, X)))
+        worst_block = survival.worst_block(w.N, facts.SHARDS_PER_NODE, X)
+        facts.say(f"{key}_worst_block", "/".join(f"{x:.2f}" for x in worst_block))
         ready = [r["t_filled"] + r["weights"] if r["moves"] else 0 for r in rs]
         facts.say(f"{key}_ready_s", m(ready), "all ready")
-    facts.head(f"{S * 5} nodes, three quarters destroyed, each storing c shards")
+    facts.print_heading(f"{S * 5} nodes, three quarters destroyed, each storing c shards")
     for c in (5, 8, 16, 32):
-        most = facts.most(S * 5, c, 0.99)
+        max_killed_count = facts.max_killed(S * 5, c, 0.99)
         mean, med, p90 = pulls_storing(5, 0.75, c)
-        facts.say(f"c{c}_most_killed_99", f"{most / (S * 5) * 100:.1f}%")
+        facts.say(f"c{c}_most_killed_99", f"{max_killed_count / (S * 5) * 100:.1f}%")
         facts.say(f"c{c}_pulls_mean", f"{mean:.1f}")
         facts.say(f"c{c}_pull_s", f"{med:.0f},{p90:.0f}", "the slowest block's pull: median, nine in ten")
 

@@ -93,11 +93,11 @@ void Requester::receive_token_piece(const Piece &piece)
 	const std::optional<int32_t> token = decode_token(piece.bytes);
 	if (!token)
 		return;
-	store_token(piece.name.step, *token);
+	put_token(piece.name.step, *token);
 	send_due_datagrams();
 }
 
-void Requester::store_token(int32_t step, int32_t token)
+void Requester::put_token(int32_t step, int32_t token)
 {
 	if (step != next_step_ || step >= steps_.step_count() || token == no_token)
 		return;
@@ -214,8 +214,8 @@ void Requester::ask_for_next_token()
 }
 
 // The node to ask for the next token (no_node: none). First the nodes that say they hold it, in rotation, so that one
-// that sends nothing is followed by another. If none does, one that is forecast to make it (set_producer_forecast), or
-// else the candidates in rotation.
+// that sends nothing is followed by another. If none does, one that is forecast to produce it (set_producer_forecast),
+// or else the candidates in rotation.
 int32_t Requester::choose_token_provider(const ValueName &token) const
 {
 	const int32_t last_asked = asked_token_.node;

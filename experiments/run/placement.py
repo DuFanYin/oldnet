@@ -41,7 +41,7 @@ def place(spread, N, S, P, requesters):
     stages = {}
     for i in range(N):
         stages.setdefault((i % S) // P, []).append(i)
-    most = 0
+    max_per_thread = 0
     for g in sorted(stages, key=lambda g: (-len(stages[g]), g)):
         on = dict.fromkeys(room, 0)
         for i in stages[g]:
@@ -49,8 +49,8 @@ def place(spread, N, S, P, requesters):
             thread[i] = t
             room[t] -= 1
             on[t] += 1
-        most = max(most, max(on.values()))
-    return thread, most
+        max_per_thread = max(max_per_thread, max(on.values()))
+    return thread, max_per_thread
 
 
 def runner_cpus(allowed, nodes, core_of):

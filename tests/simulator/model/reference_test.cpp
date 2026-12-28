@@ -1,6 +1,6 @@
 // Tests of the reference (simulator/model/reference.h): a request's tokens and KV caches are the numbers written down
-// here. Every run compares its nodes with the reference, but both make their values with the made-up model's functions.
-// A change of both at once shows only here.
+// here. Every run compares its nodes with the reference, but both produce their values with the made-up model's
+// functions. A change of both at once shows only here.
 #include <cstdint>
 #include <vector>
 
@@ -11,7 +11,7 @@ using namespace protocol;
 
 namespace simulator {
 
-// Request 1: a prompt of 10 tokens in chunks of 4, and 5 tokens to make. These are steps 0 to 6.
+// Request 1: a prompt of 10 tokens in chunks of 4, and 5 tokens to produce. These are steps 0 to 6.
 static Reference reference_on(int stages, int shards_per_stage)
 {
 	const Layout layout = make_block_layout(stages, shards_per_stage, stages * shards_per_stage, 1);
@@ -44,7 +44,7 @@ TEST(reference_of_two_stages_of_two_shards_is_as_written_down)
 			0x88d9e406b88a0e04ULL, 0xe51a3ad6f2c90840ULL, 0x353ea7f19924f9d2ULL, 0x8124e3aeeef24e0dULL }));
 }
 
-// With one shard a stage there is no all-reduce, and a stage hands on only its output.
+// With one shard a stage there is no all-reduce, and a stage gives only its output.
 TEST(reference_of_two_stages_of_one_shard_is_as_written_down)
 {
 	const Reference reference = reference_on(2, 1);

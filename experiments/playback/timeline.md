@@ -76,8 +76,8 @@ What follows from these is not in a timeline; the fold derives it:
   not compute it: none of its nodes is at work, or a shard of it has no node. A stage that has waited less than a
   stage usually takes (a token's usual time, by the stages) is on its way;
 - a recovery lasts from when a shard has no node while a request is under way until every shard has one and none is
-  behind its stage (its nodes through fewer steps than the stage had handed on: they compute those again). Its three
-  parts: no node is on its way to an empty shard; nodes are getting weights; every shard has a node and some catch up.
+  behind its stage (its nodes through fewer steps than the stage had given its output: they compute those again). Its three
+  parts: no node is on its way to a vacant shard; nodes are getting weights; every shard has a node and some catch up.
 
 A timeline of version 1 (before the nodes said their steps and their storages) is read too: its events are said as
 the same events of today. What it does not say, the page says it does not: where the request stands, the catching
@@ -116,4 +116,4 @@ round the ring in half a second, whatever run it is), a lamp over the ring with 
 (answering, recovering, answered), a blow said as it falls, the legend under the ring, the same moment in numbers on
 the right (the request, a recovery's three parts, the nodes, the processes stopped and the paths cut), the prompt and
 the answer as it comes, and the time axis (over its line a bar a token, under it the shards with no node); every
-colour is in `page/page.css`.
+color is in `page/page.css`.

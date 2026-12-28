@@ -55,7 +55,7 @@ struct Ran {
 
 }  // namespace
 
-// Shard 4's two nodes are killed: a node moves, and all tokens are made. Each of these is an event, as often as
+// Shard 4's two nodes are killed: a node moves, and all tokens are produced. Each of these is an event, as often as
 // counted.
 TEST(events_match_the_counts_when_a_shard_is_lost)
 {
@@ -175,7 +175,7 @@ TEST(events_show_when_a_core_computes_and_when_it_waits)
 }
 
 // If nothing happens, the three numbers are equal for every node. The one exception is a node still at the last step
-// when the request ends, because another node on its shard made the last token first.
+// when the request ends, because another node on its shard produced the last token first.
 TEST(events_match_the_counts_when_nothing_happens)
 {
 	const Ran ran({});

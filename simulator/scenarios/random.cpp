@@ -42,11 +42,11 @@ double uniform_between(Rng &rng, double min, double max) { return min + (max - m
 // What brings about a decision that nothing brings about by itself.
 enum class DecisionCause {
 	none,
-	shard_caches_lost,  // every node of a shard starts again or is killed: the shard's KV caches are lost
+	shard_caches_lost,  // every node of a shard restarts or is killed: the shard's KV caches are lost
 	shard_killed,       // every node of a shard is killed
 	requester_away,     // a requester is away while another request waits behind its own
 	// Two halves of the nodes are cut from each other, and each computes a request of its own.
-	halves_apart,
+	cut_in_halves,
 };
 struct Aim {
 	const char *moment;
@@ -57,7 +57,7 @@ constexpr Aim aims[] = {
 	{ "before-begin", 2 },
 	{ "after-begin", 2 },
 	{ "before-begin", 2, DecisionCause::requester_away },
-	{ "after-evict", 2, DecisionCause::halves_apart },
+	{ "after-evict", 2, DecisionCause::cut_in_halves },
 	{ "after-replay", 3, DecisionCause::shard_caches_lost },
 	{ "after-replay", 3, DecisionCause::shard_killed },
 	{ "after-leave", 2, DecisionCause::shard_killed },
@@ -84,13 +84,13 @@ public:
 	void draw_all();
 
 private:
-	int pick(int count) { return (int)(rng_.next() % (uint64_t)count); }
+	int draw_below(int count) { return (int)(rng_.next() % (uint64_t)count); }
 	bool one_in(double count) { return rng_.uniform() * count < 1; }
 	// Every octave is equally likely.
 	double log_uniform(double min, double max) { return min * std::pow(max / min, rng_.uniform()); }
-	std::string pick_requester() { return std::format("r{}", pick(options_.requesters())); }
-	std::string pick_shard() { return std::format("s{}", pick(shards_)); }
-	std::string some_nodes(int max) { return std::format("~{}", 1 + pick(std::max(1, max))); }
+	std::string draw_requester() { return std::format("r{}", draw_below(options_.requesters())); }
+	std::string draw_shard() { return std::format("s{}", draw_below(shards_)); }
+	std::string some_nodes(int max) { return std::format("~{}", 1 + draw_below(std::max(1, max))); }
 	// How many requests end with all their tokens. One requester gives up a request that is not done when it asks
 	// the next.
 	int done_request_count() const
@@ -120,12 +120,12 @@ private:
 void FaultDraw::draw_all()
 {
 	std::vector<const Aim *> drawn;  // nullptr: anywhere
-	const int faults = options_.is_longer_run ? 4 + pick(5) : 2 + pick(3);
+	const int faults = options_.is_longer_run ? 4 + draw_below(5) : 2 + draw_below(3);
 	for (int i = 0; i < faults; i++)
-		drawn.push_back(one_in(2) ? &aims[pick(std::size(aims))] : nullptr);
+		drawn.push_back(one_in(2) ? &aims[draw_below(std::size(aims))] : nullptr);
 	const auto needs_a_waiting_request = [](const Aim *aim) {
 		return aim &&
-			(aim->cause == DecisionCause::requester_away || aim->cause == DecisionCause::halves_apart);
+			(aim->cause == DecisionCause::requester_away || aim->cause == DecisionCause::cut_in_halves);
 	};
 	// In a run that has no such request, the fault falls anywhere.
 	if (!can_have_a_waiting_request())
@@ -187,7 +187,7 @@ int FaultDraw::max_moment_count(Decision decision) const
 FaultTime FaultDraw::draw_time(double share)
 {
 	const int tokens = done_request_count() * options_.n_gen;
-	const int token = pick(std::max(2, (int)(share * tokens)) + 1);
+	const int token = draw_below(std::max(2, (int)(share * tokens)) + 1);
 	if (token == 0)
 		return { .moment = "before-begin", .after_s = uniform_between(rng_, 0, 1) };
 	if (token <= tokens)
@@ -202,11 +202,11 @@ void FaultDraw::draw_anywhere()
 	if (what < 0.15)  // a large part of the nodes at once, down to the fewest that can do
 		add_fault(std::format("killrand:{:.3f}/feasible", uniform_between(rng_, 0.3, 1)), time);
 	else if (what < 0.25)
-		strike_requester(pick_requester(), time);
+		strike_requester(draw_requester(), time);
 	else if (what < 0.4)
 		strike("~1", time);
 	else if (what < 0.6)
-		strike(pick_shard(), time);
+		strike(draw_shard(), time);
 	else
 		strike(some_nodes(nodes_ / 3), time);
 }
@@ -217,11 +217,11 @@ void FaultDraw::draw_aimed(const Aim &aim)
 	const std::string name = aim.moment;
 	const DecisionPoint point = *Moment::parse_moment_name(name);
 	const int max_nth = std::min(aim.max_nth, max_moment_count(point.decision));
-	const FaultTime time{ .moment = std::format("{}#{}", name, 1 + pick(max_nth)),
+	const FaultTime time{ .moment = std::format("{}#{}", name, 1 + draw_below(max_nth)),
 		.after_s = log_uniform(0.001, timeout_s_) };
 	const bool is_of_a_request = name.ends_with("begin") || name.ends_with("evict") || name.ends_with("done");
 	if (is_of_a_request && one_in(4)) {
-		strike_requester(pick_requester(), time);
+		strike_requester(draw_requester(), time);
 		return;
 	}
 	const double who = rng_.uniform();
@@ -242,7 +242,7 @@ void FaultDraw::draw_aimed(const Aim &aim)
 // The shard and the time are drawn for every cause, so that the later draws do not depend on it.
 void FaultDraw::draw_cause(DecisionCause cause)
 {
-	const std::string shard = pick_shard();
+	const std::string shard = draw_shard();
 	const FaultTime time = draw_time(0.8);
 	switch (cause) {
 	case DecisionCause::none:
@@ -259,7 +259,7 @@ void FaultDraw::draw_cause(DecisionCause cause)
 	case DecisionCause::requester_away:
 		strike_requester("r0", draw_time(0.4), timeout_s_);
 		break;
-	case DecisionCause::halves_apart:
+	case DecisionCause::cut_in_halves:
 		add_fault(
 			std::format("cut:~{},r1", nodes_ / 2), { "before-begin", 0.001 }, uniform_between(rng_, 5, 25));
 		break;
@@ -330,9 +330,9 @@ void FaultDraw::add_fault(const std::string &what, const FaultTime &time, double
 // ---- the switches
 
 // Sets the options that a seed draws, except those that were given.
-class SwitchDraw {
+class ConditionDraw {
 public:
-	SwitchDraw(SimulateOptions &options, const SimulateOptions &base, uint64_t seed)
+	ConditionDraw(SimulateOptions &options, const SimulateOptions &base, uint64_t seed)
 		: options_(options),
 		  base_(base),
 		  seed_(seed)
@@ -340,7 +340,7 @@ public:
 	}
 	void set_shape();
 	void draw_hard();
-	void draw_switches();
+	void draw_conditions();
 	void draw_storage();
 	void draw_loss();
 	void draw_own_bytes();
@@ -354,7 +354,7 @@ private:
 	Rng source(uint64_t salt) const { return Rng(mix64(seed_, salt)); }
 	// With this chance a value between `least` and `most`, else 0. Both numbers are always drawn, even if the
 	// option was given, so that the later draws do not depend on it.
-	static double draw_switch(Rng &rng, double chance, double min, double max)
+	static double draw_condition(Rng &rng, double chance, double min, double max)
 	{
 		const bool is_on = rng.uniform() < chance;
 		const double value = uniform_between(rng, min, max);
@@ -367,7 +367,7 @@ private:
 };
 
 // The small layout, except for what was given.
-void SwitchDraw::set_shape()
+void ConditionDraw::set_shape()
 {
 	const SimulateOptions small = small_layout(base_.is_longer_run ? 160 : 40);
 	set("stages", options_.G, small.G);
@@ -383,7 +383,7 @@ void SwitchDraw::set_shape()
 		set("set chunk_len", options_.settings.chunk_len, 64);
 }
 
-void SwitchDraw::draw_hard()
+void ConditionDraw::draw_hard()
 {
 	if (!base_.has_harsh_conditions)
 		return;
@@ -396,20 +396,20 @@ void SwitchDraw::draw_hard()
 		options_.slow_nodes.push_back((int)(slow.next() % (uint64_t)nodes));
 }
 
-void SwitchDraw::draw_switches()
+void ConditionDraw::draw_conditions()
 {
-	Rng switches = source(0x7377);
-	const double dup = draw_switch(switches, 0.3, 0.01, 0.1);
-	const double late = draw_switch(switches, 0.3, 0.005, 0.03);
-	const double dropped_step_answer = draw_switch(switches, 0.5, 0.2, 1);
-	const double cb_ms = uniform_between(switches, 0, 5);
-	const bool has_memory_bound = switches.uniform() < 0.5;
+	Rng conditions = source(0x7377);
+	const double dup = draw_condition(conditions, 0.3, 0.01, 0.1);
+	const double late = draw_condition(conditions, 0.3, 0.005, 0.03);
+	const double dropped_step_answer = draw_condition(conditions, 0.5, 0.2, 1);
+	const double cb_ms = uniform_between(conditions, 0, 5);
+	const bool has_memory_bound = conditions.uniform() < 0.5;
 	// A third of the seeds lose packets in bursts of 20 to 300 ms on average (NetworkConfig::burst_ms), as when a
 	// queue is full or a signal fades. Anything longer is a cut.
-	const double burst_ms = draw_switch(switches, 0.3, 20, 300);
-	set("dup", options_.network.duplicate_rate, dup);
-	set("late", options_.network.late_rate, late);
-	set("late-cb", options_.config.bugs.dropped_step_answer_rate, dropped_step_answer);
+	const double burst_ms = draw_condition(conditions, 0.3, 20, 300);
+	set("dup", options_.network.duplicate_probability, dup);
+	set("late", options_.network.late_probability, late);
+	set("late-cb", options_.config.bugs.dropped_step_answer_probability, dropped_step_answer);
 	set("cb-ms", options_.config.model.max_callback_delay_ms, cb_ms);
 	// A node's 200 MiB. Not with chunks of 64 tokens: such a step takes more.
 	set("mem-mb", options_.device.memory_bytes, has_memory_bound && !base_.has_long_chunks ? 200u << 20 : 0);
@@ -418,26 +418,26 @@ void SwitchDraw::draw_switches()
 
 // Sometimes a slow storage: logs are written seconds late, or are lost with their process. It has a random source of
 // its own, so that the draws above do not depend on it. So do the two below.
-void SwitchDraw::draw_storage()
+void ConditionDraw::draw_storage()
 {
 	Rng storage = source(0x7374);
-	if (const double mbs = draw_switch(storage, 0.3, 0.2, 5); mbs > 0)
+	if (const double mbs = draw_condition(storage, 0.3, 0.2, 5); mbs > 0)
 		set("storage-mbs", options_.device.storage.rate_mbs, mbs);
 }
 
 // --hard: every seed loses 5% of the IP packets. --chunks without it: half the seeds lose 0.5 to 3%.
-void SwitchDraw::draw_loss()
+void ConditionDraw::draw_loss()
 {
 	Rng losses = source(0x6c73);
 	if (base_.has_harsh_conditions)
 		set("loss", options_.network.loss, 0.05);
 	else if (base_.has_long_chunks)
-		set("loss", options_.network.loss, draw_switch(losses, 0.5, 0.005, 0.03));
+		set("loss", options_.network.loss, draw_condition(losses, 0.5, 0.005, 0.03));
 }
 
 // In half the seeds, the first 512 bytes of each partial sum are the node's own share of a value that is put together,
 // not added up, as for the inputs of the model's mixer and FFN. So such sums and their slices meet the faults too.
-void SwitchDraw::draw_own_bytes()
+void ConditionDraw::draw_own_bytes()
 {
 	Rng own = source(0x6f77);
 	if (own.uniform() < 0.5)
@@ -450,13 +450,13 @@ SimulateOptions random_options(const SimulateOptions &base, int seed)
 {
 	SimulateOptions options = base;
 	options.seed = (uint64_t)seed;
-	SwitchDraw switches(options, base, options.seed);
-	switches.set_shape();
-	switches.draw_hard();
-	switches.draw_switches();
-	switches.draw_storage();
-	switches.draw_loss();
-	switches.draw_own_bytes();
+	ConditionDraw conditions(options, base, options.seed);
+	conditions.set_shape();
+	conditions.draw_hard();
+	conditions.draw_conditions();
+	conditions.draw_storage();
+	conditions.draw_loss();
+	conditions.draw_own_bytes();
 	FaultDraw(options, options.seed).draw_all();
 	return options;
 }
@@ -494,9 +494,9 @@ void RunTotals::add(const SimulateOptions &base, const SimulateOptions &options,
 	for (const std::string &kind : kinds)
 		runs_with_[kind]++;
 	runs_with_["two requests"] += options.requests > 1;
-	runs_with_["dup"] += options.network.duplicate_rate > 0;
-	runs_with_["late"] += options.network.late_rate > 0;
-	runs_with_["late-cb"] += options.config.bugs.dropped_step_answer_rate > 0;
+	runs_with_["dup"] += options.network.duplicate_probability > 0;
+	runs_with_["late"] += options.network.late_probability > 0;
+	runs_with_["late-cb"] += options.config.bugs.dropped_step_answer_probability > 0;
 	runs_with_["mem-mb"] += options.device.memory_bytes > 0;
 	runs_with_["burst"] += options.network.loss > 0 && options.network.burst_ms > 0;
 	runs_with_["storage-mbs"] += options.device.storage.rate_mbs != base.device.storage.rate_mbs;

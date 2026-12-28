@@ -20,16 +20,16 @@ LocalValues::LocalValues(const Env &env, const Lane &lane, RequestHeaders &heade
 {
 }
 
-// ---- which store takes an arriving value
+// ---- which local place takes an arriving value
 
-bool accepts_name(LocalStore store, const ValueName &name, const Lane &lane, const RequestHeaders &headers)
+bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, const RequestHeaders &headers)
 {
-	switch (store) {
-	case LocalStore::weights:
+	switch (local_place) {
+	case LocalPlace::weights:
 		return !name.request;
-	case LocalStore::logs:
+	case LocalPlace::logs:
 		return is_request_or_token(name) && !headers.is_in_storage(name);
-	case LocalStore::run: {
+	case LocalPlace::run: {
 		const bool is_lane_request = name.request && lane.run() && lane.request() == name.request;
 		return is_lane_request && !lane.find_value(name) && !headers.is_in_storage(name);
 	}
@@ -39,27 +39,27 @@ bool accepts_name(LocalStore store, const ValueName &name, const Lane &lane, con
 
 // ---- where a value is
 
-std::optional<LocalStore> LocalValues::find_store(const ValueName &name) const
+std::optional<LocalPlace> LocalValues::find_local_place(const ValueName &name) const
 {
 	if (!name.request)
-		return is_stored_object(name) ? std::optional(LocalStore::weights) : std::nullopt;
+		return is_stored_object(name) ? std::optional(LocalPlace::weights) : std::nullopt;
 	const bool is_lane_request = lane_.run() && lane_.request() == name.request;
-	if (is_lane_request && (find_run_bytes(name) || is_in_storage(LocalStore::run, name)))
-		return LocalStore::run;
-	const bool is_in_logs = log_reads_.has_bytes(whole_name(name)) || is_in_storage(LocalStore::logs, name);
+	if (is_lane_request && (find_run_bytes(name) || is_in_storage(LocalPlace::run, name)))
+		return LocalPlace::run;
+	const bool is_in_logs = log_reads_.has_bytes(whole_name(name)) || is_in_storage(LocalPlace::logs, name);
 	if (is_in_logs)
-		return LocalStore::logs;
-	return is_lane_request ? std::optional(LocalStore::run) : std::nullopt;
+		return LocalPlace::logs;
+	return is_lane_request ? std::optional(LocalPlace::run) : std::nullopt;
 }
 
-RunValues::Bytes LocalValues::find_bytes(LocalStore store, const ValueName &name, Priority priority) const
+RunValues::Bytes LocalValues::find_bytes(LocalPlace local_place, const ValueName &name, Priority priority) const
 {
-	switch (store) {
-	case LocalStore::weights:
+	switch (local_place) {
+	case LocalPlace::weights:
 		return weight_reads_.find_bytes(name, priority);
-	case LocalStore::logs:
+	case LocalPlace::logs:
 		return find_log_bytes(name, priority);
-	case LocalStore::run:
+	case LocalPlace::run:
 		if (const RunValues::Bytes bytes = find_run_bytes(name))
 			return bytes;
 		return name.kind == ValueKind::table_rows ? log_reads_.find_bytes(name, priority) : nullptr;
@@ -93,42 +93,42 @@ RunValues::Bytes LocalValues::find_log_bytes(const ValueName &name, Priority pri
 		[whole](const std::vector<char> *bytes) { delete bytes; });
 }
 
-bool LocalValues::is_in_storage(LocalStore store, const ValueName &name) const
+bool LocalValues::is_in_storage(LocalPlace local_place, const ValueName &name) const
 {
-	switch (store) {
-	case LocalStore::weights:
+	switch (local_place) {
+	case LocalPlace::weights:
 		return hosted_shard_.stores_object(name);
-	case LocalStore::logs:
+	case LocalPlace::logs:
 		return logs_.find_log_with(whole_name(name)) != nullptr || request_headers_.is_in_storage(name);
-	case LocalStore::run:
+	case LocalPlace::run:
 		return on_demand_values_ && on_demand_values_->can_read_rows(name);
 	}
 	return false;
 }
 
-bool LocalValues::can_produce_on_demand(LocalStore store, const ValueName &name) const
+bool LocalValues::can_produce_on_demand(LocalPlace local_place, const ValueName &name) const
 {
-	return store == LocalStore::run && on_demand_values_ && on_demand_values_->can_produce(name) &&
+	return local_place == LocalPlace::run && on_demand_values_ && on_demand_values_->can_produce(name) &&
 		hosted_shard_.loaded_shard() == hosted_shard_.current_shard();
 }
 
-bool LocalValues::will_hold(LocalStore store, const NodeRecord &node_record, const ValueName &name) const
+bool LocalValues::will_hold(LocalPlace local_place, const NodeRecord &node_record, const ValueName &name) const
 {
-	if (is_in_storage(store, name))
+	if (is_in_storage(local_place, name))
 		return true;
-	return store == LocalStore::run && on_demand_values_ &&
-		(on_demand_values_->can_produce(name) || on_demand_values_->lacks_row_tokens(name) ||
+	return local_place == LocalPlace::run && on_demand_values_ &&
+		(on_demand_values_->can_produce(name) || on_demand_values_->is_missing_row_tokens(name) ||
 			env_.graph.will_produce(env_.id, node_record, lane_.record(), name));
 }
 
-LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalStore store, const NodeRecord &node_record) const
+LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const
 {
-	switch (store) {
-	case LocalStore::weights:
+	switch (local_place) {
+	case LocalPlace::weights:
 		return WillHoldKey{ .storage_version = hosted_shard_.storage_version() };
-	case LocalStore::logs:
+	case LocalPlace::logs:
 		return WillHoldKey{ .storage_version = logs_.drop_version() + request_headers_.drop_version() };
-	case LocalStore::run:
+	case LocalPlace::run:
 		return WillHoldKey{ .shard = node_record.shard,
 			.is_loaded = node_record.is_loaded,
 			.has_request = lane_.loaded_request() != nullptr,
@@ -140,18 +140,19 @@ LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalStore store, const
 
 // ---- bringing a value into memory for others
 
-void LocalValues::request_value(LocalStore store, const ValueName &name, int32_t asker, Priority priority, uint64_t now)
+void LocalValues::record_ask(
+	LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now)
 {
-	switch (store) {
-	case LocalStore::weights:
-		weight_reads_.request_read(name, priority, now);
+	switch (local_place) {
+	case LocalPlace::weights:
+		weight_reads_.queue_read(name, priority, now);
 		break;
-	case LocalStore::logs:
-		log_reads_.request_read(whole_name(name), priority, now);
+	case LocalPlace::logs:
+		log_reads_.queue_read(whole_name(name), priority, now);
 		break;
-	case LocalStore::run:
-		if (is_in_storage(store, name))
-			log_reads_.request_read(name, priority, now);
+	case LocalPlace::run:
+		if (is_in_storage(local_place, name))
+			log_reads_.queue_read(name, priority, now);
 		else if (on_demand_values_)
 			on_demand_values_->record_ask(name, asker, now);
 		break;
@@ -159,16 +160,16 @@ void LocalValues::request_value(LocalStore store, const ValueName &name, int32_t
 }
 
 void LocalValues::record_provided(
-	LocalStore store, const ValueName &name, int32_t asker, Priority priority, uint64_t now)
+	LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now)
 {
-	switch (store) {
-	case LocalStore::weights:
+	switch (local_place) {
+	case LocalPlace::weights:
 		weight_reads_.record_provided(name, priority, now);
 		break;
-	case LocalStore::logs:
+	case LocalPlace::logs:
 		log_reads_.record_provided(whole_name(name), priority, now);
 		break;
-	case LocalStore::run:
+	case LocalPlace::run:
 		if (name.kind == ValueKind::table_rows)
 			log_reads_.record_provided(name, priority, now);
 		else if (on_demand_values_)
@@ -183,7 +184,7 @@ void LocalValues::start_reads(uint64_t now)
 {
 	if (on_demand_values_)
 		for (const ValueName &rows : on_demand_values_->take_readable_rows())
-			log_reads_.request_read(rows, Priority::step, now);
+			log_reads_.queue_read(rows, Priority::step, now);
 	log_reads_.start_reads(now, env_.timing, env_.config.link, [&](const ValueName &name) {
 		return (on_demand_values_ && on_demand_values_->start_rows_read(name, storage_)) ||
 			logs_.start_read(name, /*is_for_step=*/false, storage_) ||

@@ -10,8 +10,8 @@ not there yet: ready + replay, and on from that stage
 
 a stage's nodes all lost, their logs with them: the stage makes its steps anew, each t / G, the other stages none
 
-one of a shard's nodes lost, another there: a value asked of it is asked of another once it is quiet (4 A), and has come
-          an answer's time (A) later, at the most
+one of a shard's nodes lost, another there: a value asked of it is asked of another once it is silent (4 A), and has
+          come an answer's time (A) later, at the most
 """
 
 from . import facts, link, replay, token_time
@@ -20,7 +20,7 @@ HEAD_S = 0.08  # a shard's rows of the head, asked for and given, once its weigh
 
 
 def found_s():
-    return link.settings()["failure_timeout_ms"] / 1e3 - link.last_word_s() + link.meet_s() / 2
+    return link.settings()["failure_timeout_ms"] / 1e3 - link.last_word_s() + link.gossip_interval_s() / 2
 
 
 def ready_s(m=None, askers=1):
@@ -32,7 +32,7 @@ def later_s(stage, at, ready, prompt, decoded, t=token_time.MEASURED_DEFAULT_S):
     """by how much the request is later for it, `at` seconds into a step when the shard was lost, the shard's node
     ready `ready` seconds after: of this token, of the next"""
     G = facts.layout()[0]
-    there, r = stage * t / G, replay.cells_s(stage, prompt, decoded)
+    there, r = stage * t / G, replay.steps_s(stage, prompt, decoded)
     if at > there:
         return max(0.0, ready + HEAD_S - (t - at)), max(0.0, r - there)
     return max(0.0, ready + r - (there - at)), 0.0
@@ -46,7 +46,9 @@ def anew_s(steps, t=token_time.MEASURED_DEFAULT_S):
 def main():
     G = facts.layout()[0]
     t = token_time.MEASURED_DEFAULT_S
-    facts.head(f"{G} stages; a token {t} s (measured); a prompt of 18 tokens; averaged over the stage and the moment")
+    facts.print_heading(
+        f"{G} stages; a token {t} s (measured); a prompt of 18 tokens; averaged over the stage and the moment"
+    )
     facts.say("found_s", f"{found_s():.1f}")
     mate_lost = 5 * link.retry_interval_s()
     facts.say("mate_lost_s", f"{mate_lost:.2f}", "another there on its shard: the step waits so long at the most")

@@ -291,7 +291,7 @@ static TensorPart part_of(const std::string &name, const TensorInfo &ti, const W
 	return part_of(name, ti, spec.ranges ? spec.ranges(name) : TensorRanges{});
 }
 
-uint64_t held_bytes(const std::string &name, const TensorInfo &ti, const TensorRanges &c)
+uint64_t tensor_buffer_bytes(const std::string &name, const TensorInfo &ti, const TensorRanges &c)
 {
 	return GGML_PAD(part_of(name, ti, c).nbytes, 32);  // TENSOR_ALIGNMENT: the CPU buffers' (and CPU_REPACK's)
 }
@@ -336,31 +336,31 @@ LoadBuffers load_buffers(
 	const std::string &name, const TensorInfo &ti, const TensorRanges &c, bool repacked, bool mapped)
 {
 	const TensorPart part = part_of(name, ti, c);
-	uint64_t at_once = 0;  // the most of the file it reads at once
+	uint64_t max_read_bytes = 0;  // the most of the file it reads at once
 	LoadBuffers b;
 	switch (method_of(part, repacked, mapped)) {
 	case LoadMethod::experts: {
 		const size_t per = part.nbytes / (size_t)part.ne[2];
-		at_once = (size_t)std::min(experts_a_window(per), part.ne[2]) * per;
+		max_read_bytes = (size_t)std::min(experts_a_window(per), part.ne[2]) * per;
 		break;
 	}
 	case LoadMethod::at_once:
-		at_once = part.nbytes;
+		max_read_bytes = part.nbytes;
 		break;
 	case LoadMethod::windowed:
-		at_once = std::min(load_window, part.nbytes);
+		max_read_bytes = std::min(load_window, part.nbytes);
 		break;
 	case LoadMethod::segments:
 		for (auto [lo, hi] : part.ranges.segs)
-			at_once = std::max<uint64_t>(at_once, span(ti.meta, part.ranges.dim, hi - lo));
+			max_read_bytes = std::max<uint64_t>(max_read_bytes, span(ti.meta, part.ranges.dim, hi - lo));
 		break;
 	case LoadMethod::gathered:
-		at_once = blocks_a_window(part) * part.stride;
+		max_read_bytes = blocks_a_window(part) * part.stride;
 		b.gather = blocks_a_window(part) * (part.nbytes / part.outer);
 		break;
 	}
 	if (!mapped)  // read through the buffer, whole aligned blocks around it
-		b.read = DirectReadBuffer::span(at_once);
+		b.read = DirectReadBuffer::span(max_read_bytes);
 	return b;
 }
 
@@ -446,7 +446,7 @@ bool Weights::load(const GgufModel &m, const WeightSpec &spec)
 	for (const auto &[name, w] : plan) {
 		const TensorInfo &ti = m.tensors.at(name);
 		if (w != where_mapped)
-			buffers.most(load_buffers(
+			buffers.update_max(load_buffers(
 				name, ti, part_of(name, ti, spec).ranges, w == where_repacked, from_map(ti.file)));
 	}
 

@@ -79,17 +79,17 @@ struct GraphCache final : KvCacheWatch {
 
 	struct KvCacheEntry {  // a KV cache's
 		KvCache *kv = nullptr;
-		StepShape shape;      // of its last step, and so of its graphs
-		size_t bytes = 0;     // of its graphs
-		size_t want = 0;      // while its step is under way: what it began to keep
-		size_t would = 0;     // of its graphs with the one that was refused, for its next step to reckon with
-		uint64_t began = 0;   // when its last step began, by the cache's clock
-		uint64_t before = 0;  // when the step before that began
+		StepShape shape;   // of its last step, and so of its graphs
+		size_t bytes = 0;  // of its graphs
+		size_t want = 0;   // while its step is under way: what it began to keep
+		size_t would = 0;  // of its graphs with the one that was refused, for its next step to reckon with
+		uint64_t last_step_number = 0;  // when its last step began, by the cache's clock
+		uint64_t before = 0;            // when the step before that began
 		bool stepping = false;
 		bool refused = false;  // a graph of this step was not kept: so neither are the rest
 	};
 	std::map<uint64_t, KvCacheEntry> kv_caches;
-	uint64_t clock = 0;
+	uint64_t started_step_count = 0;
 	size_t alone[2] = {};  // the most that one KV cache's graphs took, of decode steps and of chunks
 
 	GraphCache() = default;
@@ -114,7 +114,7 @@ struct GraphCache final : KvCacheWatch {
 	// is_evicted: to make room.
 	void drop(KvCacheEntry &o, bool is_evicted);
 
-	void gone(KvCache &kv) override;
+	void on_destroyed(KvCache &kv) override;
 };
 
 }  // namespace model

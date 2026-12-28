@@ -111,7 +111,7 @@ TEST(pieces_make_the_value_in_any_order)
 		PieceAssembly assembly;
 		uint32_t missing = 5;
 		for (uint32_t index : order) {
-			CHECK(assembly.add_piece(piece(index)) == Put::stored);
+			CHECK(assembly.add_piece(piece(index)) == Put::added);
 			CHECK(assembly.missing_count == --missing);
 			CHECK(assembly.add_piece(piece(index)) == Put::nothing);
 			CHECK(assembly.missing_count == missing);
@@ -120,7 +120,7 @@ TEST(pieces_make_the_value_in_any_order)
 	}
 	// an empty value has one piece, which is empty
 	PieceAssembly empty;
-	CHECK(empty.add_piece(make_piece(name, {}, 0)) == Put::stored);
+	CHECK(empty.add_piece(make_piece(name, {}, 0)) == Put::added);
 	CHECK(empty.missing_count == 0);
 	CHECK(empty.bytes.empty());
 }
@@ -131,8 +131,8 @@ TEST(pieces_a_parity_rebuilds_the_only_missing_piece)
 		PieceAssembly assembly;
 		for (uint32_t k = 0; k < 5; k++)
 			if (k != lost)
-				CHECK(assembly.add_piece(piece(k)) == Put::stored);
-		CHECK(assembly.add_piece(parity(1, 4)) == Put::stored);
+				CHECK(assembly.add_piece(piece(k)) == Put::added);
+		CHECK(assembly.add_piece(parity(1, 4)) == Put::added);
 		CHECK(assembly.missing_count == 0);
 		CHECK(assembly.bytes == value);
 		CHECK(!assembly.kept_parity);
@@ -144,18 +144,18 @@ TEST(pieces_a_parity_rebuilds_the_only_missing_piece)
 TEST(pieces_a_parity_is_kept_until_one_piece_is_missing)
 {
 	PieceAssembly assembly;
-	CHECK(assembly.add_piece(piece(0)) == Put::stored);
+	CHECK(assembly.add_piece(piece(0)) == Put::added);
 	CHECK(assembly.find_missing_in_parity_group().empty());
 	CHECK(assembly.add_piece(parity(1, 3)) == Put::parity_kept);
 	CHECK(assembly.missing_count == 4);
 	CHECK(assembly.find_missing_in_parity_group() == (ByteRanges{ { piece_bytes, 3 * piece_bytes } }));
-	CHECK(assembly.add_piece(piece(2)) == Put::stored);
+	CHECK(assembly.add_piece(piece(2)) == Put::added);
 	CHECK(assembly.missing_count == 3);
 	CHECK(assembly.find_missing_in_parity_group() ==
 		(ByteRanges{ { piece_bytes, piece_bytes }, { 3 * piece_bytes, piece_bytes } }));
-	CHECK(assembly.add_piece(piece(4)) == Put::stored);  // not of its group: the parity is still kept
+	CHECK(assembly.add_piece(piece(4)) == Put::added);  // not of its group: the parity is still kept
 	CHECK(assembly.missing_count == 2);
-	CHECK(assembly.add_piece(piece(3)) == Put::stored);
+	CHECK(assembly.add_piece(piece(3)) == Put::added);
 	CHECK(assembly.missing_count == 0);
 	CHECK(assembly.bytes == value);
 	CHECK(!assembly.kept_parity);
@@ -167,14 +167,14 @@ TEST(pieces_the_later_parity_is_kept)
 	PieceAssembly assembly;
 	CHECK(assembly.add_piece(parity(0, 2)) == Put::parity_kept);
 	CHECK(assembly.add_piece(parity(2, 3)) == Put::parity_kept);
-	CHECK(assembly.add_piece(piece(0)) == Put::stored);
+	CHECK(assembly.add_piece(piece(0)) == Put::added);
 	CHECK(assembly.missing_count == 4);
-	CHECK(assembly.add_piece(piece(2)) == Put::stored);
-	CHECK(assembly.add_piece(piece(3)) == Put::stored);  // and with it the last piece, from the kept parity
+	CHECK(assembly.add_piece(piece(2)) == Put::added);
+	CHECK(assembly.add_piece(piece(3)) == Put::added);  // and with it the last piece, from the kept parity
 	CHECK(assembly.missing_count == 1);
 	CHECK(ranges(assembly, 5 * piece_bytes) == (ByteRanges{ { piece_bytes, piece_bytes } }));
 	// a parity of one piece is that piece
-	CHECK(assembly.add_piece(parity(1, 1)) == Put::stored);
+	CHECK(assembly.add_piece(parity(1, 1)) == Put::added);
 	CHECK(assembly.bytes == value);
 }
 
@@ -182,11 +182,11 @@ TEST(pieces_a_rebuilt_piece_completes_the_kept_parity)
 {
 	PieceAssembly assembly;
 	CHECK(assembly.add_piece(parity(0, 3)) == Put::parity_kept);  // of pieces 0, 1, 2
-	CHECK(assembly.add_piece(piece(0)) == Put::stored);
-	CHECK(assembly.add_piece(piece(3)) == Put::stored);
-	CHECK(assembly.add_piece(parity(2, 2)) == Put::stored);  // of pieces 2, 3: rebuilds 2, and then 1
+	CHECK(assembly.add_piece(piece(0)) == Put::added);
+	CHECK(assembly.add_piece(piece(3)) == Put::added);
+	CHECK(assembly.add_piece(parity(2, 2)) == Put::added);  // of pieces 2, 3: rebuilds 2, and then 1
 	CHECK(assembly.missing_count == 1);
-	CHECK(assembly.add_piece(piece(4)) == Put::stored);
+	CHECK(assembly.add_piece(piece(4)) == Put::added);
 	CHECK(assembly.bytes == value);
 }
 
@@ -196,8 +196,8 @@ TEST(pieces_still_missing_are_found_within_a_window)
 	PieceAssembly assembly;
 	CHECK(ranges(assembly, 2 * piece_bytes).empty());  // nothing has arrived: the whole window is asked for
 	CHECK(assembly.find_missing(2 * piece_bytes).first_offset == 0);
-	CHECK(assembly.add_piece(piece(0)) == Put::stored);
-	CHECK(assembly.add_piece(piece(3)) == Put::stored);
+	CHECK(assembly.add_piece(piece(0)) == Put::added);
+	CHECK(assembly.add_piece(piece(3)) == Put::added);
 	CHECK(ranges(assembly, 2 * piece_bytes) == (ByteRanges{ { piece_bytes, 2 * piece_bytes } }));
 	CHECK(assembly.find_missing(2 * piece_bytes).first_offset == piece_bytes);
 	// a window ends with the piece it ends in
@@ -206,13 +206,13 @@ TEST(pieces_still_missing_are_found_within_a_window)
 		(ByteRanges{ { piece_bytes, 2 * piece_bytes }, { 4 * piece_bytes, piece_bytes } }));
 	CHECK(ranges(assembly, 100 * piece_bytes) == ranges(assembly, 4 * piece_bytes));
 	for (uint32_t k : { 1u, 2u, 4u })
-		CHECK(assembly.add_piece(piece(k)) == Put::stored);
+		CHECK(assembly.add_piece(piece(k)) == Put::added);
 	CHECK(ranges(assembly, 2 * piece_bytes).empty());  // none is missing
 
 	const std::vector<char> large_value = value_of(40 * piece_bytes);
 	PieceAssembly every_other;
 	for (uint32_t k = 1; k < 40; k += 2)
-		CHECK(every_other.add_piece(make_piece(name, large_value, k * piece_bytes)) == Put::stored);
+		CHECK(every_other.add_piece(make_piece(name, large_value, k * piece_bytes)) == Put::added);
 	const ByteRanges found = ranges(every_other, 40 * piece_bytes);
 	CHECK(found.size() == 16);
 	CHECK(found.front() == (ByteRange{ 0, piece_bytes }));
@@ -224,7 +224,7 @@ TEST(pieces_tell_when_half_a_window_has_arrived)
 	const std::vector<char> large_value = value_of(20 * piece_bytes);
 	PieceAssembly assembly;
 	const auto add = [&](uint32_t k) {
-		CHECK(assembly.add_piece(make_piece(name, large_value, k * piece_bytes)) == Put::stored);
+		CHECK(assembly.add_piece(make_piece(name, large_value, k * piece_bytes)) == Put::added);
 	};
 	add(0);
 	add(1);
@@ -249,14 +249,14 @@ TEST(pieces_tell_when_half_a_window_has_arrived)
 TEST(pieces_of_another_total_size_start_the_value_over)
 {
 	PieceAssembly assembly;
-	CHECK(assembly.add_piece(piece(0)) == Put::stored);
+	CHECK(assembly.add_piece(piece(0)) == Put::added);
 	CHECK(assembly.add_piece(parity(1, 3)) == Put::parity_kept);
 	const std::vector<char> shorter = value_of(2 * piece_bytes);
-	CHECK(assembly.add_piece(make_piece(name, shorter, piece_bytes)) == Put::stored);
+	CHECK(assembly.add_piece(make_piece(name, shorter, piece_bytes)) == Put::added);
 	CHECK(assembly.total_bytes == 2 * piece_bytes);
 	CHECK(assembly.missing_count == 1);
 	CHECK(!assembly.kept_parity);
-	CHECK(assembly.add_piece(make_piece(name, shorter, 0)) == Put::stored);
+	CHECK(assembly.add_piece(make_piece(name, shorter, 0)) == Put::added);
 	CHECK(assembly.bytes == shorter);
 }
 

@@ -18,11 +18,11 @@ bool Lane::can_replay(const ValueName &name) const
 		logs_.find_log_with(name) != nullptr;
 }
 
-void Lane::store_logged_value(const ValueName &name, const std::vector<char> &bytes)
+void Lane::put_logged_value(const ValueName &name, const std::vector<char> &bytes)
 {
 	const bool is_of_run = loaded_request() && request_id_ == name.request;
 	if (is_of_run && can_replay(name) && !find_value(name))
-		store_value(name, std::vector<char>(bytes));
+		put_value(name, std::vector<char>(bytes));
 }
 
 // ---- steps the storage has not written yet
@@ -120,8 +120,8 @@ std::vector<ValueName> Lane::values_to_read() const
 }
 
 // Looks only when the KV cache is a new one or has moved on. Only then can a log hold a value that a next step takes
-// and that is not in memory: store_value puts a value in both, the values of the next steps are not dropped
-// (Graph::belongs_in_memory), and a value read for another node is stored here as well (store_logged_value).
+// and that is not in memory: put_value puts a value in both, the values of the next steps are not dropped
+// (Graph::belongs_in_memory), and a value read for another node is stored here as well (put_logged_value).
 bool Lane::start_log_reads()
 {
 	KvCacheState &kv_cache = run_->kv_cache;

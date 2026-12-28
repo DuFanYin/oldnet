@@ -16,7 +16,7 @@ own prompt and reference are turned into text.
 ran in one process, at each of its counts lines: the steps its events say it went through by then are no more than
 those its compute side counted there, and those no more than the steps its events say it had begun. And no
 node's KV cache of a request it goes on with goes back for another's sake: before each that does, the node moved to
-another shard, or its compute side lost the KV cache (one that started again, or took another request up, has a KV cache
+another shard, or its compute side lost the KV cache (one that restarted, or took another request up, has a KV cache
 anew). In a simulation, whose oracle counts them too, both counts are the same."""
 import argparse
 import json
@@ -148,7 +148,7 @@ class InputEffects:
             self.dropped = None     # it did not go back: it has another as far
 
 
-def taken_back(lines):
+def count_rollbacks(lines):
     """--check: the KV caches that went back, to an earlier step or to none, while their node went on with the request:
     (how many, [each that was by nothing of the node's own])."""
     count, for_others = 0, []
@@ -186,9 +186,9 @@ def taken_back(lines):
     return count, for_others
 
 
-def taken_back_differ(lines):
+def rollbacks_differ(lines):
     """--check: (how many KV caches went back, [what is wrong])."""
-    count, for_others = taken_back(lines)
+    count, for_others = count_rollbacks(lines)
     wrong = [f"{x}, and it neither moved nor lost it" for x in for_others]
     end = next((x.values for x in reversed(lines) if x.kind == "end"), {})
     if "taken_back" in end and (end["taken_back"], end["taken_back_for_others"]) != (count, len(for_others)):
@@ -240,8 +240,9 @@ def main():
     if args.check:
         looked, steps = steps_differ(lines)
         print(f"check: {looked} nodes that ran in one process, {len(steps)} whose steps do not agree", file=sys.stderr)
-        back, others = taken_back_differ(lines)
-        print(f"check: {back} KV caches went back while their request went on, {len(others)} not as they are to",
+        rollback_count, others = rollbacks_differ(lines)
+        print(f"check: {rollback_count} KV caches went back while their request went on, {len(others)} not as they "
+              "are to",
               file=sys.stderr)
         for wrong in steps + others:
             print(f"  {wrong}", file=sys.stderr)

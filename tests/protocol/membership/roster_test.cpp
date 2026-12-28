@@ -338,7 +338,7 @@ TEST(roster_as_many_as_fit)
 	CHECK(node_a.make_datagram(2, 1 + retry_interval, 0).roster_entries.empty());
 }
 
-// A node starts again as the layout says, without an entry. Once it sees that another node has one for it, it keeps its
+// A node restarts as the layout says, without an entry. Once it sees that another node has one for it, it keeps its
 // own.
 TEST(roster_replaces_an_entry_of_an_earlier_incarnation)
 {
@@ -362,7 +362,7 @@ TEST(roster_replaces_an_entry_of_an_earlier_incarnation)
 		*restarted.roster.conflicting_incarnation() == (Incarnation{ 1, 5 }));
 	PeerRecords peer_records(timing, restarted.config.link, layout.N);
 	peer_records.incarnation = restarted.incarnation;
-	CHECK(!peer_records.move_past_incarnation(*restarted.roster.conflicting_incarnation()) &&
+	CHECK(!peer_records.raise_incarnation_past(*restarted.roster.conflicting_incarnation()) &&
 		peer_records.incarnation == restarted.incarnation);
 	// A node that never heard of it takes the entry too, so that the earlier one is replaced wherever it still is.
 	CHECK(exchange_datagrams(node_c, node_b, 3) <= 3 && node_c.entry_count() == 1 &&
@@ -379,7 +379,7 @@ TEST(roster_reports_a_later_incarnation_after_a_wipe)
 	Endpoint wiped(1, Incarnation{ 0, 77 });
 	wiped.set_own(1);
 	// A node that heard the earlier process takes nothing of this one. Its echo tells the node
-	// (PeerRecords::move_past_echoed_incarnation).
+	// (PeerRecords::raise_incarnation_past_echo).
 	exchange_datagrams(wiped, node_b, 2);
 	CHECK(!wiped.lists_itself() && !wiped.roster.conflicting_incarnation() &&
 		node_b.roster.find_entry(1)->incarnation == (Incarnation{ 3, 5 }));
@@ -393,9 +393,9 @@ TEST(roster_reports_a_later_incarnation_after_a_wipe)
 		*wiped.roster.conflicting_incarnation() == (Incarnation{ 3, 5 }));
 	PeerRecords peer_records(timing, wiped.config.link, layout.N);
 	peer_records.incarnation = wiped.incarnation;
-	CHECK(peer_records.move_past_incarnation(*wiped.roster.conflicting_incarnation()) &&
+	CHECK(peer_records.raise_incarnation_past(*wiped.roster.conflicting_incarnation()) &&
 		peer_records.incarnation == (Incarnation{ 4, 77 }) &&
-		!peer_records.move_past_incarnation(*wiped.roster.conflicting_incarnation()));
+		!peer_records.raise_incarnation_past(*wiped.roster.conflicting_incarnation()));
 	wiped.incarnation = peer_records.incarnation;
 	wiped.set_own(1);
 	CHECK(exchange_datagrams(wiped, node_c, 4) <= 4);
@@ -438,7 +438,7 @@ TEST(roster_outdoes_an_entry_from_before_a_wipe)
 		wiped.roster.find_entry(1)->incarnation == (Incarnation{ 0, 77 }));
 	PeerRecords peer_records(timing, wiped.config.link, layout.N);
 	peer_records.incarnation = wiped.incarnation;
-	CHECK(peer_records.move_past_incarnation(*wiped.roster.conflicting_incarnation()));
+	CHECK(peer_records.raise_incarnation_past(*wiped.roster.conflicting_incarnation()));
 	wiped.incarnation = peer_records.incarnation;
 	wiped.set_own(1, without_weights);
 	CHECK(exchange_datagrams(wiped, node_e, 5) <= 4);

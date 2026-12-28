@@ -39,7 +39,7 @@ namespace protocol {
 // There are four kinds of input, each with the device's time: a datagram arrived (DatagramInput), a wakeup
 // (WakeupInput), an answer of the compute side (ComputeAnswer), an answer of the storage (StorageAnswer).
 //
-// tick: comes at least every Node::tick_ns. link: the uplink can be given more (Node::next_link_wakeup_at).
+// tick: comes at least every Node::tick_interval. link: the uplink can be given more (Node::next_link_wakeup_at).
 enum class WakeupInput : uint8_t { tick, link };
 
 // A node keeps no sessions. What it does next follows from its state alone, so a datagram may be lost, repeated or
@@ -108,7 +108,7 @@ public:
 	void input(uint64_t now, WakeupInput wakeup);
 	void input(uint64_t now, ComputeAnswer &&answer);
 	void input(uint64_t now, StorageAnswer &&answer);
-	uint64_t tick_ns() const { return env.timing.tick_interval; }
+	uint64_t tick_interval() const { return env.timing.tick_interval; }
 	// When the node should be given WakeupInput::link (0: its next tick is soon enough). The call may come up to
 	// Timing::max_wakeup_delay late (Uplink::next_wakeup_at). It only sends queued pieces and starts the storage
 	// reads they make room for.
@@ -238,12 +238,12 @@ private:
 
 	// ---- its lane (protocol/serving/lane.h) and the two sides of the exchange (protocol/exchange/)
 	Lane lane_;
-	// what the run makes when others ask for it (none: there is no run)
+	// what the run produces when others ask for it (none: there is no run)
 	std::optional<OnDemandValues> on_demand_values_;
 	LocalValues local_values_;
 	Provider provider_;
 	Fetcher fetcher_;
-	// The optimization OptimizationSwitches::kept_asks, attached to the two above if it is on: the asks this node
+	// The optimization Optimizations::kept_asks, attached to the two above if it is on: the asks this node
 	// keeps for others, and those that others keep for it.
 	std::optional<KeptAskProvider> kept_ask_provider_;
 	std::optional<KeptAskFetcher> kept_ask_fetcher_;

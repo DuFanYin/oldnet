@@ -42,7 +42,7 @@ struct BuiltGraph {
 	ggml_tensor *in[in_n] = {};
 	ggml_tensor *carried[c_n] = {};  // a kept graph's values for the next graphs, in its buffer
 	std::vector<ggml_tensor *> outs, stores;
-	std::vector<std::pair<std::string, ggml_tensor *>> named;  // probes (ModelOps::probe)
+	std::vector<std::pair<std::string, ggml_tensor *>> named;  // probes (ModelOps::watch)
 	QsaInputs qi;
 	bool has_qi = false;
 

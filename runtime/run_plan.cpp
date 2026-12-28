@@ -389,12 +389,12 @@ std::vector<std::string> device_lines(const device::DeviceFacts &facts, double h
 	std::vector<std::string> lines;
 	if (facts.is_cpu_emulated()) {
 		// how many ns more each ns of the host's work takes on the device
-		const double ghz = host_ghz > 0 ? host_ghz : device::core_measured.host_ghz;
+		const double ghz = host_ghz > 0 ? host_ghz : device::measured_core.host_ghz;
 		lines.push_back(std::format("pad {:g} {:g} {:g}", std::max(0.0, ghz / facts.ops_ghz - 1),
 			std::max(0.0, ghz / facts.other_ghz - 1), facts.memory_gbs));
 		lines.push_back(std::format("cache_kib {}", facts.cache_kib));
 		if (is_core_charged) {
-			const device::CoreCosts core = device::core_costs(facts);
+			const device::CoreCosts core = device::make_core_costs(facts);
 			lines.push_back(std::format("core {} {} {} {}", core.datagram_in_ns, core.datagram_out_ns,
 				core.instruction_ps, core.message_instructions));
 		}
@@ -402,7 +402,7 @@ std::vector<std::string> device_lines(const device::DeviceFacts &facts, double h
 	lines.push_back(std::format("storage_mbs {:g}", facts.storage.rate_mbs));
 	lines.push_back(std::format("storage_ms {:g}", facts.storage.latency_ms));
 	lines.push_back(std::format("storage_gb {:g}", facts.storage.size_gb));
-	const device::SocketLimits sockets = facts.socket_limits.is_said()
+	const device::SocketLimits sockets = facts.socket_limits.is_given()
 		? facts.socket_limits
 		: device::SocketLimits{ host_socket_limit("rmem_max"), host_socket_limit("wmem_max") };
 	lines.push_back(std::format("socket_max {} {}", sockets.max_receive_bytes, sockets.max_send_bytes));

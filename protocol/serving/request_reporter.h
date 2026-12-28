@@ -64,10 +64,10 @@ public:
 private:
 	// The requester to report to `node` in its turn (no_node: none): the news, or else the one after the requester
 	// last reported to that node (RequestHeaders::next_requester). own_requester is passed over if there is
-	// another, because it is reported anyway (no_node: this node computes none). remembers_turn: this node has a
-	// record of `node`. An unknown node is told of the first requester each time.
+	// another, because it is reported anyway (no_node: this node computes none). remembers_requester: this node has
+	// a record of `node`. An unknown node is told of the first requester each time.
 	int32_t take_requester_for(
-		int32_t node, bool remembers_turn, int32_t own_requester, const RequestHeaders &headers);
+		int32_t node, bool remembers_requester, int32_t own_requester, const RequestHeaders &headers);
 
 	// waiting to be the news, in the order their marks were written
 	std::deque<int32_t> news_queue_;

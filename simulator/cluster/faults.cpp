@@ -457,7 +457,7 @@ void begin_fault(SimulatedCluster &cluster, const Fault &fault, StruckEndpoints 
 			cluster.hang_node(endpoint);
 			break;
 		case Fault::forget:
-			cluster.forget_logs(endpoint);
+			cluster.lose_logs(endpoint);
 			break;
 		// The next read of a logged value fails (FakeStorage::fail_next_log_read).
 		case Fault::unread:

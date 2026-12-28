@@ -17,8 +17,9 @@ static ModelData full()
 	data.n_ctx = 64;
 	data.tokens = 8;
 	uint64_t next_number = 1000;
-	for (uint64_t *number : { &data.sum_token, &data.sum_most_token, &data.sums_token, &data.ple_sum_token,
-		     &data.partial_most_token, &data.hand_token, &data.handoff_token, &data.embd_token,
+	for (uint64_t *number : { &data.partial_sum_bytes_per_token, &data.max_sum_bytes_per_token,
+		     &data.sums_bytes_per_token, &data.ple_sum_bytes_per_token, &data.max_partial_sum_bytes_per_token,
+		     &data.stage_output_bytes_per_token, &data.handoff_bytes_per_token, &data.embd_bytes_per_token,
 		     &data.graph_meta, &data.head_graph, &data.rows_embd, &data.rows_ple, &data.rows_raw_embd,
 		     &data.rows_raw_ple, &data.rows_ids_embd, &data.rows_ids_ple, &data.embd_table, &data.ple_table })
 		*number = next_number += 7;

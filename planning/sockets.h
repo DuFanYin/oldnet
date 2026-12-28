@@ -1,6 +1,6 @@
 // How much room the buffers of a node's UDP socket need for the datagrams that come and go at once, and whether the
 // device's limits allow it. It is an item of a node's memory (planning/budget.h). The runtime requests the buffers from
-// the kernel (runtime/net.h).
+// the kernel (runtime/udp_socket.h).
 #pragma once
 #include <cstdint>
 #include <string>
@@ -16,14 +16,14 @@ namespace planning {
 // doubles the size it is asked for. A datagram that does not fit is lost.
 constexpr int64_t datagram_charge = 2304;
 struct UdpBuffers {
-	int64_t in = 0, out = 0;  // as the kernel counts them: twice the size requested
+	int64_t receive_bytes = 0, send_bytes = 0;  // as the kernel counts them: twice the size requested
 	// The device's: no buffer is requested, or forced, beyond them.
 	device::SocketLimits limits;
 };
 // The buffers that hold so many datagrams at once each way.
-inline UdpBuffers udp_buffers(int64_t in_datagrams, int64_t out_datagrams, const device::SocketLimits &limits)
+inline UdpBuffers udp_buffers(int64_t received_datagrams, int64_t sent_datagrams, const device::SocketLimits &limits)
 {
-	return UdpBuffers{ in_datagrams * datagram_charge, out_datagrams * datagram_charge, limits };
+	return UdpBuffers{ received_datagrams * datagram_charge, sent_datagrams * datagram_charge, limits };
 }
 // How many datagrams that carry no piece reach a node between two of its wakeups, at most two ticks apart. As many
 // leave it, since an ask is answered. (Pieces are bounded by the link's rate.) Each term follows from a rule of the
@@ -35,8 +35,8 @@ inline UdpBuffers udp_buffers(int64_t in_datagrams, int64_t out_datagrams, const
 //   begins, and the ranges asked for at once each begin at the next node on (two for each provider);
 // - the other nodes of its shard: they are asked at once for a value that is searched for, and whether they are
 //   there before the node leaves;
-// - gossip: each node starts one exchange a gossip interval, so more than max_gossip_partners in this time are next to
-//   impossible. An exchange is an ask, the liveness ages (a datagram for each max_age_nodes nodes), and an answer with
+// - gossip: each node starts one gossip a gossip interval, so more than max_gossip_partners in this time are next to
+//   impossible. A gossip is an ask, the liveness ages (a datagram for each max_age_nodes nodes), and an answer with
 //   its column;
 // - the requesters: two datagrams from each one whose word it keeps.
 //

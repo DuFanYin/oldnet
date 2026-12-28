@@ -16,29 +16,29 @@ StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int 
 	plan.last = last;
 	plan.P = P;
 	plan.splits = P > 1 ? sp : Splits{};
-	const bool hands_on = handoff && P > 1 && last < hp.n_layer - 1;
+	const bool has_handoff = handoff && P > 1 && last < hp.n_layer - 1;
 	if (handoff && P > 1 && first > 0)
-		plan.handed_in = AllreduceSpec{ 0, hp.n_embd };
-	auto add = [&](SubgraphKind kind, int il, bool opens, std::optional<AllreduceSpec> ar) {
+		plan.incoming_handoff = AllreduceSpec{ 0, hp.n_embd };
+	auto add = [&](SubgraphKind kind, int il, bool opens, std::optional<AllreduceSpec> allreduce) {
 		Subgraph p;
 		p.kind = kind;
 		p.il = il;
 		p.place = kind == SubgraphKind::last ? layer_graphs * hp.n_layer : layer_graphs * il + (int)kind;
 		p.opens = opens;
 		p.ple_inline = opens && kind != SubgraphKind::ple && hp.is_ple(il);
-		p.hands_on = hands_on && kind == SubgraphKind::experts && il == last;
-		p.gives_handed = hands_on &&
+		p.is_handoff = has_handoff && kind == SubgraphKind::experts && il == last;
+		p.gives_stage_output = has_handoff &&
 			kind == (plan.splits.mixes ? SubgraphKind::ffn_in : SubgraphKind::ffn_mix) && il == last;
 		p.projected = !plan.subgraphs.empty() &&
 			(plan.subgraphs.back().kind == SubgraphKind::attn_mix ||
 				plan.subgraphs.back().kind == SubgraphKind::ffn_mix);
-		p.ar_number = (uint32_t)plan.allreduces.size();
-		if (p.hands_on)
-			plan.handoff = ar;
+		p.allreduce_number = (uint32_t)plan.allreduces.size();
+		if (p.is_handoff)
+			plan.handoff = allreduce;
 		else {
-			p.ar = ar;
-			if (ar)
-				plan.allreduces.push_back(*ar);
+			p.allreduce = allreduce;
+			if (allreduce)
+				plan.allreduces.push_back(*allreduce);
 		}
 		plan.subgraphs.push_back(p);
 	};
@@ -55,14 +55,14 @@ StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int 
 		} else {
 			add(SubgraphKind::attn_in, il, !ple, std::nullopt);
 			add(SubgraphKind::mixer, il, false, AllreduceSpec{ 0, hp.n_embd });
-			if (hands_on && il == last)  // what the stage hands on is made with the projection down
+			if (has_handoff && il == last)  // the stage output is made with the projection down
 				add(SubgraphKind::ffn_mix, il, false, std::nullopt);
 			add(SubgraphKind::ffn_in, il, false, std::nullopt);
 		}
 		add(SubgraphKind::router, il, false, std::nullopt);
 		add(SubgraphKind::experts, il, false, AllreduceSpec{ 0, hp.n_embd });
 	}
-	if (!hands_on)
+	if (!has_handoff)
 		add(SubgraphKind::last, last, false, std::nullopt);
 	return plan;
 }

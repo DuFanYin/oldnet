@@ -91,14 +91,14 @@ TEST(membership_gossips_with_every_other_node_in_turn)
 	for (int nodes = 2; nodes <= 40; nodes++)
 		for (int32_t id : { 0, nodes / 2, nodes - 1 }) {
 			World any(nodes, id);
-			std::set<int32_t> met;
+			std::set<int32_t> partners;
 			for (int k = 0; k < nodes - 1; k++)
-				met.insert(any.membership.take_gossip_partner(
+				partners.insert(any.membership.take_gossip_partner(
 					now + (uint64_t)k * timing.refresh_interval, true));
-			CHECK((int)met.size() == nodes - 1);
-			CHECK(!met.count(id));
-			CHECK(*met.begin() >= 0);
-			CHECK(*met.rbegin() < nodes);
+			CHECK((int)partners.size() == nodes - 1);
+			CHECK(!partners.count(id));
+			CHECK(*partners.begin() >= 0);
+			CHECK(*partners.rbegin() < nodes);
 		}
 }
 
@@ -117,7 +117,7 @@ TEST(membership_asks_the_next_partner_when_one_does_not_answer)
 	const int32_t second = world.membership.take_gossip_partner(now, false);
 	world.membership.record_gossip_ask(now);
 	CHECK(second >= 0 && second != first && world.membership.take_gossip_partner(now + 1, false) == -1);
-	// That one answers: no other until an interval begins. Its answer finishes the exchange only once.
+	// That one answers: no other until an interval begins. Its answer finishes the gossip only once.
 	CHECK(!world.answers(first, now, now + 1) && world.answers(second, now, now + world.retry_interval / 2) &&
 		!world.answers(second, now, now + world.retry_interval / 2 + 1));
 	CHECK(world.membership.take_gossip_partner(now + world.retry_interval, false) == -1 &&
@@ -195,7 +195,7 @@ TEST(membership_lets_a_node_leave_on_a_lower_nodes_word)
 	// Its roster entry has it on no shard: whatever it said, it is not here.
 	says(5, 1, 0, now, {}, { RosterEntry{ 1, Incarnation{ 2, 2 }, 1, -1, {}, {} } });
 	CHECK(lowest() == -1 && confirmed() == -1);
-	// The storages of nodes 4 and 5 are emptied: the first copy is this node's to pull.
+	// The storages of nodes 4 and 5 are wiped: the first copy is this node's to pull.
 	StorageDiff emptied;
 	emptied.missing_weights = 1;
 	CHECK(!shard_peers().should_pull_first_copy());

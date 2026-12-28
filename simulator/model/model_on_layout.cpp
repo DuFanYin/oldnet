@@ -31,12 +31,12 @@ ModelShape::StageShape ModelOnLayout::stage_shape(int stage) const
 	if (is_tensor_parallel() && !fake_model.stage_allreduces.empty()) {
 		stage_shape.allreduces = fake_model.stage_allreduces[(size_t)stage];
 	} else if (is_tensor_parallel()) {
-		const int count = fake_model.allreduce_count - (hands_off_last_sum(stage) ? 1 : 0);
+		const int count = fake_model.allreduce_count - (has_handoff(stage) ? 1 : 0);
 		const size_t own = std::min(fake_model.own_bytes_per_token, fake_model.partial_sum_bytes_per_token);
 		stage_shape.allreduces.assign((size_t)count,
 			AllreduceBytes{ .own = own, .added = fake_model.partial_sum_bytes_per_token - own });
 	}
-	if (hands_off_last_sum(stage))
+	if (has_handoff(stage))
 		stage_shape.handoff = AllreduceBytes{ .own = 0, .added = fake_model.partial_sum_bytes_per_token };
 	stage_shape.output_bytes_per_token =
 		stage + 1 < layout.G ? output_bytes_per_token() : fake_model.head_input_bytes_per_token;
@@ -54,19 +54,20 @@ int ModelOnLayout::allreduce_count(int shard, bool yields_token) const
 	return stage_allreduce_count(layout.stage(shard)) + (has_head_allreduce ? 1 : 0);
 }
 
-double ModelOnLayout::compute_stretch_ns(int stage, int token_count, const device::SlowerKind &slower) const
+double ModelOnLayout::compute_stretch_ns(
+	int stage, int token_count, const device::DeviceSlowdown &device_slowdown) const
 {
-	return fake_model.step_duration_ms(stage, token_count, slower) * 1e6 / compute_stretch_count(stage);
+	return fake_model.step_duration_ms(stage, token_count, device_slowdown) * 1e6 / compute_stretch_count(stage);
 }
 
-double ModelOnLayout::after_output_ns(int stage, int token_count, const device::SlowerKind &slower) const
+double ModelOnLayout::after_output_ns(int stage, int token_count, const device::DeviceSlowdown &device_slowdown) const
 {
-	if (!hands_off_last_sum(stage) || fake_model.stage_after_output_ms.empty())
+	if (!has_handoff(stage) || fake_model.stage_after_output_ms.empty())
 		return 0;
-	const double slowdown = fake_model.step_duration_ms(stage, token_count, slower) /
+	const double slowdown = fake_model.step_duration_ms(stage, token_count, device_slowdown) /
 		fake_model.step_duration_ms(stage, token_count);
 	const double measured_ns = fake_model.stage_after_output_ms[(size_t)stage] * 1e6 * slowdown;
-	return std::min(measured_ns, 2 * compute_stretch_ns(stage, token_count, slower));
+	return std::min(measured_ns, 2 * compute_stretch_ns(stage, token_count, device_slowdown));
 }
 
 ModelOnLayout::DatagramContent ModelOnLayout::content_of(const std::vector<char> &datagram) const

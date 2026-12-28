@@ -33,7 +33,7 @@ ggml_tensor *embed(GraphBuilder &bd, const SubgraphStep &s)
 {
 	const int E = s.E, HC = s.HC, T = s.T;
 	ggml_tensor *e = bd.in(in_embd, GGML_TYPE_F32, E, T);
-	return bd.g.probe(ggml_repeat_4d(bd.b.ctx, ggml_reshape_3d(bd.b.ctx, e, E, 1, T), E, HC, T, 1), "hc_init");
+	return bd.g.watch(ggml_repeat_4d(bd.b.ctx, ggml_reshape_3d(bd.b.ctx, e, E, 1, T), E, HC, T, 1), "hc_init");
 }
 
 // the PLE layer's n-gram rows of the step's tokens
@@ -51,25 +51,25 @@ ggml_tensor *ple(GraphBuilder &bd, const SubgraphStep &s, const LayerWeights &l,
 // sum, the value of the all-reduce before), each kept for checking as llama.cpp names them
 ggml_tensor *combined(GraphBuilder &bd, const SubgraphStep &s, int il, ggml_tensor *res, ggml_tensor *finj)
 {
-	ggml_tensor *ffn = bd.g.probe(bd.in(in_cur, GGML_TYPE_F32, s.E, s.T), "ffn_out", il);
-	return bd.g.probe(bd.g.hc_combine(res, ffn, finj), "l_last", il);
+	ggml_tensor *ffn = bd.g.watch(bd.in(in_cur, GGML_TYPE_F32, s.E, s.T), "ffn_out", il);
+	return bd.g.watch(bd.g.hc_combine(res, ffn, finj), "l_last", il);
 }
 
 // layer il's residual streams as it opens: the token's embeddings or the stage's input on the stage's first layer,
-// else the end of the layer before. The stage before's last layer ends here when it hands on its last all-reduce
-// (StagePlan::handed_in): its residual streams and inject came as the input, its experts' sum as the value of the
-// all-reduce the step waits at first.
+// else the end of the layer before. The stage before's last layer ends here when it hands off its last all-reduce
+// (StagePlan::incoming_handoff): its residual streams and inject came as the input, its experts' sum as the value of
+// the all-reduce the step waits at first.
 ggml_tensor *opening(GraphBuilder &bd, const SubgraphStep &s, int il)
 {
 	if (il != s.plan.first)
 		return combined(bd, s, il - 1, bd.carried(c_res), bd.carried(c_finj));
 	if (s.m.shard.has_embd)
 		return embed(bd, s);
-	if (!s.plan.handed_in)
+	if (!s.plan.incoming_handoff)
 		return bd.in(in_hidden, GGML_TYPE_F32, s.E, s.HC, s.T);
 	ggml_context *ctx = bd.b.ctx;
 	const size_t f = sizeof(float);
-	ggml_tensor *in = bd.in(in_hidden, GGML_TYPE_F32, handed_floats(s.hp, s.plan.P) * s.T);
+	ggml_tensor *in = bd.in(in_hidden, GGML_TYPE_F32, stage_output_floats(s.hp, s.plan.P) * s.T);
 	ggml_tensor *res = ggml_view_3d(ctx, in, s.E, s.HC, s.T, (size_t)s.E * f, (size_t)s.E * s.HC * f, 0);
 	ggml_tensor *finj = ggml_view_2d(ctx, in, s.HC, s.T, (size_t)s.HC * f, (size_t)s.E * s.HC * s.T * f);
 	return combined(bd, s, il - 1, ggml_cont(ctx, res), ggml_cont(ctx, finj));
@@ -115,7 +115,7 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 			return p.ple_inline ? ple(bd, s, l, r) : r;
 		}
 		ggml_tensor *in =
-			bd.in(in_cur, GGML_TYPE_F32, s.plan.allreduces.at(p.ar_number - 1).value(s.plan.P) * T);
+			bd.in(in_cur, GGML_TYPE_F32, s.plan.allreduces.at(p.allreduce_number - 1).sum(s.plan.P) * T);
 		ggml_tensor *value = ggml_view_2d(bd.b.ctx, in, E, T, ggml_row_size(in->type, E), 0);
 		ggml_tensor *sums = ggml_view_2d(bd.b.ctx, in, 2 * HC, T, ggml_row_size(in->type, 2 * HC),
 			ggml_row_size(in->type, (int64_t)E * T));
@@ -158,8 +158,9 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 			g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
 		ggml_tensor *li = bd.out(g.hc_down(g.hc_norm(rb, l.hc_ffn_norm, p.il), l.hc_ffn_down_inject, mix_lo));
 		bd.carry(c_res, rb);
-		if (p.gives_handed) {  // what the stage hands on but its last all-reduce's sum: the inject as hc_up
-				       // takes it of li
+		if (p.gives_stage_output) {  // the stage output but its last all-reduce's sum: the inject as
+					     // hc_up
+			// takes it of li
 			bd.out(rb);
 			bd.out(ggml_view_2d(bd.b.ctx, li, HC, T, li->nb[1], ggml_row_size(li->type, s.hp.hc_lr)));
 		}
@@ -179,8 +180,9 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		bd.out(fm.cur);
 		bd.out(ggml_mul_mat(bd.b.ctx, l.gate_inp, fm.cur));
 		bd.carry(c_finj, fm.inject);
-		if (p.gives_handed) {  // what the stage hands on but its last all-reduce's sum (a copy: carried, it is
-				       // not of this graph)
+		if (p.gives_stage_output) {  // the stage output but its last all-reduce's sum (a copy: carried,
+					     // it is
+			// not of this graph)
 			bd.out(ggml_cont(bd.b.ctx, rb));
 			bd.out(ggml_cont(bd.b.ctx, fm.inject));
 		}

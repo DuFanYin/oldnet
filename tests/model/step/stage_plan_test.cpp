@@ -21,8 +21,8 @@ static bool alike(const std::vector<AllreduceSpec> &a, const std::vector<Allredu
 
 // Of every range of a model's layers, on 1 to 16 nodes, split in each way, with the handoff and without: the subgraphs
 // come in a step's order, each at a place that rises, and the all-reduces are numbered from 0 in that order. A stage
-// that hands on has no last subgraph: its last layer's experts hand their all-reduce on, and the subgraph before gives
-// the rest.
+// with a handoff has no last subgraph: its last layer's experts hand off their all-reduce, and the subgraph before
+// gives the rest.
 TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 {
 	Hparams hp{};
@@ -42,11 +42,13 @@ TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 					for (int last = first; last < hp.n_layer; last++) {
 						const StagePlan plan = stage_plan(hp, P, splits, first, last, handoff);
 						const Splits used_splits = P > 1 ? splits : Splits{};
-						const bool hands_on = handoff && P > 1 && last < hp.n_layer - 1;
-						CHECK(plan.handoff.has_value() == hands_on &&
-							(!hands_on || alike(*plan.handoff, experts)));
-						CHECK(plan.handed_in.has_value() == (handoff && P > 1 && first > 0) &&
-							(!plan.handed_in || alike(*plan.handed_in, experts)));
+						const bool has_handoff = handoff && P > 1 && last < hp.n_layer - 1;
+						CHECK(plan.handoff.has_value() == has_handoff &&
+							(!has_handoff || alike(*plan.handoff, experts)));
+						CHECK(plan.incoming_handoff.has_value() ==
+								(handoff && P > 1 && first > 0) &&
+							(!plan.incoming_handoff ||
+								alike(*plan.incoming_handoff, experts)));
 						CHECK(plan.first == first && plan.last == last && plan.P == P &&
 							plan.splits == used_splits);
 						std::vector<Kind> want;
@@ -59,7 +61,7 @@ TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 								kinds.insert(kinds.end(),
 									{ Kind::attn_mix, Kind::attn_in, Kind::mixer,
 										Kind::ffn_mix, Kind::ffn_in });
-							else if (hands_on && il == last)
+							else if (has_handoff && il == last)
 								kinds.insert(kinds.end(),
 									{ Kind::attn_in, Kind::mixer, Kind::ffn_mix,
 										Kind::ffn_in });
@@ -70,7 +72,7 @@ TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 							want.insert(want.end(), kinds.begin(), kinds.end());
 							layers.insert(layers.end(), kinds.size(), il);
 						}
-						if (!hands_on) {
+						if (!has_handoff) {
 							want.push_back(Kind::last);
 							layers.push_back(last);
 						}
@@ -99,11 +101,11 @@ TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 								subgraph.kind == Kind::ffn_in;
 							const bool is_mix = subgraph.kind == Kind::attn_mix ||
 								subgraph.kind == Kind::ffn_mix;
-							CHECK(subgraph.hands_on ==
-								(hands_on && subgraph.kind == Kind::experts &&
+							CHECK(subgraph.is_handoff ==
+								(has_handoff && subgraph.kind == Kind::experts &&
 									subgraph.il == last));
-							CHECK(subgraph.gives_handed ==
-								(hands_on &&
+							CHECK(subgraph.gives_stage_output ==
+								(has_handoff &&
 									subgraph.kind ==
 										(used_splits.mixes ? Kind::ffn_in
 												   : Kind::ffn_mix) &&
@@ -116,15 +118,16 @@ TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 												: Kind::ffn_mix)));
 							CHECK(!used_splits.mixes || !is_mix_input ||
 								subgraph.projected);
-							CHECK(subgraph.ar.has_value() ==
+							CHECK(subgraph.allreduce.has_value() ==
 								(subgraph.kind != Kind::router &&
 									subgraph.kind != Kind::last &&
-									!subgraph.hands_on &&
+									!subgraph.is_handoff &&
 									(used_splits.mixes ||
 										(!is_mix_input && !is_mix))));
-							CHECK(subgraph.ar_number == number);
-							if (subgraph.ar) {
-								CHECK(alike(plan.allreduces.at(number), *subgraph.ar));
+							CHECK(subgraph.allreduce_number == number);
+							if (subgraph.allreduce) {
+								CHECK(alike(plan.allreduces.at(number),
+									*subgraph.allreduce));
 								number++;
 							}
 							if ((subgraph.kind == Kind::attn_mix && !subgraph.opens) ||
@@ -132,10 +135,11 @@ TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 									!subgraph.opens) ||
 								(is_mix_input && used_splits.mixes)) {
 								const Subgraph &before = plan.subgraphs.at(i - 1);
-								CHECK(before.ar &&
-									before.ar_number + 1 ==
-										(subgraph.ar ? subgraph.ar_number
-											     : number));
+								CHECK(before.allreduce &&
+									before.allreduce_number + 1 ==
+										(subgraph.allreduce
+												? subgraph.allreduce_number
+												: number));
 							}
 						}
 						CHECK(plan.allreduces.size() == number);
@@ -162,10 +166,11 @@ TEST(stage_plan_gives_each_allreduce_its_floats)
 		want.insert(want.end(), layer.begin(), layer.end());
 	const StagePlan two = stage_plan(hp, 2, all, 0, 2, false);
 	CHECK(alike(two.allreduces, want));
-	CHECK(want[1].value(2) == 64 && want[1].partial() == 32 && want[4].value(2) == 72 && want[4].partial() == 40 &&
-		want[5].partial() == 64 && want[6].value(2) == 72 && want[6].partial() == 40);
+	CHECK(want[1].sum(2) == 64 && want[1].partial_sum() == 32 && want[4].sum(2) == 72 &&
+		want[4].partial_sum() == 40 && want[5].partial_sum() == 64 && want[6].sum(2) == 72 &&
+		want[6].partial_sum() == 40);
 	CHECK(alike(stage_plan(hp, 4, all, 1, 1, false).allreduces.at(0), AllreduceSpec{ 16, 8 }) &&
-		stage_plan(hp, 4, all, 1, 1, false).allreduces.at(0).partial() == 24);
+		stage_plan(hp, 4, all, 1, 1, false).allreduces.at(0).partial_sum() == 24);
 	// The PLE layer has one more. With one node a stage nothing is split.
 	CHECK(two.allreduces.size() == 19 && stage_plan(hp, 1, all, 0, 2, false).allreduces.size() == 6 &&
 		stage_plan(hp, 1, all, 0, 2, false).splits == Splits{});
@@ -182,6 +187,6 @@ TEST(stage_plan_gives_each_allreduce_its_floats)
 	// The handoff is not among the step's own.
 	const StagePlan middle = stage_plan(hp, 2, all, 1, 1, true), last = stage_plan(hp, 2, all, 2, 4, true);
 	CHECK(middle.allreduces.size() == 6 && alike(*middle.handoff, AllreduceSpec{ 0, 64 }) &&
-		alike(*middle.handed_in, AllreduceSpec{ 0, 64 }));
-	CHECK(last.allreduces.size() == 18 && !last.handoff && last.handed_in);
+		alike(*middle.incoming_handoff, AllreduceSpec{ 0, 64 }));
+	CHECK(last.allreduces.size() == 18 && !last.handoff && last.incoming_handoff);
 }

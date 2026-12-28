@@ -9,8 +9,8 @@ namespace protocol {
 
 // ---- the lists a value's candidates are on
 
-// In the order tried: the shards that make a value, those that take it, the requester. All nodes that store weights or
-// tables are in the first.
+// In the order tried: the shards that produce a value, those that take it, the requester. All nodes that store weights
+// or tables are in the first.
 enum class CandidateGroup : uint32_t { producers, consumers, requester, none };
 
 // How a node is listed on a shard, in the order tried.

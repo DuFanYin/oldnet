@@ -103,7 +103,7 @@ TEST(node_fetches_a_request_and_reports_to_its_requester_what_is_written)
 			.wants_answer = true,
 			.echo = Stamp{} });
 		datagram.lane.request = id;
-		fixture.net.sent.clear();
+		fixture.network.sent.clear();
 		fixture.receive(datagram);
 	};
 	const auto hear_wants = [&](const RequestId &id) {
@@ -120,39 +120,41 @@ TEST(node_fetches_a_request_and_reports_to_its_requester_what_is_written)
 			request.id.requester, make_piece(request_name(request.id), encode_request(request), 0));
 		fixture.finish_header_reads();
 	};
-	const auto hear_node_3 = [&](const std::vector<RequestReport> &requests, uint32_t next_request_number) {
+	const auto hear_node_3 = [&](const std::vector<RequestReport> &requests, uint32_t lowest_free_request_number) {
 		fixture.hear({ .node = 3,
 			.shard = 1,
 			.is_loaded = false,
 			.request_reports = requests,
-			.next_request_number = next_request_number });
+			.lowest_free_request_number = lowest_free_request_number });
 		fixture.finish_header_reads();
 	};
 	struct ReportToRequester {
 		RequestReport of_its_own;
-		uint32_t next;  // the number after those there are
+		uint32_t lowest_free_number;  // the number after those there are
 		bool operator==(const ReportToRequester &) const = default;
 	};
 	const auto last_report_to = [&](int requester) {
 		std::optional<ReportToRequester> last;
-		for (const Sent &datagram : fixture.net.sent)
+		for (const Sent &datagram : fixture.network.sent)
 			if (datagram.to == requester && !datagram.request_reports.empty())
 				last = ReportToRequester{ .of_its_own = datagram.request_reports.front(),
-					.next = datagram.lowest_free_request_number };
+					.lowest_free_number = datagram.lowest_free_request_number };
 		return last;
 	};
 	hear_wants(request_a);
-	CHECK(fixture.net.asked(5, request_name(request_a)));
+	CHECK(fixture.network.asked(5, request_name(request_a)));
 	CHECK(last_report_to(5) ==
-		(ReportToRequester{ .of_its_own = { { 5, 0 } }, .next = 0 }));  // nor does it know the numbers yet
+		(ReportToRequester{
+			.of_its_own = { { 5, 0 } }, .lowest_free_number = 0 }));  // nor does it know the numbers yet
 	fixture.finish_writes();
 	hear_request(full_request_a);
 	CHECK(fixture.lane.request() == request_a);
-	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = { request_a }, .next = 0 }));  // not written yet
+	CHECK(last_report_to(5) ==
+		(ReportToRequester{ .of_its_own = { request_a }, .lowest_free_number = 0 }));  // not written yet
 	fixture.finish_writes();
 	hear_node_3({}, 7);
 	hear_wants(request_a);
-	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = { request_a, 0 }, .next = 7 }));
+	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = { request_a, 0 }, .lowest_free_number = 7 }));
 	// another requester's request of the same number comes after it
 	hear_wants(request_b);
 	hear_request(full_request_b);
@@ -161,10 +163,11 @@ TEST(node_fetches_a_request_and_reports_to_its_requester_what_is_written)
 	hear_has_all(request_a);
 	CHECK(!fixture.node.request_headers().is_in_storage(request_name(request_a)) &&
 		fixture.lane.request() == request_b);
-	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = { request_a }, .next = 7 }));
+	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = { request_a }, .lowest_free_number = 7 }));
 	fixture.finish_writes();
 	hear_has_all(request_a);
-	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = ended_report(request_a), .next = 7 }));
+	CHECK(last_report_to(5) ==
+		(ReportToRequester{ .of_its_own = ended_report(request_a), .lowest_free_number = 7 }));
 	hear_node_3({ { request_a, 0 } }, 2);
 	CHECK(!fixture.node.request_headers().is_behind({ request_a, 0 }) && fixture.lane.request() == request_b);
 }
@@ -229,7 +232,7 @@ TEST(node_reports_its_other_requests_to_each_node_in_turn)
 		fixture.tick();
 	// by receiver: the requester that each datagram reports first
 	std::map<int, std::vector<int32_t>> in_turn;
-	for (const Sent &datagram : fixture.net.sent)
+	for (const Sent &datagram : fixture.network.sent)
 		if (!datagram.piece && !datagram.request_reports.empty())
 			in_turn[datagram.to].push_back(datagram.request_reports.front().request.requester);
 	int reported_thrice = 0;
@@ -255,9 +258,9 @@ TEST(node_reports_at_most_three_requests_and_news_first)
 		Datagram datagram = fixture.make_datagram({ .node = node, .is_loaded = false, .wants_answer = true });
 		datagram.lane.request = asks.lane.request;
 		datagram.request_reports = asks.request_reports;
-		fixture.net.sent.clear();
+		fixture.network.sent.clear();
 		fixture.receive(datagram);
-		for (const Sent &sent : fixture.net.sent)
+		for (const Sent &sent : fixture.network.sent)
 			if (sent.to == node && !sent.request_reports.empty())
 				return sent.request_reports;
 		return std::vector<RequestReport>{};
@@ -333,18 +336,18 @@ TEST(node_gossips_with_every_node_and_tells_its_roster_entry_after_a_move)
 	const Roster &roster = fixture.node.membership().roster;
 	// The last node speaks, having heard the last datagram sent to it.
 	const auto hear_and_echo = [&](bool wants_answer) {
-		if (const auto last = fixture.net.last_stamps.find(fixture.last_node);
-			last != fixture.net.last_stamps.end())
+		if (const auto last = fixture.network.last_stamps.find(fixture.last_node);
+			last != fixture.network.last_stamps.end())
 			fixture.last_node_message.echo = last->second;
 		fixture.last_node_message.wants_answer = wants_answer;
 		fixture.hear_last_node();
 	};
 	hear_and_echo(true);
 	CHECK(!roster.find_entry(3) && roster.digest() == 0);
-	CHECK(fixture.net.sent.back().to == fixture.last_node && fixture.net.sent.back().roster_digest == 0);
+	CHECK(fixture.network.sent.back().to == fixture.last_node && fixture.network.sent.back().roster_digest == 0);
 	std::set<int> gossiped_with;
 	for (int tick = 0; tick < 5 * 40; tick++) {  // five refresh intervals of ticks; the last node speaks in each
-		for (const Sent &datagram : fixture.sent_after(fixture.node.tick_ns()))
+		for (const Sent &datagram : fixture.sent_after(fixture.node.tick_interval()))
 			if (datagram.wants_answer && datagram.asks.empty())
 				gossiped_with.insert(datagram.to);
 		if (tick % 40 == 0)
@@ -354,22 +357,22 @@ TEST(node_gossips_with_every_node_and_tells_its_roster_entry_after_a_move)
 
 	// Shard 0 is vacant: the node moves there. Its entry says so, and the last node is told.
 	fixture.hear_presence(1, 1);
-	fixture.net.sent.clear();
+	fixture.network.sent.clear();
 	fixture.fail_nodes({ 0, 2 });
 	// (What node 1 said before does not let it leave: node 1 is asked.)
-	CHECK(fixture.node.current_shard() == 1 && fixture.net.asked_about_itself(1));
+	CHECK(fixture.node.current_shard() == 1 && fixture.network.asked_about_itself(1));
 	fixture.hear_presence(1, 1);
 	CHECK(fixture.node.current_shard() == 0 && roster.find_entry(3));
 	const RosterEntry own = *roster.find_entry(3);
 	CHECK(own.shard == 0 && own.version == 1 && own.incarnation == (Incarnation{ 1, 1 }));
-	CHECK(std::any_of(fixture.net.sent.begin(), fixture.net.sent.end(), [&](const Sent &datagram) {
+	CHECK(std::any_of(fixture.network.sent.begin(), fixture.network.sent.end(), [&](const Sent &datagram) {
 		return datagram.to == fixture.last_node &&
 			std::find(datagram.roster_entries.begin(), datagram.roster_entries.end(), own) !=
 			datagram.roster_entries.end();
 	}));
 	hear_and_echo(true);
-	CHECK(fixture.net.sent.back().to == fixture.last_node &&
-		fixture.net.sent.back().roster_digest == roster.digest());
+	CHECK(fixture.network.sent.back().to == fixture.last_node &&
+		fixture.network.sent.back().roster_digest == roster.digest());
 
 	// the last node has an entry of incarnation 5: this node's storage was wiped since
 	fixture.last_node_message.roster_entries = { RosterEntry{ .node = 3,

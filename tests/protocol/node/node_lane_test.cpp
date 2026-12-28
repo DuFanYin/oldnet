@@ -1,5 +1,5 @@
 // Tests of one node (protocol/node/node.h): which request its lane computes, when a step begins, when the node goes to
-// another shard, and the partial sums that it makes for the head.
+// another shard, and the partial sums that it produces for the head.
 #include <cstdint>
 #include <set>
 #include <string>
@@ -59,7 +59,7 @@ TEST(node_computes_the_first_request_in_order)
 	set_computed_request(fixture.last_node_message, request_a);
 	fixture.hear_last_node();
 	CHECK(!fixture.lane.request() && fixture.lane.run_number() == 0 &&
-		fixture.net.asked(4, request_name(request_a)));
+		fixture.network.asked(4, request_name(request_a)));
 	// a request that nobody reported is not wanted
 	fixture.receive_value(request_name(request_b), encode_request(full_request_b));
 	CHECK(fixture.unused_pieces() == 1 && !fixture.lane.request());
@@ -76,8 +76,8 @@ TEST(node_computes_the_first_request_in_order)
 	CHECK(job.tokens == std::vector<int32_t>{ 11 } && job.hidden_state == Bytes(4, 'a'));
 	// The step ends with the head's all-reduce, even with one shard a stage. Stage 0's partial sum is asked for
 	// while the step runs. While that is on its way, nobody is asked for the sum.
-	CHECK(fixture.net.asked(0, partial_sum_name(request_a, 0, head_allreduce, 0)) &&
-		!fixture.net.asked(3, sum_name(request_a, 1, head_allreduce, 0)));
+	CHECK(fixture.network.asked(0, partial_sum_name(request_a, 0, head_allreduce, 0)) &&
+		!fixture.network.asked(3, sum_name(request_a, 1, head_allreduce, 0)));
 
 	// Request b goes before a. The node has finished no step of a, so it switches at once, to a new run from the
 	// start.
@@ -94,11 +94,12 @@ TEST(node_computes_the_first_request_in_order)
 	// interval, so the next candidate, node 2, is asked.
 	const ValueName input = stage_output_name(request_b, 0, 0);
 	CHECK(fixture.lane.record().kv_cache_step == before_first_step);
-	CHECK(fixture.net.asked(4, request_name(request_b)));
-	CHECK(fixture.net.asked(0, input) && !fixture.net.asked(2, input) && !fixture.net.asked(4, input));
-	const size_t sent = fixture.net.sent.size();
+	CHECK(fixture.network.asked(4, request_name(request_b)));
+	CHECK(fixture.network.asked(0, input) && !fixture.network.asked(2, input) && !fixture.network.asked(4, input));
+	const size_t sent = fixture.network.sent.size();
 	fixture.advance(fixture.retry_interval());
-	CHECK(fixture.net.sent.size() == sent + 1 && fixture.net.asked(2, input) && !fixture.net.asked(4, input));
+	CHECK(fixture.network.sent.size() == sent + 1 && fixture.network.asked(2, input) &&
+		!fixture.network.asked(4, input));
 
 	// What comes late of a: the value of the same name but for the request, and the answer of the compute side.
 	const uint64_t unused = fixture.unused_pieces();
@@ -160,7 +161,8 @@ TEST(node_switches_to_an_earlier_request_after_a_failure_timeout)
 			CHECK(fixture.lane.request() == request_a);
 		}
 		// (The last node keeps speaking: a node that hears nobody takes nobody as failed.)
-		while (fixture.now + 2 * fixture.node.tick_ns() < came_at + fixture.node.env.timing.failure_timeout) {
+		while (fixture.now + 2 * fixture.node.tick_interval() <
+			came_at + fixture.node.env.timing.failure_timeout) {
 			fixture.tick();
 			fixture.last_node_message.echo =
 				Stamp{ fixture.node.membership().peer_records.incarnation, fixture.now };
@@ -376,13 +378,13 @@ TEST(node_moves_to_a_vacant_shard_once_a_lower_node_is_on_its_own)
 	fixture.fail_nodes({ 1, 3 });
 	CHECK(fixture.node.current_shard() == 0 && fixture.node.counts().moves == 0);
 	CHECK(fixture.compute.dropped_kv_caches.empty() && fixture.lane.record().kv_cache_step == 0);
-	fixture.net.sent.clear();
+	fixture.network.sent.clear();
 	fixture.advance_gossip_interval();
 	CHECK(fixture.node.current_shard() == 0);
 	const auto is_ask = [](const Sent &datagram) {
 		return datagram.to == 0 && datagram.wants_answer && !datagram.starts_gossip;
 	};
-	CHECK(std::any_of(fixture.net.sent.begin(), fixture.net.sent.end(), is_ask));
+	CHECK(std::any_of(fixture.network.sent.begin(), fixture.network.sent.end(), is_ask));
 	// node 0 answers that it is on shard 0: the node moves, in the middle of step 1
 	fixture.hear_presence(0, 0);
 	fixture.advance_gossip_interval();
@@ -405,7 +407,7 @@ TEST(node_record_gives_the_step_computed_until_the_step_is_done)
 	fixture.receive_value(stage_output_name(request_a, 0, 0), stage_output_bytes(11, 'a'));
 	CHECK(fixture.compute.jobs.size() == 1 && fixture.lane.record().computing_step == 0 &&
 		!fixture.lane.is_in_memory(stage_output_name(request_a, 1, 0)));
-	// Its stage output, which is the head's input, is made. Nothing of the head's all-reduce is there yet.
+	// Its stage output, which is the head's input, is produced. Nothing of the head's all-reduce is there yet.
 	fixture.finish_stage_output();
 	CHECK(fixture.lane.record().computing_step == 0 &&
 		fixture.lane.is_in_memory(stage_output_name(request_a, 1, 0)));
@@ -425,7 +427,7 @@ TEST(node_record_gives_the_step_computed_until_the_step_is_done)
 
 // Node 4 moves from shard 0 to shard 1, which its storage does not hold. It is on shard 1 at once, but has shard 0
 // loaded until it has pulled the other weights.
-TEST(node_makes_head_partial_sums_of_the_shard_that_is_loaded)
+TEST(node_produces_head_partial_sums_of_the_shard_that_is_loaded)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 4 });
 	const RequestId request_a{ 9, 1 };
@@ -442,10 +444,10 @@ TEST(node_makes_head_partial_sums_of_the_shard_that_is_loaded)
 		!fixture.lane.is_in_memory(partial_sum_name(request_a, 1, head_allreduce, 0)));
 }
 
-// A partial sum of the head is made from the last stage's output, without a KV cache. But it belongs to the weights
+// A partial sum of the head is produced from the last stage's output, without a KV cache. But it belongs to the weights
 // that were loaded when the compute side was asked for it: once others are loaded, what was asked before is not
 // answered.
-TEST(node_makes_a_head_partial_sum_even_if_its_kv_cache_is_lost)
+TEST(node_produces_a_head_partial_sum_even_if_its_kv_cache_is_lost)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 4 });
 	const RequestId request_a{ 9, 1 };
@@ -485,8 +487,8 @@ TEST(node_makes_a_head_partial_sum_even_if_its_kv_cache_is_lost)
 }
 
 // A node of the last stage asks for the partial sum of step 5. Node 4, on the first stage, has begun no step itself. It
-// holds the input, the last stage's output of that step, until the partial sum is made, and then drops it.
-TEST(node_makes_the_head_partial_sum_of_a_step_it_never_began)
+// holds the input, the last stage's output of that step, until the partial sum is produced, and then drops it.
+TEST(node_produces_the_head_partial_sum_of_a_step_it_never_began)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 4 });
 	const RequestId request_a{ 9, 1 };

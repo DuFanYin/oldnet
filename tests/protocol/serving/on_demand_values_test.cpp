@@ -19,7 +19,7 @@ TEST(on_demand_values_adds_jobs_only_for_what_the_run_does_when_asked)
 	on_demand_values.record_ask(head, 3, 100);
 	CHECK(!on_demand_values.can_produce(head) && !on_demand_values.all().contains(head) &&
 		on_demand_values.version() == 0);
-	fixture.store_request();
+	fixture.put_request();
 	CHECK(fixture.lane.loaded_request() != nullptr);
 	CHECK(on_demand_values.can_produce(head) &&
 		!on_demand_values.can_produce(partial_sum_name(fixture.request, 1, head_allreduce, 1)) &&
@@ -36,7 +36,7 @@ TEST(on_demand_values_adds_jobs_only_for_what_the_run_does_when_asked)
 	CHECK(on_demand_values.inputs_of(head) == std::vector<ValueName>{ stage_output_name(fixture.request, 1, 1) });
 	// Table rows: only once the storage holds the tables, and only if a token is missing. The others are read.
 	on_demand_values.record_ask(rows, 3, 300);
-	CHECK(!on_demand_values.lacks_row_tokens(rows) && !on_demand_values.all().contains(rows));
+	CHECK(!on_demand_values.is_missing_row_tokens(rows) && !on_demand_values.all().contains(rows));
 	fixture.hosted_shard.restore({}, { 0 });
 	on_demand_values.record_ask(rows, 3, 300);
 	on_demand_values.record_ask(prompt_rows, 3, 300);
@@ -54,16 +54,16 @@ TEST(on_demand_values_says_which_table_rows_can_be_read)
 	OnDemandValues on_demand_values(fixture.lane, fixture.hosted_shard, fixture.compute);
 	const auto rows = [&](int32_t step) { return table_rows_name(fixture.request, 0, step); };
 	const auto says_neither = [&](const ValueName &name) {
-		return !on_demand_values.can_read_rows(name) && !on_demand_values.lacks_row_tokens(name);
+		return !on_demand_values.can_read_rows(name) && !on_demand_values.is_missing_row_tokens(name);
 	};
 	fixture.begin_request();
 	fixture.hosted_shard.restore({}, { 0 });
 	CHECK(says_neither(rows(0)));  // the request itself is not here
-	fixture.store_request();
-	CHECK(on_demand_values.can_read_rows(rows(0)) && !on_demand_values.lacks_row_tokens(rows(0)));
-	CHECK(!on_demand_values.can_read_rows(rows(1)) && on_demand_values.lacks_row_tokens(rows(1)));
-	fixture.headers.store_value(token_name(fixture.request, 0), encode_token(5));
-	CHECK(on_demand_values.can_read_rows(rows(1)) && on_demand_values.lacks_row_tokens(rows(2)));
+	fixture.put_request();
+	CHECK(on_demand_values.can_read_rows(rows(0)) && !on_demand_values.is_missing_row_tokens(rows(0)));
+	CHECK(!on_demand_values.can_read_rows(rows(1)) && on_demand_values.is_missing_row_tokens(rows(1)));
+	fixture.headers.put_value(token_name(fixture.request, 0), encode_token(5));
+	CHECK(on_demand_values.can_read_rows(rows(1)) && on_demand_values.is_missing_row_tokens(rows(2)));
 	CHECK(says_neither(table_rows_name(fixture.request, 1, 0)) &&
 		says_neither(table_rows_name(RequestId{ 6, 1 }, 0, 0)) &&
 		says_neither(rows(fixture.lane.loaded_request()->steps.step_count())) &&
@@ -71,15 +71,15 @@ TEST(on_demand_values_says_which_table_rows_can_be_read)
 		says_neither(token_name(fixture.request, 0)));
 }
 
-// The inputs are the loaded weights and the last stage's output of the step. When the value is made, the job ends. A
-// job that the run can no longer make is removed.
+// The inputs are the loaded weights and the last stage's output of the step. When the value is produced, the job ends.
+// A job that the run can no longer produce is removed.
 TEST(on_demand_values_starts_a_job_when_its_inputs_are_here)
 {
 	OneLane fixture;
 	OnDemandValues on_demand_values(fixture.lane, fixture.hosted_shard, fixture.compute);
 	const ValueName head = partial_sum_name(fixture.request, 0, head_allreduce, 1);
 	fixture.begin_request();
-	fixture.store_request();
+	fixture.put_request();
 	on_demand_values.record_ask(head, 3, 100);
 	on_demand_values.start_ready_jobs();
 	CHECK(fixture.compute.heads.empty() && on_demand_values.all().contains(head));  // no weights are loaded
@@ -87,16 +87,16 @@ TEST(on_demand_values_starts_a_job_when_its_inputs_are_here)
 	on_demand_values.start_ready_jobs();
 	CHECK(fixture.compute.heads.empty() && on_demand_values.all().contains(head));  // its input is not here
 	const std::vector<char> hidden{ 'h' };
-	fixture.lane.store_value(stage_output_name(fixture.request, 1, 1), encode_stage_output({ 7 }, hidden));
+	fixture.lane.put_value(stage_output_name(fixture.request, 1, 1), encode_stage_output({ 7 }, hidden));
 	on_demand_values.start_ready_jobs();
 	on_demand_values.start_ready_jobs();
 	CHECK(fixture.compute.heads == std::vector<int32_t>{ 1 } && on_demand_values.all().contains(head));
 	const uint64_t version_before = on_demand_values.version();
 	CHECK(on_demand_values.finish_head(1, 200) == head && !on_demand_values.all().contains(head) &&
 		on_demand_values.version() == version_before + 1);
-	// an ask for a made value that is in memory keeps it for another timeout and adds no job
+	// an ask for a produced value that is in memory keeps it for another timeout and adds no job
 	const uint64_t timeout = 1000;
-	fixture.lane.store_on_demand_value(head, { 'm' });
+	fixture.lane.put_on_demand_value(head, { 'm' });
 	on_demand_values.record_ask(head, 2, 450);
 	CHECK(on_demand_values.all().empty() &&
 		on_demand_values.take_expired(450 + timeout, timeout, fixture.verify).empty());
@@ -117,7 +117,7 @@ TEST(on_demand_values_hands_over_table_rows_when_their_last_token_is_here)
 	const ValueName rows = table_rows_name(fixture.request, 0, 1),
 			next_rows = table_rows_name(fixture.request, 0, 2);
 	fixture.begin_request();
-	fixture.store_request();
+	fixture.put_request();
 	fixture.hosted_shard.restore({}, { 0 });
 	on_demand_values.record_ask(rows, 3, 100);
 	on_demand_values.record_ask(next_rows, 3, 100);
@@ -125,7 +125,7 @@ TEST(on_demand_values_hands_over_table_rows_when_their_last_token_is_here)
 	uint64_t version = on_demand_values.version();
 	CHECK(on_demand_values.take_readable_rows().empty() && on_demand_values.version() == version &&
 		on_demand_values.all().size() == 2 && fixture.compute.heads.empty());
-	fixture.headers.store_value(token_name(fixture.request, 0), encode_token(5));
+	fixture.headers.put_value(token_name(fixture.request, 0), encode_token(5));
 	CHECK(on_demand_values.take_readable_rows() == std::vector<ValueName>{ rows } &&
 		on_demand_values.version() == version + 1);
 	CHECK(!on_demand_values.all().contains(rows) && on_demand_values.all().contains(next_rows) &&
@@ -138,7 +138,7 @@ TEST(on_demand_values_job_belongs_to_the_last_asker)
 	OnDemandValues on_demand_values(fixture.lane, fixture.hosted_shard, fixture.compute);
 	const ValueName head = partial_sum_name(fixture.request, 0, head_allreduce, 1);
 	fixture.begin_request();
-	fixture.store_request();
+	fixture.put_request();
 	on_demand_values.record_ask(head, 3, 100);
 	const uint64_t version_before = on_demand_values.version();
 	on_demand_values.record_ask(head, 3, 150);
@@ -155,7 +155,7 @@ TEST(on_demand_values_job_expires_a_timeout_after_the_last_ask)
 	const ValueName head = partial_sum_name(fixture.request, 0, head_allreduce, 1),
 			rows = table_rows_name(fixture.request, 0, 1);  // of a token that does not come
 	fixture.begin_request();
-	fixture.store_request();
+	fixture.put_request();
 	fixture.hosted_shard.restore({}, { 0 });
 	const uint64_t timeout = 1000;
 	on_demand_values.record_ask(head, 3, 100);

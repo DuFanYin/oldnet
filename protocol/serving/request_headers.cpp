@@ -20,11 +20,11 @@ RequestHeaders::RequestHeaders(Logs &logs, NodeStorage &storage, int n_ctx, std:
 
 void RequestHeaders::TokenSet::add(int32_t position)
 {
-	later_steps.insert(std::upper_bound(later_steps.begin(), later_steps.end(), position), position);
-	auto next = later_steps.begin();
-	for (; next != later_steps.end() && *next == consecutive_count; ++next)
+	later_positions.insert(std::upper_bound(later_positions.begin(), later_positions.end(), position), position);
+	auto next = later_positions.begin();
+	for (; next != later_positions.end() && *next == consecutive_count; ++next)
 		consecutive_count++;
-	later_steps.erase(later_steps.begin(), next);
+	later_positions.erase(later_positions.begin(), next);
 }
 
 void RequestHeaders::RequesterEntry::start_request(const RequestId &next)
@@ -52,7 +52,7 @@ bool RequestHeaders::RequesterEntry::add_token(int32_t step)
 	return true;
 }
 
-bool RequestHeaders::RequesterEntry::mark_token_written(int32_t step)
+bool RequestHeaders::RequesterEntry::record_token_written(int32_t step)
 {
 	if (!has(step) || written_tokens.has(step - first_token_step))
 		return false;
@@ -69,9 +69,9 @@ const RequestHeaders::RequesterEntry *RequestHeaders::find_latest(const RequestI
 // ---- what the node hears and receives
 
 void RequestHeaders::merge_reports(
-	int32_t sender, std::span<const RequestReport> reports, uint32_t next_number, const IsAlive &is_alive)
+	int32_t sender, std::span<const RequestReport> reports, uint32_t lowest_free_number, const IsAlive &is_alive)
 {
-	lowest_free_request_number_ = std::max(lowest_free_request_number_, next_number);
+	lowest_free_request_number_ = std::max(lowest_free_request_number_, lowest_free_number);
 	for (const RequestReport &report : reports) {
 		switch_to_latest_number(report.request);
 		const auto found = entries_.find(report.request.requester);
@@ -116,7 +116,7 @@ void RequestHeaders::switch_to_latest_number(const RequestId &request)
 	logs_.drop_logs_through(RequestId{ request.requester, request.number - 1 }, storage_);
 }
 
-// The order of the writes must not change: the request itself before the mark that says it is here (store_value), and
+// The order of the writes must not change: the request itself before the mark that says it is here (put_value), and
 // the mark of a higher number before the earlier header and logs are dropped (switch_to_latest_number). So wherever the
 // process stops, a request that its mark says is here is here, or was being dropped.
 void RequestHeaders::write_mark(RequesterEntry &entry)
@@ -128,14 +128,14 @@ void RequestHeaders::write_mark(RequesterEntry &entry)
 	storage_.write_mark(mark);
 }
 
-bool RequestHeaders::store_value(const ValueName &name, std::vector<char> &&bytes)
+bool RequestHeaders::put_value(const ValueName &name, std::vector<char> &&bytes)
 {
 	RequesterEntry *entry = find_latest(name.request);
 	if (!entry)
 		return false;
 	const Bytes value = std::make_shared<const std::vector<char>>(std::move(bytes));
 	const bool is_taken =
-		name.kind == ValueKind::request ? fill_entry_from(*entry, *value) : store_token(*entry, name, *value);
+		name.kind == ValueKind::request ? fill_entry_from(*entry, *value) : put_token(*entry, name, *value);
 	if (!is_taken)
 		return false;
 	storage_.append_log(header_log_id(name.request), name, value);
@@ -165,7 +165,7 @@ bool RequestHeaders::fill_entry_from(RequesterEntry &entry, const std::vector<ch
 	return true;
 }
 
-bool RequestHeaders::store_token(RequesterEntry &entry, const ValueName &name, const std::vector<char> &bytes)
+bool RequestHeaders::put_token(RequesterEntry &entry, const ValueName &name, const std::vector<char> &bytes)
 {
 	return name.kind == ValueKind::token && decode_token(bytes) && entry.add_token(name.step);
 }
@@ -182,7 +182,7 @@ bool RequestHeaders::record_token_written(const LogId &id, const ValueName &name
 	if (!is_header_log(id) || name.kind != ValueKind::token)
 		return false;
 	RequesterEntry *entry = find_latest(id.request);
-	if (!entry || !entry->mark_token_written(name.step))
+	if (!entry || !entry->record_token_written(name.step))
 		return false;
 	return complete_if_all_written(*entry);
 }
@@ -228,7 +228,7 @@ void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::v
 		entry->n_gen = entry->handed_mark.n_gen;
 		for (const ValueName &name : log.names)
 			if (name.kind == ValueKind::token && entry->add_token(name.step))
-				entry->mark_token_written(name.step);
+				entry->record_token_written(name.step);
 		add_to_queue(*entry);
 		complete_if_all_written(*entry);
 	}
@@ -312,13 +312,13 @@ void RequestHeaders::load_request(const std::optional<RequestId> &request)
 		return;
 	loaded_.emplace().id = *request;
 	const RequesterEntry *entry = find_latest(*request);
-	// It comes through store_value.
+	// It comes through put_value.
 	if (!entry || !entry->has_request())
 		return;
 	start_read(request_name(*request), /*is_for_step=*/true);
 	for (int32_t position = 0; position < entry->held_tokens.consecutive_count; position++)
 		start_read(token_name(*request, entry->first_token_step + position), /*is_for_step=*/true);
-	for (int32_t position : entry->held_tokens.later_steps)
+	for (int32_t position : entry->held_tokens.later_positions)
 		start_read(token_name(*request, entry->first_token_step + position), /*is_for_step=*/true);
 }
 

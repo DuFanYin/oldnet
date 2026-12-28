@@ -126,7 +126,7 @@ class Check(unittest.TestCase):
         # a real node's counts: decode's steps and the prompt's
         real = PRINTED.replace("counts steps steps=2", "counts steps decode_steps=1 decode_compute_ns=5 prompt_steps=1")
         self.assertEqual(timeline.steps_differ(lines_of(real)), (1, []))
-        # one started again: its counts are of its last process, and it is not looked at
+        # one restarted: its counts are of its last process, and it is not looked at
         again = PRINTED.replace("    26.100 node 1: counts", "    20.000 node 1: start incarnation=2 logs=1 values=3\n"
                                                              "    26.100 node 1: counts")
         self.assertEqual(timeline.steps_differ(lines_of(again)), (0, []))
@@ -148,32 +148,33 @@ class Check(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^//   ([a-z_]+) {2,}\w", listed), list(timeline.EVENT_ORDER))
         self.assertEqual(list(timeline.EVENT_ORDER.values()), sorted(timeline.EVENT_ORDER.values()))
 
-    def test_kv_caches_taken_back(self):
-        def back(*events):
-            return timeline.taken_back([line.read(line.write(t, "node 1", kind, **v)) for t, kind, v in events])
+    def test_kv_cache_rollbacks(self):
+        def rollbacks(*events):
+            return timeline.count_rollbacks([line.read(line.write(t, "node 1", kind, **v)) for t, kind, v in events])
 
         begins = [(1.0, "start", {"incarnation": 1}), (1.0, "assigned", {"shard": 1, "was": -1}),
                   (2.0, "request_started", {"requester": 4, "request": 1}), (2.0, "step_started", {"step": 0}),
                   (3.0, "step_done", {"step": 0}), (3.0, "step_started", {"step": 1}), (4.0, "step_done", {"step": 1})]
         dropped = (5.0, "dropped", {"cache": 1})
-        self.assertEqual(back(*begins), (0, []))
+        self.assertEqual(rollbacks(*begins), (0, []))
         # by nothing of its own: at the same time it says it moved, but by an input after
-        self.assertEqual(back(*begins, dropped), (1, ["node 1 at 5.000 s let go of its KV cache of step 1"]))
-        self.assertEqual(back(*begins, dropped, (5.0, "assigned", {"shard": 2, "was": 1}))[0], 1)
-        self.assertEqual(len(back(*begins, dropped, (5.0, "assigned", {"shard": 2, "was": 1}))[1]), 1)
+        self.assertEqual(rollbacks(*begins, dropped), (1, ["node 1 at 5.000 s let go of its KV cache of step 1"]))
+        self.assertEqual(rollbacks(*begins, dropped, (5.0, "assigned", {"shard": 2, "was": 1}))[0], 1)
+        self.assertEqual(len(rollbacks(*begins, dropped, (5.0, "assigned", {"shard": 2, "was": 1}))[1]), 1)
         # it moved; its compute side lost it, which excuses one
-        self.assertEqual(back(*begins, (5.0, "assigned", {"shard": 2, "was": 1}), dropped), (1, []))
+        self.assertEqual(rollbacks(*begins, (5.0, "assigned", {"shard": 2, "was": 1}), dropped), (1, []))
         lost = (4.9, "kv_cache_lost", {"run": 1})
-        self.assertEqual(back(*begins, lost, dropped), (1, []))
+        self.assertEqual(rollbacks(*begins, lost, dropped), (1, []))
         again = [(6.0, "step_done", {"step": 0}), (7.0, "dropped", {"cache": 0})]
-        self.assertEqual([len(x) if isinstance(x, list) else x for x in back(*begins, lost, dropped, *again)], [2, 1])
+        count_and_others = rollbacks(*begins, lost, dropped, *again)
+        self.assertEqual([len(x) if isinstance(x, list) else x for x in count_and_others], [2, 1])
         # an empty one, one as far at once, another request, another process: none went back
-        self.assertEqual(back(*begins[:4], (5.0, "dropped", {"cache": -1})), (0, []))
-        self.assertEqual(back(*begins, dropped, (5.0, "step_done", {"step": 1})), (0, []))
-        self.assertEqual(back(*begins, (5.0, "request_started", {"requester": 5, "request": 1})), (0, []))
-        self.assertEqual(back(*begins, (5.0, "start", {"incarnation": 2})), (0, []))
+        self.assertEqual(rollbacks(*begins[:4], (5.0, "dropped", {"cache": -1})), (0, []))
+        self.assertEqual(rollbacks(*begins, dropped, (5.0, "step_done", {"step": 1})), (0, []))
+        self.assertEqual(rollbacks(*begins, (5.0, "request_started", {"requester": 5, "request": 1})), (0, []))
+        self.assertEqual(rollbacks(*begins, (5.0, "start", {"incarnation": 2})), (0, []))
 
-    def test_kv_caches_taken_back_as_the_oracle_counts_them(self):
+    def test_kv_cache_rollbacks_as_the_oracle_counts_them(self):
         for args, least in (("--fault kill:4,13@10", 1),    # a shard lost: the node that goes there drops its own
                             ("--fault wipe:4@10-11 --fault kill:3,12,21@14", 1),
                             ("--requests 2 --every 3 --fault stop:r0@8-20 --fault kill:5,14@12", 1), ("", 0)):
@@ -183,7 +184,7 @@ class Check(unittest.TestCase):
                                    capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
                 lines = timeline.lines_of([events])
-                count, wrong = timeline.taken_back_differ(lines)
+                count, wrong = timeline.rollbacks_differ(lines)
                 self.assertEqual((wrong, timeline.steps_differ(lines)[1]), ([], []))
                 self.assertGreaterEqual(count, least)
                 self.assertIn("taken_back", next(x for x in lines if x.kind == "end").values)

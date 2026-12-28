@@ -31,7 +31,7 @@ struct BytesPerToken {
 class RunValues {
 public:
 	// Why a value is held, and so how long. Its name does not tell: a partial sum of the head may be an input of
-	// the node's own step, or made for another node.
+	// the node's own step, or produced for another node.
 	enum class RetainReason : uint8_t {
 		step,       // for this node's own steps (Lane::drop_unneeded_values)
 		on_demand,  // for other nodes, while they ask for it (OnDemandValues)
@@ -51,7 +51,7 @@ public:
 	}
 
 	// Replaces a held value of the same name, and its reason.
-	void store(const ValueName &name, std::vector<char> &&bytes, RetainReason reason)
+	void put(const ValueName &name, std::vector<char> &&bytes, RetainReason reason)
 	{
 		HeldValue value{ std::make_shared<const std::vector<char>>(std::move(bytes)), reason };
 		const bool is_new = values_.insert_or_assign(name, std::move(value)).second;

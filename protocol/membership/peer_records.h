@@ -74,17 +74,17 @@ public:
 	// The last stamp given. Whatever echoes a later one answers something sent after this call.
 	uint64_t last_stamp() const { return last_stamp_; }
 	// Clears a datagram's echo unless it is of this endpoint's incarnation: the stamp is then not of this process's
-	// clock. Call move_past_echoed_incarnation first, which reads the echo.
+	// clock. Call raise_incarnation_past_echo first, which reads the echo.
 	void clear_foreign_echo(Datagram &datagram) const;
 	// If the datagram echoes a stamp of another process of this node, with this incarnation number or a higher one,
 	// the storage was wiped and gave out a number again: the node takes the number after the echoed one. Returns
 	// whether it did. The storage must keep that number for the next start.
-	bool move_past_echoed_incarnation(const Datagram &datagram)
+	bool raise_incarnation_past_echo(const Datagram &datagram)
 	{
-		return datagram.echo.time != 0 && move_past_incarnation(datagram.echo.incarnation);
+		return datagram.echo.time != 0 && raise_incarnation_past(datagram.echo.incarnation);
 	}
 	// The same for the incarnation in another node's roster entry for this node (Roster::conflicting_incarnation).
-	bool move_past_incarnation(const Incarnation &other);
+	bool raise_incarnation_past(const Incarnation &other);
 
 	// ---- what is known of an endpoint
 	bool is_fresh(const PeerRecord &peer, uint64_t now) const { return is_within_timeout(peer.echo, now); }

@@ -43,7 +43,7 @@ struct RequestReports {
 	std::vector<RequestReport> reports;
 };
 
-struct LivenessAges {
+struct LivenessAgesPart {
 	uint16_t first_node = 0;
 	std::vector<uint8_t> ages;
 };
@@ -74,7 +74,7 @@ struct Reader {
 	std::vector<int32_t> shards(int count);
 	std::vector<RosterEntry> roster_entries();
 	RequestReports request_reports();
-	LivenessAges liveness_ages();
+	LivenessAgesPart liveness_ages();
 	std::vector<Ask> asks();
 	std::vector<Answer> answers();
 	KeptAskRefresh refresh();
@@ -328,9 +328,9 @@ void Writer::put_liveness_ages(uint16_t first_node, const std::vector<uint8_t> &
 		put(age);
 }
 
-LivenessAges Reader::liveness_ages()
+LivenessAgesPart Reader::liveness_ages()
 {
-	LivenessAges received;
+	LivenessAgesPart received;
 	received.first_node = get<uint16_t>();
 	const size_t count = get<uint16_t>();
 	if (count == 0 || count > max_age_nodes)
@@ -374,14 +374,14 @@ std::vector<Ask> Reader::asks()
 }
 
 // Codes in an answer's bytes_ahead for the cases that have no number: not held; not held, but the ask is kept; held,
-// but still being read or made.
-constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_reading = UINT32_MAX - 2;
+// but still being read or produced.
+constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_preparing = UINT32_MAX - 2;
 
 uint32_t encode_answer_state(const Answer &answer)
 {
 	if (!answer.is_held)
 		return answer.is_ask_kept ? not_held_kept : not_held;
-	return answer.is_reading ? held_reading : answer.bytes_ahead;
+	return answer.is_preparing ? held_preparing : answer.bytes_ahead;
 }
 
 void Writer::put_answers(const std::vector<Answer> &answers)
@@ -400,9 +400,9 @@ std::vector<Answer> Reader::answers()
 		Answer answer;
 		answer.name = name();
 		const uint32_t bytes_ahead = get<uint32_t>();
-		answer.is_held = bytes_ahead <= held_reading;
-		answer.bytes_ahead = bytes_ahead < held_reading ? bytes_ahead : 0;
-		answer.is_reading = bytes_ahead == held_reading;
+		answer.is_held = bytes_ahead <= held_preparing;
+		answer.bytes_ahead = bytes_ahead < held_preparing ? bytes_ahead : 0;
+		answer.is_preparing = bytes_ahead == held_preparing;
 		answer.is_ask_kept = bytes_ahead == not_held_kept;
 		answers.push_back(answer);
 	}
@@ -522,7 +522,7 @@ std::optional<Datagram> decode(const std::vector<char> &bytes, uint32_t group_id
 		datagram.request_reports = std::move(received.reports);
 	}
 	if (parts & part::liveness_ages) {
-		LivenessAges received = in.liveness_ages();
+		LivenessAgesPart received = in.liveness_ages();
 		datagram.first_age_node = received.first_node;
 		datagram.liveness_ages = std::move(received.ages);
 	}
@@ -708,7 +708,7 @@ uint32_t make_group_id(const Layout &layout, const GroupConfig &group_config, co
 	digest.add_number(group_config.range_bytes);
 	digest.add_number((uint64_t)group_config.max_requesters);
 	digest.add_number(group_config.link.one_way_delay_ns);
-	digest.add_number(group_config.link.jitter_ns);
+	digest.add_number(group_config.link.max_jitter_ns);
 	digest.add_number(std::bit_cast<uint64_t>(group_config.link.up_mbit));
 	digest.add_number(std::bit_cast<uint64_t>(group_config.link.down_mbit));
 	digest.add_number((uint64_t)group_config.allreduce_slices);
@@ -750,7 +750,7 @@ static bool are_shards_of_layout(
 	return shard < layout.S && (former_shards.empty() || former_shards.back() < layout.S);
 }
 
-bool is_within_layout(const Layout &layout, const Graph &graph, const Datagram &datagram)
+bool has_valid_names_and_shards(const Layout &layout, const Graph &graph, const Datagram &datagram)
 {
 	for (const Ask &ask : datagram.asks)
 		if (!graph.is_valid_name(ask.name))

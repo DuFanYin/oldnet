@@ -171,11 +171,11 @@ TEST(simulated_cluster_requester_stopped_briefly_goes_on_with_its_request)
 	CHECK(!sim->is_running(22));
 	sim->run_until(s_to_ns(12.4));
 	CHECK(requester.tokens().tokens.size() == had);
-	CHECK(!sim->requester(22).held_datagrams.empty());
+	CHECK(!sim->requester(22).waiting_datagrams.empty());
 	// It was stopped for less than the failure timeout, so its request goes on.
 	sim->run_until(s_to_ns(16.5));
 	CHECK(sim->is_running(22));
-	CHECK(sim->requester(22).held_datagrams.empty());
+	CHECK(sim->requester(22).waiting_datagrams.empty());
 	CHECK(requester.tokens().tokens.size() > had + 1);
 	CHECK(sim->moments.count_of(Decision::begin) == 1);
 }

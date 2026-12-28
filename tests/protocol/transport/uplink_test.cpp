@@ -186,7 +186,7 @@ TEST(uplink_waits_for_the_link)
 	const Uplink::Bytes big = value(100 * piece_bytes), small = value(2 * piece_bytes),
 			    long_part = value(20 * piece_bytes);
 	const uint64_t piece_time = timing.transmit_time(nominal, piece_bytes + 100);
-	const size_t at_once = (size_t)(2 * timing.max_wakeup_delay / piece_time) + 1;
+	const size_t max_pieces_ahead = (size_t)(2 * timing.max_wakeup_delay / piece_time) + 1;
 	for (Priority priority : { Priority::step, Priority::background, Priority::extra_copy }) {
 		Uplink uplink(timing, nominal, 0, assumed_bytes);
 		CHECK(uplink.next_wakeup_at() == 0);
@@ -194,7 +194,7 @@ TEST(uplink_waits_for_the_link)
 			big, 0, nominal);
 		std::vector<SentPiece> sent = send_ready(uplink, 0);
 		size_t of_log = sent.size();
-		CHECK(of_log == at_once && of_log < 10, std::format("{} left", of_log));
+		CHECK(of_log == max_pieces_ahead && of_log < 10, std::format("{} left", of_log));
 		const uint64_t wakeup_at = uplink.next_wakeup_at();
 		CHECK(wakeup_at == of_log * piece_time - timing.max_wakeup_delay);
 		if (priority == Priority::step)
@@ -231,7 +231,7 @@ TEST(uplink_waits_for_the_link)
 	for (; calls < 1000; calls++) {
 		const size_t sent = send_ready(uplink, now).size();
 		pieces += sent;
-		CHECK(sent > 0 && sent <= at_once &&
+		CHECK(sent > 0 && sent <= max_pieces_ahead &&
 			pieces * piece_time < now + 2 * timing.max_wakeup_delay + piece_time);
 		if (uplink.next_wakeup_at() == 0)
 			break;
@@ -402,14 +402,14 @@ TEST(uplink_reports_the_bytes_ahead_of_a_value)
 		two_priorities.queued_bytes(Priority::background) == assumed_bytes &&
 		two_priorities.queued_bytes(Priority::step) == 3 * piece_bytes);
 	// the first value in the queue is still to be read, so it is ahead of all that is queued
-	CHECK(two_priorities.is_reading_ahead_of_queue(Priority::background) &&
-		!two_priorities.is_reading_ahead_of_queue(Priority::step));
+	CHECK(two_priorities.is_preparing_ahead_of_queue(Priority::background) &&
+		!two_priorities.is_preparing_ahead_of_queue(Priority::step));
 	two_priorities.enqueue_pieces(
 		2, Ask{ .name = log_value, .priority = Priority::background }, value(piece_bytes), 0, nominal);
-	CHECK(two_priorities.is_reading_ahead_of_queue(Priority::background));
+	CHECK(two_priorities.is_preparing_ahead_of_queue(Priority::background));
 	two_priorities.release_place(8, log_value);
 	two_priorities.reserve_place(8, Ask{ .name = log_value, .priority = Priority::background }, 0);
-	CHECK(!two_priorities.is_reading_ahead_of_queue(Priority::background) &&
+	CHECK(!two_priorities.is_preparing_ahead_of_queue(Priority::background) &&
 		two_priorities.bytes_ahead_of(8, log_value) == piece_bytes);
 }
 

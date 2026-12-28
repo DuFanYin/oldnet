@@ -18,7 +18,7 @@ using namespace protocol;
 using namespace peers_fixture;
 
 // Node 2 pulled the weights of shard 1 and is back on shard 0. It says that it stores them, so node 1, whose storage
-// was emptied, can ask it for them.
+// was wiped, can ask it for them.
 TEST(holders_a_node_that_pulled_weights_is_a_candidate_while_it_stores_them)
 {
 	World world;

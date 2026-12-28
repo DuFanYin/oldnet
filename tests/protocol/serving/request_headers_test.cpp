@@ -26,7 +26,7 @@ namespace {
 using Bytes = std::shared_ptr<const std::vector<char>>;
 
 // A storage that does one write at a time, in the order asked, when the test says so.
-struct Store : NodeStorage {
+struct Storage : NodeStorage {
 	struct Ask {
 		enum class What { value, drop, mark } what;
 		LogId log;
@@ -92,15 +92,15 @@ std::vector<char> token_bytes(int32_t token)
 // Headers without any request: with them, a reporter can report nothing but the news.
 const RequestHeaders &no_headers()
 {
-	static Store store;
+	static Storage storage;
 	static Logs logs;
 	static std::vector<ValueName> arrived_values;
-	static const RequestHeaders empty(logs, store, 2048, arrived_values);
+	static const RequestHeaders empty(logs, storage, 2048, arrived_values);
 	return empty;
 }
 
 struct Node {
-	Store store;
+	Storage storage;
 	std::unique_ptr<Logs> logs;
 	std::unique_ptr<RequestHeaders> headers;
 	std::vector<ValueName> arrived_values;  // the names that came into memory, until taken
@@ -116,13 +116,13 @@ struct Node {
 	Node() { start(); }
 	void start()  // starts the process on what the storage has written
 	{
-		store.asked.clear();
+		storage.asked.clear();
 		logs = std::make_unique<Logs>();
 		arrived_values.clear();
-		headers = std::make_unique<RequestHeaders>(*logs, store, 2048, arrived_values);
-		store.read.clear();
-		logs->restore(store.stored_logs());
-		headers->restore(store.stored_marks(), store.stored_logs());
+		headers = std::make_unique<RequestHeaders>(*logs, storage, 2048, arrived_values);
+		storage.read.clear();
+		logs->restore(storage.stored_logs());
+		headers->restore(storage.stored_marks(), storage.stored_logs());
 	}
 	// Whether the request itself is here and every token of it is written.
 	bool has_every_token(const RequestId &request) const
@@ -131,20 +131,20 @@ struct Node {
 	}
 	bool write()  // does the storage's next write (false: there is none)
 	{
-		if (store.asked.empty())
+		if (storage.asked.empty())
 			return false;
-		const Store::Ask operation = store.asked.front();
-		store.asked.pop_front();
+		const Storage::Ask operation = storage.asked.front();
+		storage.asked.pop_front();
 		switch (operation.what) {
-		case Store::Ask::What::value:
-			store.logs[operation.log].emplace(operation.name, operation.bytes);
+		case Storage::Ask::What::value:
+			storage.logs[operation.log].emplace(operation.name, operation.bytes);
 			headers->record_token_written(operation.log, operation.name);
 			break;
-		case Store::Ask::What::drop:
-			store.logs.erase(operation.log);
+		case Storage::Ask::What::drop:
+			storage.logs.erase(operation.log);
 			break;
-		case Store::Ask::What::mark:
-			store.marks.put(operation.mark);
+		case Storage::Ask::What::mark:
+			storage.marks.put(operation.mark);
 			if (headers->record_mark_written(operation.mark))
 				reporter.add_news(operation.mark.request.requester);
 			break;
@@ -156,24 +156,21 @@ struct Node {
 		while (write()) {
 		}
 	}
-	void receive_reports(std::initializer_list<RequestReport> reports, uint32_t next_number = 0, int32_t sender = 1,
-		const std::set<int32_t> &live_nodes = { 1, 2, 3 })
+	void receive_reports(std::initializer_list<RequestReport> reports, uint32_t lowest_free_number = 0,
+		int32_t sender = 1, const std::set<int32_t> &live_nodes = { 1, 2, 3 })
 	{
-		headers->merge_reports(sender, std::span(reports.begin(), reports.size()), next_number,
+		headers->merge_reports(sender, std::span(reports.begin(), reports.size()), lowest_free_number,
 			[&](int32_t node) { return live_nodes.count(node) > 0; });
 	}
 	void receive_request(const RequestId &request)  // hears of the request, then the request itself arrives
 	{
 		receive_reports({ { request, 0 } });
-		store_request(request);
+		put_request(request);
 	}
-	bool store_request(const RequestId &request)
+	bool put_request(const RequestId &request) { return headers->put_value(request_name(request), body(request)); }
+	bool put_token(const RequestId &request, int32_t step)
 	{
-		return headers->store_value(request_name(request), body(request));
-	}
-	bool store_token(const RequestId &request, int32_t step)
-	{
-		return headers->store_value(token_name(request, step), token_bytes(token_of(request, step)));
+		return headers->put_value(token_name(request, step), token_bytes(token_of(request, step)));
 	}
 	void load_request(const RequestId &request)
 	{
@@ -182,16 +179,16 @@ struct Node {
 	}
 	void finish_reads()
 	{
-		for (const ValueName &name : std::exchange(store.read, {}))
-			if (const Bytes bytes = store.value(header_log_id(name.request), name))
+		for (const ValueName &name : std::exchange(storage.read, {}))
+			if (const Bytes bytes = storage.value(header_log_id(name.request), name))
 				CHECK(headers->finish_read(name, true, *bytes));
 	}
-	void make_token(const RequestId &request)  // puts a value in the log of stage 1, and makes the next token
+	void produce_token(const RequestId &request)  // puts a value in the log of stage 1, and produces the next token
 	{
 		const int32_t step = headers->consecutive_token_count(request);
 		logs->put({ request, 1 }, sum_name(request, 1, 0, step), std::make_shared<const std::vector<char>>(4),
-			store);
-		store_token(request, step);
+			storage);
+		put_token(request, step);
 	}
 	bool has_log(const RequestId &request) const { return logs->find({ request, 1 }) != nullptr; }
 	// The request to compute, without a KV cache to keep.
@@ -208,7 +205,7 @@ struct Node {
 			.value_or(RequestId{});
 	}
 	RequestReport own_report(const RequestId &request) const { return headers->report_for(request.requester); }
-	bool stores_header(const RequestId &request) const { return store.logs.count(header_log_id(request)) > 0; }
+	bool stores_header(const RequestId &request) const { return storage.logs.count(header_log_id(request)) > 0; }
 };
 
 const RequestId a1 = request_of(0, 1), a2 = request_of(0, 2), a3 = request_of(0, 3), b1 = request_of(1, 1),
@@ -232,9 +229,9 @@ TEST(request_headers_do_not_compute_a_request_known_only_by_name)
 	CHECK(node.headers->is_behind({ a2, 0 }) && !node.headers->is_behind(report_of_name(a2)) &&
 		!node.headers->is_behind({ a3, 0 }));
 	node.load_request(a2);
-	CHECK(!node.headers->store_value(request_name(a2), body(a1)) && !node.store_request(b1) &&
-		!node.store_token(a2, 0) && !node.headers->loaded_request(a2));
-	CHECK(node.store_request(a2) && !node.store_request(a2));
+	CHECK(!node.headers->put_value(request_name(a2), body(a1)) && !node.put_request(b1) && !node.put_token(a2, 0) &&
+		!node.headers->loaded_request(a2));
+	CHECK(node.put_request(a2) && !node.put_request(a2));
 	CHECK(node.first_request() == a2 && !node.headers->is_behind({ a2, 0 }) && node.headers->is_behind({ a2, 1 }));
 	node.write_all();
 	CHECK(node.own_report(a2) == RequestReport({ a2, 0 }));
@@ -265,7 +262,7 @@ TEST(request_headers_order_the_queue_by_number_then_requester)
 {
 	Node node;
 	node.receive_request(a2);
-	node.make_token(a2);
+	node.produce_token(a2);
 	node.write_all();
 	node.receive_request(c1);
 	CHECK(node.first_request() == c1);
@@ -273,10 +270,10 @@ TEST(request_headers_order_the_queue_by_number_then_requester)
 	CHECK(node.first_request() == b1 && node.headers->queued() == (Queue{ a2, c1, b1 }) &&
 		*node.headers->queued().rbegin() == a2);
 	for (int i = 0; i < n_gen; i++)
-		node.make_token(b1);
+		node.produce_token(b1);
 	CHECK(node.first_request() == c1);
 	for (int i = 0; i < n_gen; i++)
-		node.make_token(c1);
+		node.produce_token(c1);
 	node.write_all();
 	node.load_request(a2);
 	CHECK(node.first_request() == a2 && node.headers->consecutive_token_count(a2) == 1 &&
@@ -291,18 +288,18 @@ TEST(request_headers_end_a_requesters_earlier_requests_on_a_higher_number)
 {
 	Node node;
 	node.receive_request(a1);
-	node.make_token(a1);
+	node.produce_token(a1);
 	node.write_all();
 	node.receive_reports({ { a3, 0 } });
 	CHECK(!node.first_request() && !node.has_log(a1) && !node.headers->is_in_storage(request_name(a1)));
-	CHECK(node.store.asked.front().what == Store::Ask::What::mark &&
-		node.store.asked.front().mark == (RequestMark{ a3, 0, 0 }));
+	CHECK(node.storage.asked.front().what == Storage::Ask::What::mark &&
+		node.storage.asked.front().mark == (RequestMark{ a3, 0, 0 }));
 	node.write_all();
 	CHECK(node.own_report(a1) == report_of_name(a3) && !node.stores_header(a1) &&
-		!node.store.logs.count({ a1, 1 }));
+		!node.storage.logs.count({ a1, 1 }));
 	node.receive_reports({ { a2, 0 }, { a1, 0 } });
-	CHECK(!node.first_request() && node.store.asked.empty() && !node.headers->is_behind({ a1, 0 }) &&
-		!node.headers->is_behind({ a2, 0 }) && node.headers->is_behind({ a3, 0 }) && !node.store_request(a2));
+	CHECK(!node.first_request() && node.storage.asked.empty() && !node.headers->is_behind({ a1, 0 }) &&
+		!node.headers->is_behind({ a2, 0 }) && node.headers->is_behind({ a3, 0 }) && !node.put_request(a2));
 	// a requester that has every token says its next number, for which there is no request
 	node.receive_request(b1);
 	CHECK(node.first_request() == b1);
@@ -317,19 +314,19 @@ TEST(request_headers_drop_the_logs_of_ended_requests_known_only_by_name)
 	Node node;
 	node.receive_reports({ { a1, 0 } });
 	const auto value = std::make_shared<const std::vector<char>>(4);
-	node.logs->put({ a1, 1 }, sum_name(a1, 1, 0, 0), value, node.store);
-	node.logs->put({ a2, 2 }, sum_name(a2, 2, 0, 0), value, node.store);
-	node.logs->put({ b1, 1 }, sum_name(b1, 1, 0, 0), value, node.store);
+	node.logs->put({ a1, 1 }, sum_name(a1, 1, 0, 0), value, node.storage);
+	node.logs->put({ a2, 2 }, sum_name(a2, 2, 0, 0), value, node.storage);
+	node.logs->put({ b1, 1 }, sum_name(b1, 1, 0, 0), value, node.storage);
 	node.write_all();
-	CHECK(node.has_log(a1) && node.store.logs.count({ a2, 2 }) && node.headers->drop_version() == 0);
+	CHECK(node.has_log(a1) && node.storage.logs.count({ a2, 2 }) && node.headers->drop_version() == 0);
 	node.receive_reports({ { a3, 0 } });
 	CHECK(!node.has_log(a1) && !node.logs->find({ a2, 2 }) && node.has_log(b1) &&
 		node.headers->drop_version() == 0);
-	CHECK(node.store.asked.front().what == Store::Ask::What::mark &&
-		node.store.asked.front().mark == (RequestMark{ a3, 0, 0 }));
+	CHECK(node.storage.asked.front().what == Storage::Ask::What::mark &&
+		node.storage.asked.front().mark == (RequestMark{ a3, 0, 0 }));
 	node.write_all();
-	CHECK(!node.store.logs.count({ a1, 1 }) && !node.store.logs.count({ a2, 2 }) &&
-		node.store.logs.count({ b1, 1 }));
+	CHECK(!node.storage.logs.count({ a1, 1 }) && !node.storage.logs.count({ a2, 2 }) &&
+		node.storage.logs.count({ b1, 1 }));
 }
 
 // It is passed on, survives a restart, and a late report does not bring the request back.
@@ -342,7 +339,7 @@ TEST(request_headers_remember_the_end_of_a_request_for_every_requester)
 		node.receive_reports({ report_of_end(request_of(requester, 1)) });
 		node.write_all();
 	}
-	CHECK(node.store.logs.empty() && node.store.marks.latest_marks().size() == (size_t)requester_count);
+	CHECK(node.storage.logs.empty() && node.storage.marks.latest_marks().size() == (size_t)requester_count);
 	for (const bool restarted : { false, true }) {
 		if (restarted)
 			node.start();
@@ -360,7 +357,7 @@ TEST(request_headers_remember_the_end_of_a_request_for_every_requester)
 }
 
 // What another node said is forgotten when the process ends.
-TEST(request_headers_next_request_number_is_past_every_number_heard)
+TEST(request_headers_lowest_free_request_number_is_past_every_number_heard)
 {
 	Node node;
 	CHECK(node.headers->lowest_free_request_number() == 1);
@@ -371,7 +368,7 @@ TEST(request_headers_next_request_number_is_past_every_number_heard)
 	CHECK(node.headers->lowest_free_request_number() == 13);
 	node.write_all();
 	node.receive_reports({}, 20);
-	CHECK(node.headers->lowest_free_request_number() == 20 && node.store.asked.empty());
+	CHECK(node.headers->lowest_free_request_number() == 20 && node.storage.asked.empty());
 	node.start();
 	CHECK(node.headers->lowest_free_request_number() == 13 && node.first_request() == a1);
 }
@@ -382,20 +379,20 @@ TEST(request_headers_drop_the_logs_once_every_token_is_written)
 {
 	Node node;
 	node.receive_request(a1);
-	CHECK(node.store_token(a1, 1));  // the tokens come in any order
+	CHECK(node.put_token(a1, 1));  // the tokens come in any order
 	CHECK(node.headers->consecutive_token_count(a1) == 0 && node.headers->first_missing_token_step(a1) == 0 &&
-		!node.store_token(a1, 1) && !node.store_token(a1, n_gen));
-	CHECK(!node.headers->store_value(token_name(a1, 0), std::vector<char>(3)));
-	node.make_token(a1);
+		!node.put_token(a1, 1) && !node.put_token(a1, n_gen));
+	CHECK(!node.headers->put_value(token_name(a1, 0), std::vector<char>(3)));
+	node.produce_token(a1);
 	CHECK(node.headers->consecutive_token_count(a1) == 2 && node.headers->first_missing_token_step(a1) == 2 &&
 		node.first_request() == a1);
 	node.write_all();
-	node.make_token(a1);
+	node.produce_token(a1);
 	// it reports only the tokens that are written
 	CHECK(!node.first_request() && node.has_log(a1) && !node.has_every_token(a1) &&
 		node.own_report(a1) == RequestReport({ a1, 2 }));
 	node.write_all();
-	CHECK(!node.has_log(a1) && !node.store.logs.count({ a1, 1 }) && node.stores_header(a1) &&
+	CHECK(!node.has_log(a1) && !node.storage.logs.count({ a1, 1 }) && node.stores_header(a1) &&
 		node.has_every_token(a1));
 	CHECK(node.own_report(a1) == RequestReport({ a1, n_gen }));
 	node.start();
@@ -403,7 +400,7 @@ TEST(request_headers_drop_the_logs_once_every_token_is_written)
 	for (const ValueName &name : { request_name(a1), token_name(a1, 0), token_name(a1, 2) }) {
 		CHECK(node.headers->is_in_storage(name) && !node.headers->find_value(name) &&
 			node.headers->start_read(name, false) && node.headers->start_read(name, false));
-		CHECK(node.store.read == std::vector<ValueName>{ name });  // one read for both calls
+		CHECK(node.storage.read == std::vector<ValueName>{ name });  // one read for both calls
 		node.finish_reads();
 	}
 	// a value that is held and could not be read
@@ -411,7 +408,7 @@ TEST(request_headers_drop_the_logs_once_every_token_is_written)
 		!node.headers->start_read(token_name(a1, n_gen), false) &&
 		!node.headers->finish_read(token_name(a1, 0), false, {}));
 	node.receive_request(a1);
-	CHECK(node.own_report(a1) == RequestReport({ a1, n_gen }) && !node.first_request() && !node.store_request(a1));
+	CHECK(node.own_report(a1) == RequestReport({ a1, n_gen }) && !node.first_request() && !node.put_request(a1));
 	node.receive_reports({ report_of_end(a1) });
 	node.write_all();
 	CHECK(!node.stores_header(a1) && !node.headers->is_in_storage(request_name(a1)) && !node.has_every_token(a1) &&
@@ -425,7 +422,7 @@ TEST(request_headers_hold_only_the_computed_request_in_memory)
 	Node node;
 	node.receive_request(a1);
 	node.load_request(a1);
-	node.make_token(a1);
+	node.produce_token(a1);
 	node.write_all();
 	const uint64_t bytes_of_one = node.headers->memory_bytes();
 	CHECK(bytes_of_one > body(a1).size() && bytes_of_one <= RequestHeaders::max_memory_bytes(8, 0));
@@ -435,8 +432,8 @@ TEST(request_headers_hold_only_the_computed_request_in_memory)
 	}
 	node.write_all();
 	// one header each, and the one log
-	CHECK(node.headers->queued().size() == 400 && node.store.logs.size() == 401);
-	CHECK(node.store_token(b1, 1) && node.store_token(b1, 0) && !node.headers->find_value(token_name(b1, 0)) &&
+	CHECK(node.headers->queued().size() == 400 && node.storage.logs.size() == 401);
+	CHECK(node.put_token(b1, 1) && node.put_token(b1, 0) && !node.headers->find_value(token_name(b1, 0)) &&
 		node.headers->memory_bytes() == bytes_of_one);
 	CHECK(node.headers->consecutive_token_count(b1) == 2 &&
 		ChangeList::take(node.arrived_values) ==
@@ -445,7 +442,7 @@ TEST(request_headers_hold_only_the_computed_request_in_memory)
 	node.headers->load_request(b1);
 	CHECK(!node.headers->loaded_request(b1) && !node.headers->loaded_request(a1) &&
 		!node.headers->find_value(request_name(a1)) && node.headers->memory_bytes() == 0);
-	CHECK(node.store.read.size() == 3 && node.store_token(b1, 2) && node.headers->find_value(token_name(b1, 2)));
+	CHECK(node.storage.read.size() == 3 && node.put_token(b1, 2) && node.headers->find_value(token_name(b1, 2)));
 	node.finish_reads();
 	CHECK(node.headers->loaded_request(b1) && node.headers->loaded_request(b1)->tokens.size() == 3 &&
 		read_int(*node.headers->find_value(token_name(b1, 1)), 0) == token_of(b1, 1));
@@ -462,7 +459,7 @@ TEST(request_headers_report_news_once_and_requesters_in_turn)
 	CHECK(node.take_news() == -1 && node.headers->next_requester(-1) == -1);
 	node.receive_request(c1);
 	for (int i = 0; i < n_gen; i++)
-		node.make_token(c1);
+		node.produce_token(c1);
 	const RequestId d1 = request_of(3, 1);
 	node.receive_request(d1);
 	node.receive_request(b1);
@@ -501,7 +498,7 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 		Node node;
 		int writes = 0;
 		const auto write_all = [&] {
-			for (; !node.store.asked.empty() && writes != stop; writes++)
+			for (; !node.storage.asked.empty() && writes != stop; writes++)
 				node.write();
 			if (writes++ != stop)
 				return writes--;
@@ -518,7 +515,7 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 					std::format("stopped at write {}", stop));
 			}
 			node.write_all();
-			for (const auto &[id, values] : node.store.logs)
+			for (const auto &[id, values] : node.storage.logs)
 				CHECK(node.headers->is_in_storage(request_name(id.request)),
 					std::format("stopped at write {}: a log of stage {}", stop, id.stage));
 			return writes;
@@ -528,8 +525,8 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 		node.receive_request(a1);  // it may not have been written
 		node.receive_request(b1);
 		while (node.headers->consecutive_token_count(a1) < n_gen)
-			node.make_token(a1);
-		node.make_token(b1);
+			node.produce_token(a1);
+		node.produce_token(b1);
 		write_all();
 		node.receive_reports({ report_of_end(b1) });
 		node.receive_request(a2);
@@ -541,7 +538,8 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 		node.write_all();
 		CHECK(node.first_request() == a2 && node.own_report(b1) == report_of_end(b1) &&
 			node.own_report(a2) == RequestReport({ a2, 0 }));
-		CHECK(node.store.logs.size() == 1 && node.stores_header(a2), std::format("stopped at write {}", stop));
+		CHECK(node.storage.logs.size() == 1 && node.stores_header(a2),
+			std::format("stopped at write {}", stop));
 		return writes;
 	};
 	const int writes = run(-1);
@@ -558,12 +556,12 @@ TEST(request_headers_restore_a_mark_whose_request_was_not_written)
 	node.receive_request(a1);
 	node.receive_reports({ { a2, 0 } });
 	CHECK(node.write() && node.write() &&
-		node.store.marks.latest_marks() == (std::vector<RequestMark>{ { a1, 0, n_gen } }) &&
+		node.storage.marks.latest_marks() == (std::vector<RequestMark>{ { a1, 0, n_gen } }) &&
 		!node.stores_header(a1));
 	node.start();
 	CHECK(node.own_report(a1) == report_of_name(a1) && !node.first_request() &&
 		!node.headers->is_in_storage(request_name(a1)));
-	CHECK(node.store_request(a1) && node.first_request() == a1);
+	CHECK(node.put_request(a1) && node.first_request() == a1);
 	node.write_all();
 	CHECK(node.own_report(a1) == RequestReport({ a1, 0 }));
 }
@@ -631,7 +629,7 @@ TEST(request_headers_keep_the_kv_cache_until_no_node_reported_complete_for_the_w
 	node.receive_request(b1);
 	node.receive_reports({ { a1, 0 } });  // its name alone: the wait does not start
 	CHECK(node.choose_request(b1, 50, all_nodes) == b1);
-	node.store_request(a1);
+	node.put_request(a1);
 	CHECK(node.choose_request(b1, 100, all_nodes) == b1 && node.choose_request(b1, 109, all_nodes) == b1);
 	CHECK(node.choose_request(b1, 110, all_nodes) == a1);
 	// node 2 says it until it fails: the wait runs from the last call at which node 2 was live
@@ -664,7 +662,7 @@ TEST(request_headers_keep_the_kv_cache_until_no_node_reported_complete_for_the_w
 	CHECK(two_before.choose_request(c1, 115, all_nodes) == a1);
 	two_before.receive_reports({ report_of_end(b1) });
 	two_before.receive_reports({ { a2, 0 } });
-	two_before.store_request(a2);
+	two_before.put_request(a2);
 	two_before.receive_request(request_of(2, 5));
 	CHECK(two_before.choose_request(request_of(2, 5), 200, all_nodes) == request_of(2, 5));
 }
@@ -706,12 +704,12 @@ TEST(request_headers_agree_after_random_events_and_faults)
 			for (const RequestReport &report : reports)
 				if (to.headers->is_behind(report) &&
 					from.headers->is_in_storage(request_name(report.request)))
-					to.store_request(report.request);
+					to.put_request(report.request);
 			if (const RequestId request = to.first_request()) {
 				// it takes the next token too
 				const int32_t token_step = to.headers->consecutive_token_count(request);
 				if (from.headers->is_in_storage(token_name(request, token_step)))
-					to.store_token(request, token_step);
+					to.put_token(request, token_step);
 			}
 		};
 		const auto exchange_reports = [&](Node &first, Node &second) {
@@ -727,7 +725,7 @@ TEST(request_headers_agree_after_random_events_and_faults)
 		const auto speak_to_node = [&](const Asker &requester, Node &node) {
 			node.receive_reports({ requester.own_report() }, 0, requester.request.requester);
 			if (!requester.has_all)
-				node.store_request(requester.request);
+				node.put_request(requester.request);
 		};
 		const auto act = [&] {
 			Node &node = nodes[(size_t)pick(4)];
@@ -747,7 +745,7 @@ TEST(request_headers_agree_after_random_events_and_faults)
 				break;
 			case 6:
 				if (node.first_request())
-					node.make_token(node.first_request());
+					node.produce_token(node.first_request());
 				break;
 			case 7:
 				speak_to_node(requester, node);
@@ -788,7 +786,7 @@ TEST(request_headers_agree_after_random_events_and_faults)
 					exchange_reports(nodes[first], nodes[second]);
 			for (Node &node : nodes) {
 				if (node.first_request() && pick(2))
-					node.make_token(node.first_request());
+					node.produce_token(node.first_request());
 				node.write_all();
 			}
 		}
@@ -805,7 +803,7 @@ TEST(request_headers_agree_after_random_events_and_faults)
 					std::format("seed {}: {}, all {}: node {} says {} {}", seed,
 						requester.request.str(), requester.has_all, &node - nodes.data(),
 						report.request.str(), report.held_token_count));
-				for (const auto &[id, values] : node.store.logs)
+				for (const auto &[id, values] : node.storage.logs)
 					CHECK(is_header_log(id) &&
 							(id.request.requester != requester.request.requester ||
 								!requester.has_ended(id.request)),

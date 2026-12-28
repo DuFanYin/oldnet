@@ -140,7 +140,7 @@ def fig_cache():
     save(fig, "memory_l3")
 
 
-LOADS = (5, 25, 65)     # the all-to-all runs' loads, % of a node's link up (emulator/validate/network.py)
+LOADS = (5, 25, 65)     # the all-to-all runs' loads, % of a node's uplink (emulator/validate/network.py)
 
 
 def mesh_hist(run_dir, load, key):
@@ -182,7 +182,7 @@ def fig_network():
     save(fig, "network_latency")
 
 
-def net_cpu(row, f, cpus=16):
+def network_cpu(row, f, cpus=16):
     """Our nodes' kernel time plus softirq, as a share of CCD 0 per wall second. The wall window
     of a run is its traffic (sent / msgs_per_s emulated seconds, x f) plus the 2 s lead-in and the
     0.3 s drain; /proc/stat's system column is left out because it includes other users."""
@@ -209,7 +209,7 @@ def fig_dilation():
     a.legend(loc="lower right", fontsize=9)
 
     for c, (s, ff, name) in zip(S, ((s1, 1, "f = 1"), (s6, f, f"f = {f:g}")), strict=False):
-        pts = [(r["msgs_per_s"], net_cpu(r, ff)) for r in s["mesh"]["runs"]]
+        pts = [(r["msgs_per_s"], network_cpu(r, ff)) for r in s["mesh"]["runs"]]
         xs, ys = zip(*pts, strict=False)
         b.plot(xs, ys, color=c, label=name, **MARK)
         end_label(b, xs[-1], ys[-1], f"{ys[-1]:.1f}%")

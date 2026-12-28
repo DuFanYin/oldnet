@@ -25,7 +25,7 @@ struct Compute : ComputeSide {
 	void end_run(uint32_t) override {}
 	void load_shard(int, uint32_t) override {}
 };
-struct Store : NodeStorage {
+struct Storage : NodeStorage {
 	// What was asked to be read: table rows, with the tokens they are read by, and ranges.
 	std::vector<std::pair<ValueName, std::vector<int32_t>>> rows;
 	std::vector<ValueName> ranges;
@@ -47,7 +47,7 @@ struct OneLane {
 	const Verifier verify{ true, {} };
 	HostedShard hosted_shard;
 	Compute compute;
-	Store store;
+	Storage storage;
 	Logs logs;
 	ChangeList changes;
 	RequestHeaders headers;
@@ -59,8 +59,8 @@ struct OneLane {
 		  group_config(std::move(used_config)),
 		  env(id, layout, group_config, Timing{}, 0),
 		  hosted_shard(env),
-		  headers(logs, store, 2048, changes.new_header_values),
-		  lane(env, verify, hosted_shard, compute, store, logs, headers, changes)
+		  headers(logs, storage, 2048, changes.new_header_values),
+		  lane(env, verify, hosted_shard, compute, storage, logs, headers, changes)
 	{
 		hosted_shard.move_to_shard(layout.home_shard(id));
 	}
@@ -83,11 +83,11 @@ struct OneLane {
 		headers.merge_reports(4, reports, 0, [](int32_t) { return true; });
 		lane.switch_request(request_id);
 	}
-	// The request itself arrives: a prompt of one step, and four tokens to make.
-	void store_request() { store_request(request); }
-	void store_request(const RequestId &request_id)
+	// The request itself arrives: a prompt of one step, and four tokens to produce.
+	void put_request() { put_request(request); }
+	void put_request(const RequestId &request_id)
 	{
-		headers.store_value(request_name(request_id), encode_request(Request{ request_id, 4, 8, { 11 } }));
+		headers.put_value(request_name(request_id), encode_request(Request{ request_id, 4, 8, { 11 } }));
 	}
 };
 

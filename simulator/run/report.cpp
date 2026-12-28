@@ -53,7 +53,7 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		{ "total", std::format("{:.3f}", result.max_last_token_s) },
 		{ "pause", std::format("{:.3f}", result.max_pause_s) }, { "moves", std::to_string(result.move_count) },
 		{ "delivered", std::to_string(cluster.delivered_count) },
-		{ "dropped", std::to_string(cluster.network.dropped_count) },
+		{ "dropped", std::to_string(cluster.network.lost_count) },
 		{ "mbytes", std::format("{:.1f}", cluster.delivered_bytes / 1e6) },
 		{ "events", std::to_string(cluster.env.queue.pushed_count()) },
 		{ "hash", std::format("{:016x}", cluster.env.record.hash) },
@@ -61,7 +61,7 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		{ "unstored", std::to_string(cluster.count_unstored_shards(present_nodes)) },
 		{ "possible", std::format("{:d}", cluster.is_feasible(present_nodes)) },
 		{ "most_stored", std::to_string(max_stored_shards) }, { "wrong", std::to_string(result.wrong_count) },
-		{ "mem_mb", std::format("{:.1f}", cluster.max_memory_mb) },
+		{ "mem_mb", std::format("{:.1f}", cluster.max_memory_mib) },
 		{ "datagrams_out", std::to_string(counts.datagrams_out) },
 		{ "mbytes_out", std::format("{:.1f}", counts.bytes_out / 1e6) },
 		{ "pieces_in", std::to_string(counts.pieces_in) },
@@ -115,8 +115,9 @@ void append_pace_lines(
 		run += " " + fault;
 	std::ofstream out(options.pace, std::ios::app);
 	for (const RecoveryPace::MeasuredPart &part : pace.measured_parts)
-		std::println(out, "{} {:.4f} {:.3f} {:.3f} {:.3f} {} {} {} {}", name_of(part.part), part.ratio_to_due(),
-			part.took_s, part.due_s, part.ended_at_s, part.node, part.shard, part.request, run);
+		std::println(out, "{} {:.4f} {:.3f} {:.3f} {:.3f} {} {} {} {}", name_of(part.part),
+			part.ratio_to_expected(), part.took_s, part.expected_s, part.ended_at_s, part.node, part.shard,
+			part.request, run);
 	const Node::Counts counts = cluster.counts();
 	const uint64_t max_duplicate_pieces = counts.pieces_left_in_flight + cluster.network.duplicated_count;
 	const double ratio =

@@ -1,8 +1,8 @@
 // The oracle watches a simulated run (ClusterWatcher), checks it as it goes and judges it at its end. It only reads the
 // cluster. It judges four things:
 // - correct, whatever the faults: every token and every step's KV cache is that of the reference, the request computed
-//   in one place (RunRecord::failures). A node has what its record says it has, begins no step of a request that its
-//   storage says ended, and has at most one KV cache.
+//   in one place (RunRecord::failed_checks). A node has what its record says it has, begins no step of a request that
+//   its storage says ended, and has at most one KV cache.
 // - complete: while the connected nodes (GroundTruth::connected_nodes) can compute a request, every request that should
 //   make progress does so within the longest time a recovery may take, until its requester has every token. That time
 //   depends on what was lost (RecoveryBound). Nothing else about the faults counts.
@@ -70,14 +70,14 @@ struct Oracle final : ClusterWatcher {
 		size_t wrong_count = 0;
 	};
 	Verdict verify() const;
-	// What nodes still keep of requests that ended (NothingKeptAfterDone: nothing).
+	// What nodes still keep of requests that ended (NothingKeptOnceOver: nothing).
 	std::vector<std::string> find_unreleased_state() const;
 	// Where each request waits, for a run that did not finish.
 	std::vector<std::string> describe_waiting(size_t max_nodes = 16) const;
 
 	// ---- what it found: not correct
-	std::vector<std::string> broken_rules;   // rules a node's process must keep, broken
-	std::vector<std::string> false_records;  // what a node said it had, and had not
+	std::vector<std::string> violated_rules;  // rules a node's process must keep, broken
+	std::vector<std::string> false_records;   // what a node said it had, and had not
 
 	// ---- what it found: not complete
 	std::vector<std::string> stalled_requests;  // no progress for longer than a recovery may take
@@ -107,10 +107,10 @@ struct Oracle final : ClusterWatcher {
 	// Steps begun although the node's log of the stage already held everything they take from other nodes.
 	uint64_t replayed_step_count = 0;
 	// How often a KV cache went back to an earlier step, or to none, while the lane stayed on its request. A
-	// process that started again has a new KV cache, which does not count.
+	// process that restarted has a new KV cache, which does not count.
 	uint64_t kv_cache_rollback_count = 0;
-	// By request: when its last token was made, whether or not its requester was there to take it.
-	std::map<uint32_t, uint64_t> last_token_made_at;
+	// By request: when its last token was produced, whether or not its requester was there to take it.
+	std::map<uint32_t, uint64_t> last_token_produced_at;
 
 private:
 	// ---- the start of a message
@@ -140,33 +140,33 @@ private:
 
 	// ---- after an input: the shard it left
 	// How a node last left a shard.
-	struct Departure {
+	struct Move {
 		int32_t confirmed_by = protocol::no_node;        // the node on whose word it left (no_node: none)
 		protocol::Incarnation confirmed_by_incarnation;  // the incarnation that gave the word
 		uint32_t incarnation_number = 0;                 // the process that left (SimulatedDevice::incarnation)
 	};
 	void check_shard_left(int node, int shard);
 	bool is_any_node_on(int shard, int except) const;
-	bool is_excused_by_failure(const Departure &departure, int shard) const;
+	bool is_excused_by_failure(const Move &move, int shard) const;
 
-	std::map<std::pair<int, int>, Departure> departures_;  // by node and shard
-	std::map<int, uint32_t> incarnations_;                 // by node: its process when it was last looked at
-	std::map<int, uint64_t> lost_log_versions_;            // by node: its storage's lost_log_version then
+	std::map<std::pair<int, int>, Move> moves_;  // by node and shard
+	std::map<int, uint32_t> incarnations_;       // by node: its process when it was last looked at
+	std::map<int, uint64_t> lost_log_versions_;  // by node: its storage's lost_log_version then
 
 	// ---- every second: idle nodes, and requests that stand still
 	void check_not_idle(int node);
 	// What a request stands on at one node, as of a second.
 	struct NodePosition {
-		uint64_t life = 0;                 // SimulatedDevice::life (0: the node is not connected)
+		uint64_t power_epoch = 0;          // SimulatedDevice::power_epoch (0: the node is not connected)
 		int shard = protocol::no_shard;    // the shard it is on
 		int32_t step = protocol::no_step;  // the last step in its KV cache of the request
 
-		bool is_connected() const { return life != 0; }
+		bool is_connected() const { return power_epoch != 0; }
 	};
 	// How far a request is. Both numbers only grow, until the request loses something it stands on.
 	struct Progress {
 		bool has_started = false;
-		int32_t last_step_made = protocol::no_step;
+		int32_t last_produced_step = protocol::no_step;
 		size_t token_count = 0;
 		// The seconds without progress in which there should have been some, since the last progress or loss;
 		// and the most that RecoveryBound::longest_s has to count with in them.

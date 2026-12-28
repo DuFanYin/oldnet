@@ -58,7 +58,7 @@ struct GraphTable {
 
 struct ModelData {
 	struct Item {
-		uint64_t held = 0;     // weights in the node's memory
+		uint64_t weights = 0;  // weights in the node's memory
 		uint64_t experts = 0;  // the routed experts among them
 		// Bytes of them that a token reads: all but the routed experts, and the node's average share of a
 		// token's experts.
@@ -75,16 +75,16 @@ struct ModelData {
 	int P = 1, S = 1, n_ctx = 0;
 	int tokens = 1;  // the most a step has (a prompt's chunk)
 	// The values a node sends, in bytes a token.
-	uint64_t sum_token = 0;           // the partial sum of the mixer or of the experts
-	uint64_t sum_most_token = 0;      // the largest value of a layer's all-reduces
-	uint64_t sums_token = 0;          // all values of a layer's all-reduces, without the PLE layer's own
-	int allreduces_layer = 0;         // how many of those a layer has
-	uint64_t ple_sum_token = 0;       // the value of the PLE layer's own all-reduce
-	uint64_t partial_most_token = 0;  // a layer's largest partial sum
-	uint64_t hand_token = 0;          // a stage's output
-	uint64_t handoff_token = 0;       // a partial sum of the handoff, and its sum (0 if P is 1)
-	uint64_t embd_token = 0;          // a token's embedding
-	uint64_t graph_meta = 0;          // the metadata of a graph while it is built (in the scratch)
+	uint64_t partial_sum_bytes_per_token = 0;  // the partial sum of the mixer or of the experts
+	uint64_t max_sum_bytes_per_token = 0;      // the largest value of a layer's all-reduces
+	uint64_t sums_bytes_per_token = 0;         // all values of a layer's all-reduces, without the PLE layer's own
+	int allreduces_layer = 0;                  // how many of those a layer has
+	uint64_t ple_sum_bytes_per_token = 0;      // the value of the PLE layer's own all-reduce
+	uint64_t max_partial_sum_bytes_per_token = 0;  // a layer's largest partial sum
+	uint64_t stage_output_bytes_per_token = 0;     // a stage's output
+	uint64_t handoff_bytes_per_token = 0;          // a partial sum of the handoff, and its sum (0 if P is 1)
+	uint64_t embd_bytes_per_token = 0;             // a token's embedding
+	uint64_t graph_meta = 0;                       // the metadata of a graph while it is built (in the scratch)
 	// Measured sizes: the graphs, a table for each group of equal ranks; and the graph for a node's rows of the
 	// output head, which is kept beside them (the most rows over the S shards).
 	std::vector<GraphTable> graphs;

@@ -14,7 +14,7 @@ namespace protocol {
 struct Name {
 	int step = 0;
 };
-struct OptimizationSwitches {
+struct Optimizations {
 	bool parity = true;
 };
 }
@@ -36,12 +36,12 @@ public:
 namespace protocol {
 class Run {
 public:
-	Run(Log &log, const OptimizationSwitches &switches) : log(log), switches(switches) {}
+	Run(Log &log, const Optimizations &switches) : log(log), switches(switches) {}
 	void step(const Name &n);
 	int at = 0;
 private:
 	Log &log;
-	const OptimizationSwitches &switches;
+	const Optimizations &switches;
 };
 }
 """,
@@ -76,7 +76,7 @@ public:
 	Node() : parity(switches.parity), run(log, switches) {}
 	void leave();
 private:
-	OptimizationSwitches switches;
+	Optimizations switches;
 	bool parity;
 	Log log;
 	Run run;
@@ -335,9 +335,9 @@ class UnitsTest(unittest.TestCase):
 
     def test_what_a_templates_arguments_bring_from_above_is_not_the_templates(self):
         # OnChange<Log> compares two logs. If that counted for the template, base/names would touch serving/log.
-        self.change("protocol/base/names.h", "struct OptimizationSwitches {",
+        self.change("protocol/base/names.h", "struct Optimizations {",
                     "template <class Key> class OnChange {\npublic:\n\tbool is(const Key &key) const\n\t{\n"
-                    "\t\treturn last == key;\n\t}\nprivate:\n\tKey last;\n};\nstruct OptimizationSwitches {")
+                    "\t\treturn last == key;\n\t}\nprivate:\n\tKey last;\n};\nstruct Optimizations {")
         self.change("protocol/serving/log.h", "\tint last = 0;\n",
                     "\tint last = 0;\n\tbool operator==(const Log &) const = default;\n")
         self.change("protocol/serving/run.cpp", "\tlog.put(n);\n", "\tlog.put(n);\n\tOnChange<Log>().is(log);\n")

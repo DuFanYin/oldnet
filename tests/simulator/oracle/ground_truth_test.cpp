@@ -16,15 +16,15 @@ namespace simulator {
 namespace {
 
 // The small layout: nodes 4 and 13 are on shard 4, nodes 8 and 17 on shard 8. The prompt has 20 tokens (steps 0 to 2),
-// and n_gen more are made.
+// and n_gen more are produced.
 std::unique_ptr<SimulatedCluster> cluster(int n_gen) { return build(small_layout(n_gen), 1); }
 
 const RequestId request_1{ 22, 1 };
 
 }  // namespace
 
-// At 12 s some seven tokens are made.
-TEST(ground_truth_follows_a_request_as_it_is_made)
+// At 12 s some seven tokens are produced.
+TEST(ground_truth_follows_a_request_as_it_is_computed)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
 	const GroundTruth truth(*sim);
@@ -46,7 +46,7 @@ TEST(ground_truth_follows_a_request_as_it_is_made)
 	CHECK(truth.loaded_shard(21) == 3 && truth.current_shard(21) == 3 && truth.loaded_shard(3) == 3 &&
 		truth.loaded_shard(12) == 3 && truth.loaded_shard(13) == 4 && truth.current_shard(13) == 4);
 	const int32_t token_count = (int32_t)sim->process_of_request(1)->tokens().tokens.size(),
-		      last_step = truth.last_step_made(1, all);
+		      last_step = truth.last_produced_step(1, all);
 	CHECK(all.size() == 22 && truth.is_known_to(1, all) && token_count > 3 && last_step >= token_count + 1 &&
 			last_step <= token_count + 3,
 		std::format("step {}, {} tokens", last_step, token_count));
@@ -76,15 +76,15 @@ TEST(ground_truth_finds_the_last_step_from_each_source_alone)
 	auto stage_log = storage.logs.extract(LogId{ request_1, 2 });
 	std::erase_if(storage.logs.at(header_log_id(request_1)),
 		[](const auto &value) { return value.first.kind != ValueKind::request; });
-	CHECK(step > 5 && truth.last_step_made(1, { 6 }) == step);
+	CHECK(step > 5 && truth.last_produced_step(1, { 6 }) == step);
 	node.compute.kv_caches.clear();
-	CHECK(truth.last_step_made(1, { 6 }) == before_first_step);
+	CHECK(truth.last_produced_step(1, { 6 }) == before_first_step);
 	CHECK(truth.last_step_replayable(1, { 6 }) == before_first_step);
 	storage.logs.insert(std::move(stage_log));
-	CHECK(truth.last_step_made(1, { 6 }) == before_first_step);
+	CHECK(truth.last_produced_step(1, { 6 }) == before_first_step);
 	CHECK(truth.last_step_replayable(1, { 6 }) >= step - 1);
 	storage.unwritten_logs[header_log_id(request_1)][token_name(request_1, 5)] = {};
-	CHECK(truth.last_step_made(1, { 6 }) == 5);
+	CHECK(truth.last_produced_step(1, { 6 }) == 5);
 }
 
 // The connected nodes: all; the larger side of a cut; all but one that is stopped; and none, when two running nodes are

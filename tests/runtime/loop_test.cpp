@@ -16,8 +16,8 @@
 #include <vector>
 
 #include "device/clock.h"
-#include "runtime/endpoint.h"
-#include "runtime/event_gate.h"
+#include "runtime/input_gate.h"
+#include "runtime/udp_network.h"
 #include "tests/runtime/harness.h"
 #include "tests/waiting.h"
 
@@ -46,9 +46,9 @@ TEST(loop_runs_calls_then_posts_then_signals_then_sockets)
 	const BlockedSignal blocked(SIGUSR1);
 	Loop loop;
 	const RunPlan plan = plan_of({ free_port(), free_port() });
-	EventGate gate(loop);
-	Endpoint sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
-	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
+	InputGate gate(loop);
+	UdpNetwork sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
+	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
 	std::vector<std::string> ran;
 	receiver.start([&](int, std::vector<char> &&) { ran.push_back("socket"); });
 	loop.on_signal([&](int signal) { ran.push_back(signal == SIGUSR1 ? "signal" : "another signal"); });
@@ -129,9 +129,9 @@ TEST(loop_reads_the_rest_of_a_burst_in_the_next_passes)
 {
 	Loop loop;
 	const RunPlan plan = plan_of({ free_port(), free_port() });
-	EventGate gate(loop);
-	Endpoint sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
-	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
+	InputGate gate(loop);
+	UdpNetwork sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
+	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
 	int came = 0, in_this_pass = 0, most_in_a_pass = 0;
 	bool in_order = true;
 	receiver.start([&](int, std::vector<char> &&bytes) {
@@ -142,19 +142,20 @@ TEST(loop_reads_the_rest_of_a_burst_in_the_next_passes)
 				in_this_pass = 0;
 			});
 	});
-	const int sent = Endpoint::max_reads_per_pass + 44;
+	const int sent = UdpNetwork::max_reads_per_pass + 44;
 	for (int k = 0; k < sent; k++)
 		sender.send(1, numbered(k, 10));
 	CHECK(sender.counts().lost == 0);
 	CHECK(run_until(loop, [&] { return came == sent; }), std::format("{} of {} came", came, sent));
 	run_passes(loop, 1);
-	CHECK(in_order && most_in_a_pass <= Endpoint::max_reads_per_pass, std::format("{} in a pass", most_in_a_pass));
+	CHECK(in_order && most_in_a_pass <= UdpNetwork::max_reads_per_pass,
+		std::format("{} in a pass", most_in_a_pass));
 }
 
 // A gate that the test closes. While it is kept closed, each look at it finds that it opens 20 ms later. It counts the
 // looks.
-struct TimedGate final : EventGate {
-	using EventGate::EventGate;
+struct TimedGate final : InputGate {
+	using InputGate::InputGate;
 	bool is_kept_closed = false;
 	mutable uint64_t closed_until = 0;
 	mutable int looks = 0;
@@ -175,10 +176,10 @@ TEST(loop_reads_what_came_while_the_gate_was_closed_once_it_opens)
 {
 	Loop loop;
 	const RunPlan plan = plan_of({ free_port(), free_port() });
-	EventGate at_once(loop);
+	InputGate at_once(loop);
 	TimedGate gate(loop);
-	Endpoint sender(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
-	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
+	UdpNetwork sender(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
+	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
 	std::vector<uint64_t> came_at;
 	bool in_order = true;
 	receiver.start([&](int, std::vector<char> &&bytes) {
@@ -216,9 +217,9 @@ TEST(loop_reads_a_socket_again_when_something_comes_after_it_was_empty)
 {
 	Loop loop;
 	const RunPlan plan = plan_of({ free_port(), free_port() });
-	EventGate gate(loop);
-	Endpoint sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
-	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
+	InputGate gate(loop);
+	UdpNetwork sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
+	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
 	int came = 0;
 	receiver.start([&](int, std::vector<char> &&) {
 		if (++came == 3)

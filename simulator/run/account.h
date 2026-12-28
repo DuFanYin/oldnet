@@ -94,7 +94,7 @@ private:
 	void print_busiest_nodes(const SimulatedCluster &cluster) const;
 	void print_node(const SimulatedCluster &cluster, int node) const;
 
-	StepTimings step_timings_;
+	SimulatedStepTimes step_times_;
 	std::vector<EndpointTraffic> by_endpoint_;
 	std::map<std::pair<int, int>, uint64_t> bytes_between_;  // by (sender, receiver)
 	uint64_t unread_ = 0;                                    // datagrams that could not be decoded

@@ -1,7 +1,7 @@
 """The example: the device, the network and the layout the other sections' numbers are of, each said once.
 
 the device, the network  as model-info --device gives them: rates, latencies, sizes
-what follows of them     how many nodes a link down takes ranges of at once (what a link up carries, so many times);
+what follows of them     how many nodes a downlink takes ranges of at once (what an uplink carries, so many times);
                          what a datagram has room for
 the layout               a shard's weights, the least and the most over the stages, and what the fullest storage holds
                          by the layout: its shards' weights, its stage's tables, a longest request's log; and how many
@@ -19,7 +19,7 @@ def stored_gb():
     p = facts.plan()
     first = p.stages[0]
     logs = p.settings["n_ctx"] * p.numbers["logs_token_bytes"]
-    return facts.STORE * first["weights"] * MIB / 1e9, p.tables_gib[0] * GIB / 1e9, logs / 1e9
+    return facts.SHARDS_PER_NODE * first["weights"] * MIB / 1e9, p.tables_gib[0] * GIB / 1e9, logs / 1e9
 
 
 def shards_besides():
@@ -31,11 +31,11 @@ def shards_besides():
 def main():
     d, (G, P, S) = facts.device(), facts.layout()
     f, s = link.fmt(), link.settings()
-    facts.head(f"{facts.DEVICE}; {G} x {P}, {S} shards, each node storing {facts.STORE}")
+    facts.print_heading(f"{facts.DEVICE}; {G} x {P}, {S} shards, each node storing {facts.SHARDS_PER_NODE}")
     facts.say("up_mb_s", f"{d['link_up_mbit'] / 8:.1f}", "a link up, MB/s")
     facts.say("down_mb_s", f"{d['link_down_mbit'] / 8:.1f}", "a link down, MB/s")
     facts.say("delay_ms", f"{d['link_delay_ms']:.0f}", "a datagram's way, its jitter besides")
-    facts.say("trip_ms", f"{link.trip_s() * 1e3:.0f}", "... at its longest")
+    facts.say("trip_ms", f"{link.one_way_delay_s() * 1e3:.0f}", "... at its longest")
     facts.say("storage_mb_s", f"{d['storage_mbs']:.0f}", "the storage, reads and writes together, MB/s")
     facts.say("storage_access_ms", d["storage_ms"], "... before an access's first byte")
     facts.say("storage_gb", f"{d['storage_gb']:.0f}")

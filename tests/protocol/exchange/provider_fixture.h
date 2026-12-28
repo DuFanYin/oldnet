@@ -52,7 +52,7 @@ struct OneProvider : lane_fixture::OneLane {
 		  placement(env.graph),
 		  uplink(env.timing, env.config.link, 0, max_value_bytes),
 		  on_demand_values(lane, hosted_shard, compute),
-		  local_values(env, lane, headers, logs, hosted_shard, placement, store, changes),
+		  local_values(env, lane, headers, logs, hosted_shard, placement, storage, changes),
 		  provider(env, verify, peer_records, uplink, local_values),
 		  kept_ask_provider(env, verify, local_values)
 	{
@@ -60,9 +60,9 @@ struct OneProvider : lane_fixture::OneLane {
 		provider.attach(&kept_ask_provider);
 	}
 	std::map<ValueName, std::vector<char>> logged_values;  // what its logs hold, as the storage reads it
-	void store_in_log(const LogId &id, const ValueName &name, std::vector<char> bytes)
+	void put_in_log(const LogId &id, const ValueName &name, std::vector<char> bytes)
 	{
-		logs.put(id, name, std::make_shared<const std::vector<char>>(bytes), store);
+		logs.put(id, name, std::make_shared<const std::vector<char>>(bytes), storage);
 		logged_values[name] = std::move(bytes);
 	}
 	// The lane computes `request`: the request itself is here, and the node says its weights are loaded.
@@ -75,7 +75,7 @@ struct OneProvider : lane_fixture::OneLane {
 	void switch_request(const RequestId &request)
 	{
 		begin_request(request);
-		store_request(request);
+		put_request(request);
 		local_values.on_run_changed(&on_demand_values);
 		provider.on_run_changed();
 	}
@@ -125,11 +125,11 @@ struct OneProvider : lane_fixture::OneLane {
 		const std::vector<ValueName> held_changed = take_held_changes();
 		std::set<int32_t> unavailable_askers;
 		if (lane.run())
-			unavailable_askers = provider.answer_kept_asks(LocalStore::run, held_changed, node_record, now);
+			unavailable_askers = provider.answer_kept_asks(LocalPlace::run, held_changed, node_record, now);
 		provider.answer_kept_asks(
-			LocalStore::weights, ChangeList::take(changes.weights_read_for_peers), node_record, now);
+			LocalPlace::weights, ChangeList::take(changes.weights_read_for_peers), node_record, now);
 		provider.answer_kept_asks(
-			LocalStore::logs, ChangeList::take(changes.logs_read_for_peers), node_record, now);
+			LocalPlace::logs, ChangeList::take(changes.logs_read_for_peers), node_record, now);
 		return unavailable_askers;
 	}
 	std::map<std::pair<int32_t, ValueName>, std::vector<char>> sent_bytes;  // the bytes sent, by receiver and name
@@ -137,11 +137,11 @@ struct OneProvider : lane_fixture::OneLane {
 	// next tick, and starts new reads. received: the names each node was sent pieces of.
 	void run_tick(std::map<int32_t, std::set<ValueName>> &received)
 	{
-		for (const auto &[id, name] : std::exchange(store.log_reads, {})) {
+		for (const auto &[id, name] : std::exchange(storage.log_reads, {})) {
 			logs.finish_read(id, name, true);
 			local_values.finish_log_read(name, true, std::vector<char>(logged_values.at(name)), now);
 		}
-		for (const ValueName &name : std::exchange(store.ranges, {})) {
+		for (const ValueName &name : std::exchange(storage.ranges, {})) {
 			const uint64_t offset = (uint64_t)name.step * env.config.range_bytes;
 			local_values.finish_weights_read(name, true,
 				std::vector<char>((size_t)std::min(env.config.range_bytes,
@@ -149,7 +149,7 @@ struct OneProvider : lane_fixture::OneLane {
 					'a'),
 				now);
 		}
-		for (const auto &[name, tokens] : std::exchange(store.rows, {}))
+		for (const auto &[name, tokens] : std::exchange(storage.rows, {}))
 			local_values.finish_rows_read(name, std::vector<char>(piece_size, 'r'), now);
 		if (lane.run())
 			on_demand_values.start_ready_jobs();

@@ -32,8 +32,8 @@ struct NetworkConfig : device::NetworkSpec {
 	NetworkConfig() { loss = 0; }
 	double burst_ms = 0;
 	int mtu = 1500;
-	double duplicate_rate = 0;  // probability that a datagram is delivered twice
-	double late_rate = 0;       // probability that a datagram is up to max_late_s late
+	double duplicate_probability = 0;  // probability that a datagram is delivered twice
+	double late_probability = 0;       // probability that a datagram is up to max_late_s late
 	double max_late_s = 5;
 };
 
@@ -50,8 +50,8 @@ struct EndpointHost {
 	virtual bool can_take_datagrams(int endpoint) const = 0;       // its process can take a datagram
 	virtual bool knows_address(int node, int endpoint) const = 0;  // the node knows the requester's address
 	virtual void record_address(int node, int requester) = 0;
-	virtual void deliver(int to, int from, std::vector<char> &&bytes) = 0;   // the only way into a process
-	virtual void record_failure(int endpoint, const std::string &what) = 0;  // the endpoint broke a rule
+	virtual void deliver(int to, int from, std::vector<char> &&bytes) = 0;        // the only way into a process
+	virtual void record_failed_check(int endpoint, const std::string &what) = 0;  // the endpoint broke a rule
 
 protected:
 	~EndpointHost() = default;
@@ -72,7 +72,7 @@ public:
 	void send(int from, int to, std::vector<char> &&datagram);
 	void on_event(const Event &event);  // handles the network's events
 	// The endpoint's power went off: what still waited for its uplink is lost.
-	void drop_unsent(int endpoint);
+	void lose_unsent(int endpoint);
 
 	// ---- faults
 	// Returns the id of the cut. An empty second_side stands for all endpoints but the first side's.
@@ -89,9 +89,9 @@ public:
 	std::vector<int> side_number_by_endpoint() const;
 	uint64_t unloaded_latency_ns(size_t bytes) const;  // with idle links and no jitter
 
-	uint64_t dropped_count = 0, unknown_address_count = 0;
-	uint64_t duplicated_count = 0;     // datagrams sent a second time (duplicate_rate)
-	std::vector<uint64_t> up_busy_ns;  // by endpoint: how long its uplink was busy
+	uint64_t lost_count = 0, unknown_address_count = 0;
+	uint64_t duplicated_count = 0;         // datagrams sent a second time (duplicate_probability)
+	std::vector<uint64_t> uplink_busy_ns;  // by endpoint: how long its uplink was busy
 	// If set, called with each datagram sent: from, to, bytes.
 	std::function<void(int, int, const std::vector<char> &)> on_send;
 
@@ -103,7 +103,7 @@ private:
 	int requester_count_ = 0;
 
 	// One stream per sending endpoint and use, so that one more draw of one does not change the others.
-	std::vector<Rng> rng_net_, rng_loss_;
+	std::vector<Rng> rng_network_, rng_loss_;
 	struct LinkState {
 		uint64_t until = 0;  // the state lasts until then (0: none drawn yet)
 		bool is_bad = false;
@@ -128,19 +128,19 @@ private:
 	bool is_path_open(int from, int to, Counted counted) const;
 	bool has_path(int endpoint, Counted counted) const;  // from it to another endpoint, or back
 
-	std::vector<uint64_t> up_free_at_, down_free_at_;  // by endpoint: when the link is free
+	std::vector<uint64_t> uplink_free_at_, downlink_free_at_;  // by endpoint: when the link is free
 	// By path (from, to): when its last datagram reaches the downlink.
-	std::unordered_map<uint64_t, uint64_t> last_down_at_by_path_;
+	std::unordered_map<uint64_t, uint64_t> last_downlink_at_by_path_;
 	static uint64_t datagram_wire_bytes(size_t bytes);   // its bytes on a link: with the IP and UDP headers
 	static uint64_t link_ns(size_t bytes, double mbit);  // how long a link of that rate is busy with it
 	// Puts a datagram on the link behind what the link already carries. Returns when it is through.
-	uint64_t take_link_up(int from, size_t bytes);
-	uint64_t take_link_down(int to, size_t bytes);
+	uint64_t occupy_uplink(int from, size_t bytes);
+	uint64_t occupy_downlink(int to, size_t bytes);
 	uint64_t draw_jitter(Rng &random) const;
 
 	struct Flight {  // a datagram on its way
 		int sender = 0, receiver = 0;
-		uint64_t up_at = 0;  // when it is through the sender's uplink
+		uint64_t leaves_uplink_at = 0;  // when it is through the sender's uplink
 		std::vector<char> datagram = {};
 		uint64_t late_ns = 0;                        // how late it is
 		std::optional<uint64_t> copy_delay_ns = {};  // how long after it a copy comes (nullopt: none does)
@@ -148,8 +148,8 @@ private:
 	};
 	std::vector<Flight> flights_;
 	std::vector<uint32_t> free_flights_;
-	void put_in_flight(Flight &&flight, uint64_t down_at);  // down_at: when it reaches the receiver's downlink
-	Flight take_out(uint32_t id);                           // of flights_
+	void put_in_flight(Flight &&flight, uint64_t downlink_at);  // downlink_at: when it reaches the downlink
+	Flight take_out(uint32_t id);                               // of flights_
 	void reach_downlink(uint32_t id);
 	void leave_downlink(uint32_t id);
 	void arrive(Flight &&flight);  // takes it to the receiver, unless the path has broken or nobody is there

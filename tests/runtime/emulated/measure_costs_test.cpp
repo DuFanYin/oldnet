@@ -72,7 +72,7 @@ TEST(op_costs_are_the_least_of_the_runs)
 	a.ops[{ "ADD:f32:f32", 3 }] = { 1, 100 + 3000, 40 + 1000 };          // 3
 	a.outside = { 3, 900, 1000 };
 	b.outside = { 1, 800, 1000 };
-	const OpCosts costs = OpSamples::make_least_costs({ a, b }, 5, 100);
+	const OpCosts costs = OpSamples::make_min_costs({ a, b }, 5, 100);
 	CHECK(costs.max_tokens == 5 && costs.single_op_instructions == 40 && costs.outside_ns == 0.8 &&
 		costs.kinds.size() == 1);
 	CHECK(costs.kinds.at("ADD:f32:f32") == std::vector<double>({ 0.5, 0.5, 3, 3, 3 }));

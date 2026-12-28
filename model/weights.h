@@ -53,7 +53,7 @@ constexpr size_t load_window = 4u << 20;
 
 // The bytes a node's buffer takes for the part c of tensor `name` (aligned as ggml places a tensor in a CPU
 // buffer): what Weights::load allocates for it, private or repacked
-uint64_t held_bytes(const std::string &name, const TensorInfo &ti, const TensorRanges &c);
+uint64_t tensor_buffer_bytes(const std::string &name, const TensorInfo &ti, const TensorRanges &c);
 
 // can CPU_REPACK take the part c of a tensor: all of it, or a range of stacked experts (repacking interleaves
 // rows in groups: ranges of rows stay in the plain layout)
@@ -64,7 +64,7 @@ bool may_repack(const std::string &name, const TensorInfo &ti, const TensorRange
 // holds them until it returns: besides the weights, that is what a load takes.
 struct LoadBuffers {
 	uint64_t read = 0, gather = 0;
-	void most(const LoadBuffers &o)
+	void update_max(const LoadBuffers &o)
 	{
 		read = std::max(read, o.read);
 		gather = std::max(gather, o.gather);

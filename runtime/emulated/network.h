@@ -13,7 +13,7 @@ namespace runtime {
 
 class EmulatedNetwork final : public protocol::NodeNetwork {
 public:
-	// A datagram goes on at once if the core has sent it within this from now. One of later is held until this
+	// A datagram goes on at once if the core has sent it within this from now. One of later waits until this
 	// before then. A choice: a timer for each datagram would cost the loop more than the core's time it is early
 	// by.
 	static constexpr uint64_t release_early = 500000;
@@ -28,22 +28,22 @@ public:
 	// Charges the core for the datagram, whether the network can send it or not. The datagrams leave in the order
 	// they were sent.
 	void send(int to, std::vector<char> &&bytes) override;
-	size_t held_bytes() const { return held_bytes_; }
+	size_t waiting_bytes() const { return waiting_bytes_; }
 
 private:
-	struct Held {
+	struct WaitingDatagram {
 		uint64_t sent_at;  // by the core
 		int to;
 		std::vector<char> bytes;
 	};
-	void go_on(Held &&datagram, uint64_t now);
+	void go_on(WaitingDatagram &&datagram, uint64_t now);
 	void release_later();
 
 	protocol::NodeNetwork &network_;
 	EmulatedCore &core_;
 	Loop &loop_;
-	std::deque<Held> held_;  // if any are, a call to release them is set
-	size_t held_bytes_ = 0;
+	std::deque<WaitingDatagram> waiting_;  // if any are, a call to release them is set
+	size_t waiting_bytes_ = 0;
 };
 
 }  // namespace runtime

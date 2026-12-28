@@ -33,7 +33,7 @@ TEST(plan_says_the_nominal_device)
 	const device::DeviceSpec cpu = plan_from(pad + cache).devices.at(0);
 	CHECK(cpu.extra_ns_per_op_ns == 21.4 && cpu.extra_ns_per_other_ns == 22.4 && cpu.memory_gbs == 0.4 &&
 		cpu.cache_bytes == 512 * 1024);
-	CHECK(!cpu.storage.takes_time() && !cpu.core.is_charged() && !cpu.socket_limits.is_said());
+	CHECK(!cpu.storage.has_duration() && !cpu.core.is_charged() && !cpu.socket_limits.is_given());
 	CHECK(refuses("pad 21.4 21.4 0.4 sleep\n" + cache) && refuses("pad 21.4 21.4\n" + cache));
 	CHECK(refuses(pad) && refuses("pad 21.4 21.4 0\n" + cache) && refuses("threads 2\n" + pad + cache));
 	CHECK(!refuses("threads 2\n"));
@@ -51,7 +51,7 @@ TEST(plan_says_the_nominal_device)
 		refuses(pad + cache + "core 23926 10536 3080 7500 1\n"));
 
 	const device::SocketLimits limits = plan_from("socket_max 4194304 212992\n").devices.at(0).socket_limits;
-	CHECK(limits.max_receive_bytes == 4194304 && limits.max_send_bytes == 212992 && limits.is_said());
+	CHECK(limits.max_receive_bytes == 4194304 && limits.max_send_bytes == 212992 && limits.is_given());
 	CHECK(refuses("socket_max 4194304\n") && refuses("socket_max 4194304 0\n") && refuses("socket_max 1 1 1\n"));
 	CHECK(refuses("host_gbs 40\n"));  // no line of a plan
 }
@@ -101,9 +101,9 @@ TEST(plan_says_an_address_for_each_node)
 	CHECK(refuses("node 0 127.0.0.1\n") && refuses("node 0 127.0.0.1 0\n"));
 }
 
-// The device's lines slow it against the clock that the run's host holds. What the core is charged does not depend on
-// that clock: the kernel's work is as it was measured, and the protocol's is its cycles at the device's clock. A plan
-// of the lines has the device.
+// The device's lines slow it against the frequency that the run's host holds. What the core is charged does not depend
+// on that frequency: the kernel's work is as it was measured, and the protocol's is its cycles at the device's clock. A
+// plan of the lines has the device.
 TEST(device_lines_in_a_plan_are_the_device)
 {
 	const device::DeviceFacts &duo = *device::find_device("duo256m");
@@ -128,7 +128,7 @@ TEST(device_lines_in_a_plan_are_the_device)
 	for (const std::string &line : lines)
 		text += line + "\n";
 	const RunPlan plan = plan_from(text);
-	const device::DeviceSpec &read = plan.devices.at(0), spec = device::duo256m();
+	const device::DeviceSpec &read = plan.devices.at(0), spec = device::make_duo256m();
 	CHECK(read.memory_gbs == spec.memory_gbs && read.cache_bytes == spec.cache_bytes &&
 		read.memory_bytes == 200ull << 20 && read.socket_limits.max_receive_bytes == 4194304);
 	CHECK(read.storage.rate_mbs == spec.storage.rate_mbs && read.storage.latency_ms == spec.storage.latency_ms &&
@@ -141,8 +141,8 @@ TEST(device_lines_in_a_plan_are_the_device)
 }
 
 // The network's lines, and their defaults. They are no settings. The settings that follow from them do so unless a set
-// line says otherwise: a value is asked for again after two of the longest trips and a tick, the uplink has the link's
-// rate, and the window is two round trips of it.
+// line says otherwise: a value is asked for again after two of the longest one-way delays and a tick, the uplink has
+// the link's rate, and the window is two round trips of it.
 TEST(plan_says_the_network_and_what_follows_from_it)
 {
 	const auto window_bytes = [](const RunPlan &plan) {

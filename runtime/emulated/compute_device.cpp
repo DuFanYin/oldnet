@@ -51,7 +51,7 @@ void EmulatedComputeDevice::check_costs(int token_count, int experts_a_token) co
 		throw std::runtime_error(std::format("the products' costs have no kind of {}, {} {} (rows of {}){}",
 			unknown->name, ggml_type_name(unknown->type), buffer_type_of(unknown), unknown->ne[0],
 			unknown->ne[2] > 1 ? " experts" : ""));
-	if (!thread_counters().counts_instructions())
+	if (!thread_counters().can_count_instructions())
 		throw std::runtime_error(
 			"the host counts no instructions of this thread (kernel.perf_event_paranoid above "
 			"2), by which the ops are charged");
@@ -120,12 +120,12 @@ void EmulatedComputeDevice::read_storage_ahead(const std::function<StorageReads(
 	const StorageReads reads = read_on_host(read);
 	counts_.ahead_ops += reads.count;
 	read_ahead_ = {};
-	if (!storage_thread_.takes_time())
+	if (!storage_thread_.has_duration())
 		return;
 	// The device computes on while it reads.
 	const auto end = std::make_shared<std::promise<uint64_t>>();
 	read_ahead_ = end->get_future();
-	storage_thread_.ask(protocol::StorageTier::step, is_cpu_emulated() ? done_at_ : began, [reads] {
+	storage_thread_.add_job(protocol::StorageTier::step, is_cpu_emulated() ? done_at_ : began, [reads] {
 		return StorageWork{ reads.count, reads.bytes };
 	}, [end](uint64_t ended_at) { end->set_value(ended_at); });
 }
@@ -182,7 +182,7 @@ ComputeDevice::Wait EmulatedComputeDevice::sleep_until_done()
 	// it. More high work may be charged during the sleep, so the end is looked up again.
 	const auto done_at = [&] {
 		const uint64_t compute_ns = done_at_ - counted_from_ - storage_waits_ns_;
-		return core_.low_work_end(counted_from_, compute_ns) + storage_waits_ns_;
+		return core_.low_work_ends_at(counted_from_, compute_ns) + storage_waits_ns_;
 	};
 	const uint64_t now = device_ns();
 	uint64_t until = done_at();

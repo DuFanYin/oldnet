@@ -14,8 +14,9 @@ namespace protocol {
 struct MemoryBudget {
 	// The values of the request it computes (max_run_values).
 	RunValuesBudget run_values;
-	// What it makes and reads for other nodes, and what waits for its uplink. The uplink's part is counted for this
-	// many askers at once: one for each shard of its own stage and of the next stage, and one that pulls weights.
+	// What it produces and reads for other nodes, and what waits for its uplink. The uplink's part is counted for
+	// this many askers at once: one for each shard of its own stage and of the next stage, and one that pulls
+	// weights.
 	uint64_t for_peers = 0;
 	// Its tables: what it knows of the other nodes, what it asks for, which asks it keeps, which pieces it sent,
 	// and the request headers. Some grow with the number of nodes.

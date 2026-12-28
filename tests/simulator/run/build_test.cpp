@@ -108,7 +108,7 @@ TEST(build_refuses_a_layout_of_one_shard)
 TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 {
 	SimulateOptions options = small_layout(16);
-	options.network.loss = options.network.late_rate = 0;
+	options.network.loss = options.network.late_probability = 0;
 	const Layout layout = layout_of(options);
 	const Settings settings = run_settings(options);
 	const planning::Conditions conditions = conditions_of(options, layout, settings);
@@ -119,9 +119,9 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 	const auto same = [](double a, double b) { return std::fabs(a - b) <= 1e-6 * b; };
 	CHECK(same(rates.timeout_s, settings.failure_timeout_ms / 1e3) &&
 		same(rates.spread_s, numbers.gossip_spread_s) && same(rates.first_answer_s, numbers.retry_interval_s));
-	CHECK(same(rates.shard_bytes / rates.uplink_bytes_per_second, numbers.pull_s),
+	CHECK(same(rates.shard_bytes / rates.uplink_bytes_per_s, numbers.pull_s),
 		std::format("a shard pulled in {:.3f} s, by the plan {:.3f}",
-			rates.shard_bytes / rates.uplink_bytes_per_second, numbers.pull_s));
+			rates.shard_bytes / rates.uplink_bytes_per_s, numbers.pull_s));
 	CHECK(same(rates.storage_by_device_kind[0].load_s, conditions.load_s),
 		std::format("loaded in {:.3f} s, by the plan {:.3f}", rates.storage_by_device_kind[0].load_s,
 			conditions.load_s));
@@ -138,11 +138,11 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 // loss make the wait shorter only for what is lost, and never shorter than what is late takes by itself.
 TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
 {
-	const auto wait_s = [](double loss, double burst_ms, double late_rate) {
+	const auto wait_s = [](double loss, double burst_ms, double late_probability) {
 		SimulateOptions options = small_layout(16);
 		options.network.loss = loss;
 		options.network.burst_ms = burst_ms;
-		options.network.late_rate = late_rate;
+		options.network.late_probability = late_probability;
 		return rates_of(options, layout_of(options), run_settings(options)).range_retry_s;
 	};
 	const double lost = wait_s(0.05, 0, 0), lost_in_bursts = wait_s(0.05, 62, 0), late = wait_s(0, 0, 0.1);
@@ -188,21 +188,21 @@ TEST(build_chooses_a_failure_timeout_that_the_layout_allows)
 	SimulateOptions options;  // 20 stages of 16 shards, five nodes on each and one more
 	options.G = 20, options.P = 16, options.replication = 5, options.extra_nodes = 1, options.shards_per_node = 5;
 	const Layout layout = layout_of(options);
-	const auto fails = [&](const Settings &settings) {
+	const auto broken_premises = [&](const Settings &settings) {
 		return planning::numbers(conditions_of(options, layout, settings),
 			{ settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
 				settings.gossip_interval_ms / 1e3 })
-			.fails;
+			.broken_premises;
 	};
 	CHECK(layout.N == 1601 && run_settings(options).failure_timeout_ms == options.settings.failure_timeout_ms &&
-		fails(run_settings(options)).empty());
+		broken_premises(run_settings(options)).empty());
 	options.settings.gossip_interval_ms *= 2;
 	const Settings settings = run_settings(options);
-	CHECK(settings.failure_timeout_ms > options.settings.failure_timeout_ms && fails(settings).empty(),
+	CHECK(settings.failure_timeout_ms > options.settings.failure_timeout_ms && broken_premises(settings).empty(),
 		std::format("{} ms", settings.failure_timeout_ms));
 	Settings given = settings;
 	given.failure_timeout_ms = options.settings.failure_timeout_ms;
-	CHECK(!fails(given).empty());
+	CHECK(!broken_premises(given).empty());
 }
 
 // The prompt's steps take one node past its memory. It goes off and stays off, and the request is finished without it.
@@ -230,18 +230,18 @@ TEST(build_max_run_s_follows_the_pace_of_the_run)
 	const SimulateOptions options = small_layout(16);
 	const double max_s = longest_unharmed_request_s(options);
 	const RunResult result = run(options, 1);
-	CHECK(result.is_ok && result.last_request_made_at_s - options.first_start_s < max_s &&
-			result.last_request_made_at_s - options.first_start_s > max_s / 3,
+	CHECK(result.is_ok && result.last_request_completed_at_s - options.first_start_s < max_s &&
+			result.last_request_completed_at_s - options.first_start_s > max_s / 3,
 		std::format("made {:.1f} s after its start, within {:.1f}",
-			result.last_request_made_at_s - options.first_start_s, max_s));
+			result.last_request_completed_at_s - options.first_start_s, max_s));
 	SimulateOptions without_kept_asks = options;
 	without_kept_asks.settings.kept_asks = 0;
 	const RunResult slower_result = run(without_kept_asks, 1);
-	CHECK(slower_result.is_ok && slower_result.last_request_made_at_s > result.last_request_made_at_s &&
-			slower_result.last_request_made_at_s - options.first_start_s <
+	CHECK(slower_result.is_ok && slower_result.last_request_completed_at_s > result.last_request_completed_at_s &&
+			slower_result.last_request_completed_at_s - options.first_start_s <
 				longest_unharmed_request_s(without_kept_asks),
 		std::format("made {:.1f} s after its start, within {:.1f}",
-			slower_result.last_request_made_at_s - options.first_start_s,
+			slower_result.last_request_completed_at_s - options.first_start_s,
 			longest_unharmed_request_s(without_kept_asks)));
 	SimulateOptions twice_the_tokens = options;
 	twice_the_tokens.n_gen *= 2;
@@ -264,11 +264,11 @@ TEST(build_gives_each_node_the_device_of_its_kind)
 		CHECK(devices.kinds[(size_t)devices.kind_or_nominal(node)].name == "old" &&
 			devices.at(node).storage.rate_mbs == 10 && devices.at(node).storage.latency_ms == 2 &&
 			devices.at(node).memory_bytes == 200ull << 20 &&
-			devices.slower(devices.kind_or_nominal(node)).reads == 2 &&
-			devices.slower(devices.kind_or_nominal(node)).ops == 1);
+			devices.slowdown_of(devices.kind_or_nominal(node)).read_ratio == 2 &&
+			devices.slowdown_of(devices.kind_or_nominal(node)).op_ratio == 1);
 	CHECK(devices.kinds[(size_t)devices.kind_or_nominal(7)].name == "slow" &&
-		devices.slower(devices.kind_or_nominal(7)).reads == 3 &&
-		devices.slower(devices.kind_or_nominal(7)).ops == 3 && devices.at(7).storage.rate_mbs == 20 &&
+		devices.slowdown_of(devices.kind_or_nominal(7)).read_ratio == 3 &&
+		devices.slowdown_of(devices.kind_or_nominal(7)).op_ratio == 3 && devices.at(7).storage.rate_mbs == 20 &&
 		devices.at(7).core.datagram_in_ns == devices.at(0).core.datagram_in_ns);
 	for (int node : { 0, 2, 3, 6 })
 		CHECK(devices.kind_or_nominal(node) == 0);
@@ -298,12 +298,12 @@ TEST(build_gives_a_run_of_slow_nodes_more_time)
 	SimulateOptions options;
 	options.G = 2, options.P = 2, options.replication = 1, options.extra_nodes = 0, options.shards_per_node = 1,
 	options.n_gen = 40;
-	const uint64_t nominal = latest_end_ns(options, *build(options, 1));
+	const uint64_t nominal = latest_end_at(options, *build(options, 1));
 	options.kinds = { "old:0-3:mem-gbs=0.02" };
 	const RunResult result = run(options, 1);
-	CHECK(result.is_done && result.last_request_made_at_s > nominal / 1e9,
+	CHECK(result.is_done && result.last_request_completed_at_s > nominal / 1e9,
 		std::format("made at {:.0f} s, a run of the nominal device is given {:.0f} s",
-			result.last_request_made_at_s, nominal / 1e9));
+			result.last_request_completed_at_s, nominal / 1e9));
 }
 
 // A fault that is not valid stops the run before it begins. The error names the fault and the part of it that is wrong.

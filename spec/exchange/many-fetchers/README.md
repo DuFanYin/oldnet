@@ -1,14 +1,14 @@
 # spec/exchange/many-fetchers/
 
-`ManyFetchers.tla` checks what comes of many nodes that ask the same one at once, each for a value of its own. `../fetch` checks one fetcher, to which what others asked for is a count that only goes down; `../ask-places` checks the asks a node keeps, for a fetcher that goes on asking that node. Here the fetchers are many, each goes by `Fetch`'s rule and may move on, and the asks a node keeps are theirs.
+`ManyFetchers.tla` checks what comes of many nodes that ask the same one at once, each for a value of its own. `../fetch` checks one fetcher, to which what others asked for is a count that only goes down; `../ask-places` checks the asks a node keeps, for a fetcher that goes on asking that node. Here the fetchers are many, each goes by `Fetch`'s rule and may switch, and the asks a node keeps are theirs.
 
 ## The model
 
 - Nodes `0 .. N - 1`, of which `HolderNodes` hold every value; `FetcherCount` fetchers, each lacking a value of `PieceCount` pieces. All of them ask node 0 first.
-- A node keeps at most `PlacesPerNode` asks, in the order they came (`kept_asks`), and gives for the first of them (`ProvideFirst`). An ask is for the next piece its fetcher lacks. Said again, it stays at its place. Given for, it has none any more, and the fetcher's next stands behind those that came meanwhile.
+- A node keeps at most `PlacesPerNode` asks, in the order they came (`kept_asks`), and provides for the first of them (`ProvideFirst`). An ask is for the next piece its fetcher lacks. Said again, it stays at its place. Given for, it has none any more, and the fetcher's next stands behind those that came meanwhile.
 - A node says how much is before the fetcher's value (`AheadOf`): what is before its ask, or, where that finds no place, all the asks it keeps.
-- A fetcher compares that with what the node told it before, once the node sent something in between (`Fetch`'s premise). With nothing given and no less before it, it moves on to the next node, and round to the first again; what was said before it left is not compared.
-- No ask is left behind at a node: a fetcher moves on only from one that did not keep its ask (`KeptAskNeverLeft`), and has its value by its ask alone.
+- A fetcher compares that with what the node told it before, once the node sent something in between (`Fetch`'s premise). With nothing provided and no less before it, it switches to the next node, and round to the first again; what was said before it switched is not compared.
+- No ask is left behind at a node: a fetcher switches only from one that did not keep its ask (`KeptAskNeverSwitched`), and has its value by its ask alone.
 
 An ask and its answer are one act: datagrams lost and late are `Fetch`'s. That the asks of others come to an end is `AskPlaces`' premise, and here it is so because each fetcher wants one value.
 
@@ -17,13 +17,13 @@ An ask and its answer are one act: datagrams lost and late are `Fetch`'s. That t
 | property | what it says |
 |---|---|
 | `Fetched` | every fetcher has its value in the end, however many ask |
-| `KeptAskNeverLeft` | a fetcher whose ask the node keeps is never moved on from it |
+| `KeptAskNeverSwitched` | a fetcher whose ask the node keeps is never switched from it |
 
-So what a crowd costs is time: a fetcher whose ask finds no place goes round the nodes while others are given for.
+So what a crowd costs is time: a fetcher whose ask finds no place goes round the nodes while others are provided for.
 
 ## Results
 
-TLC with 8 workers on 4 cores; every world checks `TypeOK`, `KeptAskNeverLeft` and `Fetched`.
+TLC with 8 workers on 4 cores; every world checks `TypeOK`, `KeptAskNeverSwitched` and `Fetched`.
 
 | world | what it is | distinct states | depth | time |
 |---|---|---:|---:|---:|
@@ -35,8 +35,8 @@ Each broken variant, in `broken/ManyFetchersBroken.tla`, swapped in by a configu
 
 | configuration | swapped in | result |
 |---|---|---|
-| `repeated-ask-goes-behind` | `AskSaidAgain <- AskSaidAgainGoesBehind`: an ask said again goes behind those that came meanwhile | `KeptAskNeverLeft` violated, 6 states: a fetcher that says its ask again falls behind the one after it, is told no less than before, and leaves |
-| `says-all-kept-are-ahead` | `AheadOf <- AheadIsAllKept`: a node says how many asks it keeps, not how many are before the fetcher's | `KeptAskNeverLeft` violated, 5 states: the one ask before the fetcher's is given for, and the count, the fetcher's own ask now in it, is no less |
+| `repeated-ask-goes-behind` | `AskSaidAgain <- AskSaidAgainGoesBehind`: an ask said again goes behind those that came meanwhile | `KeptAskNeverSwitched` violated, 6 states: a fetcher that says its ask again falls behind the one after it, is told no less than before, and switches |
+| `says-all-kept-are-ahead` | `AheadOf <- AheadIsAllKept`: a node says how many asks it keeps, not how many are before the fetcher's | `KeptAskNeverSwitched` violated, 5 states: the one ask before the fetcher's is provided for, and the count, the fetcher's own ask now in it, is no less |
 | `goes-round-once` | `NextNode <- NextNodeOnlyOnce`: a fetcher that went through all the nodes asks none any more | `Fetched` violated, with no fault at all: every place was taken as it came by |
 
 ## Running

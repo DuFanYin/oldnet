@@ -53,25 +53,25 @@ public:
 	// twice.
 	uint32_t count_listed_before(int stage, int32_t shard) const;
 	// The node's position on a shard's list, or the position it would have there. A node's own placement always has
-	// it at its home (Roster::store_entry). On another shard it still finds its position among the guests this way.
+	// it at its home (Roster::put_entry). On another shard it still finds its position among the guests this way.
 	uint32_t position_in_listed_nodes(int32_t shard, int32_t node) const;
 
-	// The counterpart: the node that `asker`, on `shard`, asks first for a value, among the nodes that make it
+	// The counterpart: the node that `asker`, on `shard`, asks first for a value, among the nodes that produce it
 	// alike. The present nodes of the two shards are taken in list order, and the asker at index k is paired with
 	// the producer at index k modulo their number. So each producer serves one asker before any serves two. Askers
 	// that agree on who is present agree on the pairing without a message.
 	//
 	// An asker is never its own counterpart, and it need not be on `shard` by this placement. no_node: there is
-	// none (a stored value, a whole sum, a value the asker's own shard makes, or no producer present).
+	// none (a stored value, a whole sum, a value the asker's own shard produces, or no producer present).
 	// includes_failed: failed nodes count as present.
 	int32_t counterpart(const ValueName &name, int32_t shard, int32_t asker, bool includes_failed = false) const;
 
 	// ---- the order a value's candidates (Graph::candidates) are tried in
-	// The candidates are on a few lists, tried one after another. The shards that make the value come first, then
-	// those that take it, then the requester. Within a shard come the nodes whose home it is, then its guests, then
-	// the nodes that left it. For a shard's weights, the nodes that store them by the layout come first, and those
-	// that store them beyond the layout last. A candidate's key is its position in that order, as one number: a
-	// larger key comes later. A node on several lists has one key, for the first of them.
+	// The candidates are on a few lists, tried one after another. The shards that produce the value come first,
+	// then those that take it, then the requester. Within a shard come the nodes whose home it is, then its guests,
+	// then the nodes that left it. For a shard's weights, the nodes that store them by the layout come first, and
+	// those that store them beyond the layout last. A candidate's key is its position in that order, as one number:
+	// a larger key comes later. A node on several lists has one key, for the first of them.
 	//
 	// No list of all candidates is kept, so visiting the next one costs about the same however many there are.
 	//
@@ -104,7 +104,7 @@ public:
 	// shard's headers in nodes_on_ and alive_nodes_ (24 each); and its former_shards_ and extra_shards_ with one
 	// shard each. A node with more such shards takes more.
 	static constexpr uint64_t bytes_per_node = 3 * 48 + 5 * 4 + 2 * 24 + 2 * (24 + 4);
-	static uint64_t max_memory_bytes(const Layout &layout) { return (uint64_t)layout.N * bytes_per_node; }
+	static uint64_t expected_memory_bytes(const Layout &layout) { return (uint64_t)layout.N * bytes_per_node; }
 
 private:
 	bool move_to(int32_t node, int32_t shard);
@@ -121,7 +121,7 @@ private:
 	std::vector<std::vector<int32_t>> former_shards_;  // by node: the shards it left, ascending
 	// by node: the shards it stores beyond the layout, ascending
 	std::vector<std::vector<int32_t>> extra_shards_;
-	// By shard: its guests; the nodes that left it and still hold values made there; the nodes that store its
+	// By shard: its guests; the nodes that left it and still hold values produced there; the nodes that store its
 	// weights beyond the layout. A shard with none has no entry.
 	std::map<int32_t, std::set<int32_t>> guests_;
 	std::map<int32_t, std::set<int32_t>> former_nodes_;

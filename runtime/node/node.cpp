@@ -1,12 +1,12 @@
 // compute-node --plan <file> --id <n>: the process of node n of a run (run_plan.h).
 //
-// It joins the node's protocol (protocol/node/node.h) to a network (endpoint.h), to the model (compute.h), and to a
+// It joins the node's protocol (protocol/node/node.h) to a network (udp_network.h), to the model (compute.h), and to a
 // storage that outlives the process (disk_storage.h). If the plan says that the node stands for a small device, it also
 // takes that device's time (runtime/emulated/device.h).
 //
 // It runs until it is killed or asked to end. Asked to end (SIGINT, SIGTERM, SIGHUP), it logs its counts, ends its
 // threads, writes what its storage still had to write, and exits 0. On SIGUSR1 it logs its counts and goes on. If its
-// storage is not to be trusted any more, it marks it to be emptied and starts again in its own place
+// storage is not to be trusted any more, it marks it to be wiped and restarts in its own place
 // (NodeStorage::wipe_and_restart).
 //
 // It logs these events (common/line.h):
@@ -40,8 +40,7 @@
 #include "device/clock.h"
 #include "protocol/node/node.h"
 #include "runtime/emulated/device.h"
-#include "runtime/endpoint.h"
-#include "runtime/event_gate.h"
+#include "runtime/input_gate.h"
 #include "runtime/log.h"
 #include "runtime/loop.h"
 #include "runtime/node/budget.h"
@@ -51,6 +50,7 @@
 #include "runtime/node/trim_memory.h"
 #include "runtime/process.h"
 #include "runtime/run_plan.h"
+#include "runtime/udp_network.h"
 
 using namespace device;
 using namespace protocol;
@@ -93,7 +93,7 @@ private:
 // killed. The last such line then says what held its memory just before.
 class PeakMemoryReport {
 public:
-	void check(const Node &node, const RealCompute &compute, size_t held_datagram_bytes)
+	void check(const Node &node, const RealCompute &compute, size_t waiting_datagram_bytes)
 	{
 		char text[128];
 		const ssize_t size = statm_ >= 0 ? pread(statm_, text, sizeof(text) - 1, 0) : -1;
@@ -111,7 +111,7 @@ public:
 			"memory at its most: resident {:.2f} MiB (shared {:.2f}): values held {:.2f}, graphs kept {:.2f}, "
 			"datagrams held {:.2f}",
 			mib(resident), mib(shared_pages * page), mib(node.memory_bytes()),
-			mib(compute.graphs_kept_bytes()), mib(held_datagram_bytes));
+			mib(compute.graphs_kept_bytes()), mib(waiting_datagram_bytes));
 #if defined(__GLIBC__)
 		const struct mallinfo2 heap = mallinfo2();
 		line += std::format("; malloc in use {:.2f} (mapped {:.2f}), free in its heap {:.2f}",
@@ -132,10 +132,10 @@ std::string budget_line(const planning::NodeBudget &node, uint64_t memory)
 		"budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
 		"network {:.2f}, serving {:.2f}, nodes {:.2f}, pulled {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: "
 		"running {:.2f}; loading {:.2f} (load buffers {:.2f}); peak {:.2f} MiB",
-		node.stage_index, node.first, node.last, mib(node.stage.held), mib(node.stage.kv_cache),
+		node.stage_index, node.first, node.last, mib(node.stage.weights), mib(node.stage.kv_cache),
 		mib(node.values_kept), mib(node.values_in_flight), mib(node.graphs), mib(node.network),
-		mib(node.for_peers), mib(node.tables), mib(node.pulling), mib(node.stage.scratch),
-		mib(planning::fixed_running), mib(node.pages()), mib(node.running()), mib(node.loading()),
+		mib(node.for_peers), mib(node.bookkeeping), mib(node.pulling), mib(node.stage.scratch),
+		mib(planning::fixed_running), mib(node.page_tables_bytes()), mib(node.running()), mib(node.loading()),
 		mib(node.stage.load_bytes()), mib(node.peak()));
 	return line + (memory ? std::format(" of {:.2f}", mib(memory)) : " (the plan says no memory: nothing refused)");
 }
@@ -189,11 +189,11 @@ private:
 	Loop loop_;
 	StorageThread storage_thread_;
 	const std::unique_ptr<EmulatedDevice> emulated_;  // the small device that the node stands for. Null: none
-	EventGate at_once_;
-	EventGate &gate_;
-	DiskStorage disk_;
+	InputGate at_once_;
+	InputGate &gate_;
+	DiskStorage storage_;
 	RealCompute compute_;
-	Endpoint endpoint_;
+	UdpNetwork network_;
 	Node node_;
 
 	NodeState logged_state_;         // the state that the events logged so far lead to
@@ -212,14 +212,14 @@ NodeProcess::NodeProcess(const RunPlan &plan, int id, const planning::UdpBuffers
 	  emulated_(EmulatedDevice::for_node(plan, id, loop_, storage_thread_)),
 	  at_once_(loop_),
 	  gate_(emulated_ ? emulated_->gate() : at_once_),
-	  disk_(plan.dir, id, plan.layout.assigned_shards(id), plan.layout.assigned_tables(id), storage_thread_),
-	  compute_(plan, id, gate_, disk_, storage_thread_,
+	  storage_(plan.dir, id, plan.layout.assigned_shards(id), plan.layout.assigned_tables(id), storage_thread_),
+	  compute_(plan, id, gate_, storage_, storage_thread_,
 		  emulated_ ? model::MakeComputeDevice(
 				      [this](const model::Model &model) { return emulated_->compute_device(model); })
 			    : model::MakeComputeDevice()),
-	  endpoint_(plan, id, plan.node_addresses[(size_t)id], loop_, gate_, buffers),
-	  node_(plan.layout, plan.shape, plan.settings, id, emulated_ ? emulated_->network(endpoint_) : endpoint_,
-		  compute_, disk_)
+	  network_(plan, id, plan.node_addresses[(size_t)id], loop_, gate_, buffers),
+	  node_(plan.layout, plan.shape, plan.settings, id, emulated_ ? emulated_->network(network_) : network_,
+		  compute_, storage_)
 {
 }
 
@@ -228,7 +228,7 @@ void NodeProcess::run()
 	start();
 	counts_logged_at_ = stall_checked_at_ = device_ns();
 	loop_.on_signal([this](int signal) { on_signal(signal); });
-	loop_.run(node_.tick_ns(), [this] { on_tick(); });
+	loop_.run(node_.tick_interval(), [this] { on_tick(); });
 	release_signals();
 	log_own(std::format("asked to end ({})", strsignal(end_signal_)));
 	log_counts();
@@ -238,7 +238,7 @@ void NodeProcess::run()
 void NodeProcess::start()
 {
 	compute_.start(node_);
-	disk_.start({
+	storage_.start({
 		.answer =
 			[this](StorageAnswer &&answer) {
 		gate_.post(
@@ -251,24 +251,24 @@ void NodeProcess::start()
 	},
 		.restart = [this] { restart_process(argv_); },
 	});
-	endpoint_.start([this](int sender, std::vector<char> &&bytes) {
+	network_.start([this](int sender, std::vector<char> &&bytes) {
 		node_.input(device_ns(), DatagramInput{ sender, std::move(bytes) });
 	});
-	gate_.after_event = [this] {
+	gate_.after_input = [this] {
 		log_new_events();
 		set_link_wakeup();
 	};
 	size_t value_count = 0;
-	for (const StoredLog &log : disk_.stored_logs())
+	for (const StoredLog &log : storage_.stored_logs())
 		value_count += log.names.size();
 	log_own(common::Line("start")
-			.put("incarnation", disk_.incarnation())
-			.put("logs", disk_.stored_logs().size())
+			.put("incarnation", storage_.incarnation())
+			.put("logs", storage_.stored_logs().size())
 			.put("values", value_count)
 			.str());
 	// The incarnation's second half is drawn from the system's entropy: no other process has the same.
-	node_.start(device_ns(), Incarnation{ disk_.incarnation(), std::random_device{}() }, disk_.shards(),
-		disk_.tables());
+	node_.start(device_ns(), Incarnation{ storage_.incarnation(), std::random_device{}() }, storage_.shards(),
+		storage_.tables());
 	log_new_events();
 }
 
@@ -298,7 +298,7 @@ void NodeProcess::on_tick()
 		stall_checked_at_ = now;
 		stall_report_.check(node_, now);
 	}
-	memory_report_.check(node_, compute_, emulated_ ? emulated_->held_bytes() : 0);
+	memory_report_.check(node_, compute_, emulated_ ? emulated_->waiting_bytes() : 0);
 }
 
 // What happened to the node is what its state is now and was not when this was last called.
@@ -336,7 +336,7 @@ void NodeProcess::set_link_wakeup()
 void NodeProcess::log_counts()
 {
 	counts_logged_at_ = device_ns();
-	log_own(endpoint_.counts_line());
+	log_own(network_.counts_line());
 	log_own(common::Line("counts protocol").add(node_.counts()).str());
 	rusage usage{};
 	getrusage(RUSAGE_THREAD, &usage);
@@ -351,14 +351,14 @@ void NodeProcess::log_counts()
 	// did)
 	log_own(common::Line("counts held")
 			.put("held_requests", (uint64_t)node_.request_headers().held_request_count())
-			.put("held_kv_caches", compute_.runs_held())
+			.put("held_kv_caches", compute_.count_kv_caches())
 			.str());
 	if (emulated_)
 		emulated_->log_counts();
-	if (storage_thread_.takes_time()) {
+	if (storage_thread_.has_duration()) {
 		const StorageQueue::Counts storage = storage_thread_.counts();
 		log_own(common::Line("counts storage")
-				.put("storage_pieces", storage.pieces)
+				.put("storage_pieces", storage.turns)
 				.put("storage_waited_ns", storage.waited_ns)
 				.str());
 	}
@@ -393,7 +393,7 @@ try {
 	const ModelBudget budget = plan_budget(plan);
 	if (!plan.layout.is_node(id))
 		throw std::invalid_argument(std::format("node {}: the plan has {} nodes", id, plan.layout.N));
-	device::slow_down(plan.log_t0, plan.dilation);  // before any thread, and before the clock is read for the run
+	device::dilate(plan.log_t0, plan.dilation);  // before any thread, and before the clock is read for the run
 	if (plan.log_t0)
 		set_log_origin(plan.log_t0);
 	check_budget(plan, id, budget);

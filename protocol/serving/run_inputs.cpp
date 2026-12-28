@@ -29,7 +29,7 @@ std::vector<RunInput> list_run_inputs(const Lane &lane, const HostedShard &hoste
 				.blocked_since = blocked_since });
 		}
 	// The all-reduces of the node's own stage are asked for one step ahead, so that one lost ask does not hold a
-	// step up. The head's is not: its partial sums are made from the last stage's output of that step.
+	// step up. The head's is not: its partial sums are produced from the last stage's output of that step.
 	int32_t early_step = no_step;
 	if (!kv_cache.step)
 		early_step = kv_cache.last_step + 1;

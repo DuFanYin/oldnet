@@ -99,7 +99,7 @@ TEST(vacant_shards_go_first_to_nodes_that_need_no_pull)
 	stores_shard_3.add_extra(3);
 	placed[6].storage = &stores_shard_3;
 	CHECK(match_spare_nodes(layout, placed) == (std::vector<int32_t>{ -1, -1, -1, 6 }));
-	// Without it: node 5 would leave node 1, whose storage was emptied. Nodes 4, 8 and 6 leave behind a node with
+	// Without it: node 5 would leave node 1, whose storage was wiped. Nodes 4, 8 and 6 leave behind a node with
 	// the weights, so one of them goes, never node 5.
 	StorageDiff emptied;
 	emptied.missing_weights = 1;

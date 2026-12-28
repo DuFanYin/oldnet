@@ -5,8 +5,8 @@
 //
 // It prints the plan's lines (runtime/run_plan.h) for steps of up to the plan's chunk of tokens: the products' costs,
 // of every kind of weights that the layout's shards hold, then the other ops', measured on the steps of a shard of each
-// stage. The costs are ns at the clock that the core ran at meanwhile, and the last line says it: "clock <GHz>". It is
-// no line of the plan. What was measured, where and in how long goes to stderr.
+// stage. The costs are ns at the frequency that the core ran at meanwhile, and the last line says it: "clock <GHz>". It
+// is no line of the plan. What was measured, where and in how long goes to stderr.
 #include <malloc.h>
 #include <sys/resource.h>
 
@@ -41,9 +41,9 @@ namespace experiments {
 
 namespace {
 
-// The clock of the core while this thread worked: its cycles in user mode over its time there. (Of its time in the
+// The frequency of the core while this thread worked: its cycles in user mode over its time there. (Of its time in the
 // kernel no cycles are counted: device::ThreadCounters.)
-class CoreClock {
+class CoreFrequency {
 public:
 	void measure(const std::function<void()> &work)
 	{
@@ -133,7 +133,7 @@ WeightsToMeasure choose_weights(const GgufModel &gguf, const Shards &shards)
 }
 
 // Only the weights that are measured are read.
-MatmulCosts measure_products(GgufModel &gguf, const Shards &shards, int max_columns, CoreClock &clock)
+MatmulCosts measure_products(GgufModel &gguf, const Shards &shards, int max_columns, CoreFrequency &core_frequency)
 {
 	const uint64_t began_at = device_ns();
 	const WeightsToMeasure chosen = choose_weights(gguf, shards);
@@ -155,7 +155,7 @@ MatmulCosts measure_products(GgufModel &gguf, const Shards &shards, int max_colu
 	SiblingLoad sibling;
 	sibling.start();
 	MatmulCosts costs;
-	clock.measure(
+	core_frequency.measure(
 		[&] { costs = measure_matmul_costs(backend.backend, tensors, max_columns, shards.hparams.n_used); });
 	const std::string where = sibling.summary();
 	if (costs.kinds.size() != chosen.kind_count)
@@ -185,7 +185,7 @@ void sample_ops(Model &model, ggml_backend_t backend, int max_token_count, std::
 	}
 	const std::vector<int32_t> tokens = stand_in_tokens((size_t)token_count, model.hp.n_vocab);
 	const std::vector<float> hidden_state = stand_in_hidden_state(
-		(size_t)handed_floats(model.shard.shard_hparams, model.shard.P) * (size_t)max_token_count);
+		(size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P) * (size_t)max_token_count);
 	KvCache kv_cache;
 	kv_cache.init(model, backend, token_count);
 	OpSampler sampler(model.w);
@@ -216,7 +216,7 @@ void sample_ops(Model &model, ggml_backend_t backend, int max_token_count, std::
 // On the first shard of each stage, loaded as its node loads it: every rank's ops are of the same kinds. single_op_ns:
 // what running one op alone takes.
 OpCosts measure_ops(const std::string &model_path, const Shards &shards, int max_token_count, uint64_t single_op_ns,
-	CoreClock &clock)
+	CoreFrequency &core_frequency)
 {
 	constexpr int run_count = 3;  // the least of them counts
 	const uint64_t began_at = device_ns();
@@ -228,10 +228,10 @@ OpCosts measure_ops(const std::string &model_path, const Shards &shards, int max
 		Model model;
 		if (!model.load(model_path, shards.spec_of(stage * shards.P), true))
 			throw std::runtime_error(std::format("stage {}'s first shard not loaded", stage));
-		clock.measure([&] { sample_ops(model, backend.backend, max_token_count, runs); });
+		core_frequency.measure([&] { sample_ops(model, backend.backend, max_token_count, runs); });
 	}
 	const std::string where = sibling.summary();
-	const OpCosts costs = OpSamples::make_least_costs(runs, max_token_count, single_op_ns);
+	const OpCosts costs = OpSamples::make_min_costs(runs, max_token_count, single_op_ns);
 	std::println(stderr, "ops of a shard of each of the {} stages: {} kinds, measured in {:.2f} s on {}: {}",
 		shards.stages.G(), costs.kinds.size(), (device_ns() - began_at) / 1e9, where, costs.summary());
 	return costs;
@@ -248,20 +248,20 @@ void print_lines(const std::vector<std::string> &lines)
 void calibrate(const RunPlan &plan)
 {
 	const int max_token_count = plan.settings.chunk_len;
-	CoreClock clock;
+	CoreFrequency core_frequency;
 	Shards shards;
 	uint64_t single_op_ns = 0;
 	{  // the model's metadata goes before the shards load
 		GgufModel gguf;
 		gguf.open(plan.model);
 		shards = shards_of(gguf, plan);
-		const MatmulCosts products = measure_products(gguf, shards, max_token_count, clock);
+		const MatmulCosts products = measure_products(gguf, shards, max_token_count, core_frequency);
 		print_lines(products.plan_lines());
 		single_op_ns = products.single_op_ns;
 	}
 	malloc_trim(0);
-	print_lines(measure_ops(plan.model, shards, max_token_count, single_op_ns, clock).plan_lines());
-	std::println("clock {:.4f}", clock.ghz());
+	print_lines(measure_ops(plan.model, shards, max_token_count, single_op_ns, core_frequency).plan_lines());
+	std::println("clock {:.4f}", core_frequency.ghz());
 }
 
 }  // namespace

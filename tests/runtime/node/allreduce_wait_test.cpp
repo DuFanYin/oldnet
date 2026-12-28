@@ -27,8 +27,8 @@ AllreduceInput input(AllreduceInput::Kind kind, uint32_t slice = 0)
 struct Request {  // whose step waits
 	std::mutex mutex;
 	std::condition_variable changed;
-	uint64_t cut = 0;
-	AllreduceWait wait{ mutex, changed, cut };
+	uint64_t first_wanted_op = 0;
+	AllreduceWait wait{ mutex, changed, first_wanted_op };
 };
 
 }  // namespace
@@ -68,7 +68,7 @@ TEST(allreduce_wait_ends_with_nothing_if_its_step_is_left)
 	CHECK(waits.comes_to_wait());
 	{
 		const std::lock_guard<std::mutex> lock(request.mutex);
-		request.cut = 6;
+		request.first_wanted_op = 6;
 	}
 	request.changed.notify_all();
 	waits.join();

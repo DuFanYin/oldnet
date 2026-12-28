@@ -37,9 +37,9 @@ struct RunResult {
 	double max_first_token_s = 0;
 	double max_last_token_s = 0;
 	double max_pause_s = 0;
-	double end_s = 0;                    // when the run ended
-	double last_request_made_at_s = 0;   // when the last token of the last request was made
-	double first_request_made_at_s = 0;  // when the first request's last token was made (0: it was not)
+	double end_s = 0;                         // when the run ended
+	double last_request_completed_at_s = 0;   // when the last token of the last request was produced
+	double first_request_completed_at_s = 0;  // when the first request's last token was produced (0: it was not)
 
 	// ---- what the nodes did
 	uint64_t move_count = 0;
@@ -48,7 +48,7 @@ struct RunResult {
 	uint64_t replayed_step_count = 0;         // steps replayed from a node's own log (Oracle)
 	uint64_t kv_cache_rollback_count = 0;     // KV caches that went back (Oracle)
 	uint64_t remote_row_count = 0;            // steps with table rows from another node
-	uint64_t self_emptied_storage_count = 0;  // emptied because their own process asked for it
+	uint64_t self_emptied_storage_count = 0;  // wiped because their own process asked for it
 	uint64_t storage_blocked_count = 0;       // steps that had to wait for their node's storage
 	int max_unwritten_steps = 0;              // the most steps a node held that its storage had not written
 
@@ -62,7 +62,7 @@ struct RunResult {
 	int extra_node_count = 0;  // how many nodes are left beyond one for each shard
 };
 
-// Added up over all nodes and all their lives.
+// Added up over all nodes and all their power epochs.
 struct NodeTotals {
 	uint64_t written_incarnation_count = 0;
 	uint64_t storage_wait_ns = 0;

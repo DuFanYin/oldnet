@@ -1,6 +1,6 @@
 // A node's device and the process on it: its power, its clock, its one core with the inputs that wait for it, and the
-// time its storage takes. What is scheduled belongs to one life of the process: it is dropped when that life is over,
-// and held while the node is stopped.
+// time its storage takes. What is scheduled belongs to one power epoch of the process: it is dropped when that epoch is
+// over, and held while the node is stopped.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -21,12 +21,12 @@
 
 namespace simulator {
 
-// stopped: the process does not run, but its kernel still takes in what arrives (HeldDatagram), unless the device is
+// stopped: the process does not run, but its kernel still takes in what arrives (WaitingDatagram), unless the device is
 // frozen (SimulatedDevice::is_frozen). off: there is no process, and what arrives is lost.
-enum class Power { up, stopped, off };
+enum class Power { running, stopped, off };
 
 // A datagram that arrived while a process was stopped. The process takes it when it runs again.
-struct HeldDatagram {
+struct WaitingDatagram {
 	int from = protocol::no_node;
 	std::vector<char> bytes = {};
 };
@@ -43,17 +43,17 @@ struct SimulatedDevice {
 
 	std::unique_ptr<protocol::NodeNetwork> io;  // its node's way out to the network
 	std::unique_ptr<protocol::Node> node;       // made anew at each start; kept after power off, to be read
-	Power power = Power::up;
+	Power power = Power::running;
 	bool is_frozen = false;                              // stopped, and its kernel too: what arrives is lost
-	bool will_restart = false;                           // off, and will be started again
+	bool will_restart = false;                           // off, and will be restarted
 	uint32_t incarnation = 0;                            // as the storage has it (0: never started, or wiped since)
-	uint64_t life = 0;                                   // one more at each start and each power off
-	std::deque<HeldDatagram> held_datagrams;             // arrived while it was stopped
+	uint64_t power_epoch = 0;                            // one more at each start and each power off
+	std::deque<WaitingDatagram> waiting_datagrams;       // arrived while it was stopped
 	std::vector<std::function<void()>> calls_on_resume;  // came due while it was stopped
 	std::set<int> known_requesters;                      // the requesters whose address the process knows
 	bool knows_requester(int requester) const { return known_requesters.contains(requester); }
 	protocol::Node::Counts past_counts;  // of the processes before this one
-	// Called when the process asks for its storage to be emptied and for a restart (NodeStorage::wipe_and_restart).
+	// Called when the process asks for its storage to be wiped and for a restart (NodeStorage::wipe_and_restart).
 	// The cluster sets it and carries it out like a `wipe` fault that ends at once.
 	std::function<void()> on_wipe_and_restart;
 
@@ -91,7 +91,7 @@ struct SimulatedDevice {
 	void call_after(uint64_t delay, std::function<void()> callback);
 	bool is_core_free() const
 	{
-		return waiting_for_core_.empty() && core.free_at() <= env.queue.now && power == Power::up;
+		return waiting_for_core_.empty() && core.free_at() <= env.queue.now && power == Power::running;
 	}
 	// Gives the core this much work and returns when it is done.
 	uint64_t charge_core(uint64_t ns)
@@ -112,30 +112,30 @@ struct SimulatedDevice {
 	void schedule_core_turn();
 	Rng callback_random;  // for its compute side
 
-	// ---- its storage (device/storage.h). One queue holds everyone's requests and runs them a piece at a time.
-	// start: called when the request first gets the storage; returns the ns it takes. done: called once its last
-	// piece has ended. If storage time is not modelled, both are called at once, but never inside
-	// request_storage(). When the process goes, the piece under way still ends (storage_free_at_), and all that the
-	// process asked for is dropped (drop_storage_requests).
+	// ---- its storage (device/storage.h). One queue holds everyone's jobs and runs them a turn at a time.
+	// start: called when the job first gets the storage; returns the ns it takes. done: called once its last
+	// turn has ended. If storage time is not modelled, both are called at once, but never inside
+	// add_storage_job(). When the process goes, the turn under way still ends (storage_free_at_), and all that the
+	// process asked for is dropped (drop_storage_jobs).
 
-	uint64_t request_storage(
+	uint64_t add_storage_job(
 		protocol::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done);
-	void cancel_storage_request(uint64_t id);
-	void drop_storage_requests();
+	void cancel_storage_job(uint64_t id);
+	void drop_storage_jobs();
 
 	// ---- counted for the report
 
 	WorkMeter meter;  // the protocol's own work
-	// The work of the protocol and the kernel on the core, over all lives; then the inputs that waited for the
-	// core: how many, how long together, and the longest.
+	// The work of the protocol and the kernel on the core, over all power epochs; then the inputs that waited for
+	// the core: how many, how long together, and the longest.
 	uint64_t core_charged_ns = 0, core_wait_count = 0, core_wait_ns = 0, max_core_wait_ns = 0;
-	uint64_t storage_wait_ns = 0;  // how long its storage's requests waited for one another, over all lives
+	uint64_t storage_wait_ns = 0;  // how long its storage's jobs waited for one another, over all power epochs
 
 	// ---- its events from the queue
 
-	void on_callback(uint64_t at_life, uint32_t slot);
-	void on_core_turn(uint64_t at_life);
-	void on_tick(uint64_t at_life);
+	void on_callback(uint64_t at_power_epoch, uint32_t slot);
+	void on_core_turn(uint64_t at_power_epoch);
+	void on_tick(uint64_t at_power_epoch);
 
 private:
 	std::deque<ProtocolInput> waiting_for_core_;
@@ -143,10 +143,10 @@ private:
 	void handle_input(ProtocolInput &&input);
 	// The node asks to be called for its uplink at a time of its own clock (Node::next_link_wakeup_at). The call is
 	// an input of its own, in turn on the core. It is scheduled once, and again only if the node asks for an
-	// earlier time. link_call_at_: when it is due in the world's time, in the life link_call_life_ (0: none is
-	// due).
-	uint64_t link_call_at_ = 0, link_call_life_ = 0;
-	void schedule_link_call();
+	// earlier time. link_wakeup_at_: when it is due in the world's time, in the power epoch
+	// link_wakeup_power_epoch_ (0: none is due).
+	uint64_t link_wakeup_at_ = 0, link_wakeup_power_epoch_ = 0;
+	void schedule_link_wakeup();
 
 	device::StorageQueue storage_;
 	uint64_t storage_free_at_ = 0;
@@ -155,9 +155,9 @@ private:
 		std::function<void()> done;
 	};
 	std::map<uint64_t, StorageCalls> storage_calls_;
-	bool is_storage_running_ = false;  // a piece that this process asked for is under way
-	uint64_t storage_wakeup_at_ = 0;   // when it will look for the next piece (0: not scheduled)
-	void storage_next();
+	bool is_storage_running_ = false;  // a turn that this process asked for is under way
+	uint64_t storage_wakeup_at_ = 0;   // when it will look for the next turn (0: not scheduled)
+	void start_storage_turn();
 	void wake_storage_at(uint64_t at);
 };
 

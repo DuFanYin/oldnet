@@ -11,10 +11,10 @@
 // process count its own (kernel.perf_event_paranoid 2 or less).
 TEST(host_meter_counts_this_threads_instructions)
 {
-	if (!thread_counters().counts_instructions())
+	if (!thread_counters().can_count_instructions())
 		std::println(
 			stderr, "this thread's instructions are not counted (kernel.perf_event_paranoid above 2?)");
-	CHECK(thread_counters().counts_instructions());
+	CHECK(thread_counters().can_count_instructions());
 	HostMeter meter;
 	meter.restart();
 	retire(1000000);

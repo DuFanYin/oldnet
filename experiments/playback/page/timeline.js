@@ -14,7 +14,7 @@ const Timeline = (() => {
   }
 
   // A timeline of version 1, as the events say the same today. It took every node to run from the first moment on
-  // its home shard (node n's is n mod the shards), and one started again to start there: here the node's own events
+  // its home shard (node n's is n mod the shards), and one restarted to start there: here the node's own events
   // say so. Its tokens are of no requester, and count those of all the requests.
   function older(run, events) {
     const S = run.stages * run.shards_per_stage, out = [];
@@ -40,7 +40,7 @@ const Timeline = (() => {
     const p = {run, events, G, P, S, N, home, housed, place};
     // what this run says, of what not every run does: when its nodes begin each step and are through it; what their
     // storages hold
-    p.said = {steps: kinds.has('step_started') && kinds.has('step_done'), stores: kinds.has('storage')};
+    p.recorded = {steps: kinds.has('step_started') && kinds.has('step_done'), stores: kinds.has('storage')};
     p.duration = events.length ? events[events.length - 1].t : 0;
     const asked = events.filter(e => e.e === 'request');
     p.requester = asked[0]?.requester ?? -1;
@@ -175,7 +175,7 @@ const Timeline = (() => {
     }
 
     // how many shards with a node are behind their stage: their nodes through fewer steps of the request under way
-    // than the stage had handed on. They compute those again before the stage goes on
+    // than the stage had given its output. They compute those again before the stage goes on
     behind() {
       const {S, P} = this.p, r = this.under();
       let n = 0;
@@ -189,7 +189,7 @@ const Timeline = (() => {
     // since}. null when it goes on (a stage that has not waited as long as a stage usually takes is on its way), when
     // no request is under way, and when the run does not say its nodes' steps
     stands() {
-      const {G, said, usual} = this.p, r = said.steps ? this.under() : null;
+      const {G, recorded, usual} = this.p, r = recorded.steps ? this.under() : null;
       let found = null;
       for (let g = 0; r && g < G; g++) {
         const s = r.through[g] + 1;
@@ -203,12 +203,12 @@ const Timeline = (() => {
     }
 
     // node n's storage holds shard q's weights; null when the run does not say what the storages hold
-    has(n, q) { return this.p.said.stores ? this.stored[n].includes(q) : null; }
+    has(n, q) { return this.p.recorded.stores ? this.stored[n].includes(q) : null; }
 
     // how many nodes that run store each shard; null when the run does not say
     copies() {
-      const {N, S, said} = this.p, copies = new Int32Array(S);
-      if (!said.stores) return null;
+      const {N, S, recorded} = this.p, copies = new Int32Array(S);
+      if (!recorded.stores) return null;
       for (let n = 0; n < N; n++) if (this.on[n]) for (const q of this.stored[n]) copies[q]++;
       return copies;
     }
@@ -314,9 +314,9 @@ const Timeline = (() => {
           if (g < 0 || !r) break;
           this.workedAt[g] = e.t;
           // its stage is through the steps each of its shards has a node through
-          let least = Infinity;
-          for (let q = g * P; q < (g + 1) * P; q++) least = Math.min(least, this.best(q, r.requester));
-          if (least > r.through[g]) { r.through[g] = least; r.throughAt[g] = e.t; }
+          let minStep = Infinity;
+          for (let q = g * P; q < (g + 1) * P; q++) minStep = Math.min(minStep, this.best(q, r.requester));
+          if (minStep > r.through[g]) { r.through[g] = minStep; r.throughAt[g] = e.t; }
           break;
         }
         case 'stop': if (n !== undefined) this.stopped[n] = 1; break;

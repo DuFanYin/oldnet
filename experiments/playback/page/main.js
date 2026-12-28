@@ -168,9 +168,9 @@
     // what the request asks, and its answer a token a piece: the text when the run gives it (the answer is known
     // before the run: a fault changes when a token comes, never which), else a blank each; and of several requests, whose
     // tokens are of none in particular
-    const said = p.run.prompt, words = p.requests > 1 ? undefined : said?.answer, answer = $('#answer');
-    $('#prompt').textContent = said?.text?.slice(0, 400).replace(/\s+/g, ' ') ?? 'the run does not give its text';
-    $('#prompt-tokens').textContent = said?.tokens ? `${said.tokens} TOKENS` : '';
+    const prompt = p.run.prompt, words = p.requests > 1 ? undefined : prompt?.answer, answer = $('#answer');
+    $('#prompt').textContent = prompt?.text?.slice(0, 400).replace(/\s+/g, ' ') ?? 'the run does not give its text';
+    $('#prompt-tokens').textContent = prompt?.tokens ? `${prompt.tokens} TOKENS` : '';
     answer.textContent = '';
     for (let i = 0; i < (words?.length ?? p.total); i++) {
       const s = document.createElement('span');
@@ -179,7 +179,7 @@
     }
     got = 0;
     // what this run did not say is said so, where it would be: its nodes' steps, what their storages hold
-    $('#k-stage span').textContent = p.said.steps ? 'computing' : 'computing: ' + UNSAID;
+    $('#k-stage span').textContent = p.recorded.steps ? 'computing' : 'computing: ' + UNSAID;
     const at = Number(new URLSearchParams(location.hash.slice(1)).get('t'));
     t = at > 0 ? Math.min(at, p.duration) : 0;
     playing = !(at > 0);
@@ -232,10 +232,10 @@
     speeds.classList.toggle('fit', fit);
     speedFill.style.width = speedKnob.style.left = `${along(rate())}%`;
   }
-  let held = null;                          // the speed's bar while it is held: where it is on the page
+  let dragged = null;                          // the speed's bar while it is dragged: where it is on the page
   function slideSpeed(e) {
-    if (!held) return;
-    const at = Math.max(0, Math.min(100, 100 * (e.clientX - held.left) / held.width));
+    if (!dragged) return;
+    const at = Math.max(0, Math.min(100, 100 * (e.clientX - dragged.left) / dragged.width));
     const stop = [{fit: true, at: along(fitRate())}, ...STOPS.map(v => ({v, at: along(v)}))]
       .filter(x => Math.abs(x.at - at) < SNAP).sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at))[0];
     fit = Boolean(stop?.fit);
@@ -245,11 +245,11 @@
   speeds.onpointerdown = e => {
     if (e.target.tagName === 'BUTTON') return;
     const r = speeds.getBoundingClientRect();
-    held = {left: r.left, width: r.width};
+    dragged = {left: r.left, width: r.width};
     slideSpeed(e);
   };
   addEventListener('pointermove', slideSpeed);
-  addEventListener('pointerup', () => { held = null; });
+  addEventListener('pointerup', () => { dragged = null; });
   drawSpeed();
 
   function showPlaying() {
@@ -291,10 +291,10 @@
     text('#c-tokens', of2(c.tokens, p.total));
     text('#c-pause', since ? seconds(since) : '–');
     text('#c-longest', c.tokens > 1 ? seconds(Math.max(c.longest, since)) : '–');
-    text('#c-waits', !p.said.steps ? UNSAID : stands ? `stage ${String(stands.stage).padStart(2, '0')}` : '–');
+    text('#c-waits', !p.recorded.steps ? UNSAID : stands ? `stage ${String(stands.stage).padStart(2, '0')}` : '–');
     [...$('#parts').children].forEach((row, i) => {         // (with no steps said, none is seen to catch up)
       row.className = i === now ? 'now' : '';
-      row.lastElementChild.textContent = i === 2 && !p.said.steps ? UNSAID : i === now || spent[i] > 0 ? seconds(spent[i]) : '–';
+      row.lastElementChild.textContent = i === 2 && !p.recorded.steps ? UNSAID : i === now || spent[i] > 0 ? seconds(spent[i]) : '–';
     });
     text('#c-nodes', of2(c.alive, p.N));
     text('#c-coming', String(c.alive - c.nReady));
@@ -346,11 +346,11 @@
   // from it, how many shards have no node. A blow stops the beat and opens the hole; what the clock has passed is
   // bright and the rest dim ------------------------------------------------------------------------------------
   // a canvas's size, and how many of its pixels go to one of the page's: the screen's, and as many times more as the
-  // page is pinched larger, so that it is drawn again and not stretched (up to MOST pixels)
-  const MOST = 2.4e7;
+  // page is pinched larger, so that it is drawn again and not stretched (up to MAX_MEMORY pixels)
+  const MAX_PIXELS = 2.4e7;
   function size(canvas) {
     const w = canvas.clientWidth, h = canvas.clientHeight, own = devicePixelRatio || 1;
-    const dpr = Math.max(own, Math.min(own * (visualViewport?.scale ?? 1), Math.sqrt(MOST / Math.max(1, w * h))));
+    const dpr = Math.max(own, Math.min(own * (visualViewport?.scale ?? 1), Math.sqrt(MAX_PIXELS / Math.max(1, w * h))));
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     }
@@ -359,7 +359,7 @@
   const LEFT = 104, RIGHT = 24, LINE = 42, BEAT = 16, HOLE = 20;      // px: the sides; the line, and what is over and under it
   const axisX = (time, w) => LEFT + (w - LEFT - RIGHT) * time / Math.max(p.duration, 1e-9);
   function drawAxis() {
-    const [w, h, dpr] = size(axis), ctx = axis.getContext('2d'), k = Figure.colours();
+    const [w, h, dpr] = size(axis), ctx = axis.getContext('2d'), k = Figure.colors();
     const X = time => axisX(time, w), now = X(c.t), end = w - RIGHT;
     const bar = (x, y, bw, bh, r = Math.min(bw, bh) / 2) => { ctx.beginPath(); ctx.roundRect(x, y, bw, bh, r); ctx.fill(); };
     const label = (x, y, s, fill, ink) => {             // a time on a small plate, kept within the axis
@@ -478,7 +478,7 @@
       const sides = [...c.cuts].filter(([, x]) => x.a.includes(n) || x.b.includes(n))
         .map(([id, x]) => `cut ${id}: ${x.oneway ? (x.a.includes(n) ? 'what it sends to' : 'what is sent to it by') : 'from'} ${(x.a.includes(n) ? x.b : x.a).length} others`);
       tip.innerHTML = [line('NODE', n), line('NOW', state + (c.stopped[n] ? ' (stopped for a while)' : '')),
-                       ...(c.on[n] ? [line('STORES', p.said.stores ? (c.stored[n].length ? `shards ${ranges(c.stored[n])}` : 'no shard') : UNSAID)] : []),
+                       ...(c.on[n] ? [line('STORES', p.recorded.stores ? (c.stored[n].length ? `shards ${ranges(c.stored[n])}` : 'no shard') : UNSAID)] : []),
                        ...sides.map(s => line('PATHS', s))].join('<br>');
     }
     tip.hidden = false;

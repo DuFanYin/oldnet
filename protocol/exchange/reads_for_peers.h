@@ -15,8 +15,9 @@
 namespace protocol {
 
 // Reads wait in a queue per priority, first asked first. Each priority has its own quota of bytes, and what is read for
-// it is given only to its askers; a value asked for at two priorities is held for each. With a shared quota or a shared
-// copy, values of a low priority, whose pieces leave last, would keep values of a higher priority from being read.
+// it is provided only to its askers; a value asked for at two priorities is held for each. With a shared quota or a
+// shared copy, values of a low priority, whose pieces leave last, would keep values of a higher priority from being
+// read.
 //
 // A value is held while a piece of it waits on the uplink, and for Timing::peer_read_retention after that, so that a
 // lost piece can be sent again without another read.
@@ -37,7 +38,7 @@ public:
 
 	// Queues a read for this priority, unless the value is already being read or held for it. If it is queued
 	// already, this is its last ask.
-	void request_read(const ValueName &name, Priority priority, uint64_t now);
+	void queue_read(const ValueName &name, Priority priority, uint64_t now);
 	// Drops what is no longer needed, then starts the reads that fit. read(name) hands one to the storage; it
 	// returns false if the value is not stored any more. A read that nobody has asked for within
 	// Timing::ask_expires_after is not started.
@@ -75,8 +76,8 @@ public:
 	void fail_read(const ValueName &name);                             // the storage could not read it
 	Bytes find_bytes(const ValueName &name, Priority priority) const;  // nullptr: not held for this priority
 	bool has_bytes(const ValueName &name) const;                       // for any priority
-	void record_provided(const ValueName &name, Priority priority, uint64_t now);  // pieces of it were given
-	// Drops the values no piece of which waits on the uplink: at once if nothing of them was given, else
+	void record_provided(const ValueName &name, Priority priority, uint64_t now);  // pieces of it were provided
+	// Drops the values no piece of which waits on the uplink: at once if nothing of them was provided, else
 	// `retention` + `interval` after the last use. A piece waits as long as somebody else shares the bytes. This
 	// scans once per `interval`: a piece found waiting by one scan may have left just after it, which is why
 	// `interval` is added.
@@ -91,9 +92,9 @@ private:
 	};
 	struct StartedRead {
 		Bytes bytes;  // nullptr: it is being read
-		// When it arrived, or a piece of it was last given or found waiting on the uplink.
+		// When it arrived, or a piece of it was last provided or found waiting on the uplink.
 		uint64_t last_used_at = 0;
-		bool was_provided = false;  // a piece of it was given
+		bool was_provided = false;  // a piece of it was provided
 	};
 	// The entries of this name that are being read, at most one per priority.
 	std::vector<std::map<ReadKey, StartedRead>::iterator> unfinished_reads_of(const ValueName &name);

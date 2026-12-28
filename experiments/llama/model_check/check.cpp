@@ -42,15 +42,15 @@ bool again_after(size_t n, size_t end, int T, bool decodes)
 }
 
 // The named intermediate tensors of a step, and of the head's rows after it, if they are wanted.
-struct NotedProbes final : StepWatch {
+struct NotedTensors final : StepWatch {
 	bool wanted = false;
-	std::vector<Probe> probes;
-	bool wants_probes() const override { return wanted; }
-	void on_probe(Probe &&probe) override { probes.push_back(std::move(probe)); }
+	std::vector<WatchedTensor> tensors;
+	bool wants_tensors() const override { return wanted; }
+	void on_tensor(WatchedTensor &&tensor) override { tensors.push_back(std::move(tensor)); }
 	void before_step(bool wanted_)
 	{
 		wanted = wanted_;
-		probes.clear();
+		tensors.clear();
 	}
 };
 
@@ -132,13 +132,13 @@ double rel_error(const std::vector<float> &a, const std::vector<float> &b)
 }
 
 // relative error of every probe with a reference; returns the worst
-double compare(const ReferenceStep &ref, const std::vector<Probe> &probes, bool verbose)
+double compare(const ReferenceStep &ref, const std::vector<WatchedTensor> &tensors, bool verbose)
 {
 	double worst = 0;
 	std::string worst_name;
 	int n = 0;
 	std::vector<float> r;
-	for (const Probe &p : probes) {
+	for (const WatchedTensor &p : tensors) {
 		if (!ref.load(p.name, r))
 			continue;
 		double rel = r.size() == p.data.size() ? rel_error(p.data, r) : INFINITY;
@@ -172,7 +172,7 @@ bool check_ref(const CheckOptions &o)
 	ggml_backend_t be = cpu_backend(o.threads);
 	KvCache kv;
 	kv.init(m, be, std::max<int>(2048, prompt.size() + gen.size()));
-	NotedProbes noted;
+	NotedTensors noted;
 	Runner r(m, be, { .watch = &noted });
 	const int V = m.hp.n_vocab;
 	std::println(
@@ -205,7 +205,7 @@ bool check_ref(const CheckOptions &o)
 		ReferenceStep s0;
 		s0.open(o.dir + "/step0");
 		std::println("prefill:");
-		worst = fmax(worst, compare(s0, noted.probes, false));
+		worst = fmax(worst, compare(s0, noted.tensors, false));
 	}
 	int match = 0, first_miss = -1;
 	int tok = greedy(logits.data() + (size_t)V * (last - 1), V);
@@ -227,7 +227,7 @@ bool check_ref(const CheckOptions &o)
 			ReferenceStep sk;
 			sk.open(sdir);
 			std::println("decode step {}:", k + 1);
-			worst = fmax(worst, compare(sk, noted.probes, getenv("MODEL_CHECK_VERBOSE") != nullptr));
+			worst = fmax(worst, compare(sk, noted.tensors, getenv("MODEL_CHECK_VERBOSE") != nullptr));
 		}
 		tok = greedy(logits.data(), V);
 	}
@@ -292,14 +292,14 @@ namespace {
 // order), all wait again (so no partial sum is overwritten while being read)
 struct LocalSum {
 	int P;
-	std::vector<std::vector<float>> partial;
+	std::vector<std::vector<float>> partial_sums;
 	std::mutex mu;
 	std::condition_variable cv;
 	int arrived = 0, phase = 0;
 
 	explicit LocalSum(int p)
 		: P(p),
-		  partial(p)
+		  partial_sums(p)
 	{
 	}
 
@@ -326,12 +326,12 @@ struct LocalCommunicator : Communicator {
 	}
 	bool exchange_sum(uint32_t, std::vector<float> &v, size_t own) override
 	{
-		s.partial[rank] = v;
+		s.partial_sums[rank] = v;
 		s.barrier();
 		std::vector<std::vector<char>> partial_sums;
 		for (int r = 0; r < s.P; r++)
-			partial_sums.emplace_back((const char *)s.partial[r].data(),
-				(const char *)(s.partial[r].data() + s.partial[r].size()));
+			partial_sums.emplace_back((const char *)s.partial_sums[r].data(),
+				(const char *)(s.partial_sums[r].data() + s.partial_sums[r].size()));
 		const std::expected<std::vector<char>, std::string> sum =
 			sum_partial_sums(partial_sums, (v.size() - own) * sizeof(float));
 		if (!sum || sum->empty())
@@ -342,7 +342,10 @@ struct LocalCommunicator : Communicator {
 		return true;
 	}
 	// the nodes of one stage: no stage before, nor after (ModelShard::handoff)
-	void hand_on(const std::vector<float> &) override { throw std::logic_error("one stage: nothing handed on"); }
+	void give_stage_output(const std::vector<float> &) override
+	{
+		throw std::logic_error("one stage: nothing handed on");
+	}
 	void give_handoff(std::vector<float> &&) override { throw std::logic_error("one stage: no handoff"); }
 	bool wait_for_handoff(std::vector<float> &) override { throw std::logic_error("one stage: no handoff"); }
 };
@@ -668,7 +671,7 @@ bool check_split_layerwise(const CheckOptions &o)
 // requests they are computed at once: each node is one Runner, which one request's
 // step at a time holds, and a step gives it up while it waits for the others' partial sums at an all-reduce (as a
 // node's compute side does), so the requests' steps interleave at every all-reduce. With yield, a step also
-// lets its node go mid-graph after every o.yield ops (CpuTurn), on a backend of its own.
+// yields its node's CPU mid-graph after every o.yield ops (CpuTurn), on a backend of its own.
 bool gen_split(const CheckOptions &o)
 {
 	const int P = o.split, C = (int)o.prompts.size();
@@ -703,7 +706,7 @@ bool gen_split(const CheckOptions &o)
 			taken++;
 			return on;
 		}
-		void hand_on(const std::vector<float> &h) override { ex.hand_on(h); }
+		void give_stage_output(const std::vector<float> &h) override { ex.give_stage_output(h); }
 		void give_handoff(std::vector<float> &&p) override { ex.give_handoff(std::move(p)); }
 		bool wait_for_handoff(std::vector<float> &v) override { return ex.wait_for_handoff(v); }
 	};
@@ -720,7 +723,7 @@ bool gen_split(const CheckOptions &o)
 		{
 		}
 		bool is_wanted() override { return ++n % every == 0; }
-		void let_go() override
+		void yield() override
 		{
 			const uint64_t t0 = taken.load();
 			held->unlock();

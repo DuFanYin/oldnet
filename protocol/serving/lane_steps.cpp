@@ -17,7 +17,7 @@ std::vector<int32_t> Lane::step_tokens(int32_t step) const
 		const std::vector<char> *output = find_value(stage_output_name(request_id_, stage() - 1, step));
 		if (!output)
 			return {};
-		// store_value keeps only well-formed outputs
+		// put_value keeps only well-formed outputs
 		StageOutput input = *decode_stage_output(*output);
 		return std::move(input.tokens);
 	}
@@ -49,7 +49,7 @@ std::optional<StepJob> Lane::make_step_job(int32_t step, const StepInputsOutputs
 	if (stage() == 0) {
 		job.tokens = step_tokens(step);
 	} else if (const std::vector<char> *output = find_value(*inputs_outputs.input)) {
-		// store_value keeps only well-formed outputs
+		// put_value keeps only well-formed outputs
 		StageOutput input = *decode_stage_output(*output);
 		job.tokens = std::move(input.tokens);
 		job.hidden_state.assign(input.hidden_state.begin(), input.hidden_state.end());
@@ -135,7 +135,7 @@ bool Lane::resume_step()
 	}
 	if (allreduce.is_sliced)
 		return resume_sliced_step(allreduce);
-	if (allreduce.number == head_allreduce && !make_own_head_partial_sum(allreduce))
+	if (allreduce.number == head_allreduce && !produce_own_head_partial_sum(allreduce))
 		return false;
 	for (; step.arrived_partial_sum_count < allreduce.partial_sums.size(); step.arrived_partial_sum_count++)
 		if (!find_value(allreduce.partial_sums[step.arrived_partial_sum_count]))
@@ -147,7 +147,7 @@ bool Lane::resume_step()
 	return true;
 }
 
-bool Lane::make_own_head_partial_sum(const Allreduce &head)
+bool Lane::produce_own_head_partial_sum(const Allreduce &head)
 {
 	CurrentStep &step = *run_->kv_cache.step;
 	const ValueName own_partial_sum =
@@ -160,7 +160,7 @@ bool Lane::make_own_head_partial_sum(const Allreduce &head)
 	std::vector<char> argmaxes = step.own_argmax;
 	for (const ValueName &gathered : head.gathered_partial_sums)
 		argmaxes.insert(argmaxes.end(), find_value(gathered)->begin(), find_value(gathered)->end());
-	run_->values.store(own_partial_sum, std::move(argmaxes), RunValues::RetainReason::step);
+	run_->values.put(own_partial_sum, std::move(argmaxes), RunValues::RetainReason::step);
 	return true;
 }
 
@@ -188,7 +188,7 @@ bool Lane::resume_sliced_step(const Allreduce &allreduce)
 		const size_t own_bytes =
 			env_.graph.partial_sum_bytes_per_token(allreduce.partial_sum_stage, allreduce.number).own *
 			(size_t)loaded_request()->steps.token_count(current_step.step);
-		store_value(allreduce.sum, join_slices(slices, own_bytes));
+		put_value(allreduce.sum, join_slices(slices, own_bytes));
 		return true;
 	}
 	const int rank = env_.layout.rank(hosted_shard_.current_shard());
@@ -226,7 +226,7 @@ void Lane::on_partial_sum(int32_t step, uint32_t allreduce, std::vector<char> &&
 	if (allreduce == head_allreduce)
 		current_step.own_argmax = std::move(partial_sum);
 	else if (!is_previous_handoff)
-		store_value(partial_sum_name(request_id_, hosted_shard_.current_shard(), (uint8_t)allreduce, step),
+		put_value(partial_sum_name(request_id_, hosted_shard_.current_shard(), (uint8_t)allreduce, step),
 			std::move(partial_sum));
 	// The next stage sums the handoff of this one, so the step does not wait for it.
 	if (!is_own_handoff)
@@ -241,16 +241,15 @@ void Lane::on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum)
 	const bool is_slice = current_step && current_step->step == step && current_step->slicing_allreduce == number;
 	if (is_slice) {
 		current_step->slicing_allreduce.reset();
-		store_value(slice_name(name, env_.layout.rank(hosted_shard_.current_shard())), std::move(sum));
+		put_value(slice_name(name, env_.layout.rank(hosted_shard_.current_shard())), std::move(sum));
 	} else {
-		store_value(name, std::move(sum));
+		put_value(name, std::move(sum));
 	}
 }
 
 void Lane::on_stage_output(int32_t step, std::vector<char> &&hidden_state)
 {
-	store_value(
-		stage_output_name(request_id_, stage(), step), encode_stage_output(step_tokens(step), hidden_state));
+	put_value(stage_output_name(request_id_, stage(), step), encode_stage_output(step_tokens(step), hidden_state));
 }
 
 void Lane::on_step_done(int32_t step, StepResult &&result)
@@ -258,7 +257,7 @@ void Lane::on_step_done(int32_t step, StepResult &&result)
 	run_->kv_cache.last_step = step;
 	run_->kv_cache.step.reset();
 	if (result.has_token && result.token != no_token)
-		store_value(token_name(request_id_, step), encode_token(result.token));
+		put_value(token_name(request_id_, step), encode_token(result.token));
 }
 
 }  // namespace protocol

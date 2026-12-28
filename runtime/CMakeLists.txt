@@ -4,7 +4,7 @@
 # emulated/ makes a node last as long as a small device: library emulated. Only the programs that stand for one link it.
 # requester/ is program requester, which has no model and links no ggml
 # (tests/layers.py: it includes nothing of node/).
-add_library(runtime STATIC net.cpp log.cpp loop.cpp process.cpp run_plan.cpp endpoint.cpp)
+add_library(runtime STATIC udp_socket.cpp log.cpp loop.cpp process.cpp run_plan.cpp udp_network.cpp)
 target_link_libraries(runtime PUBLIC planning protocol pthread)
 add_library(node STATIC node/compute.cpp node/shard.cpp node/cpu_turns.cpp node/storage_thread.cpp node/disk_storage.cpp node/budget.cpp)
 target_link_libraries(node PUBLIC runtime model)

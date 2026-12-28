@@ -47,13 +47,13 @@ public:
 	// Called at process start, after Logs::restore. Drops from the storage the headers that no mark says are here,
 	// and the logs of every request that is not unfinished.
 	void restore(const std::vector<RequestMark> &marks, const std::vector<StoredLog> &stored);
-	// Merges what an endpoint reports: a node, or a requester of its own request. next_number: the sender's
+	// Merges what an endpoint reports: a node, or a requester of its own request. lowest_free_number: the sender's
 	// Datagram::lowest_free_request_number.
-	void merge_reports(
-		int32_t sender, std::span<const RequestReport> reports, uint32_t next_number, const IsAlive &is_alive);
+	void merge_reports(int32_t sender, std::span<const RequestReport> reports, uint32_t lowest_free_number,
+		const IsAlive &is_alive);
 	// Takes the request itself or one of its tokens. False: it is not of the requester's latest request, it is held
 	// already, it is malformed or does not fit (request_fits), or it is a token and the request itself is not here.
-	bool store_value(const ValueName &name, std::vector<char> &&bytes);
+	bool put_value(const ValueName &name, std::vector<char> &&bytes);
 	// The storage has written a value of log `id`. When it is the last of the request's tokens, drops the request's
 	// logs and returns true.
 	bool record_token_written(const LogId &id, const ValueName &name);
@@ -120,14 +120,14 @@ public:
 
 private:
 	// A set of a request's tokens by position, 0 for its first token. All positions below consecutive_count are in
-	// it. later_steps has the positions of the others, ascending.
+	// it. later_positions has the positions of the others, ascending.
 	struct TokenSet {
 		int32_t consecutive_count = 0;
-		std::vector<int32_t> later_steps;
+		std::vector<int32_t> later_positions;
 		bool has(int32_t position) const
 		{
 			return position < consecutive_count ||
-				std::binary_search(later_steps.begin(), later_steps.end(), position);
+				std::binary_search(later_positions.begin(), later_positions.end(), position);
 		}
 		void add(int32_t position);  // requires !has(position)
 	};
@@ -160,8 +160,8 @@ private:
 		void start_request(const RequestId &next);      // nothing of `next` is here yet
 		bool has_request() const { return n_gen > 0; }  // the request itself is here
 		bool has(int32_t step) const;
-		bool add_token(int32_t step);           // false: held already, or the step yields no token
-		bool mark_token_written(int32_t step);  // false: not held, or written already
+		bool add_token(int32_t step);             // false: held already, or the step yields no token
+		bool record_token_written(int32_t step);  // false: not held, or written already
 	};
 	// A requester in the order of next_requester: first those with an unwritten token.
 	struct ReportOrder {
@@ -187,7 +187,7 @@ private:
 	void switch_to_latest_number(const RequestId &request);
 	void drop_header(const LogId &id) { storage_.drop_log(id); }
 	bool fill_entry_from(RequesterEntry &entry, const std::vector<char> &bytes);
-	bool store_token(RequesterEntry &entry, const ValueName &name, const std::vector<char> &bytes);
+	bool put_token(RequesterEntry &entry, const ValueName &name, const std::vector<char> &bytes);
 	void add_to_queue(const RequesterEntry &entry);  // requires that the request itself is here
 	void write_mark(RequesterEntry &entry);          // hands the mark to the storage, if it has changed
 	// If every token is written, marks the request as complete and drops its logs. Returns whether it did.

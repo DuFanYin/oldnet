@@ -46,18 +46,18 @@ struct NodeBudget {
 	// From MemoryBudget. for_peers: what the node makes and reads for others, and what waits for its uplink.
 	// tables: the tables that grow with the number of nodes, and the request headers. pulling: the ranges on their
 	// way into its storage, while it runs and while it loads.
-	uint64_t for_peers = 0, tables = 0, pulling = 0;
+	uint64_t for_peers = 0, bookkeeping = 0, pulling = 0;
 	uint64_t mapped() const  // running, without the page tables
 	{
-		return stage.held + stage.kv_cache + values_kept + values_in_flight + graphs + network + for_peers +
-			tables + pulling + stage.scratch + fixed_running;
+		return stage.weights + stage.kv_cache + values_kept + values_in_flight + graphs + network + for_peers +
+			bookkeeping + pulling + stage.scratch + fixed_running;
 	}
-	uint64_t pages() const { return page_tables(mapped()); }
-	uint64_t running() const { return mapped() + pages(); }
+	uint64_t page_tables_bytes() const { return page_tables(mapped()); }
+	uint64_t running() const { return mapped() + page_tables_bytes(); }
 	uint64_t loading() const
 	{
 		const uint64_t mapped_bytes =
-			stage.held + stage.load_bytes() + network + tables + pulling + fixed_loading;
+			stage.weights + stage.load_bytes() + network + bookkeeping + pulling + fixed_loading;
 		return mapped_bytes + page_tables(mapped_bytes);
 	}
 	uint64_t peak() const { return std::max(running(), loading()); }
@@ -108,8 +108,9 @@ struct Budget {
 	const NodeBudget &heaviest() const;
 	// "" if a group can run by this plan, else the first reason why not, with the kind of device it is about. The
 	// plan is refused if the layout is (layout_refusal), if the heaviest node exceeds a kind's memory, if the
-	// fullest storage exceeds the device's, if a number breaks a premise of the protocol (Numbers::fails), or if
-	// the socket buffers exceed the device's limits (buffers_refusal). A limit that is unknown refuses nothing.
+	// fullest storage exceeds the device's, if a number breaks a premise of the protocol
+	// (Numbers::broken_premises), or if the socket buffers exceed the device's limits (buffers_refusal). A limit
+	// that is unknown refuses nothing.
 	std::string refusal() const;
 	bool fits() const { return refusal().empty(); }
 	// Prints a line per stage with each item in MiB; for each kind of device, whether the heaviest node, the
@@ -150,10 +151,10 @@ Demands demands_of(
 	const ModelData &data, const protocol::Layout &layout, const std::vector<int> &first, double memory_gbs);
 
 // One step on a stage, computed in compute_s. duration_s: compute_s, the stage's all-reduces and its handoff on the
-// link, and the ask that starts the step (one way and a tick). up_bytes: what the step puts on a node's uplink
+// link, and the ask that starts the step (one way and a tick). uplink_bytes: what the step puts on a node's uplink
 // (protocol::step_uplink_bytes).
 struct StageStep {
-	double duration_s = 0, up_bytes = 0;
+	double duration_s = 0, uplink_bytes = 0;
 };
 StageStep stage_step(const protocol::ModelShape &shape, int stage, double compute_s, int token_count, int P,
 	const device::NetworkSpec &network, const protocol::Settings &settings);

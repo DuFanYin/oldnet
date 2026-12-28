@@ -17,7 +17,7 @@ struct StorageSpec {
 	double rate_mbs = 0;    // MB/s (0: no limit)
 	double latency_ms = 0;  // of one read or write
 	double size_gb = 0;     // 10^9 bytes, as a card's size is said (0: not said)
-	bool takes_time() const { return rate_mbs > 0 || latency_ms > 0; }
+	bool has_duration() const { return rate_mbs > 0 || latency_ms > 0; }
 	uint64_t size_bytes() const { return (uint64_t)(size_gb * 1e9); }
 	// How long so many reads or writes take, of so many bytes in all.
 	uint64_t duration_ns(uint64_t accesses, uint64_t bytes) const
@@ -30,7 +30,7 @@ struct StorageSpec {
 // not said.
 struct SocketLimits {
 	int64_t max_receive_bytes = 0, max_send_bytes = 0;
-	bool is_said() const { return max_receive_bytes > 0 || max_send_bytes > 0; }
+	bool is_given() const { return max_receive_bytes > 0 || max_send_bytes > 0; }
 };
 
 struct DeviceSpec {
@@ -48,20 +48,20 @@ struct DeviceSpec {
 
 // What a device's core costs are reckoned from, measured on the host.
 // - The kernel's work on a datagram taken in, and on one sent: us of a host thread, on plain veth, at host_ghz. That is
-//   the host's highest clock, which the cores of a run without a locked clock run at.
+//   the host's highest frequency, which the cores of a run without a locked frequency run at.
 // - protocol_cpi: how many of the host's cycles an instruction of the protocol's code takes.
 // The instructions that a message stands for are not here. They are the protocol's on a layout, not the device's, and a
 // layout's profile has them as simulate --protocol-cost counted them.
-struct CoreMeasured {
+struct MeasuredCore {
 	double host_ghz, kernel_in_us, kernel_out_us, protocol_cpi;
 };
-inline constexpr CoreMeasured core_measured{ 5.4876, 1.09, 0.48, 0.8 };
+inline constexpr MeasuredCore measured_core{ 5.4876, 1.09, 0.48, 0.8 };
 
 // A device as its facts give it.
 struct DeviceFacts {
 	std::string_view name;
-	// The clock at which a host core would do as much as the device's: the ops of graphs, and the rest of a node's
-	// work. 0: the CPU is not emulated.
+	// The frequency at which a host core would do as much as the device's: the ops of graphs, and the rest of a
+	// node's work. 0: the CPU is not emulated.
 	double ops_ghz = 0, other_ghz = 0;
 	double memory_gbs = 0;  // the memory's bandwidth
 	size_t cache_kib = 0;   // a core's cache
@@ -105,25 +105,25 @@ inline const DeviceFacts *find_device(std::string_view name)
 // the protocol's take the cycles that they were measured to take, at the clock that the device has for work outside a
 // graph's ops. All 0 if its CPU is not emulated. A message's instructions are left 0, for a layout says them
 // (CoreCosts).
-inline CoreCosts core_costs(const DeviceFacts &facts)
+inline CoreCosts make_core_costs(const DeviceFacts &facts)
 {
 	if (!facts.is_cpu_emulated())
 		return {};
-	const double device_ns_per_host_us = core_measured.host_ghz / facts.other_ghz * 1e3;
-	return { (uint64_t)std::llround(core_measured.kernel_in_us * device_ns_per_host_us),
-		(uint64_t)std::llround(core_measured.kernel_out_us * device_ns_per_host_us),
-		(uint64_t)std::llround(core_measured.protocol_cpi / facts.other_ghz * 1e3), 0 };
+	const double device_ns_per_host_us = measured_core.host_ghz / facts.other_ghz * 1e3;
+	return { (uint64_t)std::llround(measured_core.kernel_in_us * device_ns_per_host_us),
+		(uint64_t)std::llround(measured_core.kernel_out_us * device_ns_per_host_us),
+		(uint64_t)std::llround(measured_core.protocol_cpi / facts.other_ghz * 1e3), 0 };
 }
 
 // The compute node as the simulation and the tests take it. Its memory and its sockets are left unsaid (a node's budget
 // and limits are a run's plan's), and so is its CPU's speed against the host's (extra_ns_per_op_ns), which is the
 // host's to measure.
-inline DeviceSpec duo256m()
+inline DeviceSpec make_duo256m()
 {
 	return { .memory_gbs = compute_node.memory_gbs,
 		.cache_bytes = compute_node.cache_kib * 1024,
 		.storage = compute_node.storage,
-		.core = core_costs(compute_node),
+		.core = make_core_costs(compute_node),
 		.socket_limits = {} };
 }
 

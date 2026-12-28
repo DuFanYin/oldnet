@@ -17,7 +17,7 @@ import sys
 import time
 
 from common.record import ExperimentTest, git_version
-from common.signals import end_on, held
+from common.signals import deferred_signals, end_on
 from emulator import cgroup, host, launch, lifecycle, netns
 from emulator import config as configmod
 from emulator.noise import log_noise
@@ -44,8 +44,8 @@ def pi5(memory):
 
 
 def config(nodes, delay_zero=False):
-    _, most = layout(nodes)
-    mem_gib = math.ceil((most * LAYER_GIB + BUFFER_GIB + 0.5) * 2) / 2   # +0.5: token_embd on node 0
+    _, max_layers = layout(nodes)
+    mem_gib = math.ceil((max_layers * LAYER_GIB + BUFFER_GIB + 0.5) * 2) / 2   # +0.5: token_embd on node 0
     return configmod.nodes_config(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes,
                                   pi5(f"{int(mem_gib * 1024)}M"),
                                   dilation=configmod.DILATION, rdt=True,
@@ -82,9 +82,9 @@ def rpc_session(t, cfg, a, bench, tag):
         cluster = emu.cluster
         f = cluster["dilation"]
         head, workers = cluster["nodes"][0], cluster["nodes"][1:]
-        k, most = layout(len(cluster["nodes"]))
-        t.log(f"== {cluster['name']}: {len(cluster['nodes'])} nodes, {k} layers on node 0, up to {most} per node, "
-              f"memory {cluster['profile']['memory'] >> 20} MiB each, "
+        k, max_layers = layout(len(cluster["nodes"]))
+        t.log(f"== {cluster['name']}: {len(cluster['nodes'])} nodes, {k} layers on node 0, up to {max_layers} per "
+              f"node, memory {cluster['profile']['memory'] >> 20} MiB each, "
               f"split {a.split}, dilation {f:g}, each node's link {cluster['link']}")
         CACHE.mkdir(exist_ok=True)
         env = dict(os.environ, LLAMA_CACHE=str(CACHE))
@@ -112,7 +112,7 @@ def rpc_session(t, cfg, a, bench, tag):
                   f"{max(peaks[1:]) / 2**30:.2f} GiB")
             t.data.setdefault("memory_peak_gib", {})[tag] = [round(p / 2**30, 3) for p in peaks]
         finally:
-            with held():
+            with deferred_signals():
                 for p in servers.values():
                     p.terminate()
                 for p in servers.values():

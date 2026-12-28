@@ -5,7 +5,7 @@ up() takes a cluster laid out from its config (emulator/config.py, build) and ma
 and links (emulator/netns.py), their shaping, the nodes' cgroups (emulator/cgroup.py) and storage
 (emulator/storage.py), the burners (emulator/launch.py), the resctrl groups (emulator/rdt.py), and the state files;
 it returns the bring-up (Emulation), which runs programs in its nodes. Neither up nor down is cut short by Ctrl-C,
-SIGTERM or SIGHUP: they are held back until it is over (common/signals.py), and then act. A bring-up that fails,
+SIGTERM or SIGHUP: they are deferred until it is over (common/signals.py), and then act. A bring-up that fails,
 whatever the error, is taken down again before the error goes on. `down` goes on past what it cannot remove (a node
 cgroup whose processes do not die), removes everything else, and says what is left (NotDownError); active.json stays
 until everything is gone, so that a later `down` finds the rest.
@@ -21,7 +21,7 @@ from pathlib import Path
 
 from common import ROOT
 from common.record import give_back, runs_dir
-from common.signals import held
+from common.signals import deferred_signals
 from emulator import ACTIVE, STATE, cgroup, host, launch, need_root, netns, rdt, storage, system_link
 from emulator import config as configmod
 from emulator.noise import HostNoise
@@ -113,7 +113,7 @@ def up(cluster, config, log=print):
     run_dir = runs_dir(STATE / cluster["name"])
     made = []           # the resctrl groups made, the only ones a failed bring-up removes
     burners = []
-    with held():
+    with deferred_signals():
         t0 = time.monotonic()
         try:
             netns.up(cluster)
@@ -159,7 +159,7 @@ def down(log=print, burners=()):
     (every oldnet-g<k> when there is no state, and it says so) and the namespaces, by name; active.json once
     nothing is left. burners: the burners this process started, reaped. Returns {what: how many removed};
     NotDownError, after all of that, if something is left."""
-    with held():
+    with deferred_signals():
         try:
             state = json.loads(ACTIVE.read_text()) if ACTIVE.exists() else None
         except (OSError, ValueError):
@@ -267,7 +267,7 @@ def emulated(t, cfg, log=None):
     watch, emu = Watch(), None
     try:
         try:
-            with held():
+            with deferred_signals():
                 emu = up(cluster, path, say)
             yield emu
         except BaseException:

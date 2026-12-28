@@ -15,7 +15,7 @@
 //   counts here. Once another node on the shard has the weights, nothing waits for the copy any more, and all of it
 //   belongs to `refilled`.
 // - loaded: from when its storage has the weights until its compute side has them. Due: the read, and what the storage
-//   reads meanwhile for the nodes that pull from it: no more than these can take in from all that give to them.
+//   reads meanwhile for the nodes that pull from it: no more than these can take in from all that provide to them.
 // - caught_up: from when every shard has a node that computes until each has one at the last step made. It also begins
 //   when a request goes on although all nodes of a shard are behind by more than the current step. Due: for each step
 //   the shard furthest behind lacks, the step's time or the time to write its log, whichever is longer; one more step
@@ -31,15 +31,15 @@
 //   (HostedShard::start_pull). So this begins when the node has no first copy to pull, and if it gets one to pull in
 //   between, this begins again after it. Due: the bytes of one object after another, over what the nodes that have it
 //   can send, from as many at once as the puller's downlink takes (Link::max_providers), once those have no first copy
-//   to give. The puller's downlink and storage are a limit too. The time in which nobody has the object does not count.
-//   The time in which the node catches up on a request counts in what this took, but not in what is due.
+//   to provide. The puller's downlink and storage are a limit too. The time in which nobody has the object does not
+//   count. The time in which the node catches up on a request counts in what this took, but not in what is due.
 // - core_steady, core_recovery: the share of a core that the work of the protocol and the kernel takes, on the node
 //   where it is largest. The first is while a request goes on with nothing lost. The second is while something is lost,
 //   or while the node's own storage lacks something.
 //
 // Nothing is timed while the running nodes do not all reach each other or cannot compute a request. A part is dropped
 // if its node is stopped or fails. A pull or a refill that ends before it is done is measured only if all of it could
-// have come by then. A node that starts again on the shard it had left is no replacement.
+// have come by then. A node that restarts on the shard it had left is no replacement.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -69,9 +69,9 @@ public:
 		uint32_t request = 0;   // (0: none)
 		double ended_at_s = 0;  // when it ended, from the run's start
 		double took_s = 0;      // for a core: how long it was busy
-		double due_s = 0;       // how long it was due to take; for a core: the time that was looked at
+		double expected_s = 0;  // how long it was due to take; for a core: the time that was looked at
 
-		double ratio_to_due() const { return took_s / due_s; }
+		double ratio_to_expected() const { return took_s / expected_s; }
 	};
 
 	RecoveryPace(const GroundTruth &truth, const RecoveryRates &rates)
@@ -102,7 +102,7 @@ private:
 
 	enum class NodeActivity { none, pulling, loading };
 	struct WatchedNode {  // as last looked at
-		uint64_t life = 0;
+		uint64_t power_epoch = 0;
 		uint64_t since = 0;  // when it came to its shard; after a pull, when it began to load
 		int shard = protocol::no_shard;
 		NodeActivity activity = NodeActivity::none;
@@ -128,17 +128,17 @@ private:
 	// Bytes that come as fast as the links and storages allow, beside the other transfers.
 	struct ExpectedTransfer {
 		double total_bytes = 0;
-		double bytes_not_due = 0;  // those that could not have come yet
-		double due_s = 0;          // the time the others needed
+		double bytes_not_expected = 0;  // those that could not have come yet
+		double expected_s = 0;          // the time the others needed
 
 		void advance(double arrived_bytes, double seconds);
-		double total_due_s(double answer_s) const;
+		double total_expected_s(double answer_s) const;
 	};
 	struct Pull {
 		int node = protocol::no_node;
 		int shard = protocol::no_shard;
 		ExpectedTransfer weights;
-		double took_s = 0;  // the time in which a node could give them
+		double took_s = 0;  // the time in which a node could provide them
 		// Its shard waits for this copy, as last looked at. The time only runs while that is so.
 		bool is_first_copy = false;
 		// False for a pull that was under way while timing was stopped. It is not reported, but it still takes
@@ -151,27 +151,27 @@ private:
 
 		bool empty() const { return shards.empty() && tables.empty(); }
 	};
-	// What a node pulls besides first copies, in one life of it.
+	// What a node pulls besides first copies, in one power epoch of it.
 	struct Refill {
-		uint64_t life = 0;
+		uint64_t power_epoch = 0;
 		// Shards' weights and stages' tables, each named by its range 0, in the order in which it pulls them.
 		std::vector<protocol::ValueName> objects;
 		std::vector<protocol::ValueName> missing;  // of these, those not in its storage, as last looked at
 		ExpectedTransfer copies;
-		double took_s = 0;  // the time in which a node could give what it was pulling
+		double took_s = 0;  // the time in which a node could provide what it was pulling
 	};
 	// By provider: the bytes for each of the nodes that take from it.
 	using BytesByProvider = std::map<int, double>;
 
 	void advance_transfers();
-	double take_spare_uplink_bytes(int node, double seconds);
+	double take_unused_uplink_bytes(int node, double seconds);
 	struct Offer {
 		int provider;
 		double bytes;
 	};
 	bool is_loading(int node) const;
 	double bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds) const;
-	double take_in(int node, std::vector<Offer> offers, size_t max_givers, double missing_bytes, double seconds);
+	double take_in(int node, std::vector<Offer> offers, size_t max_providers, double missing_bytes, double seconds);
 	void advance_pull(Pull &pull, const BytesByProvider &bytes_by_provider, double seconds);
 	void advance_refill(int node, Refill &refill, const BytesByProvider &bytes_by_provider, double seconds);
 
@@ -187,8 +187,8 @@ private:
 	MissingData missing_on(int node) const;
 	std::vector<protocol::ValueName> objects_to_pull(int node) const;
 	double bytes_of(const protocol::ValueName &object) const;
-	const protocol::ValueName &object_due_now(const Refill &refill) const;
-	bool can_give(int provider, int taker, const protocol::ValueName &object) const;
+	const protocol::ValueName &object_expected_now(const Refill &refill) const;
+	bool can_provide(int provider, int taker, const protocol::ValueName &object) const;
 	bool holds_any(int node, const MissingData &missing) const;
 	bool can_refill(int provider, int taker) const;
 	long count_refills_from(int provider) const;
@@ -201,7 +201,7 @@ private:
 		RecoveryPhase phase = RecoveryPhase::waiting;  // waiting: until every shard has a node that computes
 		uint64_t since = 0;
 		int32_t last_step_at_start = protocol::before_first_step;  // the last step made when the phase began
-		double due_s = 0;
+		double expected_s = 0;
 	};
 	void update_loaded_shards();
 	void start_catching_up_if_behind(uint32_t request);
@@ -217,7 +217,7 @@ private:
 		uint64_t last_at = 0;  // when the last step ended
 		int32_t first_step = protocol::no_step;
 		int32_t last_step = protocol::no_step;
-		double due_s = 0;
+		double expected_s = 0;
 	};
 	void record_steady_step(uint32_t request, int32_t last_step);
 	void end_steady_steps(uint32_t request);
@@ -240,7 +240,7 @@ private:
 	double with_requests_taking_turns_s(double step_s) const;
 	std::vector<int> pacing_device_kinds() const;
 	std::vector<double> send_count_by_stage() const;
-	double min_step_beside_copies_s(const Copies &copies, double log_s, int steps_per_piece) const;
+	double min_step_beside_copies_s(const Copies &copies, double log_s, int steps_per_turn) const;
 	Copies copies_under_way() const;
 	bool do_table_rows_wait_for(const Copies &copies) const;
 
@@ -251,7 +251,7 @@ private:
 		double busy_s = 0;
 	};
 	struct CoreUse {
-		uint64_t life = 0;  // as of the last second
+		uint64_t power_epoch = 0;  // as of the last second
 		uint64_t last_charged_ns = 0;
 		CoreShare steady;      // nothing was lost
 		CoreShare recovering;  // something was lost
@@ -261,8 +261,8 @@ private:
 
 	// ---- every second
 
-	bool is_timing() const { return !connected_nodes_.empty(); }
-	void stop_timing(const std::set<int> &running);
+	bool is_measuring() const { return !connected_nodes_.empty(); }
+	void stop_measuring(const std::set<int> &running);
 	std::map<int, uint64_t> record_failures(const std::set<int> &running);
 
 	void add_measured_part(MeasuredPart part);

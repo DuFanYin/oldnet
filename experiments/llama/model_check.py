@@ -7,7 +7,7 @@ Builds the C++, makes llama.cpp's reference outputs once per model, llama.cpp co
 tensor and every greedy token matches. experiments.run takes its prompts from these references. Then the tokens a
 run's nodes must give (model-check --gen, layers split over two nodes, the mixes whole and the PLE layer's products
 split, as the network's spec splits them) must not change when every state is saved and taken on anew after each
-step, no graph is kept and each step lets its node go mid-graph. --split: also split layers in one process, with
+step, no graph is kept and each step yields its node's CPU mid-graph. --split: also split layers in one process, with
 nothing split besides the heads and experts and with everything that may be, which round apart from llama.cpp (each
 layer alone within 1e-2, the median of each kind within 1e-6).
 """
@@ -86,7 +86,7 @@ def make_long_refs(model):
 def unchanged(model, ref):
     """(ok, detail): the tokens a run's nodes must give, two nodes a layer (a thread each; the mixes whole, the PLE
     layer's products split), against the same with no
-    graph kept and a node let go mid-graph every 64 ops (model-check --gen)"""
+    graph kept and a node's CPU yielded mid-graph every 64 ops (model-check --gen)"""
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / "prompt.txt").write_text((ref / "tokens.txt").read_text().splitlines()[0].split(maxsplit=1)[1] + "\n")

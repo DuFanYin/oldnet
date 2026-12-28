@@ -57,7 +57,7 @@ inline void receive_record(Membership &membership, const RequestId &request, int
 struct World {
 	const Layout layout;
 	GroupConfig group_config;
-	const OptimizationSwitches switches;
+	const Optimizations optimizations;
 	const Timing timing{ 0, refresh_interval, failure_timeout };
 	const Env env;
 	std::vector<int32_t> changed_nodes;  // nodes about which something changed, until taken

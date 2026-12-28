@@ -93,7 +93,7 @@ try {
 	int nodes_per_shard = 1, extra_nodes = 0, shards_per_node = 8;
 	double mem_mib = -1;
 	const device::DeviceFacts &compute_node = device::compute_node;
-	device::DeviceSpec device = device::duo256m();
+	device::DeviceSpec device = device::make_duo256m();
 	protocol::Settings settings;
 	std::vector<std::string> assignments;
 	for (int index = 2; index < argc; index++) {

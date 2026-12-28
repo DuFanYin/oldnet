@@ -95,7 +95,7 @@ TEST(missing_values_of_a_header_are_asked_from_the_node_that_reported_them)
 	CHECK(first.size() == 1 && first[0].name == request_name(node.request) && first[0].likely_holder == 3 &&
 		first[0].only_from_likely_holder && first[0].priority == Priority::background &&
 		first[0].blocked_since == BlockedSince::not_blocking);
-	node.store_request();  // the prompt is one step: tokens are missing from step 1 on
+	node.put_request();  // the prompt is one step: tokens are missing from step 1 on
 	const int32_t first_missing = node.headers.first_missing_token_step(node.request).value();
 	const std::vector<MissingValue> tokens = find_header_values_to_fetch(
 		world.membership.peer_records, node.headers, request_holders.sources(), nullptr, now);
@@ -111,7 +111,7 @@ TEST(missing_values_of_a_header_are_asked_from_the_node_that_reported_them)
 	// node 3 has one token more than this node, and that token arrives
 	request_holders.record_report(
 		node.headers, 3, RequestReport{ node.request, node.headers.consecutive_token_count(node.request) + 1 });
-	node.headers.store_value(token_name(node.request, first_missing), encode_token(7));
+	node.headers.put_value(token_name(node.request, first_missing), encode_token(7));
 	request_holders.drop_outdated(node.headers);
 	CHECK(request_holders.sources().empty());
 }
@@ -128,7 +128,7 @@ TEST(missing_values_follow_from_the_run_inputs)
 	CHECK(request.size() == 1 && request[0].name == request_name(node.request) && request[0].likely_holder == 3 &&
 		request[0].priority == Priority::step && !request[0].is_for_log);
 	CHECK(find_missing_values(RunContext{ node.lane, node.hosted_shard, on_demand_values, 3 }, inputs) == request);
-	node.store_request();
+	node.put_request();
 	// its header has it
 	CHECK(values_for_input(RunContext{ node.lane, node.hosted_shard, on_demand_values, 3 }, inputs[0]).empty());
 	RunInput value;
@@ -139,7 +139,7 @@ TEST(missing_values_follow_from_the_run_inputs)
 	CHECK(missing_values.size() == 1 && missing_values[0].name == value.name &&
 		missing_values[0].blocked_since == BlockedSince::compute_stopped &&
 		missing_values[0].likely_holder == -1);
-	node.lane.store_value(value.name, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
+	node.lane.put_value(value.name, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
 	CHECK(values_for_input(RunContext{ node.lane, node.hosted_shard, on_demand_values, -1 }, value).empty());
 	// the log backfill comes after what the run needs to go on
 	const std::vector<ValueName> log_backfill = find_log_backfill(node.env, node.lane, 2, 0);
@@ -157,7 +157,7 @@ TEST(missing_values_follow_from_the_run_inputs)
 			log_values[0].priority == Priority::background &&
 			log_values[0].blocked_since == BlockedSince::not_blocking);
 	}
-	node.lane.store_value(log_backfill[0], encode_stage_output({ 7 }, std::vector<char>{ 'h' }));  // being written
+	node.lane.put_value(log_backfill[0], encode_stage_output({ 7 }, std::vector<char>{ 'h' }));  // being written
 	const std::vector<ValueName> remaining = find_log_backfill(node.env, node.lane, 2, 0);
 	CHECK(log_backfill[0].kind == ValueKind::stage_output &&
 			std::find(remaining.begin(), remaining.end(), log_backfill[0]) == remaining.end(),
@@ -218,7 +218,7 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 			if (node.lane.find_value(changed_name))
 				node.lane.drop_on_demand_values({ changed_name });
 			else
-				node.lane.store_on_demand_value(changed_name, { 'v' });
+				node.lane.put_on_demand_value(changed_name, { 'v' });
 			for (RunInput &entry : inputs)
 				entry.blocked_since = is_laid_out_again && random_below(2)
 					? BlockedSince::compute_stopped

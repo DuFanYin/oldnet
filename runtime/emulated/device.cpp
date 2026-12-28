@@ -13,7 +13,7 @@ std::unique_ptr<EmulatedDevice> EmulatedDevice::for_node(
 	const RunPlan &plan, int id, Loop &loop, StorageThread &storage_thread)
 {
 	const device::DeviceSpec &spec = plan.devices.at(id);
-	if (!spec.is_cpu_emulated() && !spec.core.is_charged() && !spec.storage.takes_time())
+	if (!spec.is_cpu_emulated() && !spec.core.is_charged() && !spec.storage.has_duration())
 		return nullptr;
 	return std::unique_ptr<EmulatedDevice>(new EmulatedDevice(plan, id, loop, storage_thread));
 }

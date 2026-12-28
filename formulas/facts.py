@@ -1,7 +1,7 @@
 """The facts the model's sections reckon from, each read where it is kept, none copied here.
 
-  the layout's profile     simulator/profiles/qwen4-20x16.txt: by stage what a step reads and waits at, what a stage
-                           hands on, a shard's load, what a step's ops take, the protocol's work
+  the layout's profile     simulator/profiles/qwen4-20x16.txt: by stage what a step reads and waits at, a stage's
+                           output, a shard's load, what a step's ops take, the protocol's work
                            an input (what simulate --profile takes)
   the model's data         simulator/profiles/qwen4-20x16-data.txt: what a node of the layout holds (the planning's);
                            qwen4-40x4-data.txt: ... of the other layout weighed, for its memory alone
@@ -32,11 +32,11 @@ def say(key, value, what=""):
     print(f"{key} {value}" + (f"  # {what}" if what else ""))
 
 
-def head(text):
+def print_heading(text):
     print(f"# {text}")
 
 
-STORE = 8  # shards a node stores: the research's choice
+SHARDS_PER_NODE = 8  # shards a node stores: the research's choice
 
 
 @functools.cache
@@ -137,12 +137,12 @@ class Plan:
 
 
 @functools.cache
-def plan(k=1, spares=0, store=STORE, sets=(), core=None, mem_mb=None, data=DATA):
-    """The plan of the profile's layout (or of the one whose data is given), k nodes a shard and `spares` besides, each
-    storing `store` shards; the settings' defaults but `sets` (NAME=VALUE); the device's core, a message charged the
-    protocol's work as the profile counts it (protocol_core), or `core` (in, out, ps, instructions); its memory, or
-    mem_mb."""
-    args = [data, "--replication", k, "--extra-nodes", spares, "--shards-per-node", store]
+def plan(k=1, extra_nodes=0, shards_per_node=SHARDS_PER_NODE, sets=(), core=None, mem_mb=None, data=DATA):
+    """The plan of the profile's layout (or of the one whose data is given), k nodes a shard and `extra_nodes` besides,
+    each storing `shards_per_node` shards; the settings' defaults but `sets` (NAME=VALUE); the device's core, a message
+    charged the protocol's work as the profile counts it (protocol_core), or `core` (in, out, ps, instructions); its
+    memory, or mem_mb."""
+    args = [data, "--replication", k, "--extra-nodes", extra_nodes, "--shards-per-node", shards_per_node]
     for s in sets:
         args += ["--set", s]
     args += ["--core", ",".join(map(str, core or protocol_core()))]
@@ -160,7 +160,7 @@ def odds(N, C, K):
     return float(out.split()[-1])
 
 
-def most(N, C, p):
+def max_killed(N, C, p):
     """The most of N nodes that may be killed for the requests to finish with probability p."""
     out = program("survival-odds", "--most", N, C, p)
     return int(out.split()[-1])

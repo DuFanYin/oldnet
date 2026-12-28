@@ -21,51 +21,51 @@ StorageThread::~StorageThread()
 		thread_.join();
 }
 
-uint64_t StorageThread::ask(protocol::StorageTier tier, uint64_t from, std::function<StorageWork()> start,
+uint64_t StorageThread::add_job(protocol::StorageTier tier, uint64_t ready_at, std::function<StorageWork()> start,
 	std::function<void(uint64_t)> done)
 {
 	const std::lock_guard<std::mutex> lock(mutex_);
 	if (!thread_.joinable())
 		thread_ = std::thread([this] { run(); });
-	const uint64_t request = queue_.push((int)tier, protocol::takes_turns(tier), from);
-	requests_[request] = Request{ std::move(start), std::move(done), tier };
+	const uint64_t job = queue_.push((int)tier, protocol::takes_turns(tier), ready_at);
+	jobs_[job] = Job{ std::move(start), std::move(done), tier };
 	changed_.notify_all();
-	return request;
+	return job;
 }
 
-void StorageThread::cancel(uint64_t request)
+void StorageThread::cancel(uint64_t job)
 {
 	const std::lock_guard<std::mutex> lock(mutex_);
-	queue_.cancel(request);
-	requests_.erase(request);
+	queue_.cancel(job);
+	jobs_.erase(job);
 	changed_.notify_all();
 }
 
 void StorageThread::finish_writes()
 {
 	std::unique_lock<std::mutex> lock(mutex_);
-	std::erase_if(requests_, [&](const auto &entry) {
+	std::erase_if(jobs_, [&](const auto &entry) {
 		const bool is_read = !protocol::is_write(entry.second.tier);
 		if (is_read)
 			queue_.cancel(entry.first);
 		return is_read;
 	});
 	changed_.notify_all();
-	changed_.wait(lock, [&] { return stopping_ || (!is_working_ && requests_.empty()); });
+	changed_.wait(lock, [&] { return stopping_ || (!is_working_ && jobs_.empty()); });
 }
 
-std::optional<uint64_t> StorageThread::wait(
-	protocol::StorageTier tier, uint64_t from, const StorageWork &work, const std::function<bool()> &still_wanted)
+std::optional<uint64_t> StorageThread::wait(protocol::StorageTier tier, uint64_t ready_at, const StorageWork &work,
+	const std::function<bool()> &still_wanted)
 {
-	if (!takes_time())
-		return from;
+	if (!has_duration())
+		return ready_at;
 	const auto promise = std::make_shared<std::promise<uint64_t>>();
 	std::future<uint64_t> ended_at = promise->get_future();
-	const uint64_t request =
-		ask(tier, from, [work] { return work; }, [promise](uint64_t t) { promise->set_value(t); });
+	const uint64_t job =
+		add_job(tier, ready_at, [work] { return work; }, [promise](uint64_t t) { promise->set_value(t); });
 	while (ended_at.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
 		if (still_wanted && !still_wanted()) {
-			cancel(request);
+			cancel(job);
 			return std::nullopt;
 		}
 		ended_at.wait_for(std::chrono::milliseconds(10));
@@ -90,37 +90,37 @@ void StorageThread::run()
 	std::unique_lock<std::mutex> lock(mutex_);
 	while (!stopping_) {
 		const uint64_t now = device_ns();
-		const std::optional<StorageQueue::Next> next = queue_.next(now, free_from_);
+		const std::optional<StorageQueue::NextTurn> next = queue_.find_next_turn(now, free_at_);
 		if (!next)
 			changed_.wait(lock);
 		else if (next->starts_at > now)
-			changed_.wait_for(lock, std::chrono::nanoseconds(host_span(next->starts_at - now)));
+			changed_.wait_for(lock, std::chrono::nanoseconds(host_duration(next->starts_at - now)));
 		else
-			do_piece(*next, lock);
+			do_turn(*next, lock);
 	}
 }
 
-void StorageThread::do_piece(const StorageQueue::Next &next, std::unique_lock<std::mutex> &lock)
+void StorageThread::do_turn(const StorageQueue::NextTurn &next, std::unique_lock<std::mutex> &lock)
 {
 	is_working_ = true;
 	if (!next.has_begun) {
-		const std::function<StorageWork()> start = std::move(requests_.at(next.id).start);
+		const std::function<StorageWork()> start = std::move(jobs_.at(next.id).start);
 		lock.unlock();
 		const StorageWork work = start();
 		lock.lock();
 		queue_.begin(next.id, time_left(work));
 	}
 	if (queue_.is_pending(next.id)) {  // (it may have been cancelled meanwhile)
-		const StorageQueue::Piece piece = queue_.take_piece(next.id, next.starts_at);
-		free_from_ = piece.ends_at;
+		const StorageQueue::Turn turn = queue_.take_turn(next.id, next.starts_at);
+		free_at_ = turn.ends_at;
 		// The piece lasts until then. Nobody waits for it once its request is cancelled.
-		while (!stopping_ && device_ns() < piece.ends_at && requests_.count(next.id))
-			changed_.wait_for(lock, std::chrono::nanoseconds(host_span(piece.ends_at - device_ns())));
-		if (const auto request = requests_.find(next.id); piece.is_last && request != requests_.end()) {
-			const std::function<void(uint64_t)> done = std::move(request->second.done);
-			requests_.erase(request);
+		while (!stopping_ && device_ns() < turn.ends_at && jobs_.count(next.id))
+			changed_.wait_for(lock, std::chrono::nanoseconds(host_duration(turn.ends_at - device_ns())));
+		if (const auto job = jobs_.find(next.id); turn.is_last && job != jobs_.end()) {
+			const std::function<void(uint64_t)> done = std::move(job->second.done);
+			jobs_.erase(job);
 			lock.unlock();
-			done(piece.ends_at);
+			done(turn.ends_at);
 			lock.lock();
 		}
 	}

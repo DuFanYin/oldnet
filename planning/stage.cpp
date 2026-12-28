@@ -12,7 +12,7 @@ StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, uint
 	StageCost cost;
 	cost.layers = end_layer - first_layer;
 	auto add = [&](const ModelData::Item &item) {
-		cost.held += item.held;
+		cost.weights += item.weights;
 		cost.experts += item.experts;
 		cost.read += item.read;
 		cost.kv_cache += item.kv_cache;
@@ -117,9 +117,9 @@ uint64_t scratch_bytes(const ModelData &data, int first_layer, int end_layer)
 
 uint64_t node_peak(const StageCost &cost, const MemoryOverhead &overhead)
 {
-	uint64_t running = cost.held + cost.kv_cache + (uint64_t)cost.layers * overhead.per_layer +
+	uint64_t running = cost.weights + cost.kv_cache + (uint64_t)cost.layers * overhead.per_layer +
 		(cost.ple ? overhead.ple : 0) + cost.scratch + cost.graphs + overhead.running;
-	uint64_t loading = cost.held + cost.load_bytes() + overhead.loading;
+	uint64_t loading = cost.weights + cost.load_bytes() + overhead.loading;
 	running += page_tables(running);
 	loading += page_tables(loading);
 	return std::max(running, loading);
