@@ -302,17 +302,34 @@ std::optional<int32_t> Placement::advance_cursor(
 	return node_of_key(*key);
 }
 
-int32_t Placement::home_node_at(const Candidates::ShardRange &shards, uint32_t offset) const
+// Shard s is the home of the nodes s, s + S, ...: N / S of them, and one more if s < N % S. So of `shards` the first
+// `larger_shards` have one more than the others.
+int32_t Placement::home_node_at(
+	const Candidates::ShardRange &shards, const AskerPlace &asker, uint32_t places_after) const
 {
-	const uint32_t nodes_per_shard = (uint32_t)std::max(layout.N / layout.S, 1);
+	const uint32_t per_shard = (uint32_t)(layout.N / layout.S);
 	const uint32_t shard_count = (uint32_t)(shards.end - shards.first);
-	const int32_t shard = shards.first + (int32_t)(offset / nodes_per_shard % shard_count);
-	return shard + (int32_t)(offset % nodes_per_shard) * layout.S;
+	const uint32_t larger_shards =
+		(uint32_t)std::clamp(layout.N % layout.S - shards.first, 0, shards.end - shards.first);
+	const uint32_t total = shard_count * per_shard + larger_shards;
+	// None of these shards is a node's home (fewer nodes than shards): any start will do.
+	if (total == 0)
+		return shards.first;
+	const uint32_t shard = asker.shard_in_stage % shard_count;
+	const uint32_t home_count = per_shard + (shard < larger_shards);
+	const uint32_t homes_before = shard * per_shard + std::min(shard, larger_shards);
+	// On a shard that is nobody's home the asker starts at the first home node after it.
+	const uint32_t in_shard = home_count > 0 ? asker.position_in_shard % home_count : 0;
+	uint32_t index = (homes_before + in_shard + places_after) % total;
+	const uint32_t in_larger_shards = larger_shards * (per_shard + 1);
+	if (index < in_larger_shards)
+		return shards.first + (int32_t)(index / (per_shard + 1)) +
+			(int32_t)(index % (per_shard + 1)) * layout.S;
+	index -= in_larger_shards;
+	return shards.first + (int32_t)(larger_shards + index / per_shard) + (int32_t)(index % per_shard) * layout.S;
 }
 
-// `rotation_offset` counts through the nodes by home, shard by shard. For a stored value it counts through the nodes
-// that store it by the layout.
-uint64_t Placement::start_key_for(const Candidates &candidates, uint32_t rotation_offset) const
+uint64_t Placement::start_key_for(const Candidates &candidates, const AskerPlace &asker, uint32_t places_after) const
 {
 	if (candidates.tables_of_stage != no_stage || candidates.weights_of_shard != no_shard) {
 		const std::span<const int32_t> nodes = candidates.tables_of_stage != no_stage
@@ -321,14 +338,15 @@ uint64_t Placement::start_key_for(const Candidates &candidates, uint32_t rotatio
 		if (nodes.empty())
 			return 0;
 		const CandidateListId first = list_from(candidates, list_of(CandidateGroup::producers));
-		return encode_key({ .list = first, .node = nodes[rotation_offset % nodes.size()] });
+		return encode_key(
+			{ .list = first, .node = nodes[(asker.position_in_stage + places_after) % nodes.size()] });
 	}
 	const bool has_producers = candidates.producer_shards.first < candidates.producer_shards.end;
 	const CandidateGroup group = has_producers ? CandidateGroup::producers : CandidateGroup::consumers;
 	const Candidates::ShardRange &shards = shards_in(candidates, group);
 	if (shards.first >= shards.end)
 		return 0;
-	const int32_t node = home_node_at(shards, rotation_offset);
+	const int32_t node = home_node_at(shards, asker, places_after);
 	return encode_key({ .list = list_of(group, layout.home_shard(node), ListedAs::home), .node = node });
 }
 

@@ -78,12 +78,14 @@ public:
 	bool can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
 
 	// ---- the value's candidates; for the log backfill, the nodes that may store this stage's log
-	// Where this node starts among equal candidates, so that different askers ask different nodes: its position
-	// among its stage's nodes. For the log backfill and for ranges of weights or tables the step or range is added,
-	// so that consecutive ones are asked of different nodes.
+	// How far past its own place this node starts for the value: for the log backfill and for ranges of weights
+	// or tables the step or the range, so that consecutive ones are asked of different nodes; 0 for another value.
+	uint32_t places_after(const MissingValue &missing_value) const;
+	// Where this node starts among equal candidates that are in no order of their own, so that different askers
+	// ask different nodes: its position among its stage's nodes, and places_after.
 	uint32_t rotation_offset(const MissingValue &missing_value) const;
 	// Where this node starts among the nodes of a stage whose logs are equally far (PeerLogProgress::find_holder):
-	// the home node of that stage at this node's rotation_offset.
+	// Placement::home_node_at for this node's place and places_after.
 	int32_t own_start_node(const MissingValue &missing_value, int stage) const;
 	// The producer that this node asks first for the value (Placement::counterpart). no_node: there is none, or
 	// none comes first, as for the log backfill. is_stand_in: with failed nodes counted in, the counterpart would
@@ -138,8 +140,8 @@ public:
 	std::vector<int32_t> all_candidates(const MissingValue &missing_value) const;
 
 private:
-	int own_stage() const;               // no_stage: this node is on no shard
-	uint32_t position_in_stage() const;  // this node's index among its stage's nodes
+	int own_stage() const;                         // no_stage: this node is on no shard
+	Placement::AskerPlace place_in_stage() const;  // where this node is among its stage's nodes
 	bool is_other_node(int32_t endpoint) const { return env_.layout.is_node(endpoint) && endpoint != env_.id; }
 	void update_progress_of(PeerLogProgress &log_progress, int32_t node, uint64_t now) const;
 	bool holds(int32_t endpoint, const PeerRecord &peer, const ValueName &name, uint64_t now) const;

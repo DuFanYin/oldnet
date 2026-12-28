@@ -269,6 +269,71 @@ TEST(placement_pairs_only_the_nodes_present)
 }
 
 // The changes are moves, former shards, extra shards and failures.
+// Where a node at home is among its stage's nodes.
+Placement::AskerPlace place_at_home(const Placement &placement, int32_t node)
+{
+	const Layout &layout = placement.layout;
+	const int32_t home = layout.home_shard(node);
+	const uint32_t position_in_shard = placement.position_in_listed_nodes(home, node);
+	return { .shard_in_stage = (uint32_t)layout.rank(home),
+		.position_in_shard = position_in_shard,
+		.position_in_stage = placement.count_listed_before(layout.stage(home), home) + position_in_shard };
+}
+
+TEST(placement_starts_an_asker_on_the_shard_of_its_rank_at_its_own_position)
+{
+	// Shards 0 to 3 are the home of three nodes each, shards 4 to 8 of two: the stages have 9, 7 and 6 nodes.
+	const Layout nine_shards = make_block_layout(3, 3, 22, 3);
+	const Graph graph(nine_shards, make_config(nine_shards));
+	const Placement placement(graph);
+	for (int stage = 0; stage < 3; stage++) {
+		const Candidates::ShardRange shards{ .first = stage * 3, .end = stage * 3 + 3 };
+		const std::vector<int32_t> homes = nodes_of_stage(placement, stage);
+		for (int32_t asker = 0; asker < nine_shards.N; asker++) {
+			const Placement::AskerPlace place = place_at_home(placement, asker);
+			const std::vector<int32_t> on_shard = placement.listed_nodes(
+				nine_shards.shard(stage, nine_shards.rank(nine_shards.home_shard(asker))));
+			const int32_t start = placement.home_node_at(shards, place, 0);
+			CHECK(start == on_shard[(size_t)(asker / nine_shards.S) % on_shard.size()],
+				std::format("asker {} starts at {} in stage {}", asker, start, stage));
+			// One place after another, it comes to every home node of the stage once, in their order.
+			std::vector<int32_t> round;
+			for (uint32_t places_after = 0; places_after < homes.size(); places_after++)
+				round.push_back(placement.home_node_at(shards, place, places_after));
+			std::rotate(round.begin(), std::find(round.begin(), round.end(), homes.front()), round.end());
+			CHECK(round == homes && placement.home_node_at(shards, place, (uint32_t)homes.size()) == start,
+				std::format("asker {} in stage {}", asker, stage));
+		}
+	}
+	// Shard 4 alone, the home of nodes 4 and 13: an asker's position on its own shard's list, whatever its shard.
+	const Candidates::ShardRange one_shard{ .first = 4, .end = 5 };
+	const auto start_of = [&](int32_t asker, uint32_t places_after) {
+		return placement.home_node_at(one_shard, place_at_home(placement, asker), places_after);
+	};
+	CHECK(start_of(0, 0) == 4 && start_of(9, 0) == 13 && start_of(18, 0) == 4 && start_of(8, 0) == 4 &&
+		start_of(8, 1) == 13 && start_of(17, 0) == 13);
+}
+
+TEST(placement_starts_askers_as_one_number_would_where_every_shard_has_as_many_nodes)
+{
+	// Two stages of two shards and three nodes a shard: an asker's position in its stage, counted on through the
+	// other stage's nodes, gives the same node.
+	const Layout even = make_block_layout(2, 2, 12, 1);
+	const Graph graph(even, make_config(even));
+	const Placement placement(graph);
+	for (int stage = 0; stage < 2; stage++)
+		for (int32_t asker = 0; asker < even.N; asker++)
+			for (uint32_t places_after = 0; places_after < 8; places_after++) {
+				const Placement::AskerPlace place = place_at_home(placement, asker);
+				const uint32_t number = place.position_in_stage + places_after;
+				const int32_t expected =
+					even.shard(stage, (int)(number / 3 % 2)) + (int32_t)(number % 3) * even.S;
+				CHECK(placement.home_node_at({ .first = stage * 2, .end = stage * 2 + 2 }, place,
+					      places_after) == expected,
+					std::format("asker {} in stage {}, {} after", asker, stage, places_after));
+			}
+}
+
 TEST(placement_equals_plain_lists_after_random_changes)
 {
 	const Layout layout = make_block_layout(3, 2, 32, 2);
@@ -345,7 +410,11 @@ TEST(placement_equals_plain_lists_after_random_changes)
 				one_by_one.push_back(*key);
 			uint64_t start_key = 0;
 			if (one_of(2))
-				start_key = placement.start_key_for(candidates, (uint32_t)one_of(1000));
+				start_key = placement.start_key_for(candidates,
+					{ .shard_in_stage = (uint32_t)one_of(8),
+						.position_in_shard = (uint32_t)one_of(8),
+						.position_in_stage = (uint32_t)one_of(1000) },
+					(uint32_t)one_of(8));
 			else if (!keys.empty())
 				start_key = keys[(size_t)one_of((int)keys.size())] + (uint64_t)one_of(2);
 			Placement::CandidateCursor cursor;

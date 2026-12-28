@@ -152,29 +152,34 @@ int Holders::own_stage() const
 }
 
 // The nodes of the stage are counted shard by shard, each shard's in the order of Placement::listed_nodes. This node
-// counts at its home shard if that is in this stage, else at the shard it is on. Its id would not spread the askers of
-// a shard: the ids of a shard's home nodes are all equal modulo the number of shards.
-uint32_t Holders::position_in_stage() const
+// counts at its home shard if that is in this stage, else at the shard it is on; on no shard, at its home. Its id
+// would not spread the askers of a shard: the ids of a shard's home nodes are all equal modulo the number of shards.
+Placement::AskerPlace Holders::place_in_stage() const
 {
-	const int stage = own_stage();
-	if (stage == no_stage)
-		return (uint32_t)env_.id;
 	const int32_t home = env_.layout.home_shard(env_.id);
+	const int stage = own_stage() != no_stage ? own_stage() : env_.layout.stage(home);
 	const int32_t listed_shard = env_.layout.stage(home) == stage ? home : hosted_shard_.current_shard();
-	return placement_.count_listed_before(stage, listed_shard) +
-		placement_.position_in_listed_nodes(listed_shard, env_.id);
+	const uint32_t position_in_shard = placement_.position_in_listed_nodes(listed_shard, env_.id);
+	return { .shard_in_stage = (uint32_t)env_.layout.rank(listed_shard),
+		.position_in_shard = position_in_shard,
+		.position_in_stage = placement_.count_listed_before(stage, listed_shard) + position_in_shard };
+}
+
+uint32_t Holders::places_after(const MissingValue &missing_value) const
+{
+	const bool one_of_several = missing_value.is_for_log || is_stored_object(missing_value.name);
+	return one_of_several ? (uint32_t)missing_value.name.step : 0;
 }
 
 uint32_t Holders::rotation_offset(const MissingValue &missing_value) const
 {
-	const bool one_of_several = missing_value.is_for_log || is_stored_object(missing_value.name);
-	return position_in_stage() + (one_of_several ? (uint32_t)missing_value.name.step : 0);
+	return place_in_stage().position_in_stage + places_after(missing_value);
 }
 
 int32_t Holders::own_start_node(const MissingValue &missing_value, int stage) const
 {
 	const Candidates::ShardRange shards{ .first = stage * env_.layout.P, .end = (stage + 1) * env_.layout.P };
-	return placement_.home_node_at(shards, rotation_offset(missing_value));
+	return placement_.home_node_at(shards, place_in_stage(), places_after(missing_value));
 }
 
 int32_t Holders::counterpart(const MissingValue &missing_value) const
@@ -203,7 +208,7 @@ void Holders::add_if_new(std::vector<int32_t> &nodes, int32_t endpoint) const
 std::vector<int32_t> Holders::candidates_from_own_offset(const MissingValue &missing_value) const
 {
 	const Candidates candidates = candidates_of(missing_value);
-	const uint64_t begin = placement_.start_key_for(candidates, rotation_offset(missing_value));
+	const uint64_t begin = placement_.start_key_for(candidates, place_in_stage(), places_after(missing_value));
 	std::vector<int32_t> nodes;
 	size_t before_wrap = 0;  // how many of them come before the wrap
 	Placement::CandidateCursor cursor;
@@ -359,7 +364,7 @@ Holders::NextCandidate Holders::next_in_round(
 	const MissingValue &missing_value, const FetchState &fetch, Search search, uint64_t now) const
 {
 	const Candidates candidates = candidates_of(missing_value);
-	const uint64_t begin = placement_.start_key_for(candidates, rotation_offset(missing_value));
+	const uint64_t begin = placement_.start_key_for(candidates, place_in_stage(), places_after(missing_value));
 	const auto take_or_wait = [&](int32_t node, const Placement::CandidateCursor &before,
 					  const Placement::CandidateCursor &past) {
 		if (has_slot_for(node, missing_value, now))

@@ -92,13 +92,24 @@ public:
 	// started yet starts at `start_key`.
 	std::optional<int32_t> advance_cursor(
 		const Candidates &candidates, CandidateCursor &cursor, uint64_t start_key) const;
-	// The node, among those at home on `shards`, that the asker with index `offset` among its peers starts at. They
-	// are counted shard by shard, each shard's by id, and round again. Only the first N / S home nodes of a shard
-	// are counted. There must be at least one shard.
-	int32_t home_node_at(const Candidates::ShardRange &shards, uint32_t offset) const;
-	// Where the asker with index `rotation_offset` among its peers starts its round, which spreads the askers over
-	// the candidates. It need not be a candidate's key: the round starts at the first key from it on.
-	uint64_t start_key_for(const Candidates &candidates, uint32_t rotation_offset) const;
+	// Where an asker is among its stage's nodes: on which of the stage's shards it is listed, where on that shard's
+	// list (position_in_listed_nodes), and where in the stage's lists taken one after another (count_listed_before
+	// its shard, and its position on the shard's).
+	struct AskerPlace {
+		uint32_t shard_in_stage = 0, position_in_shard = 0, position_in_stage = 0;
+	};
+	// The node, among those at home on `shards`, that an asker starts at. It is on the shard as far into `shards`
+	// as the asker's shard is into its stage, and as far into that shard's home nodes as the asker is into its own
+	// shard's list, each counted round again where there are fewer. From there it is `places_after` home nodes on:
+	// shard by shard, each shard's by id, and round again. So askers of one shard start on one shard, at different
+	// nodes while it has as many, and no shard gets the askers of two while the stages have as many shards. There
+	// must be at least one shard.
+	int32_t home_node_at(
+		const Candidates::ShardRange &shards, const AskerPlace &asker, uint32_t places_after) const;
+	// Where an asker starts its round, which spreads the askers over the candidates: at home_node_at, or for a
+	// stored value at the node `places_after` its position in the stage among the nodes that store it by the
+	// layout. It need not be a candidate's key: the round starts at the first key from it on.
+	uint64_t start_key_for(const Candidates &candidates, const AskerPlace &asker, uint32_t places_after) const;
 
 	// Memory budget, as it is expected: each node with one shard it left and one it stores beyond the layout, both
 	// listed by node and by shard. A node with more takes more; how many shards it stores beyond the layout has no
