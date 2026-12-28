@@ -10,16 +10,16 @@
 
 namespace planning {
 
-// gbs: the bandwidth of the device's memory, GB/s (0: unknown, reads are taken as free).
+// memory_gbs: the bandwidth of the device's memory, GB/s (0: unknown, reads are taken as free).
 struct Speeds {
 	device::NetworkSpec net;
-	double gbs = 0;
+	double memory_gbs = 0;
 };
 
 // Milliseconds the memory takes to read `bytes` bytes (0 if its bandwidth is unknown).
 inline double read_ms(const Speeds &speeds, uint64_t bytes)
 {
-	return speeds.gbs > 0 ? (double)bytes / (speeds.gbs * 1e6) : 0;
+	return speeds.memory_gbs > 0 ? (double)bytes / (speeds.memory_gbs * 1e6) : 0;
 }
 
 // Milliseconds that an all-reduce takes the busiest node (protocol::AllreduceLoad). The link carries each way at its

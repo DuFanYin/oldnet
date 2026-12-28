@@ -26,14 +26,15 @@ TEST(model_on_layout_takes_each_stages_times_and_values_from_the_profile)
 		   "stage_ms 100,80\nstage_ops_ms 10,5\nstage_token_ms 8,7\nshard_mb 105.5\n";
 	SimulateOptions options;
 	options.G = 2, options.P = 2;
-	read_profile(options.config.model, path);
+	read_model_profile(options.config.model, path);
 	std::filesystem::remove(path);
 	const auto sim = build(options, 1);
 	const ModelOnLayout &model = sim->env.model;
 	const auto near = [](double a, double b) { return std::abs(a - b) < 1e-3; };
 	CHECK(model.shape.stages[0].allreduces == (std::vector<AllreduceBytes>{ { 0, 8192 }, { 512, 32 } }) &&
 		model.shape.stages[1].allreduces == (std::vector<AllreduceBytes>{ { 0, 100 } }));
-	CHECK(model.hands_off(0) && !model.hands_off(1) && model.shape.stages[0].weights_bytes == 105500000);
+	CHECK(model.hands_off_last_sum(0) && !model.hands_off_last_sum(1) &&
+		model.shape.stages[0].weights_bytes == 105500000);
 	CHECK(near(model.compute_stretch_ns(0, 1) * 4, 110e6) && near(model.compute_stretch_ns(1, 1) * 2, 85e6) &&
 		near(model.compute_stretch_ns(0, 3) * 4, 126e6));
 }
@@ -63,7 +64,7 @@ TEST(model_on_layout_refuses_a_profile_with_an_invalid_number)
 	const auto read = [&](const std::string &line) {
 		std::ofstream(path) << "stages 2\n" << line << "\n";
 		FakeModel model;
-		read_profile(model, path);
+		read_model_profile(model, path);
 		return model;
 	};
 	const std::vector<std::string> refused = {
@@ -89,7 +90,7 @@ TEST(model_on_layout_refuses_a_profile_with_an_invalid_number)
 	CHECK(read("step_ms 97.009").step_ms == 97.009);
 	CHECK(read("step_ms 12").step_ms == 12);
 	CHECK(read("vocab 248320").vocab_size == 248320);
-	CHECK(read("stage_ms 16.0,15.8,0").stage_ms == (std::vector<double>{ 16.0, 15.8, 0 }));
+	CHECK(read("stage_ms 16.0,15.8,0").stage_read_ms == (std::vector<double>{ 16.0, 15.8, 0 }));
 	CHECK(read("allreduce 1 512 32").stage_allreduces[1] == (std::vector<AllreduceBytes>{ { 512, 32 } }));
 	std::filesystem::remove(path);
 }
@@ -99,15 +100,15 @@ TEST(model_on_layout_refuses_a_profile_of_another_number_of_stages)
 	SimulateOptions options;
 	options.G = 3;
 	options.P = 2;
-	options.config.model.stage_ms = { 260, 250, 270 };
+	options.config.model.stage_read_ms = { 260, 250, 270 };
 	CHECK(build(options, 1)->env.model.compute_stretch_ns(1, 1) <
 		build(options, 1)->env.model.compute_stretch_ns(2, 1));
 	options.G = 2;
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
 
 	// Each list of times by stage alone.
-	for (std::vector<double> FakeModel::*const times : { &FakeModel::stage_ms, &FakeModel::stage_ops_ms,
-		     &FakeModel::stage_token_ms, &FakeModel::stage_tail_ms }) {
+	for (std::vector<double> FakeModel::*const times : { &FakeModel::stage_read_ms, &FakeModel::stage_ops_ms,
+		     &FakeModel::stage_token_ms, &FakeModel::stage_after_output_ms }) {
 		options.config.model = {};
 		options.config.model.*times = { 5, 5 };
 		CHECK(build(options, 1) != nullptr);

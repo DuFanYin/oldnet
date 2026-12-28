@@ -28,7 +28,7 @@ struct DeviceOption {
 };
 inline constexpr DeviceOption device_options[] = {
 	{ "mem-mb", false, [](DeviceSpec &d, double x) { d.memory = (uint64_t)(x * 1048576); } },
-	{ "mem-gbs", false, [](DeviceSpec &d, double x) { d.gbs = x; } },
+	{ "mem-gbs", false, [](DeviceSpec &d, double x) { d.memory_gbs = x; } },
 	{ "storage-mbs", true, [](DeviceSpec &d, double x) { d.storage.mbs = x; } },
 	{ "storage-ms", true, [](DeviceSpec &d, double x) { d.storage.ms = x; } },
 	{ "storage-gb", true, [](DeviceSpec &d, double x) { d.storage.gb = x; } },

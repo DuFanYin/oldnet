@@ -41,9 +41,9 @@ struct NetBench : EndpointHost {
 	}
 	// Every node has a process that runs, except those that are off. A datagram that arrives is recorded by the tag
 	// in its first bytes.
-	bool is_powered(int node) const override { return !off.contains(node); }
+	bool has_process(int node) const override { return !off.contains(node); }
 	bool is_running(int node) const override { return !off.contains(node); }
-	bool has_started(int) const override { return true; }
+	bool can_take_datagrams(int) const override { return true; }
 	bool knows_address(int, int) const override { return false; }
 	void record_address(int, int) override {}
 	void deliver(int to, int, std::vector<char> &&bytes) override
@@ -54,8 +54,8 @@ struct NetBench : EndpointHost {
 	void run_until(uint64_t until)
 	{
 		while (const std::optional<Event> event = events.take_next(until))
-			if (event->kind == EventKind::call)
-				events.take_call(event->call_slot)();
+			if (event->kind == EventKind::callback)
+				events.take_callback(event->callback_slot)();
 			else
 				net.on_event(*event);
 		events.now = until;

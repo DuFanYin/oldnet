@@ -28,16 +28,16 @@ private:
 	void evict(size_t max_kept_bytes);
 };
 
-// An op takes the device as long as its slowest resource: its compute, or its cold bytes at the memory's bandwidth, gbs
-// bytes a ns (0: the memory is not modelled). What running an op alone costs the host comes on top. So it is for work
-// outside a graph too.
+// An op takes the device as long as its slowest resource: its compute, or its cold bytes at the memory's bandwidth,
+// memory_gbs bytes a ns (0: the memory is not modelled). What running an op alone costs the host comes on top. So it is
+// for work outside a graph too.
 struct Roofline {
 	uint64_t total_ns = 0;
 	uint64_t memory_ns = 0;  // of the cold bytes alone
 };
-inline Roofline roofline(uint64_t compute_ns, uint64_t single_op_ns, uint64_t cold_bytes, double gbs)
+inline Roofline roofline(uint64_t compute_ns, uint64_t single_op_ns, uint64_t cold_bytes, double memory_gbs)
 {
-	const uint64_t memory_ns = gbs > 0 ? (uint64_t)((double)cold_bytes / gbs) : 0;
+	const uint64_t memory_ns = memory_gbs > 0 ? (uint64_t)((double)cold_bytes / memory_gbs) : 0;
 	return { .total_ns = single_op_ns + std::max(compute_ns, memory_ns), .memory_ns = memory_ns };
 }
 

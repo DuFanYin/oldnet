@@ -19,10 +19,11 @@
 // - caught_up: from when every shard has a node that computes until each has one at the last step made. It also begins
 //   when a request goes on although all nodes of a shard are behind by more than the current step. Due: for each step
 //   the shard furthest behind lacks, the step's time or the time to write its log, whichever is longer; one more step
-//   for each stage after the first; and more while storages take in copies (copying_s).
+//   for each stage after the first; and more while storages take in copies (min_step_beside_copies_s).
 // - resumed: from then until the last stage has made one more step. Due: a step through every stage and the head; after
 //   a catch-up, the log writes that the step waits for (max_unwritten_steps steps); and with kept asks off, half a
-//   round of asking on every stage (RecoveryRates::ask_round_s). That half round is an allowance, not the exact wait.
+//   round of asking on every stage (RecoveryRates::lone_value_delay_s). That half round is an allowance, not the exact
+//   wait.
 // - steady: the steps of one token after that, until something is lost or the request ends. Due: each a step through
 //   every stage and the head, and more while storages take in copies.
 // - refilled: a node pulls anything else, until its storage has it all: a further copy of its shard's weights, and the
@@ -67,8 +68,8 @@ public:
 		int shard = protocol::no_shard;
 		uint32_t request = 0;   // (0: none)
 		double ended_at_s = 0;  // when it ended, from the run's start
-		double took_s = 0;
-		double due_s = 0;  // how long it was due to take
+		double took_s = 0;      // for a core: how long it was busy
+		double due_s = 0;       // how long it was due to take; for a core: the time that was looked at
 
 		double ratio_to_due() const { return took_s / due_s; }
 	};
@@ -80,14 +81,16 @@ public:
 	{
 	}
 
-	// After an input of a node's process. made: one of its KV caches is at another step than before.
-	void on_input_handled(int node, bool made);
+	// After an input of a node's process. has_kv_cache_step_changed: one of its KV caches is at another step than
+	// before.
+	void on_input_handled(int node, bool has_kv_cache_step_changed);
 	// Once a second: the connected nodes, whether they can compute a request, and the requests that should make
 	// progress.
-	void on_second(const std::vector<int> &connected_nodes, bool feasible, const std::set<uint32_t> &requests);
+	void on_second(
+		const std::vector<int> &connected_nodes, bool feasible, const std::set<uint32_t> &requests_to_progress);
 	// A node sent bytes that go ahead of weights or beside them: everything except weights and tables.
-	void on_sent(int from, size_t bytes);
-	// The run is over: ends the walks under way and measures the cores.
+	void on_sent_ahead_of_weights(int from, size_t bytes);
+	// The run is over: ends the steady steps under way and measures the cores.
 	void on_run_end();
 
 	std::vector<std::string> find_slow_parts() const;  // a line for each slow part, those under way included
@@ -123,10 +126,10 @@ private:
 	// ---- the weights: pulls, and storages being refilled
 
 	// Bytes that come as fast as the links and storages allow, beside the other transfers.
-	struct Transfer {
+	struct ExpectedTransfer {
 		double total_bytes = 0;
-		double remaining_bytes = 0;  // those that could not have come yet
-		double due_s = 0;            // the time the others needed
+		double bytes_not_due = 0;  // those that could not have come yet
+		double due_s = 0;          // the time the others needed
 
 		void advance(double arrived_bytes, double seconds);
 		double total_due_s(double answer_s) const;
@@ -134,10 +137,10 @@ private:
 	struct Pull {
 		int node = protocol::no_node;
 		int shard = protocol::no_shard;
-		Transfer weights;
+		ExpectedTransfer weights;
 		double took_s = 0;  // the time in which a node could give them
 		// Its shard waits for this copy, as last looked at. The time only runs while that is so.
-		bool is_first = false;
+		bool is_first_copy = false;
 		// False for a pull that was under way while timing was stopped. It is not reported, but it still takes
 		// its share of the storages.
 		bool is_timed = true;
@@ -154,7 +157,7 @@ private:
 		// Shards' weights and stages' tables, each named by its range 0, in the order in which it pulls them.
 		std::vector<protocol::ValueName> objects;
 		std::vector<protocol::ValueName> missing;  // of these, those not in its storage, as last looked at
-		Transfer copies;
+		ExpectedTransfer copies;
 		double took_s = 0;  // the time in which a node could give what it was pulling
 	};
 	// By provider: the bytes for each of the nodes that take from it.
@@ -197,31 +200,31 @@ private:
 	struct RecoveringRequest {
 		RecoveryPhase phase = RecoveryPhase::waiting;  // waiting: until every shard has a node that computes
 		uint64_t since = 0;
-		int32_t target_step = protocol::before_first_step;  // the last step made when the phase began
+		int32_t last_step_at_start = protocol::before_first_step;  // the last step made when the phase began
 		double due_s = 0;
 	};
-	void update_computed_shards();
+	void update_loaded_shards();
 	void start_catching_up_if_behind(uint32_t request);
 	bool is_behind(uint32_t request) const;
 	void start_catching_up(uint32_t request, RecoveringRequest &recovering);
-	void start_step(uint32_t request, RecoveringRequest &recovering);
+	void start_step(uint32_t request, RecoveringRequest &recovering, bool has_caught_up);
 	void record_recovery_step(int node, uint32_t request, RecoveringRequest &recovering);
 
 	// ---- a request that goes on with nothing lost: its steps of one token, in a row
 
-	struct Walk {
+	struct SteadySteps {
 		uint64_t since = 0;    // when the first step ended
 		uint64_t last_at = 0;  // when the last step ended
 		int32_t first_step = protocol::no_step;
 		int32_t last_step = protocol::no_step;
 		double due_s = 0;
 	};
-	void record_walk_step(uint32_t request, int32_t last_step);
-	void end_walk(uint32_t request);
+	void record_steady_step(uint32_t request, int32_t last_step);
+	void end_steady_steps(uint32_t request);
 
 	// ---- how long a step is due to take on the current nodes
 
-	struct ComputingNode {
+	struct LoadedNode {
 		int node;
 		int shard;
 	};
@@ -229,24 +232,23 @@ private:
 		MissingData missing;
 		std::set<int> takers;
 	};
-	std::vector<ComputingNode> computing_nodes() const;
+	std::vector<LoadedNode> nodes_with_loaded_shard() const;
 	std::vector<int32_t> farthest_step_by_shard(uint32_t request) const;
 	const RecoveryRates::Step &step_rates(uint32_t request, int32_t step) const;
 	double all_stages_step_s(uint32_t request, int32_t step) const;
 	double catch_up_step_s(uint32_t request, int32_t step) const;
-	double shared_among_requests(double step_s) const;
-	std::vector<int> pacing_kinds() const;
+	double with_requests_taking_turns_s(double step_s) const;
+	std::vector<int> pacing_device_kinds() const;
 	std::vector<double> send_count_by_stage() const;
-	double copying_s(double log_s) const;
-	double copying_with_rows_s(double log_s) const;
+	double min_step_beside_copies_s(const Copies &copies, double log_s, int steps_per_piece) const;
 	Copies copies_under_way() const;
-	bool do_rows_wait_for(const Copies &copies) const;
+	bool do_table_rows_wait_for(const Copies &copies) const;
 
 	// ---- the cores, while a request goes on
 
 	struct CoreShare {  // a span of time, and how much of it the protocol and the kernel took
 		double seconds = 0;
-		double took_s = 0;
+		double busy_s = 0;
 	};
 	struct CoreUse {
 		uint64_t life = 0;  // as of the last second
@@ -272,9 +274,9 @@ private:
 	const RecoveryRates rates_;
 
 	// As of the last second.
-	std::vector<int> connected_nodes_;        // the connected nodes (empty: nothing is timed)
-	std::set<int> running_;                   // the running nodes
-	std::set<uint32_t> unfinished_requests_;  // those that should make progress
+	std::vector<int> connected_nodes_;         // the connected nodes (empty: nothing is timed)
+	std::set<int> running_;                    // the running nodes
+	std::set<uint32_t> requests_to_progress_;  // those that should make progress
 
 	std::map<int, WatchedNode> watched_nodes_;
 	std::map<int, VacantShard> vacant_shards_;  // by shard
@@ -282,10 +284,10 @@ private:
 	std::map<int, Refill> refills_;  // by node
 	// By node: the bytes it sent ahead of weights that its uplink has yet to carry.
 	std::map<int, double> queued_uplink_bytes_;
-	uint64_t advanced_until_ = 0;           // the transfers are worked out up to here (advance_transfers)
-	bool is_every_shard_computed_ = false;  // every shard has a node that computes, as last looked at
+	uint64_t advanced_until_ = 0;         // the transfers are worked out up to here (advance_transfers)
+	bool is_every_shard_loaded_ = false;  // every shard has a node that has it loaded, as last looked at
 	std::map<uint32_t, RecoveringRequest> recovering_;  // by request
-	std::map<uint32_t, Walk> walks_;
+	std::map<uint32_t, SteadySteps> steady_steps_;
 	std::map<int, CoreUse> core_uses_;  // by node
 };
 

@@ -40,27 +40,27 @@ double uniform_between(Rng &rng, double min, double max) { return min + (max - m
 // ---- the faults
 
 // What brings about a decision that nothing brings about by itself.
-enum class Cause {
+enum class DecisionCause {
 	none,
-	shard_back,      // every node of a shard starts again or is killed: the shard's KV caches are lost
-	shard_lost,      // every node of a shard is killed
-	requester_away,  // a requester is away while another request waits behind its own
+	shard_caches_lost,  // every node of a shard starts again or is killed: the shard's KV caches are lost
+	shard_killed,       // every node of a shard is killed
+	requester_away,     // a requester is away while another request waits behind its own
 	// Two halves of the nodes are cut from each other, and each computes a request of its own.
 	halves_apart,
 };
 struct Aim {
 	const char *moment;
 	int max_nth;  // the fault takes one of the first max_nth such moments, or of as many as can come
-	Cause cause = Cause::none;
+	DecisionCause cause = DecisionCause::none;  // what else has to happen, or no such moment may come
 };
 constexpr Aim aims[] = {
 	{ "before-begin", 2 },
 	{ "after-begin", 2 },
-	{ "before-begin", 2, Cause::requester_away },
-	{ "after-evict", 2, Cause::halves_apart },
-	{ "after-replay", 3, Cause::shard_back },
-	{ "after-replay", 3, Cause::shard_lost },
-	{ "after-leave", 2, Cause::shard_lost },
+	{ "before-begin", 2, DecisionCause::requester_away },
+	{ "after-evict", 2, DecisionCause::halves_apart },
+	{ "after-replay", 3, DecisionCause::shard_caches_lost },
+	{ "after-replay", 3, DecisionCause::shard_killed },
+	{ "after-leave", 2, DecisionCause::shard_killed },
 	{ "before-done", 2 },
 	{ "after-done", 2 },
 };
@@ -87,21 +87,24 @@ private:
 	int pick(int count) { return (int)(rng_.next() % (uint64_t)count); }
 	bool one_in(double count) { return rng_.uniform() * count < 1; }
 	// Every octave is equally likely.
-	double octave(double min, double max) { return min * std::pow(max / min, rng_.uniform()); }
+	double log_uniform(double min, double max) { return min * std::pow(max / min, rng_.uniform()); }
 	std::string pick_requester() { return std::format("r{}", pick(options_.requesters())); }
 	std::string pick_shard() { return std::format("s{}", pick(shards_)); }
 	std::string some_nodes(int max) { return std::format("~{}", 1 + pick(std::max(1, max))); }
 	// How many requests end with all their tokens. One requester gives up a request that is not done when it asks
 	// the next.
-	int done_request_count() const { return options_.one_requester && options_.every >= 0 ? 1 : options_.requests; }
+	int done_request_count() const
+	{
+		return options_.one_requester && options_.gap_after_start_s >= 0 ? 1 : options_.requests;
+	}
 	int max_moment_count(Decision decision) const;
 	FaultTime draw_time(double share = 1.1);
 
 	bool can_have_a_waiting_request() const;
-	void draw_second_request(bool has_to_wait);
+	void draw_second_request(bool second_has_to_wait);
 	void draw_anywhere();
 	void draw_aimed(const Aim &aim);
-	void draw_cause(Cause cause);
+	void draw_cause(DecisionCause cause);
 	void strike(const std::string &whom, const FaultTime &time);
 	void strike_requester(const std::string &requester, const FaultTime &time, double min_s = 0);
 	void cut(const std::string &whom, const FaultTime &time);
@@ -117,11 +120,12 @@ private:
 void FaultDraw::draw_all()
 {
 	std::vector<const Aim *> drawn;  // nullptr: anywhere
-	const int faults = options_.longer ? 4 + pick(5) : 2 + pick(3);
+	const int faults = options_.is_longer_run ? 4 + pick(5) : 2 + pick(3);
 	for (int i = 0; i < faults; i++)
 		drawn.push_back(one_in(2) ? &aims[pick(std::size(aims))] : nullptr);
 	const auto needs_a_waiting_request = [](const Aim *aim) {
-		return aim && (aim->cause == Cause::requester_away || aim->cause == Cause::halves_apart);
+		return aim &&
+			(aim->cause == DecisionCause::requester_away || aim->cause == DecisionCause::halves_apart);
 	};
 	// In a run that has no such request, the fault falls anywhere.
 	if (!can_have_a_waiting_request())
@@ -140,26 +144,26 @@ bool FaultDraw::can_have_a_waiting_request() const
 {
 	if (options_.one_requester)
 		return false;
-	return !options_.given.contains("requests") || (options_.requests > 1 && options_.every >= 0);
+	return !options_.given.contains("requests") || (options_.requests > 1 && options_.gap_after_start_s >= 0);
 }
 
 // Two seeds in five have two requests: one after the other, or the second while the first goes on, so that it waits.
-// They have two requesters, or one that gives up the first request for the second. has_to_wait: a drawn fault needs a
-// second request that waits and has a requester of its own.
-void FaultDraw::draw_second_request(bool has_to_wait)
+// They have two requesters, or one that gives up the first request for the second. second_has_to_wait: a drawn fault
+// needs a second request that waits and has a requester of its own.
+void FaultDraw::draw_second_request(bool second_has_to_wait)
 {
 	const bool has_two = one_in(2.5);
-	const bool at_once = one_in(2);
+	const bool overlaps = one_in(2);
 	const bool of_one_requester = one_in(3);
-	if (options_.given.contains("requests") || !(has_two || has_to_wait))
+	if (options_.given.contains("requests") || !(has_two || second_has_to_wait))
 		return;
 	options_.requests = 2;
 	if (!options_.given.contains("n-gen"))
 		options_.n_gen = options_.n_gen * 3 / 5;
 	const double every = uniform_between(rng_, 0, 15);
-	if (!options_.given.contains("every") && (at_once || has_to_wait))
-		options_.every = every;
-	if (of_one_requester && !has_to_wait)
+	if (!options_.given.contains("every") && (overlaps || second_has_to_wait))
+		options_.gap_after_start_s = every;
+	if (of_one_requester && !second_has_to_wait)
 		options_.one_requester = true;
 }
 
@@ -214,7 +218,7 @@ void FaultDraw::draw_aimed(const Aim &aim)
 	const DecisionPoint point = *Moment::parse_moment_name(name);
 	const int max_nth = std::min(aim.max_nth, max_moment_count(point.decision));
 	const FaultTime time{ .moment = std::format("{}#{}", name, 1 + pick(max_nth)),
-		.after_s = octave(0.001, timeout_s_) };
+		.after_s = log_uniform(0.001, timeout_s_) };
 	const bool is_of_a_request = name.ends_with("begin") || name.ends_with("evict") || name.ends_with("done");
 	if (is_of_a_request && one_in(4)) {
 		strike_requester(pick_requester(), time);
@@ -236,26 +240,26 @@ void FaultDraw::draw_aimed(const Aim &aim)
 }
 
 // The shard and the time are drawn for every cause, so that the later draws do not depend on it.
-void FaultDraw::draw_cause(Cause cause)
+void FaultDraw::draw_cause(DecisionCause cause)
 {
 	const std::string shard = pick_shard();
 	const FaultTime time = draw_time(0.8);
 	switch (cause) {
-	case Cause::none:
+	case DecisionCause::none:
 		break;
-	case Cause::shard_back:
+	case DecisionCause::shard_caches_lost:
 		if (one_in(2))
-			add_fault("restart:" + shard + "/feasible", time, octave(0.1, 20));
+			add_fault("restart:" + shard + "/feasible", time, log_uniform(0.1, 20));
 		else
 			add_fault("kill:" + shard + "/feasible", time);
 		break;
-	case Cause::shard_lost:
+	case DecisionCause::shard_killed:
 		add_fault("kill:" + shard + "/feasible", time);
 		break;
-	case Cause::requester_away:
+	case DecisionCause::requester_away:
 		strike_requester("r0", draw_time(0.4), timeout_s_);
 		break;
-	case Cause::halves_apart:
+	case DecisionCause::halves_apart:
 		add_fault(
 			std::format("cut:~{},r1", nodes_ / 2), { "before-begin", 0.001 }, uniform_between(rng_, 5, 25));
 		break;
@@ -269,13 +273,13 @@ void FaultDraw::strike(const std::string &whom, const FaultTime &time)
 	if (kind < 0.25)
 		add_fault("kill:" + whom + "/feasible", time);
 	else if (kind < 0.5)
-		add_fault("restart:" + whom + "/feasible", time, octave(0.1, 20));
+		add_fault("restart:" + whom + "/feasible", time, log_uniform(0.1, 20));
 	else if (kind < 0.65)
-		add_fault("wipe:" + whom + "/feasible", time, octave(0.1, 20));
+		add_fault("wipe:" + whom + "/feasible", time, log_uniform(0.1, 20));
 	else if (kind < 0.75)
-		add_fault("stop:" + whom, time, octave(0.5, 20));
+		add_fault("stop:" + whom, time, log_uniform(0.5, 20));
 	else if (kind < 0.8)
-		add_fault("freeze:" + whom, time, octave(0.5, 20));
+		add_fault("freeze:" + whom, time, log_uniform(0.5, 20));
 	else
 		cut(whom, time);
 }
@@ -294,7 +298,7 @@ void FaultDraw::cut(const std::string &whom, const FaultTime &time)
 	for (int requester = 0; requester < options_.requesters(); requester++)
 		if (one_in(2))
 			(one_in(2) ? side : other_side) += std::format(",r{}", requester);
-	const double lasts_s = octave(0.5, 25);
+	const double lasts_s = log_uniform(0.5, 25);
 	if (one_in(2))
 		add_fault("cut:" + side, time, lasts_s);
 	else if (one_in(2))
@@ -308,7 +312,7 @@ void FaultDraw::cut(const std::string &whom, const FaultTime &time)
 // A requester is away for a while and comes back. /feasible is for nodes, so it does not apply.
 void FaultDraw::strike_requester(const std::string &requester, const FaultTime &time, double min_s)
 {
-	const double lasts_s = min_s > 0 ? min_s + uniform_between(rng_, 1, 15) : octave(0.5, 25);
+	const double lasts_s = min_s > 0 ? min_s + uniform_between(rng_, 1, 15) : log_uniform(0.5, 25);
 	if (one_in(2))
 		add_fault("stop:" + requester, time, lasts_s);
 	else
@@ -365,23 +369,23 @@ private:
 // The small layout, except for what was given.
 void SwitchDraw::set_shape()
 {
-	const SimulateOptions small = small_layout(base_.longer ? 160 : 40);
+	const SimulateOptions small = small_layout(base_.is_longer_run ? 160 : 40);
 	set("stages", options_.G, small.G);
 	set("shards-per-stage", options_.P, small.P);
 	set("replication", options_.replication, small.replication);
 	set("extra-nodes", options_.extra_nodes, small.extra_nodes);
 	set("shards-per-node", options_.shards_per_node, small.shards_per_node);
 	set("n-gen", options_.n_gen, small.n_gen);
-	if (base_.prefill || base_.chunks)
+	if (base_.has_long_prompt || base_.has_long_chunks)
 		set("prompt", options_.prompt, 256);
 	// The values of a chunk of this size have tens of pieces.
-	if (base_.chunks)
+	if (base_.has_long_chunks)
 		set("set chunk_len", options_.settings.chunk_len, 64);
 }
 
 void SwitchDraw::draw_hard()
 {
-	if (!base_.hard)
+	if (!base_.has_harsh_conditions)
 		return;
 	set("jitter-ms", options_.network.jitter_ms, 10);
 	if (base_.given.contains("slow"))
@@ -397,7 +401,7 @@ void SwitchDraw::draw_switches()
 	Rng switches = source(0x7377);
 	const double dup = draw_switch(switches, 0.3, 0.01, 0.1);
 	const double late = draw_switch(switches, 0.3, 0.005, 0.03);
-	const double forgotten_answer = draw_switch(switches, 0.5, 0.2, 1);
+	const double dropped_step_answer = draw_switch(switches, 0.5, 0.2, 1);
 	const double cb_ms = uniform_between(switches, 0, 5);
 	const bool has_memory_bound = switches.uniform() < 0.5;
 	// A third of the seeds lose packets in bursts of 20 to 300 ms on average (NetworkConfig::burst_ms), as when a
@@ -405,10 +409,10 @@ void SwitchDraw::draw_switches()
 	const double burst_ms = draw_switch(switches, 0.3, 20, 300);
 	set("dup", options_.network.duplicate_rate, dup);
 	set("late", options_.network.late_rate, late);
-	set("late-cb", options_.config.bugs.forgotten_answer_rate, forgotten_answer);
+	set("late-cb", options_.config.bugs.dropped_step_answer_rate, dropped_step_answer);
 	set("cb-ms", options_.config.model.max_callback_delay_ms, cb_ms);
 	// A node's 200 MiB. Not with chunks of 64 tokens: such a step takes more.
-	set("mem-mb", options_.device.memory, has_memory_bound && !base_.chunks ? 200u << 20 : 0);
+	set("mem-mb", options_.device.memory, has_memory_bound && !base_.has_long_chunks ? 200u << 20 : 0);
 	set("burst-ms", options_.network.burst_ms, burst_ms);
 }
 
@@ -425,9 +429,9 @@ void SwitchDraw::draw_storage()
 void SwitchDraw::draw_loss()
 {
 	Rng losses = source(0x6c73);
-	if (base_.hard)
+	if (base_.has_harsh_conditions)
 		set("loss", options_.network.loss, 0.05);
-	else if (base_.chunks)
+	else if (base_.has_long_chunks)
 		set("loss", options_.network.loss, draw_switch(losses, 0.5, 0.005, 0.03));
 }
 
@@ -437,7 +441,7 @@ void SwitchDraw::draw_own_bytes()
 {
 	Rng own = source(0x6f77);
 	if (own.uniform() < 0.5)
-		set("own-bytes", options_.config.model.own_bytes, 512);
+		set("own-bytes", options_.config.model.own_bytes_per_token, 512);
 }
 
 }  // namespace
@@ -492,12 +496,12 @@ void RunTotals::add(const SimulateOptions &base, const SimulateOptions &options,
 	runs_with_["two requests"] += options.requests > 1;
 	runs_with_["dup"] += options.network.duplicate_rate > 0;
 	runs_with_["late"] += options.network.late_rate > 0;
-	runs_with_["late-cb"] += options.config.bugs.forgotten_answer_rate > 0;
+	runs_with_["late-cb"] += options.config.bugs.dropped_step_answer_rate > 0;
 	runs_with_["mem-mb"] += options.device.memory > 0;
 	runs_with_["burst"] += options.network.loss > 0 && options.network.burst_ms > 0;
 	runs_with_["storage-mbs"] += options.device.storage.mbs != base.device.storage.mbs;
 	runs_with_["loss"] += options.network.loss > 0;
-	runs_with_["own-bytes"] += options.config.model.own_bytes > 0;
+	runs_with_["own-bytes"] += options.config.model.own_bytes_per_token > 0;
 	runs_++;
 	failed_runs += !result.is_ok;
 	minimal_runs_ += result.is_feasible && result.extra_node_count == 0;
@@ -571,7 +575,7 @@ int random_runs(const SimulateOptions &base)
 		if (!is_one_seed)
 			settings.print_new(result);
 		totals.add(base, options, result);
-		if (base.each && result.max_pause_s >= long_pause_s)
+		if (base.prints_long_pauses && result.max_pause_s >= long_pause_s)
 			std::println(
 				"  seed {}: pause {:.1f} s, moves {}", seed, result.max_pause_s, result.move_count);
 		if (!result.is_ok && totals.failed_runs <= max_printed_seeds)

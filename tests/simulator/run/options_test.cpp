@@ -51,8 +51,8 @@ TEST(options_read_a_number_as_it_is_written)
 	CHECK(options_of({ "--step-ms", "5." })->config.model.step_ms == 5);
 	CHECK(options_of({ "--loss", ".5" })->network.loss == 0.5);
 	CHECK(options_of({ "--loss", "1e-3" })->network.loss == 0.001);
-	CHECK(options_of({ "--seconds", "1e9" })->seconds == 1e9);
-	CHECK(options_of({ "--every", "-1" })->every == -1);
+	CHECK(options_of({ "--seconds", "1e9" })->time_limit_s == 1e9);
+	CHECK(options_of({ "--every", "-1" })->gap_after_start_s == -1);
 	const std::optional<SimulateOptions> watched = options_of({ "--account-node", "4", "5", "20.5" });
 	CHECK(watched->account_node == 4);
 	CHECK(watched->account_from == 5);

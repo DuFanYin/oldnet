@@ -80,7 +80,7 @@ struct SimulatedCluster final : EndpointHost {
 	// A request and the process that asks it. A requester asks each request from a new process. The process before
 	// it is gone, whether or not it had every token.
 	struct SimulatedRequest {
-		std::unique_ptr<protocol::Requester> requester;
+		std::unique_ptr<protocol::Requester> process;
 		int requester_index = 0;  // index of its requester
 		uint64_t starts_at = 0;   // when it starts; with a gap, the earliest time it may
 		std::optional<uint64_t> gap_after_previous;
@@ -131,7 +131,7 @@ struct SimulatedCluster final : EndpointHost {
 	// ---- a run
 	void add_request(RequestPlan plan);
 	void run_until(uint64_t until, const std::function<bool()> &stop = nullptr);
-	const protocol::Requester *requester_of(uint32_t request) const;  // the process that asks it, or asked it
+	const protocol::Requester *process_of_request(uint32_t request) const;  // the process that asks it, or asked it
 	// The requester went on to another request before this one was done, so nobody waits for it any more.
 	bool is_given_up(uint32_t request) const;
 	protocol::Node::Counts counts() const;  // of all nodes, over all their processes
@@ -144,14 +144,14 @@ struct SimulatedCluster final : EndpointHost {
 	}
 	std::string endpoint_label(int endpoint) const;  // "node 3" or "requester 20", as in the events
 	// Has power and is not cut off from everyone now.
-	bool is_part_of_group(int endpoint) const { return is_powered(endpoint) && !network.is_cut_off(endpoint); }
+	bool is_part_of_group(int endpoint) const { return has_process(endpoint) && !network.is_cut_off(endpoint); }
 	// The nodes that have power, stopped ones included, and are not cut off from everyone.
 	std::set<int> present_nodes() const;
 
 	// ---- what the network asks (EndpointHost)
-	bool is_powered(int endpoint) const override;
+	bool has_process(int endpoint) const override;
 	bool is_running(int endpoint) const override;
-	bool has_started(int endpoint) const override;
+	bool can_take_datagrams(int endpoint) const override;
 	bool knows_address(int node, int endpoint) const override
 	{
 		return nodes[(size_t)node].device.knows_requester(endpoint);
@@ -190,7 +190,7 @@ struct SimulatedCluster final : EndpointHost {
 	// shards, and their storages must hold every shard's weights and the tables of every stage that reads tables.
 	// This is the only definition of it here: the oracle and the faults both use it.
 	bool is_feasible(const std::set<int> &among, const std::map<int, StoredObjects> &stored_instead = {}) const;
-	bool will_come_back(int node) const;  // it is there once every fault with an end has ended
+	bool will_be_there(int node) const;  // it is there once every fault with an end has ended
 	// Whether a request could still be computed with `lost` gone too, once every fault with an end has ended. It is
 	// is_feasible() on what the storages hold now.
 	bool can_lose(const std::set<int> &lost, LossKind loss) const;
@@ -209,14 +209,14 @@ struct SimulatedCluster final : EndpointHost {
 	// ---- counters
 	uint64_t delivered_count = 0, delivered_bytes = 0;  // of the datagrams that reached an endpoint
 	uint64_t wiped_storage_count = 0;
-	uint64_t self_emptied_storage_count = 0;      // of these, emptied because the node's own process asked
-	std::vector<WorkSample> work_by_second;       // filled if SimulationEnvironment::counters is set
-	uint64_t last_fault_at = 0;                   // when the last fault is due (not counting those still waiting)
-	std::vector<uint64_t> died_at, stopped_at;    // by node: when it last went off; when it was last stopped
-	std::vector<std::string> over_memory_events;  // one line per node that used more memory than its device has
-	double max_memory_mb = 0;                     // the most memory a node ever used, MiB
-	int max_unwritten_steps = 0;                  // the most unwritten steps a node ever held
-	size_t max_asked_names = 0;                   // the most names a node ever asked for at once
+	uint64_t self_emptied_storage_count = 0;        // of these, emptied because the node's own process asked
+	std::vector<WorkSample> work_so_far_by_second;  // filled if SimulationEnvironment::counters is set
+	uint64_t last_fault_at = 0;                     // when the last fault is due (not counting those still waiting)
+	std::vector<uint64_t> died_at, stopped_at;      // by node: when it last went off; when it was last stopped
+	std::vector<std::string> over_memory_events;    // one line per node that used more memory than its device has
+	double max_memory_mb = 0;                       // the most memory a node ever used, MiB
+	int max_unwritten_steps = 0;                    // the most unwritten steps a node ever held
+	size_t max_asked_names = 0;                     // the most names a node ever asked for at once
 
 private:
 	void dispatch(const Event &event);
@@ -227,16 +227,16 @@ private:
 	// request_index: an index into `requests`, from 0. It is not the request number, which counts from 1.
 	void start_request(int request_index);
 	void start_held_requests(SimulatedRequester &requester);  // it is no longer stopped
-	void request_ends(int request_index);  // it is done, or its requester is gone: schedules the next one
+	void schedule_request_after(int request_index);  // it is done, or its requester is gone: schedules the next one
 	void on_requester_tick(int request_index);
-	void requester_takes(int endpoint, int from, std::vector<char> &&datagram);
+	void deliver_to_requester(int endpoint, int from, std::vector<char> &&datagram);
 
-	void start_first_time(int node);  // at its random start time
+	void start_at_drawn_time(int node);  // at its random start time
 	void start_node(int node);
-	void start_again(int node, bool is_wiped);
+	void restart_node(int node, bool is_wiped);
 	void stop_node(int node, bool is_frozen);
-	void restart_emptied(int node);  // its process asked for it (NodeStorage::wipe_and_restart)
-	void after_event(SimulatedDevice &device);
+	void wipe_and_restart(int node);  // its process asked for it (NodeStorage::wipe_and_restart)
+	void on_input_handled(SimulatedDevice &device);
 	// The events between the two states.
 	void write_node_events(int node_id, const protocol::NodeState &before, const protocol::NodeState &now);
 	std::vector<protocol::NodeState> before_;  // by node: its state before the current input

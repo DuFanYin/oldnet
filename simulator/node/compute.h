@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -46,12 +47,11 @@ struct FakeComputeState {
 		bool is_waiting = false;  // at an all-reduce
 		bool is_reading_rows = false;
 		bool has_begun = false;
-		// The last stage's layers are done and the head's input is given; its own head rows come next.
-		bool is_at_head_rows = false;
-		// The stage's output is made and given; the partial sum of the handoff comes next.
-		bool has_given_output = false;
-		bool is_cut_short = false;  // its stretch was interrupted: remaining_ns of it are left
-		uint64_t remaining_ns = 0;
+		// What is computed next. head_rows: the last stage's layers are done and the head's input is given.
+		// handoff_partial_sum: the stage's output is made and given.
+		enum class Part { layers, handoff_partial_sum, head_rows };
+		Part part = Part::layers;
+		std::optional<uint64_t> remaining_ns;  // what is left of its stretch, if that was interrupted
 		int32_t token = protocol::no_token;
 		uint64_t waiting_since = 0;  // when it last began to wait at an all-reduce
 		StepTimings::StepTiming times;
@@ -73,7 +73,7 @@ struct FakeComputeState {
 	int32_t running_step = protocol::no_step;        // ... as the request numbers it
 	int32_t last_reported_step = protocol::no_step;  // as last written by write_core_event() (no_step: none)
 	// The piece of the stretch being computed: when it began, and how long it takes with the core to itself, ns.
-	uint64_t piece_started_at = 0, piece_ns = 0;
+	uint64_t running_since = 0, running_ns = 0;
 };
 
 class FakeCompute : public FakeComputeState, public protocol::ComputeSide {
@@ -99,9 +99,9 @@ public:
 	void reset() { static_cast<FakeComputeState &>(*this) = FakeComputeState{}; }
 	void corrupt_kv_caches();
 	// For the report, over all its processes: the steps whose table rows came from another node, and the answers of
-	// dropped steps (PlantedBugs::forgotten_answer_rate).
+	// dropped steps (PlantedBugs::dropped_step_answer_rate).
 	struct Counts {
-		uint64_t remote_row_count = 0, forgotten_answer_count = 0;
+		uint64_t remote_row_count = 0, dropped_step_answer_count = 0;
 		uint64_t step_count = 0;  // steps computed to the end, even if the node no longer took the answer
 	};
 	Counts counts;
@@ -127,7 +127,7 @@ private:
 	// Calls back once the core has no high-priority work. It is for adding a slice, which takes tens of
 	// microseconds. They are not charged, but like a stretch the addition must wait for the work of the protocol
 	// and the kernel.
-	void when_free(std::function<void()> &&callback);
+	void when_core_is_free(std::function<void()> &&callback);
 
 	// ---- a step, from its start to its end
 
@@ -159,16 +159,16 @@ private:
 	void add(FakeStep *waiting, int32_t step, uint32_t allreduce,
 		const std::vector<std::vector<char>> &partial_sums);
 	void add_slice(const FakeStep &waiting, uint32_t slice, const std::vector<std::vector<char>> &slices);
-	void sum_in(FakeStep &waiting, const std::vector<char> &sum);
+	void take_sum(FakeStep &waiting, const std::vector<char> &sum);
 
 	// ---- its answers
 
 	protocol::Ticket ticket_of(const protocol::StepJob &job) const;
 	void give_sum(const protocol::Ticket &ticket, uint32_t allreduce, std::vector<char> &&sum);
-	// The answers of dropped steps (PlantedBugs::forgotten_answer_rate).
-	void late_callback(const FakeStep &step);
-	void give_wrong_answers(
-		const protocol::Ticket &ticket, int allreduce, int token_count, bool is_final, uint64_t running_hash);
+	// The answers of dropped steps (PlantedBugs::dropped_step_answer_rate).
+	void maybe_answer_dropped_step(const FakeStep &step);
+	void answer_dropped_step(const protocol::Ticket &ticket, int allreduce, int token_count, bool yields_token,
+		uint64_t running_hash);
 
 	// ---- its shard
 

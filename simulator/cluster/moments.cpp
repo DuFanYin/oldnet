@@ -16,7 +16,7 @@ struct DecisionName {
 constexpr std::array<DecisionName, 6> decisions = { {
 	// by Decision
 	{ "begin", true },
-	{ "evict", false },
+	{ "evict", false },  // Decision::put_off
 	{ "replay", false },
 	{ "leave", false },
 	{ "done", true },
@@ -43,10 +43,10 @@ std::optional<DecisionPoint> Moment::parse_moment_name(const std::string &name)
 std::string Moment::str() const
 {
 	return std::format("{}-{}: node {}, shard {}, needs shard {}", is_made ? "after" : "before",
-		decisions[(size_t)decision].name, node, shard, needed_shard);
+		decisions[(size_t)decision].name, node, shard, shard_to_read);
 }
 
-void Moments::comes(const Moment &moment)
+void Moments::record_moment(const Moment &moment)
 {
 	const DecisionPoint point{ .decision = moment.decision, .is_made = moment.is_made };
 	const int nth = ++count_[point];
@@ -58,14 +58,14 @@ void Moments::comes(const Moment &moment)
 	waiting_.erase(first, last);
 }
 
-void Moments::record_tokens(size_t before, size_t now, size_t all)
+void Moments::record_tokens(size_t count_before, size_t count_now, size_t asked_count)
 {
-	for (size_t i = before; i < now; i++)
-		comes({ .decision = Decision::token });
-	if (all > 0 && before < all - 1 && now >= all - 1)
-		comes({ .decision = Decision::done, .is_made = false });
-	if (before < all && now >= all)
-		comes({ .decision = Decision::done });
+	for (size_t i = count_before; i < count_now; i++)
+		record_moment({ .decision = Decision::token });
+	if (asked_count > 0 && count_before < asked_count - 1 && count_now >= asked_count - 1)
+		record_moment({ .decision = Decision::done, .is_made = false });
+	if (count_before < asked_count && count_now >= asked_count)
+		record_moment({ .decision = Decision::done });
 }
 
 int Moments::count_of(Decision decision) const
@@ -78,21 +78,25 @@ void Moments::record_node_change(int node, const NodeState &before, const NodeSt
 {
 	const bool is_first_to_compute = now.request && begun_.insert(now.request).second;
 	if (is_first_to_compute)
-		comes({ .decision = Decision::begin, .node = node });
+		record_moment({ .decision = Decision::begin, .node = node });
 
 	const bool is_first_to_put_off = is_put_off && put_off_.emplace(before.request, now.request).second;
 	if (is_first_to_put_off)
-		comes({ .decision = Decision::put_off, .node = node });
+		record_moment({ .decision = Decision::put_off, .node = node });
 
 	const bool has_a_kv_cache_now =
 		now.lane_record.kv_cache_step != no_step && before.lane_record.kv_cache_step == no_step;
 	const bool is_logged_further = now.lane_record.log_progress.shared_through > now.lane_record.kv_cache_step;
 	if (has_a_kv_cache_now && is_logged_further)
-		comes({ .decision = Decision::replay, .node = node, .shard = now.shard, .needed_shard = now.shard });
+		record_moment(
+			{ .decision = Decision::replay, .node = node, .shard = now.shard, .shard_to_read = now.shard });
 
 	// The moment belongs to the shard that the node left.
 	if (now.shard != before.shard)
-		comes({ .decision = Decision::leave, .node = node, .shard = before.shard, .needed_shard = now.shard });
+		record_moment({ .decision = Decision::leave,
+			.node = node,
+			.shard = before.shard,
+			.shard_to_read = now.shard });
 }
 
 }  // namespace simulator

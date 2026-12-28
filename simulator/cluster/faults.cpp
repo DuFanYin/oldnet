@@ -31,8 +31,8 @@ struct FaultTargets {
 	int drawn = 0;                // ~K: how many nodes are drawn
 	std::set<std::string> aimed;  // self, mate, mates, holder, holders
 	// Nothing is chosen when it falls.
-	bool is_known() const { return shards.empty() && drawn == 0 && aimed.empty(); }
-	bool is_empty() const { return named.empty() && is_known(); }
+	bool is_all_named() const { return shards.empty() && drawn == 0 && aimed.empty(); }
+	bool is_empty() const { return named.empty() && is_all_named(); }
 };
 
 // Times in seconds, from the start of the run or from a moment.
@@ -51,7 +51,7 @@ struct Fault {
 	FaultTargets first_side = {};   // the targets
 	FaultTargets second_side = {};  // a cut: the other side (none: everything else)
 	FaultInterval when = {};
-	bool is_sparing = false;  // NODES/feasible
+	bool is_feasible_only = false;  // NODES/feasible
 
 	bool is_cut() const { return kind == cut || kind == oneway; }
 	// A node's fault that lasts: the node is off or stopped until its end.
@@ -268,8 +268,8 @@ std::optional<Fault> parse_fault(const SimulatedCluster &cluster, const std::str
 
 	Fault fault{ .spec = spec, .kind = kind->second, .when = *when };
 	std::string whom = colon != std::string::npos ? what.substr(colon + 1) : "";
-	fault.is_sparing = whom.ends_with("/feasible");
-	if (fault.is_sparing)
+	fault.is_feasible_only = whom.ends_with("/feasible");
+	if (fault.is_feasible_only)
 		whom.erase(whom.rfind('/'));
 
 	bool is_read = false;
@@ -295,7 +295,7 @@ template <class Matches> std::vector<int> nodes_that(const SimulatedCluster &clu
 }
 
 // A node that has not started yet is on no shard.
-bool is_on(const SimulatedNode &node, int shard)
+bool is_on_shard(const SimulatedNode &node, int shard)
 {
 	return node.device.node && node.device.node->current_shard() == shard;
 }
@@ -309,7 +309,8 @@ std::vector<int> aimed_at(SimulatedCluster &cluster, const std::string &name, co
 	const std::vector<int> nodes = nodes_that(cluster, [&](const SimulatedNode &node) {
 		if (node.device.id == moment.node)
 			return false;
-		return are_shard_peers ? is_on(node, moment.shard) : node.storage.shards.contains(moment.needed_shard);
+		return are_shard_peers ? is_on_shard(node, moment.shard)
+				       : node.storage.shards.contains(moment.shard_to_read);
 	});
 	const bool is_one_of_them = name == "mate" || name == "holder";
 	if (is_one_of_them && !nodes.empty())
@@ -339,7 +340,8 @@ Chosen choose(SimulatedCluster &cluster, const FaultTargets &targets, const Mome
 	for (int endpoint : targets.named)
 		add(endpoint);
 	for (int shard : targets.shards)
-		for (int node : nodes_that(cluster, [&](const SimulatedNode &node) { return is_on(node, shard); }))
+		for (int node :
+			nodes_that(cluster, [&](const SimulatedNode &node) { return is_on_shard(node, shard); }))
 			add(node);
 
 	if (!targets.aimed.empty()) {
@@ -348,8 +350,8 @@ Chosen choose(SimulatedCluster &cluster, const FaultTargets &targets, const Mome
 		if (moment.shard == no_shard) {
 			const int drawn = (int)(cluster.rng_fault.next() % (uint64_t)cluster.env.layout.S);
 			aimed_from.shard = drawn;
-			if (moment.needed_shard == no_shard)
-				aimed_from.needed_shard = drawn;
+			if (moment.shard_to_read == no_shard)
+				aimed_from.shard_to_read = drawn;
 		}
 		for (const std::string &name : targets.aimed)
 			for (int node : aimed_at(cluster, name, aimed_from))
@@ -383,13 +385,13 @@ void begin_cut(SimulatedCluster &cluster, const Fault &fault, StruckEndpoints &s
 	std::set_difference(second_side.begin(), second_side.end(), first_side.begin(), first_side.end(),
 		std::inserter(on_the_second_alone, on_the_second_alone.end()));
 	const bool is_from_the_rest = fault.second_side.is_empty();
-	const bool is_of_none = first_side.empty() || (!is_from_the_rest && on_the_second_alone.empty());
+	const bool strikes_nobody = first_side.empty() || (!is_from_the_rest && on_the_second_alone.empty());
 	// No endpoint matched: there is nothing to cut.
-	if (is_of_none)
+	if (strikes_nobody)
 		return;
 	// If all endpoints were named, one named on both sides stays on both. If some were chosen only now, one on both
 	// sides counts on the first side alone.
-	const bool are_all_named = fault.first_side.is_known() && fault.second_side.is_known();
+	const bool are_all_named = fault.first_side.is_all_named() && fault.second_side.is_all_named();
 	const CutOptions options{ .is_oneway = fault.kind == Fault::oneway, .is_permanent = !fault.when.has_end };
 	struck.cut = cluster.add_cut(first_side, are_all_named ? second_side : on_the_second_alone, options);
 }
@@ -429,9 +431,9 @@ void begin_fault(SimulatedCluster &cluster, const Fault &fault, StruckEndpoints 
 		case Fault::forget:
 			cluster.forget_logs(endpoint);
 			break;
-		// The next read of a logged value fails (FakeStorage::fail_next_read).
+		// The next read of a logged value fails (FakeStorage::fail_next_log_read).
 		case Fault::unread:
-			cluster.nodes[(size_t)endpoint].storage.fail_next_read();
+			cluster.nodes[(size_t)endpoint].storage.fail_next_log_read();
 			break;
 		case Fault::cut:
 		case Fault::oneway:
@@ -468,7 +470,7 @@ void put_on_queue(SimulatedCluster *cluster, const Fault &fault, uint64_t from, 
 	at(fault.when.begins_s, [=] {
 		// Both sides may draw at random. The first side must draw first, or the same seed gives another run.
 		const std::optional<LossKind> spared_loss =
-			fault.is_sparing ? std::optional(fault.loss()) : std::nullopt;
+			fault.is_feasible_only ? std::optional(fault.loss()) : std::nullopt;
 		const Chosen first_side = choose(*cluster, fault.first_side, moment, spared_loss);
 		struck->first_side = first_side.struck;
 		struck->second_side = choose(*cluster, fault.second_side, moment, std::nullopt).struck;

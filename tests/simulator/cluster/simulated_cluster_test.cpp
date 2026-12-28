@@ -23,7 +23,7 @@ SimulateOptions asked(const char *fault, bool two)
 {
 	SimulateOptions options = small_layout(20);
 	options.requests = two ? 2 : 1;
-	options.every = two ? 5 : -1;
+	options.gap_after_start_s = two ? 5 : -1;
 	options.faults = { fault };
 	return options;
 }
@@ -73,7 +73,7 @@ TEST(simulated_cluster_is_feasible_by_what_the_storages_hold)
 	sim->run_until(s_to_ns(80));
 	int moved = no_node;
 	for (int node : { 0, 2, 4 })
-		if (truth.computing_shard(node) == 1)
+		if (truth.loaded_shard(node) == 1)
 			moved = node;
 	CHECK(moved != no_node, "no node went to shard 1");
 	// The last copy of shard 1 is now the one that was pulled, by a node whose home is shard 0. The three nodes can
@@ -148,9 +148,9 @@ TEST(simulated_cluster_can_lose_a_node_while_another_will_come_back)
 		options.faults = { fault };
 		const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
 		cluster->run_until(s_to_ns(3));
-		CHECK(cluster->will_come_back(1));
-		CHECK(cluster->will_come_back(0) == cluster->can_lose({ 2 }, SimulatedCluster::LossKind::node), fault);
-		return cluster->will_come_back(0);
+		CHECK(cluster->will_be_there(1));
+		CHECK(cluster->will_be_there(0) == cluster->can_lose({ 2 }, SimulatedCluster::LossKind::node), fault);
+		return cluster->will_be_there(0);
 	};
 	for (const char *ends : { "restart:0@2-9", "cut:0@2-9", "stop:0@2-9", "freeze:0@2-9" })
 		CHECK(can_lose_after(ends), ends);
@@ -163,11 +163,11 @@ TEST(simulated_cluster_requester_stopped_briefly_goes_on_with_its_request)
 	// It stops between two tokens and has asked for the next one by then. So that token arrives while it is
 	// stopped.
 	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@10.5-12.5", false), 1);
-	const Requester &requester = *sim->requester_of(1);
+	const Requester &requester = *sim->process_of_request(1);
 	sim->run_until(s_to_ns(10.5));
 	const size_t had = requester.tokens().tokens.size();
 	CHECK(had > 2);
-	CHECK(sim->is_powered(22));
+	CHECK(sim->has_process(22));
 	CHECK(!sim->is_running(22));
 	sim->run_until(s_to_ns(12.4));
 	CHECK(requester.tokens().tokens.size() == had);
@@ -184,7 +184,7 @@ TEST(simulated_cluster_requester_stopped_briefly_goes_on_with_its_request)
 TEST(simulated_cluster_requester_stopped_before_its_request_starts_it_later)
 {
 	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@0.5-10", false), 1);
-	const Requester &requester = *sim->requester_of(1);
+	const Requester &requester = *sim->process_of_request(1);
 	sim->run_until(s_to_ns(9.9));
 	CHECK(!requester.has_started());
 	CHECK(sim->moments.count_of(Decision::begin) == 0);
@@ -196,21 +196,21 @@ TEST(simulated_cluster_requester_stopped_before_its_request_starts_it_later)
 }
 
 // The first requester is stopped before its request starts, and killed while it is. The request never starts, and the
-// second one starts all the same: `stagger` after the first is over, or at its own time.
+// second one starts all the same: gap_after_done_s after the first is over, or at its own time.
 TEST(simulated_cluster_starts_the_next_request_after_one_that_never_started)
 {
 	for (const bool is_at_a_fixed_time : { true, false }) {
 		SimulateOptions options = asked("stop:r0@0.5-20", true);
 		options.faults.push_back("kill:r0@7");
 		if (!is_at_a_fixed_time)
-			options.every = -1;
+			options.gap_after_start_s = -1;
 		const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
-		sim->run_until(s_to_ns(80), [&] { return sim->requester_of(2)->has_all_tokens(); });
-		CHECK(!sim->requester_of(1)->has_started());
-		CHECK(sim->requester_of(2)->has_all_tokens());
-		const double starts_s = is_at_a_fixed_time ? 6 : 7 + options.stagger;
-		CHECK(sim->requester_of(2)->started_at() == s_to_ns(starts_s),
-			std::format("{} ns", sim->requester_of(2)->started_at()));
+		sim->run_until(s_to_ns(80), [&] { return sim->process_of_request(2)->has_all_tokens(); });
+		CHECK(!sim->process_of_request(1)->has_started());
+		CHECK(sim->process_of_request(2)->has_all_tokens());
+		const double starts_s = is_at_a_fixed_time ? 6 : 7 + options.gap_after_done_s;
+		CHECK(sim->process_of_request(2)->started_at() == s_to_ns(starts_s),
+			std::format("{} ns", sim->process_of_request(2)->started_at()));
 	}
 }
 
@@ -220,7 +220,7 @@ TEST(simulated_cluster_starts_the_next_request_after_one_that_never_started)
 TEST(simulated_cluster_requester_is_accepted_only_by_enough_writers)
 {
 	const std::unique_ptr<SimulatedCluster> sim = build(asked("cut:0-7,r0@0.5-20", false), 1);
-	const Requester &requester = *sim->requester_of(1);
+	const Requester &requester = *sim->process_of_request(1);
 	sim->run_until(s_to_ns(19));
 	int writer_count = 0;
 	for (const SimulatedNode &node : sim->nodes)
@@ -247,19 +247,19 @@ TEST(simulated_cluster_requester_asks_a_second_request_under_a_new_number)
 	const int endpoint = sim->env.layout.N;
 	CHECK(sim->requesters.size() == 1);
 	CHECK(sim->network.endpoint_count() == endpoint + 1);
-	sim->run_until(s_to_ns(120), [&] { return sim->requester_of(2)->has_all_tokens(); });
+	sim->run_until(s_to_ns(120), [&] { return sim->process_of_request(2)->has_all_tokens(); });
 	// It used number 2 to say that it had every token of the first.
-	const Requester &first = *sim->requester_of(1), &second = *sim->requester_of(2);
+	const Requester &first = *sim->process_of_request(1), &second = *sim->process_of_request(2);
 	CHECK(first.request_id == (RequestId{ endpoint, 1 }));
 	CHECK(second.request_id == (RequestId{ endpoint, 3 }));
-	CHECK(sim->env.request_number({ endpoint, 3 }) == 2);
-	CHECK(sim->env.request_number({ endpoint, 2 }) == 0);
+	CHECK(sim->env.number_in_run({ endpoint, 3 }) == 2);
+	CHECK(sim->env.number_in_run({ endpoint, 2 }) == 0);
 	for (const uint32_t request : { 1u, 2u }) {
-		CHECK(sim->requester_of(request)->tokens().tokens == sim->env.references.at(request).tokens,
+		CHECK(sim->process_of_request(request)->tokens().tokens == sim->env.references.at(request).tokens,
 			std::format("request {}", request));
 		CHECK(!sim->is_given_up(request), std::format("request {}", request));
 	}
-	CHECK(second.started_at() >= first.tokens().arrived_at.back() + s_to_ns(options.stagger));
+	CHECK(second.started_at() >= first.tokens().arrived_at.back() + s_to_ns(options.gap_after_done_s));
 	CHECK(sim->moments.count_of(Decision::begin) == 2);
 }
 
@@ -268,10 +268,10 @@ TEST(simulated_cluster_requester_asks_a_second_request_under_a_new_number)
 TEST(simulated_cluster_requester_gives_up_the_first_request_for_the_second)
 {
 	SimulateOptions options = small_layout(20);
-	options.requests = 2, options.one_requester = true, options.every = 8;
+	options.requests = 2, options.one_requester = true, options.gap_after_start_s = 8;
 	const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
 	sim->run_until(s_to_ns(8.9));
-	const Requester &first = *sim->requester_of(1), &second = *sim->requester_of(2);
+	const Requester &first = *sim->process_of_request(1), &second = *sim->process_of_request(2);
 	const size_t had = first.tokens().tokens.size();
 	CHECK(had > 0);
 	CHECK(had < 20);
@@ -295,7 +295,7 @@ TEST(simulated_cluster_hears_the_last_words_of_a_requester_that_is_gone)
 			sim->nodes, [](const SimulatedNode &node) { return node.device.knows_requester(22); });
 	};
 	sim->run_until(s_to_ns(1.015));
-	CHECK(!sim->is_powered(22));
+	CHECK(!sim->has_process(22));
 	CHECK(count_that_know_it() == 0);
 	sim->run_until(s_to_ns(1.05));
 	CHECK(count_that_know_it() > 0);
@@ -307,18 +307,18 @@ TEST(simulated_cluster_finishes_the_request_of_a_requester_that_is_killed)
 {
 	const SimulateOptions options = asked("kill:r0@10", true);
 	const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
-	Oracle oracle(*sim, recovery_of(options, sim->env.layout, sim->env.settings),
+	Oracle oracle(*sim, recovery_bound_of(options, sim->env.layout, sim->env.settings),
 		rates_of(options, sim->env.layout, sim->env.settings));
 	sim->watcher = &oracle;
 	sim->run_until(s_to_ns(100));
-	CHECK(!sim->is_powered(22));
-	CHECK(sim->requester_of(2)->has_all_tokens());
-	CHECK(!sim->requester_of(1)->has_all_tokens());
+	CHECK(!sim->has_process(22));
+	CHECK(sim->process_of_request(2)->has_all_tokens());
+	CHECK(!sim->process_of_request(1)->has_all_tokens());
 	CHECK(sim->moments.count_of(Decision::begin) == 2);
 	CHECK(sim->moments.count_of(Decision::put_off) == 0);
 	CHECK(oracle.find_unreleased_state().empty());
 	CHECK(oracle.verify().problems.empty());
-	const RequestId first = sim->requester_of(1)->request_id;
+	const RequestId first = sim->process_of_request(1)->request_id;
 	for (const SimulatedNode &node : sim->nodes) {
 		const RequestHeaders &headers = node.device.node->request_headers();
 		CHECK(headers.is_in_storage(request_name(first)), node.device.name());
@@ -335,8 +335,8 @@ TEST(simulated_cluster_keeps_the_max_of_names_a_node_asked_for)
 	const std::unique_ptr<SimulatedCluster> cluster = build(asked("kill:4@10", false), 1);
 	MaxSeen seen(*cluster);
 	cluster->watcher = &seen;
-	cluster->run_until(s_to_ns(80), [&] { return cluster->requester_of(1)->has_all_tokens(); });
-	CHECK(cluster->requester_of(1)->has_all_tokens());
+	cluster->run_until(s_to_ns(80), [&] { return cluster->process_of_request(1)->has_all_tokens(); });
+	CHECK(cluster->process_of_request(1)->has_all_tokens());
 	CHECK(seen.max_asked_names > 1);
 	CHECK(cluster->max_asked_names == seen.max_asked_names);
 	size_t asked_name_count_at_the_end = 0;
@@ -354,8 +354,8 @@ TEST(simulated_cluster_keeps_the_max_of_unwritten_steps_of_a_node)
 	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
 	MaxSeen seen(*cluster);
 	cluster->watcher = &seen;
-	cluster->run_until(s_to_ns(200), [&] { return cluster->requester_of(1)->has_all_tokens(); });
-	CHECK(cluster->requester_of(1)->has_all_tokens());
+	cluster->run_until(s_to_ns(200), [&] { return cluster->process_of_request(1)->has_all_tokens(); });
+	CHECK(cluster->process_of_request(1)->has_all_tokens());
 	CHECK(seen.max_unwritten_steps > 1);
 	CHECK(cluster->max_unwritten_steps == seen.max_unwritten_steps);
 	cluster->run_until(cluster->env.queue.now + s_to_ns(20));

@@ -160,7 +160,7 @@ struct Hardware {
 		node.sock = options.socket_limits;
 		network.core = node.core;
 	}
-	Speeds speeds() const { return { network, node.gbs }; }
+	Speeds speeds() const { return { network, node.memory_gbs }; }
 };
 
 Layout make_layout(const Options &options, int G, int P)

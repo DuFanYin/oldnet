@@ -37,9 +37,9 @@ struct DeviceSpec {
 	// the CPU: wall ns a node adds per ns of its host thread's CPU, for graph ops (ops) and for the rest of
 	// its work (sw); both 0: not emulated
 	double ops = 0, sw = 0;
-	double gbs = 0;       // its memory's bandwidth, GB/s (bytes per ns)
-	size_t cache = 0;     // a core's cache, bytes (runtime/emulated/device_cache.h)
-	uint64_t memory = 0;  // bytes; 0: not said
+	double memory_gbs = 0;  // its memory's bandwidth, GB/s (bytes per ns)
+	size_t cache = 0;       // a core's cache, bytes (runtime/emulated/device_cache.h)
+	uint64_t memory = 0;    // bytes; 0: not said
 	StorageSpec storage;
 	// its one core's high work, wall time: the kernel's network work and the protocol's (device/core.h, CoreCosts;
 	// all 0: not charged)
@@ -62,7 +62,7 @@ inline constexpr CoreMeasured core_measured{ 5.4876, 1.09, 0.48, 0.8 };
 struct DeviceFacts {
 	std::string_view name;
 	double ops_ghz = 0, sw_ghz = 0;  // its core as a host core's clock, GHz: graph ops, the rest; 0: not emulated
-	double gbs = 0;                  // its memory's bandwidth, GB/s
+	double memory_gbs = 0;           // its memory's bandwidth, GB/s
 	size_t cache_kib = 0;            // a core's cache
 	double memory_mib = 0;           // what a node may use of its memory
 	double graph_cap_mib = -1;  // what a node keeps of its steps' graphs (model/run/graph_cache.h); below 0: no cap
@@ -80,13 +80,13 @@ inline constexpr DeviceFacts devices[] = {
 	{ .name = "duo256m",
 		.ops_ghz = 0.25,
 		.sw_ghz = 0.25,
-		.gbs = 0.5,
+		.memory_gbs = 0.5,
 		.cache_kib = 2048,
 		.memory_mib = 200,
 		.graph_cap_mib = 16,
 		.storage = { 20, 0.5, 32 },
 		.sock = { 4194304, 4194304 } },
-	{ .name = "host", .gbs = 10, .memory_mib = 4096, .storage = {}, .sock = {} },
+	{ .name = "host", .memory_gbs = 10, .memory_mib = 4096, .storage = {}, .sock = {} },
 };
 inline constexpr const DeviceFacts &compute_node = devices[0];
 
@@ -118,7 +118,11 @@ inline CoreCosts core_costs(const DeviceFacts &d)
 inline DeviceSpec duo256m()
 {
 	const DeviceFacts &d = compute_node;
-	return { .gbs = d.gbs, .cache = d.cache_kib * 1024, .storage = d.storage, .core = core_costs(d), .sock = {} };
+	return { .memory_gbs = d.memory_gbs,
+		.cache = d.cache_kib * 1024,
+		.storage = d.storage,
+		.core = core_costs(d),
+		.sock = {} };
 }
 
 }  // namespace device

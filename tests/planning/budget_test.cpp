@@ -36,7 +36,7 @@ ModelData make_data_with_a_slow_layer(const Settings &settings)
 Budget budget_with(const ModelData &data, uint64_t memory, const std::vector<int> *given = nullptr)
 {
 	device::DeviceSpec device;
-	device.gbs = 1e-6;
+	device.memory_gbs = 1e-6;
 	device.memory = memory;
 	return layout_budget(data, make_block_layout(2, 2, 8, 1), device::NetworkSpec{}, Settings{}, UINT64_MAX,
 		device::Devices(device), given);
@@ -248,7 +248,7 @@ TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 	const ModelData data = make_data(settings);
 	const device::NetworkSpec network;
 	device::DeviceSpec device;
-	device.gbs = 1e-6;
+	device.memory_gbs = 1e-6;
 	device.storage = { 20, 0.5, 0 };
 	const Budget nominal = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
 	const uint64_t peak = nominal.heaviest().peak();
@@ -297,12 +297,12 @@ TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 		device::Devices devices(device);
 		devices.add("other", other, { 5 });
 		return conditions(
-			demands_of(data, layout, nominal.first, device.gbs), layout, network, settings, devices);
+			demands_of(data, layout, nominal.first, device.memory_gbs), layout, network, settings, devices);
 	};
 	const Conditions same = conditions_with(device);
 	device::DeviceSpec slow = device, fast = device;
-	slow.storage.mbs = 10, slow.storage.ms = 1, slow.gbs /= 2;
-	fast.storage.mbs = 40, fast.gbs *= 2;
+	slow.storage.mbs = 10, slow.storage.ms = 1, slow.memory_gbs /= 2;
+	fast.storage.mbs = 40, fast.memory_gbs *= 2;
 	const Conditions slower = conditions_with(slow), faster = conditions_with(fast);
 	CHECK(std::abs(slower.load_s - 2 * same.load_s) < 1e-8 && slower.step_s > same.step_s &&
 		slower.one_way_delay_s == same.one_way_delay_s && slower.pull_s == same.pull_s);
@@ -321,7 +321,7 @@ TEST(budget_figures_give_each_amount_beside_its_limit)
 	const Settings settings;
 	const ModelData data = make_data(settings);
 	device::DeviceSpec device, small;
-	device.gbs = small.gbs = 1e-6;
+	device.memory_gbs = small.memory_gbs = 1e-6;
 	device.memory = 1ull << 40, small.memory = 1000;
 	device.sock = { 1 << 20, 1 << 30 };
 	small.storage.gb = 2e-6;
@@ -381,12 +381,12 @@ TEST(budget_gives_every_node_the_same_division_and_group_id)
 		layout_with_tables.table_stages = budget.table_stages;
 		return make_group_id(layout_with_tables,
 			make_group_config(
-				settings, demands_of(data, layout, budget.first, devices.nominal().gbs).shape),
+				settings, demands_of(data, layout, budget.first, devices.nominal().memory_gbs).shape),
 			make_timing(settings));
 	};
 	device::DeviceSpec nominal, other;
-	nominal.gbs = 1e-7;
-	other.gbs = 1e-3;
+	nominal.memory_gbs = 1e-7;
+	other.memory_gbs = 1e-3;
 	nominal.memory = other.memory = 1ull << 40;  // any division fits, so the speed decides
 	other.core = { 1000, 1000, 1000, 1000 };
 	other.storage = { 5, 1, 0 };

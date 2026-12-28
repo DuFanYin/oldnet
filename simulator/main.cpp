@@ -22,7 +22,7 @@ using namespace simulator;
 
 // Runs once, then again as --twice (the same seed) and --other-seed ask. True: the run passed and each repeat matched
 // it.
-static bool run_once_or_again(const SimulateOptions &options)
+static bool run_and_repeat(const SimulateOptions &options)
 {
 	const RunResult result = run_and_print(options, options.seed);
 	bool is_ok = result.is_ok;
@@ -50,7 +50,7 @@ try {
 		return suite(options);
 	if (options.random)
 		return random_runs(options);
-	return run_once_or_again(options) ? 0 : 1;
+	return run_and_repeat(options) ? 0 : 1;
 } catch (const std::exception &error) {
 	std::println(stderr, "{}", error.what());
 	return 1;

@@ -37,16 +37,16 @@ planning::Conditions conditions_of(
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed, bool *bad = nullptr);
 
 // What the oracle judges recoveries by: the longest a whole one may take, and the rates its parts are held against.
-Recovery recovery_of(
+RecoveryBound recovery_bound_of(
 	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
 RecoveryRates rates_of(
 	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
 // The longest a run may take.
-uint64_t longest_run_ns(const SimulateOptions &options, const SimulatedCluster &cluster);
+uint64_t latest_end_ns(const SimulateOptions &options, const SimulatedCluster &cluster);
 // How long after its start a request's last token is due at the latest, in seconds, if nothing is lost. It is the time
 // of its steps through every stage and the head, on the nodes the run starts with (rates_of), times what the oracle
 // allows for steady steps (max_ratio_of). A scenario uses it to place a fault after a request is made, whatever the
 // settings.
-double max_run_s(const SimulateOptions &options);
+double longest_unharmed_request_s(const SimulateOptions &options);
 
 }  // namespace simulator

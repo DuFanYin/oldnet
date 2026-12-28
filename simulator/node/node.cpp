@@ -23,7 +23,7 @@ WorkMeter::Input input_kind(ModelOnLayout::DatagramContent content)
 	case ModelOnLayout::DatagramContent::piece:
 		return WorkMeter::Input::piece;
 	case ModelOnLayout::DatagramContent::bulk_piece:
-		return WorkMeter::Input::bulk;
+		return WorkMeter::Input::bulk_piece;
 	}
 	return WorkMeter::Input::message;
 }
@@ -80,7 +80,7 @@ void SimulatedNode::start()
 		device.past_counts += device.node->counts();
 	device.node = std::make_unique<Node>(
 		env_.layout, env_.model.shape, env_.settings, device.id, *device.io, compute, storage);
-	WorkMeter::ProtocolSection section(device.meter, WorkMeter::Input::call);
+	WorkMeter::ProtocolSection section(device.meter, WorkMeter::Input::answer);
 	// The nonce is drawn from the seed, so that the same seed gives the same run.
 	const Incarnation incarnation{ .number = device.incarnation, .nonce = (uint32_t)draw(life_stream, life) };
 	device.node->start(device.local_time(), incarnation, storage.shards, storage.tables);
@@ -112,7 +112,7 @@ void SimulatedNode::resume(EndpointHost &hosts)
 		hosts.deliver(device.id, datagram.from, std::move(datagram.bytes));
 	for (const std::function<void()> &call : std::exchange(device.calls_on_resume, {}))
 		call();
-	device.drain_core();
+	device.schedule_core_turn();
 }
 
 void SimulatedNode::wipe()
@@ -140,7 +140,7 @@ void SimulatedNode::receive(int from, std::vector<char> &&datagram)
 		return;
 	}
 	const WorkMeter::Input kind = input_kind(env_.model.content_of(datagram));
-	device.send_input({ .kind = kind, .from = from, .datagram = std::move(datagram) });
+	device.give_input({ .kind = kind, .from = from, .datagram = std::move(datagram) });
 }
 
 }  // namespace simulator

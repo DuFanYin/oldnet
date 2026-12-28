@@ -140,9 +140,10 @@ struct Demands {
 	std::vector<double> reads_s, ops_s;
 };
 
-// From a model's data. first: each stage's first layer, then the number of layers. gbs: the memory's bandwidth, GB/s. A
-// step takes as long as its node reads memory for one token.
-Demands demands_of(const ModelData &data, const protocol::Layout &layout, const std::vector<int> &first, double gbs);
+// From a model's data. first: each stage's first layer, then the number of layers. memory_gbs: the memory's bandwidth,
+// GB/s. A step takes as long as its node reads memory for one token.
+Demands demands_of(
+	const ModelData &data, const protocol::Layout &layout, const std::vector<int> &first, double memory_gbs);
 
 // One step on a stage, computed in compute_s. duration_s: compute_s, the stage's all-reduces and its handoff on the
 // link, and the ask that starts the step (one way and a tick). up_bytes: what the step puts on a node's uplink

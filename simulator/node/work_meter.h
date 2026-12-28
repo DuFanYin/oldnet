@@ -11,10 +11,11 @@
 namespace simulator {
 
 struct WorkMeter {
-	// The kinds of input. message, piece, bulk: a datagram, by what it carries (ModelOnLayout::content_of). call:
-	// an answer of the compute side or the storage. noted: a storage answer that the node only notes, such as a
-	// value written. link: the call that the node asks for its uplink (SimulatedDevice::schedule_link_call).
-	enum class Input : uint8_t { message, piece, bulk, tick, call, link, noted };
+	// The kinds of input. message, piece, bulk_piece: a datagram, by what it carries (ModelOnLayout::content_of).
+	// answer: from the compute side or the storage. noted_answer: from the storage, one that the node only notes,
+	// such as a value written. link: the call that the node asks for its uplink
+	// (SimulatedDevice::schedule_link_call).
+	enum class Input : uint8_t { message, piece, bulk_piece, tick, answer, link, noted_answer };
 	static constexpr int input_kind_count = 7;
 
 	explicit WorkMeter(const SimulationEnvironment &env)
@@ -34,8 +35,8 @@ struct WorkMeter {
 	struct Octave {
 		uint64_t input_count = 0, instructions = 0;
 	};
-	Octave spread[input_kind_count][octave_count];
-	// What the core was charged for this work: the average of each input's kind (InputCosts)
+	Octave work_by_octave[input_kind_count][octave_count];
+	// What the core was charged for this work: the average of each input's kind (InputInstructions)
 	uint64_t charged_ns = 0;
 	// Counts a piece that was sent, if it was sent during an input.
 	void record_piece_sent()
@@ -63,11 +64,11 @@ struct WorkMeter {
 private:
 	const SimulationEnvironment &env_;
 	device::ThreadCounters::Reading mark_;        // up to here the work is counted
-	Input counting_ = Input::call;                // the kind of the input being counted
+	Input counting_ = Input::answer;              // the kind of the input being counted
 	uint64_t instructions_before_input_ = 0;      // the instructions of its kind when it began
 	int protocol_depth_ = 0, outside_depth_ = 0;  // how many of each section are open
 	WorkTotals &of(Input kind) { return work[(size_t)kind]; }
-	void count_to();  // adds the work since mark_ to the input's kind
+	void count_until_now();  // adds the work since mark_ to the input's kind
 };
 
 }  // namespace simulator

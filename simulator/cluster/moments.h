@@ -41,10 +41,10 @@ struct DecisionPoint {
 
 struct Moment {
 	Decision decision = Decision::token;
-	bool is_made = true;                    // false: before
-	int node = protocol::no_node;           // the node that decides or moves (no_node: a requester's moment)
-	int shard = protocol::no_shard;         // the shard it belongs to; for `leave`, the one left (no_shard: none)
-	int needed_shard = protocol::no_shard;  // the shard whose stored data is needed next (no_shard: none)
+	bool is_made = true;                     // false: before
+	int node = protocol::no_node;            // the node that decides or moves (no_node: a requester's moment)
+	int shard = protocol::no_shard;          // the shard it belongs to; for `leave`, the one left (no_shard: none)
+	int shard_to_read = protocol::no_shard;  // the shard whose stored data is needed next (no_shard: none)
 	bool operator==(const Moment &) const = default;
 	// Parses "after-leave"; nullopt: no such moment.
 	static std::optional<DecisionPoint> parse_moment_name(const std::string &name);
@@ -65,9 +65,9 @@ public:
 	// is still in its queue, behind the one it computes now.
 	void record_node_change(
 		int node, const protocol::NodeState &before, const protocol::NodeState &now, bool is_put_off);
-	// The same for a requester: it starts to ask; it had `before` tokens and has `now`, of `all` it asked for.
-	void record_ask() { comes({ .decision = Decision::begin, .is_made = false }); }
-	void record_tokens(size_t before, size_t now, size_t all);
+	// The same for a requester: it starts to ask; how many tokens it had before and has now, of those it asked for.
+	void record_request_start() { record_moment({ .decision = Decision::begin, .is_made = false }); }
+	void record_tokens(size_t count_before, size_t count_now, size_t asked_count);
 	int count_of(Decision decision) const;  // how often it was made so far
 
 private:
@@ -81,7 +81,7 @@ private:
 	std::set<protocol::RequestId> begun_;
 	// Each request put off, with the one computed instead.
 	std::set<std::pair<protocol::RequestId, protocol::RequestId>> put_off_;
-	void comes(const Moment &moment);
+	void record_moment(const Moment &moment);
 };
 
 }  // namespace simulator

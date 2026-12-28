@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -17,7 +18,7 @@ using Nodes = std::vector<int>;
 // so one node stands for its group below.
 static std::vector<Nodes> running_nodes_by_side(const SimulatedCluster &cluster)
 {
-	const std::vector<int> side_of = cluster.network.connected_sides();
+	const std::vector<int> side_of = cluster.network.side_number_by_endpoint();
 	std::map<int, Nodes> nodes_of;
 	for (int node = 0; node < cluster.env.layout.N; node++)
 		if (cluster.is_running(node))
@@ -30,7 +31,7 @@ static std::vector<Nodes> running_nodes_by_side(const SimulatedCluster &cluster)
 
 // The sides that a path connects to `from`, directly or over other sides, in at least one direction. `from` comes
 // first.
-static std::vector<size_t> linked_sides(const Network &network, const std::vector<Nodes> &sides, size_t from)
+static std::vector<size_t> sides_linked_either_way(const Network &network, const std::vector<Nodes> &sides, size_t from)
 {
 	std::vector<bool> is_linked(sides.size());
 	is_linked[from] = true;
@@ -66,7 +67,7 @@ std::vector<int> GroundTruth::connected_nodes() const
 	for (size_t side = 0; side < sides.size(); side++) {
 		if (is_looked_at[side])
 			continue;
-		const std::vector<size_t> linked = linked_sides(cluster.network, sides, side);
+		const std::vector<size_t> linked = sides_linked_either_way(cluster.network, sides, side);
 		Nodes nodes;
 		for (size_t other : linked) {
 			is_looked_at[other] = true;
@@ -90,7 +91,7 @@ bool GroundTruth::is_connected_to(int endpoint, const std::vector<int> &nodes) c
 
 int GroundTruth::current_shard(int node) const { return cluster.nodes[(size_t)node].device.node->current_shard(); }
 
-int GroundTruth::computing_shard(int node) const
+int GroundTruth::loaded_shard(int node) const
 {
 	const FakeCompute &compute = cluster.nodes[(size_t)node].compute;
 	const bool computes = cluster.is_running(node) && compute.is_loaded && compute.shard == current_shard(node);
@@ -108,34 +109,41 @@ static int32_t step_ending_at(const RequestSteps &steps, int32_t positions)
 
 int32_t GroundTruth::kv_cache_step(int node, uint32_t request) const
 {
-	if (computing_shard(node) == no_shard)
+	if (loaded_shard(node) == no_shard)
 		return no_step;
 	for (const auto &[run, kv_cache] : cluster.nodes[(size_t)node].compute.kv_caches)
-		if (kv_cache.position_count > 0 && cluster.env.request_number(kv_cache.request) == request)
+		if (kv_cache.position_count > 0 && cluster.env.number_in_run(kv_cache.request) == request)
 			return step_ending_at(cluster.env.references.at(request).steps, kv_cache.position_count);
 	return before_first_step;
 }
 
+// The mark in the node's storage of the latest request it knows of this requester's (nullopt: it knows of none).
+static std::optional<RequestMark> find_latest_mark(const SimulatedCluster &cluster, int node, int32_t requester)
+{
+	for (const RequestMark &mark : cluster.nodes[(size_t)node].storage.marks.latest_marks())
+		if (mark.request.requester == requester)
+			return mark;
+	return std::nullopt;
+}
+
 bool GroundTruth::is_ended_on(int node, uint32_t request) const
 {
-	const RequestId &asked = cluster.requester_of(request)->request_id;
-	return std::ranges::any_of(
-		cluster.nodes[(size_t)node].storage.marks.latest_marks(), [&](const RequestMark &mark) {
-		return mark.request.requester == asked.requester && mark.request.number > asked.number;
-	});
+	const RequestId &asked = cluster.process_of_request(request)->request_id;
+	const std::optional<RequestMark> latest = find_latest_mark(cluster, node, asked.requester);
+	return latest && latest->request.number > asked.number;
 }
 
 bool GroundTruth::is_open_on(int node, uint32_t request) const
 {
-	const RequestId &asked = cluster.requester_of(request)->request_id;
-	return std::ranges::any_of(cluster.nodes[(size_t)node].storage.marks.latest_marks(),
-		[&](const RequestMark &mark) { return mark.request == asked; });
+	const RequestId &asked = cluster.process_of_request(request)->request_id;
+	const std::optional<RequestMark> latest = find_latest_mark(cluster, node, asked.requester);
+	return latest && latest->request == asked;
 }
 
 template <class Logs> static bool has_log_of(const SimulatedCluster &cluster, const Logs &logs, uint32_t request)
 {
 	return std::ranges::any_of(
-		logs, [&](const auto &log) { return cluster.env.request_number(log.first.request) == request; });
+		logs, [&](const auto &log) { return cluster.env.number_in_run(log.first.request) == request; });
 }
 
 bool GroundTruth::has_log(int node, uint32_t request) const
@@ -147,7 +155,7 @@ bool GroundTruth::has_log(int node, uint32_t request) const
 // ---- the requests, by what these nodes have
 
 // By requester, the mark of the latest request that these storages know of. If several know of it, the mark of one that
-// has the request itself wins over one that has only its number (n_gen 0).
+// has the request itself wins over one that has only its number.
 static std::map<int32_t, RequestMark> latest_marks(const SimulatedCluster &cluster, const Nodes &nodes)
 {
 	std::map<int32_t, RequestMark> latest;
@@ -155,7 +163,7 @@ static std::map<int32_t, RequestMark> latest_marks(const SimulatedCluster &clust
 		for (const RequestMark &mark : cluster.nodes[(size_t)node].storage.marks.latest_marks()) {
 			RequestMark &latest_mark = latest.try_emplace(mark.request.requester, mark).first->second;
 			const bool is_later = mark.request.number > latest_mark.request.number;
-			const bool has_request_itself = mark.request == latest_mark.request && mark.n_gen != 0;
+			const bool has_request_itself = mark.request == latest_mark.request && mark.has_request();
 			if (is_later || has_request_itself)
 				latest_mark = mark;
 		}
@@ -168,20 +176,20 @@ static bool has_every_token(const SimulatedCluster &cluster, int node, const Req
 	const auto header = logs.find(header_log_id(request));
 	if (header == logs.end())
 		return false;
-	const int n_gen = cluster.env.references.at(cluster.env.request_number(request)).n_gen;
+	const int n_gen = cluster.env.references.at(cluster.env.number_in_run(request)).n_gen;
 	// The header's log holds the request itself and one value for each token.
 	return (int)header->second.size() > n_gen;
 }
 
-uint32_t GroundTruth::next_request(const std::vector<int> &nodes) const
+uint32_t GroundTruth::request_to_compute(const std::vector<int> &nodes) const
 {
 	std::set<RequestId, RequestOrder> queue;
 	for (const auto &[requester, mark] : latest_marks(cluster, nodes))
-		if (mark.n_gen != 0)
+		if (mark.has_request())
 			queue.insert(mark.request);
 	for (const RequestId &request : queue)
 		if (std::ranges::none_of(nodes, [&](int node) { return has_every_token(cluster, node, request); }))
-			return cluster.env.request_number(request);
+			return cluster.env.number_in_run(request);
 	return 0;
 }
 
@@ -200,14 +208,14 @@ enum class SearchedLogs { header, header_and_last_stage };
 
 // The last step with a value in these logs (before_first_step: only the request itself; no_step: nothing of it).
 template <class Logs>
-static int32_t last_step_in(const SimulatedCluster &cluster, const Logs &logs, uint32_t request, SearchedLogs looked_in)
+static int32_t last_step_in(const SimulatedCluster &cluster, const Logs &logs, uint32_t request, SearchedLogs searched)
 {
 	const int last_stage = cluster.env.layout.G - 1;
 	int32_t last = no_step;
 	for (const auto &[log, values] : logs) {
-		const bool is_looked_in = is_header_log(log) ||
-			(looked_in == SearchedLogs::header_and_last_stage && log.stage == last_stage);
-		if (!is_looked_in || cluster.env.request_number(log.request) != request)
+		const bool is_searched = is_header_log(log) ||
+			(searched == SearchedLogs::header_and_last_stage && log.stage == last_stage);
+		if (!is_searched || cluster.env.number_in_run(log.request) != request)
 			continue;
 		for (const auto &[name, value] : values)
 			last = std::max(last, name.kind == ValueKind::request ? before_first_step : name.step);
@@ -215,21 +223,21 @@ static int32_t last_step_in(const SimulatedCluster &cluster, const Logs &logs, u
 	return last;
 }
 
-static int32_t last_step(const GroundTruth &truth, uint32_t request, const Nodes &nodes, SearchedLogs looked_in)
+static int32_t last_step(const GroundTruth &truth, uint32_t request, const Nodes &nodes, SearchedLogs searched)
 {
 	const SimulatedCluster &cluster = truth.cluster;
 	int32_t last = truth.is_known_to(request, nodes) ? before_first_step : no_step;
 	for (int node : nodes) {
-		const int shard = truth.computing_shard(node);
-		const int32_t step = shard != no_shard && cluster.env.layout.is_last_stage(shard)
-			? truth.kv_cache_step(node, request)
-			: before_first_step;
-		// A node without a KV cache of the request does not show that the request is known.
-		if (step != before_first_step)
-			last = std::max(last, step);
+		const int shard = truth.loaded_shard(node);
+		if (shard != no_shard && cluster.env.layout.is_last_stage(shard)) {
+			const int32_t step = truth.kv_cache_step(node, request);
+			// A node without a KV cache of the request does not show that the request is known.
+			if (step != before_first_step)
+				last = std::max(last, step);
+		}
 		const FakeStorage &storage = cluster.nodes[(size_t)node].storage;
-		last = std::max(last, last_step_in(cluster, storage.logs, request, looked_in));
-		last = std::max(last, last_step_in(cluster, storage.unwritten_logs, request, looked_in));
+		last = std::max(last, last_step_in(cluster, storage.logs, request, searched));
+		last = std::max(last, last_step_in(cluster, storage.unwritten_logs, request, searched));
 	}
 	return last;
 }
@@ -239,7 +247,7 @@ int32_t GroundTruth::last_step_made(uint32_t request, const std::vector<int> &no
 	return last_step(*this, request, nodes, SearchedLogs::header);
 }
 
-int32_t GroundTruth::last_step_left(uint32_t request, const std::vector<int> &nodes) const
+int32_t GroundTruth::last_step_replayable(uint32_t request, const std::vector<int> &nodes) const
 {
 	return last_step(*this, request, nodes, SearchedLogs::header_and_last_stage);
 }

@@ -11,16 +11,16 @@ using namespace protocol;
 
 namespace simulator {
 
-void print_unsuited_setting(const UnsuitableSetting &unsuited)
+void print_unsuitable_setting(const UnsuitableSetting &unsuitable)
 {
-	std::println("numbers: {} as set: {}", unsuited.setting, unsuited.reason);
+	std::println("numbers: {} as set: {}", unsuitable.setting, unsuitable.reason);
 }
 
 void UnsuitableSettingPrinter::print_new(const RunResult &result)
 {
-	for (const UnsuitableSetting &unsuited : result.unsuitable_settings)
-		if (printed_settings_.insert(unsuited.setting).second)
-			print_unsuited_setting(unsuited);
+	for (const UnsuitableSetting &unsuitable : result.unsuitable_settings)
+		if (printed_settings_.insert(unsuitable.setting).second)
+			print_unsuitable_setting(unsuitable);
 }
 
 NodeTotals node_totals(const SimulatedCluster &cluster)
@@ -30,7 +30,7 @@ NodeTotals node_totals(const SimulatedCluster &cluster)
 		totals.written_incarnation_count += simulated_node.storage.counts.written_incarnation_count;
 		totals.storage_wait_ns += simulated_node.device.storage_wait_ns;
 		totals.remote_row_count += simulated_node.compute.counts.remote_row_count;
-		totals.forgotten_answer_count += simulated_node.compute.counts.forgotten_answer_count;
+		totals.dropped_step_answer_count += simulated_node.compute.counts.dropped_step_answer_count;
 	}
 	return totals;
 }
@@ -55,7 +55,7 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		{ "delivered", std::to_string(cluster.delivered_count) },
 		{ "dropped", std::to_string(cluster.network.dropped_count) },
 		{ "mbytes", std::format("{:.1f}", cluster.delivered_bytes / 1e6) },
-		{ "events", std::to_string(cluster.env.queue.event_count()) },
+		{ "events", std::to_string(cluster.env.queue.pushed_count()) },
 		{ "hash", std::format("{:016x}", cluster.env.record.hash) },
 		{ "alive", std::to_string(present_nodes.size()) },
 		{ "unstored", std::to_string(cluster.count_unstored_shards(present_nodes)) },
@@ -66,7 +66,7 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		{ "mbytes_out", std::format("{:.1f}", counts.bytes_out / 1e6) },
 		{ "pieces_in", std::to_string(counts.pieces_in) },
 		{ "pieces_unused", std::to_string(counts.pieces_unused) },
-		{ "forgotten_answers", std::to_string(totals.forgotten_answer_count) },
+		{ "forgotten_answers", std::to_string(totals.dropped_step_answer_count) },
 		{ "optimization_words", std::to_string(counts.optimization_words) } };
 	// Printed only when there is any.
 	if (result.storage_blocked_count) {
@@ -107,7 +107,8 @@ void report(const Oracle &oracle, const RunResult &result, const ResultLine &lin
 // from a provider that was switched away from, over the most there may be: the pieces such providers still had to send,
 // and the datagrams that the network duplicated. Then come both numbers, when the run ended, the number of switches,
 // the pieces that came again from any other node, and the datagrams duplicated.
-void add_pace(const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed)
+void append_pace_lines(
+	const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed)
 {
 	std::string run = std::format("seed {} ({})", seed, describe(options));
 	for (const std::string &fault : options.faults)

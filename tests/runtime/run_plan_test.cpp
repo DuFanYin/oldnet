@@ -31,7 +31,7 @@ TEST(plan_says_the_nominal_device)
 {
 	const std::string pad = "pad 21.4 22.4 0.4\n", cache = "cache_kib 512\n", core = "core 23926 10536 3080 7500\n";
 	const device::DeviceSpec cpu = plan_from(pad + cache).devices.at(0);
-	CHECK(cpu.ops == 21.4 && cpu.sw == 22.4 && cpu.gbs == 0.4 && cpu.cache == 512 * 1024);
+	CHECK(cpu.ops == 21.4 && cpu.sw == 22.4 && cpu.memory_gbs == 0.4 && cpu.cache == 512 * 1024);
 	CHECK(!cpu.storage.on() && !cpu.core.on() && !cpu.sock.said());
 	CHECK(refuses("pad 21.4 21.4 0.4 sleep\n" + cache) && refuses("pad 21.4 21.4\n" + cache));
 	CHECK(refuses(pad) && refuses("pad 21.4 21.4 0\n" + cache) && refuses("threads 2\n" + pad + cache));
@@ -70,11 +70,12 @@ TEST(plan_gives_each_node_its_kind_of_device)
 		plan.devices.kinds[(size_t)plan.devices.kind(1)].name == "slow" &&
 		plan.devices.kinds[(size_t)plan.devices.kind(2)].name == "card");
 	const device::DeviceSpec &every = plan.devices.at(0), &slow = plan.devices.at(1), &card = plan.devices.at(2);
-	CHECK(every.gbs == 0.4 && every.memory == 200ull << 20 && every.storage.mbs == 20);
-	CHECK(slow.gbs == 0.2 && slow.memory == 150ull << 20 && slow.storage.mbs == 20 && slow.core.in == 23926 &&
-		slow.cache == 512 * 1024);
-	CHECK(card.gbs == 0.4 && card.memory == 200ull << 20 && card.storage.mbs == 10 && card.storage.ms == 0.5);
-	CHECK(plan.net.core.in == 23926 && plan.devices.nominal().gbs == 0.4 &&
+	CHECK(every.memory_gbs == 0.4 && every.memory == 200ull << 20 && every.storage.mbs == 20);
+	CHECK(slow.memory_gbs == 0.2 && slow.memory == 150ull << 20 && slow.storage.mbs == 20 &&
+		slow.core.in == 23926 && slow.cache == 512 * 1024);
+	CHECK(card.memory_gbs == 0.4 && card.memory == 200ull << 20 && card.storage.mbs == 10 &&
+		card.storage.ms == 0.5);
+	CHECK(plan.net.core.in == 23926 && plan.devices.nominal().memory_gbs == 0.4 &&
 		plan.devices.nominal().sock.rmem == 4194304);
 
 	const device::Devices alone = plan_from(nominal).devices;
@@ -127,7 +128,7 @@ TEST(device_lines_in_a_plan_are_the_device)
 		text += line + "\n";
 	const RunPlan plan = plan_from(text);
 	const device::DeviceSpec &read = plan.devices.at(0), spec = device::duo256m();
-	CHECK(read.gbs == spec.gbs && read.cache == spec.cache && read.memory == 200ull << 20 &&
+	CHECK(read.memory_gbs == spec.memory_gbs && read.cache == spec.cache && read.memory == 200ull << 20 &&
 		read.sock.rmem == 4194304);
 	CHECK(read.storage.mbs == spec.storage.mbs && read.storage.ms == spec.storage.ms &&
 		read.storage.gb == spec.storage.gb && read.storage.bytes() == 32000000000ull);

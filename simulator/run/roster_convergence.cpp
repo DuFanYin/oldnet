@@ -8,18 +8,18 @@ using namespace protocol;
 
 namespace simulator {
 
-void RosterConvergence::Spans::sample(bool holds, uint64_t now)
+void RosterConvergence::UnsettledSpans::sample(bool is_unsettled, uint64_t now)
 {
-	if (!holds && !is_open_)
+	if (is_unsettled && !is_open_)
 		spans_.emplace_back(now, 0);
 	if (is_open_) {
 		auto &[from, lasted] = spans_.back();
 		lasted = now - from;
 	}
-	is_open_ = !holds;
+	is_open_ = is_unsettled;
 }
 
-std::string RosterConvergence::Spans::describe() const
+std::string RosterConvergence::UnsettledSpans::describe() const
 {
 	uint64_t longest = 0;
 	std::string each;
@@ -39,21 +39,21 @@ void RosterConvergence::sample(const SimulatedCluster &cluster)
 	for (int node = 0; node < layout.N; node++)
 		if (cluster.is_running(node) && !cluster.network.is_cut_off(node))
 			running_nodes.push_back(node);
-	bool are_places_known = true;
-	bool are_rosters_same = true;
+	bool is_any_placement_wrong = false;
+	bool do_rosters_differ = false;
 	for (int node : running_nodes) {
 		const int32_t shard = process_of(node).node_record().shard;
 		// The shard on which the others should have it as a guest.
 		const int32_t guest_on = shard == layout.home_shard(node) ? no_shard : shard;
 		for (int other : running_nodes)
 			if (other != node && process_of(other).membership().placement.guest_shard_of(node) != guest_on)
-				are_places_known = false;
+				is_any_placement_wrong = true;
 		if (process_of(node).membership().roster.digest() !=
 			process_of(running_nodes.front()).membership().roster.digest())
-			are_rosters_same = false;
+			do_rosters_differ = true;
 	}
-	unknown_placement_spans_.sample(are_places_known, cluster.env.queue.now);
-	unequal_roster_spans_.sample(are_rosters_same, cluster.env.queue.now);
+	unknown_placement_spans_.sample(is_any_placement_wrong, cluster.env.queue.now);
+	unequal_roster_spans_.sample(do_rosters_differ, cluster.env.queue.now);
 }
 
 void RosterConvergence::print() const

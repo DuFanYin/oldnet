@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -44,9 +45,9 @@ struct CutOptions {
 
 // What the network asks about the endpoints.
 struct EndpointHost {
-	virtual bool is_powered(int endpoint) const = 0;               // it has a process, running or stopped
+	virtual bool has_process(int endpoint) const = 0;              // it has a process, running or stopped
 	virtual bool is_running(int endpoint) const = 0;               // ... and the process runs
-	virtual bool has_started(int endpoint) const = 0;              // its process can take a datagram
+	virtual bool can_take_datagrams(int endpoint) const = 0;       // its process can take a datagram
 	virtual bool knows_address(int node, int endpoint) const = 0;  // the node knows the requester's address
 	virtual void record_address(int node, int requester) = 0;
 	virtual void deliver(int to, int from, std::vector<char> &&bytes) = 0;   // the only way into a process
@@ -85,7 +86,7 @@ public:
 	bool is_cut_off_for_good(int endpoint) const { return !has_path(endpoint, Counted::for_good); }
 	// By endpoint, a number for its side of the cuts. Endpoints with the same number reach, and are reached by, the
 	// same others.
-	std::vector<int> connected_sides() const;
+	std::vector<int> side_number_by_endpoint() const;
 	uint64_t unloaded_latency_ns(size_t bytes) const;  // with idle links and no jitter
 
 	uint64_t dropped_count = 0, unknown_address_count = 0;
@@ -141,15 +142,16 @@ private:
 		int sender = 0, receiver = 0;
 		uint64_t up_at = 0;  // when it is through the sender's uplink
 		std::vector<char> datagram = {};
-		uint64_t late_ns = 0, copy_delay_ns = 0;  // how late it is; how long after it a copy comes (0: none)
-		bool is_unsent = false;                   // lost with its sender's power before it was through
+		uint64_t late_ns = 0;                        // how late it is
+		std::optional<uint64_t> copy_delay_ns = {};  // how long after it a copy comes (nullopt: none does)
+		bool is_unsent = false;                      // lost with its sender's power before it was through
 	};
 	std::vector<Flight> flights_;
 	std::vector<uint32_t> free_flights_;
 	void put_in_flight(Flight &&flight, uint64_t down_at);  // down_at: when it reaches the receiver's downlink
 	Flight take_out(uint32_t id);                           // of flights_
-	void flight_down(uint32_t id);
-	void flight_in(uint32_t id);
+	void reach_downlink(uint32_t id);
+	void leave_downlink(uint32_t id);
 	void arrive(Flight &&flight);  // takes it to the receiver, unless the path has broken or nobody is there
 };
 

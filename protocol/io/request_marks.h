@@ -17,6 +17,7 @@ struct RequestMark {
 	// first_token_step: the step that yields the first token. n_gen: how many tokens to generate (0: the node does
 	// not hold the request itself).
 	int32_t first_token_step = 0, n_gen = 0;
+	bool has_request() const { return n_gen > 0; }  // the request itself is here
 	bool operator==(const RequestMark &) const = default;
 };
 

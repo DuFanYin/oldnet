@@ -32,9 +32,9 @@ struct SimulateOptions {
 	int requests = 1;
 	int n_gen = 16;
 	int prompt = 20;
-	double start = 1;    // when the first request starts, in seconds
-	double stagger = 2;  // each next one starts this long after the one before is done
-	double every = -1;   // 0 or more: this long after the one before started instead, done or not
+	double first_start_s = 1;       // when the first request starts, in seconds
+	double gap_after_done_s = 2;    // each next one starts this long after the one before is done
+	double gap_after_start_s = -1;  // 0 or more: this long after the one before started instead, done or not
 	// One requester asks all of them. It gives up a request that is not done when it asks the next.
 	bool one_requester = false;
 	int requesters() const { return one_requester ? std::min(requests, 1) : requests; }
@@ -57,7 +57,7 @@ struct SimulateOptions {
 
 	// ---- the run
 	uint64_t seed = 1;
-	double seconds = 0;  // the longest the run may take (0: longest_run_ns)
+	double time_limit_s = 0;  // the longest the run may take (0: latest_end_ns)
 	std::vector<std::string> faults;
 	bool is_run_twice = false;  // --twice: run again with the same seed, which must give the same events
 	// --other-seed: run again with this seed, which must give the same tokens (0: do not).
@@ -65,16 +65,16 @@ struct SimulateOptions {
 
 	// ---- the modes that run many
 	bool suite = false;
-	std::string only;      // --suite: the scenarios whose names begin with this (empty: all)
-	int random = 0;        // --random N: N runs with random faults
-	int first_seed = 0;    // the first of their seeds
-	bool each = false;     // print those with a long pause
-	bool hard = false;     // more loss and jitter, and two slow nodes
-	bool longer = false;   // more tokens and more faults
-	bool prefill = false;  // a prompt of 256 tokens
+	std::string only;                   // --suite: the scenarios whose names begin with this (empty: all)
+	int random = 0;                     // --random N: N runs with random faults
+	int first_seed = 0;                 // the first of their seeds
+	bool prints_long_pauses = false;    // print those with a long pause
+	bool has_harsh_conditions = false;  // more loss and jitter, and two slow nodes
+	bool is_longer_run = false;         // more tokens and more faults
+	bool has_long_prompt = false;       // a prompt of 256 tokens
 	// The same prompt in chunks of 64 tokens, whose values have many pieces. Half the seeds lose datagrams (with
-	// `hard`, all of them).
-	bool chunks = false;
+	// has_harsh_conditions, all of them).
+	bool has_long_chunks = false;
 
 	// ---- what is printed of the run
 	bool verbose = false;
@@ -93,7 +93,7 @@ struct SimulateOptions {
 	bool liveness_ages = false;
 	// --events FILE: the run's events are written there as they happen (base/record.h). For a single run only.
 	std::string events;
-	// --pace FILE: the parts of each recovery are appended there, a line each (add_pace, report.h).
+	// --pace FILE: the parts of each recovery are appended there, a line each (append_pace_lines, report.h).
 	std::string pace;
 	// --protocol-cost PCT: the protocol's own work is counted and printed. If it takes more than PCT% of a device's
 	// core on average, that is a problem (0: only printed; below 0: not counted).

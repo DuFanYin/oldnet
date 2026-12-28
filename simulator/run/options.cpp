@@ -50,11 +50,11 @@ constexpr FlagOption flag_options[] = {
 	{ "--liveness-ages", &SimulateOptions::liveness_ages },
 	{ "--twice", &SimulateOptions::is_run_twice },
 	{ "--suite", &SimulateOptions::suite },
-	{ "--each", &SimulateOptions::each },
-	{ "--hard", &SimulateOptions::hard },
-	{ "--long", &SimulateOptions::longer },
-	{ "--prefill", &SimulateOptions::prefill },
-	{ "--chunks", &SimulateOptions::chunks },
+	{ "--each", &SimulateOptions::prints_long_pauses },
+	{ "--hard", &SimulateOptions::has_harsh_conditions },
+	{ "--long", &SimulateOptions::is_longer_run },
+	{ "--prefill", &SimulateOptions::has_long_prompt },
+	{ "--chunks", &SimulateOptions::has_long_chunks },
 };
 
 struct TextOption {
@@ -85,7 +85,9 @@ constexpr NumberOption integer_options[] = {
 	{ "--allreduces",
 		[](SimulateOptions &options, double value) { options.config.model.allreduce_count = (int)value; } },
 	{ "--own-bytes",
-		[](SimulateOptions &options, double value) { options.config.model.own_bytes = (size_t)value; } },
+		[](SimulateOptions &options, double value) {
+	options.config.model.own_bytes_per_token = (size_t)value;
+} },
 	{ "--slow", [](SimulateOptions &options, double value) { options.slow_nodes.push_back((int)value); } },
 	// the run
 	{ "--seed", [](SimulateOptions &options, double value) { options.seed = (uint64_t)value; } },
@@ -95,9 +97,9 @@ constexpr NumberOption integer_options[] = {
 };
 constexpr NumberOption number_options[] = {
 	// the requests
-	{ "--start", [](SimulateOptions &options, double value) { options.start = value; } },
-	{ "--stagger", [](SimulateOptions &options, double value) { options.stagger = value; } },
-	{ "--every", [](SimulateOptions &options, double value) { options.every = value; } },
+	{ "--start", [](SimulateOptions &options, double value) { options.first_start_s = value; } },
+	{ "--stagger", [](SimulateOptions &options, double value) { options.gap_after_done_s = value; } },
+	{ "--every", [](SimulateOptions &options, double value) { options.gap_after_start_s = value; } },
 	// the network
 	{ "--loss", [](SimulateOptions &options, double value) { options.network.loss = value; } },
 	{ "--burst-ms", [](SimulateOptions &options, double value) { options.network.burst_ms = value; } },
@@ -114,9 +116,9 @@ constexpr NumberOption number_options[] = {
 	{ "--cb-ms",
 		[](SimulateOptions &options, double value) { options.config.model.max_callback_delay_ms = value; } },
 	{ "--late-cb",
-		[](SimulateOptions &options, double value) { options.config.bugs.forgotten_answer_rate = value; } },
+		[](SimulateOptions &options, double value) { options.config.bugs.dropped_step_answer_rate = value; } },
 	// the run
-	{ "--seconds", [](SimulateOptions &options, double value) { options.seconds = value; } },
+	{ "--seconds", [](SimulateOptions &options, double value) { options.time_limit_s = value; } },
 	{ "--protocol-cost", [](SimulateOptions &options, double value) { options.protocol_cost = value; } },
 };
 
@@ -180,10 +182,10 @@ void take_setting(SimulateOptions &options, const std::string &text)
 	options.given.insert("set " + text.substr(0, equals));
 }
 
-void take_profile(SimulateOptions &options, const std::string &file)
+void take_model_profile(SimulateOptions &options, const std::string &file)
 {
 	try {
-		read_profile(options.config.model, file);
+		read_model_profile(options.config.model, file);
 	} catch (const std::invalid_argument &error) {
 		throw Refused{ error.what() };
 	}
@@ -251,7 +253,7 @@ bool take(SimulateOptions &options, const std::string &option, Arguments &argume
 	else if (option == "--set")
 		take_setting(options, arguments.take_if_any());
 	else if (option == "--profile")
-		take_profile(options, arguments.take_value_of(option));
+		take_model_profile(options, arguments.take_value_of(option));
 	else if (option == "--model-data")
 		take_model_data(options, arguments.take_value_of(option));
 	else if (option == "--kind")
@@ -259,7 +261,7 @@ bool take(SimulateOptions &options, const std::string &option, Arguments &argume
 	else if (option == "--core")
 		take_core(options, arguments.take_if_any());
 	else if (option == "--cold")
-		options.config.model.is_warm = false;
+		options.config.model.is_first_load_free = false;
 	else if (option == "--only")
 		options.only = arguments.take_if_any();
 	else if (option == "--fault" && arguments.left() >= 1)
@@ -303,8 +305,8 @@ static std::string describe_requests(const SimulateOptions &options)
 	std::string text = std::format(" requests {}", options.requests);
 	if (options.one_requester)
 		text += " of one requester";
-	if (options.every >= 0)
-		text += std::format(" every {:g}", options.every);
+	if (options.gap_after_start_s >= 0)
+		text += std::format(" every {:g}", options.gap_after_start_s);
 	return text;
 }
 
@@ -348,7 +350,7 @@ std::string describe(const SimulateOptions &options)
 	text += describe_requests(options);
 	text += "," + describe_network(options.network);
 	text += std::format(", cb-ms {:g} late-cb {:g}", options.config.model.max_callback_delay_ms,
-		options.config.bugs.forgotten_answer_rate);
+		options.config.bugs.dropped_step_answer_rate);
 	text += describe_device(options.device);
 	for (const std::string &kind : options.kinds)
 		text += " kind " + kind;

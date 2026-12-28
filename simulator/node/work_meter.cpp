@@ -5,7 +5,7 @@
 
 namespace simulator {
 
-void WorkMeter::count_to()
+void WorkMeter::count_until_now()
 {
 	const device::ThreadCounters::Reading now = env_.counters->read();
 	of(counting_).instructions += now.instructions - mark_.instructions;
@@ -27,12 +27,12 @@ WorkMeter::ProtocolSection::~ProtocolSection()
 {
 	if (!meter_.env_.counters || --meter_.protocol_depth_ > 0)
 		return;
-	meter_.count_to();
+	meter_.count_until_now();
 	WorkTotals &work_of_kind = meter_.of(meter_.counting_);
 	const uint64_t instructions = work_of_kind.instructions - meter_.instructions_before_input_;
 	work_of_kind.max_instructions = std::max(work_of_kind.max_instructions, instructions);
 	const int octave = instructions > 0 ? std::min(std::bit_width(instructions), octave_count) - 1 : 0;
-	Octave &counted = meter_.spread[(size_t)meter_.counting_][octave];
+	Octave &counted = meter_.work_by_octave[(size_t)meter_.counting_][octave];
 	counted.input_count++;
 	counted.instructions += instructions;
 }
@@ -41,7 +41,7 @@ WorkMeter::OutsideSection::OutsideSection(WorkMeter &meter)
 	: meter_(meter)
 {
 	if (meter_.env_.counters && meter_.protocol_depth_ > 0 && meter_.outside_depth_++ == 0)
-		meter_.count_to();
+		meter_.count_until_now();
 }
 
 WorkMeter::OutsideSection::~OutsideSection()

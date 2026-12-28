@@ -230,18 +230,18 @@ Budget layout_budget(const ModelData &data, const Layout &layout, const device::
 		if (const uint64_t memory = devices.kinds[(size_t)kind].spec.memory;
 			memory && (!min_memory || memory < min_memory))
 			min_memory = memory;
-	const double gbs = devices.nominal().gbs;
-	const World world{ network_bound(udp_room(network, settings, layout, {})), min_memory, Speeds{ network, gbs },
-		graph_cap };
+	const double memory_gbs = devices.nominal().memory_gbs;
+	const World world{ network_bound(udp_room(network, settings, layout, {})), min_memory,
+		Speeds{ network, memory_gbs }, graph_cap };
 	Budget budget = budget_as_set(data, layout, settings, world, given);
 	budget.shards = layout.S;
 	budget.layout_refused = layout_refusal(layout);
 	budget.graph_cap = graph_cap;
 	budget.chosen = Chosen{ settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
 		settings.gossip_interval_ms / 1e3 };
-	budget.numbers =
-		numbers(conditions(demands_of(data, layout, budget.first, gbs), layout, network, settings, devices),
-			budget.chosen);
+	budget.numbers = numbers(
+		conditions(demands_of(data, layout, budget.first, memory_gbs), layout, network, settings, devices),
+		budget.chosen);
 	for (const auto &[kind, nodes] : kinds) {
 		const auto &[name, device] = devices.kinds[(size_t)kind];
 		budget.kinds.push_back({ kinds.size() > 1 ? name : "", nodes, device.memory, device.storage.bytes(),
@@ -251,9 +251,9 @@ Budget layout_budget(const ModelData &data, const Layout &layout, const device::
 	return budget;
 }
 
-Demands demands_of(const ModelData &data, const Layout &layout, const std::vector<int> &first, double gbs)
+Demands demands_of(const ModelData &data, const Layout &layout, const std::vector<int> &first, double memory_gbs)
 {
-	const Speeds speeds{ {}, gbs };
+	const Speeds speeds{ {}, memory_gbs };
 	Demands demands;
 	demands.shape = ModelShape(layout.G);
 	for (int stage = 0; stage < layout.G; stage++) {

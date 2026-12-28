@@ -32,7 +32,7 @@ TEST(random_faults_cover_the_run_and_every_decision)
 		const SimulateOptions options = random_options({}, seed);
 		CHECK(options.faults == random_options({}, seed).faults && !options.faults.empty());
 		with_two_requests += options.requests == 2;
-		with_a_waiting_request += options.requests == 2 && options.every >= 0;
+		with_a_waiting_request += options.requests == 2 && options.gap_after_start_s >= 0;
 		const std::unique_ptr<SimulatedCluster> sim = build(options, options.seed);
 		for (const std::string &fault : options.faults) {
 			CHECK(schedule_fault(sim.get(), fault), fault);
@@ -89,7 +89,7 @@ TEST(random_faults_strike_somebody)
 		};
 		const auto are_all_over = [&] {
 			for (uint32_t request = 1; request <= sim->requests.size(); request++)
-				if (!sim->requester_of(request)->has_all_tokens() && !sim->is_given_up(request))
+				if (!sim->process_of_request(request)->has_all_tokens() && !sim->is_given_up(request))
 					return false;
 			return true;
 		};
@@ -146,7 +146,7 @@ TEST(random_runs_lose_as_much_as_the_options_say)
 {
 	const auto loss = [](bool is_hard, bool has_chunks, int seed) {
 		SimulateOptions base;
-		base.hard = is_hard, base.chunks = has_chunks;
+		base.has_harsh_conditions = is_hard, base.has_long_chunks = has_chunks;
 		return random_options(base, seed).network.loss;
 	};
 	int losing = 0;

@@ -46,7 +46,7 @@ void Oracle::on_input_handled(int node, const NodeState &before)
 
 	check_one_kv_cache(node);
 	if (request && is_same_request && !has_restarted)
-		check_no_rollback(node, before);
+		check_rollback(node, before);
 	const bool is_another_step =
 		lane_record.computing_step != before.lane_record.computing_step || !is_same_request;
 	if (request && shard != no_shard && lane_record.computing_step != no_step && is_another_step)
@@ -57,7 +57,7 @@ void Oracle::on_input_handled(int node, const NodeState &before)
 		check_record(node, is_same_log ? before.lane_record.log_progress : LogProgress{});
 	}
 	if (request && lane_record.kv_cache_step > before.lane_record.kv_cache_step)
-		record_last_token(node);
+		record_last_token_time(node);
 	// Only a move counts. A node that restarted is back on its home shard because of the fault.
 	if (!has_restarted && before.shard != no_shard && shard != before.shard)
 		check_shard_left(node, before.shard);
@@ -71,13 +71,13 @@ void Oracle::check_one_kv_cache(int node)
 		broken_rules.push_back(std::format("{}: {} KV caches on its compute side", at_node(node), kv_caches));
 }
 
-void Oracle::check_no_rollback(int node, const NodeState &before)
+void Oracle::check_rollback(int node, const NodeState &before)
 {
 	const int32_t step = process_of(node).lane().record().kv_cache_step;
 	const int32_t step_before = before.lane_record.kv_cache_step;
 	if (step_before < 0 || step >= step_before)
 		return;
-	rollback_count++;
+	kv_cache_rollback_count++;
 	const bool has_moved = process_of(node).node_record().shard != before.shard;
 	if (!has_moved)
 		unexcused_rollbacks.push_back(
@@ -127,7 +127,7 @@ bool Oracle::is_replayed_step(int node) const
 	return !names.empty() && std::ranges::all_of(names, [&](const ValueName &name) { return log->contains(name); });
 }
 
-void Oracle::record_last_token(int node)
+void Oracle::record_last_token_time(int node)
 {
 	const uint32_t request = request_of(node);
 	const bool is_on_last_stage = cluster.env.layout.is_last_stage(process_of(node).node_record().shard);
@@ -139,24 +139,24 @@ void Oracle::record_last_token(int node)
 // ---- after an input: what its record claims
 
 // Checks that the node has what its record says it has: the request, its last token, the values of the current step,
-// and the logged values. Only log steps after `looked_at` are checked. Earlier ones were checked when the record first
-// covered them, and are checked again when the storage loses values (on_input_handled).
-void Oracle::check_record(int node, const LogProgress &looked_at)
+// and the logged values. Only log steps after `already_checked` are checked. Earlier ones were checked when the record
+// first covered them, and are checked again when the storage loses values (on_input_handled).
+void Oracle::check_record(int node, const LogProgress &already_checked)
 {
 	const Lane &lane = process_of(node).lane();
 	const RequestId &request = lane.request();
 	const LaneRecord &lane_record = lane.record();
 	if (!request || false_records.size() > max_false_records)
 		return;
-	check_is_held(node, request_name(request));
+	check_claim(node, request_name(request));
 	// The first token comes from the last step of the prompt.
 	const int32_t first_token = cluster.env.references.at(request_of(node)).steps.prompt_step_count() - 1;
 	if (lane_record.first_missing_token_step > first_token)
-		check_is_held(node, token_name(request, lane_record.first_missing_token_step - 1));
+		check_claim(node, token_name(request, lane_record.first_missing_token_step - 1));
 	if (process_of(node).node_record().shard == no_shard)
 		return;
-	check_log(node, LogPart::shared, looked_at.shared_through + 1);
-	check_log(node, LogPart::partial_sums, looked_at.partial_sums_through + 1);
+	check_log(node, LogPart::shared, already_checked.shared_through + 1);
+	check_log(node, LogPart::handoff_partial_sums, already_checked.partial_sums_through + 1);
 	check_values_of_other_stages(node);
 	if (lane_record.computing_step != no_step)
 		check_values_of_step(node);
@@ -164,7 +164,7 @@ void Oracle::check_record(int node, const LogProgress &looked_at)
 
 // If the record says that the node holds this value (Graph::holds, the rule every node uses), the node must be able to
 // provide it (Provider::answer_ask): from its memory or from its storage.
-void Oracle::check_is_held(int node, const ValueName &name)
+void Oracle::check_claim(int node, const ValueName &name)
 {
 	const Node &process = process_of(node);
 	if (!graph.holds(node, process.node_record(), process.lane().record(), name) ||
@@ -186,7 +186,7 @@ bool Oracle::is_in_any_log(int node, const ValueName &name) const
 // Checks that the storage has every value of this part of the stage's log, from step `from` to the step the record
 // claims (LaneRecord::log_progress). A value being written counts. A value that is only in memory does not. The record
 // claims no table rows of the log.
-void Oracle::check_log(int node, LogPart kind, int32_t from)
+void Oracle::check_log(int node, LogPart part, int32_t from)
 {
 	if (false_records.size() > max_false_records)
 		return;
@@ -197,7 +197,7 @@ void Oracle::check_log(int node, LogPart kind, int32_t from)
 	const LogId log{ request, cluster.env.layout.stage(node_record.shard) };
 	const LogProgress &log_progress = process.lane().record().log_progress;
 	const int32_t through = std::min(
-		kind == LogPart::partial_sums ? log_progress.partial_sums_through : log_progress.shared_through,
+		part == LogPart::handoff_partial_sums ? log_progress.partial_sums_through : log_progress.shared_through,
 		steps.step_count() - 1);
 	for (int32_t step = std::max(from, 0); step <= through; step++) {
 		const StepInputsOutputs inputs_outputs = graph.step_inputs_outputs(
@@ -205,9 +205,9 @@ void Oracle::check_log(int node, LogPart kind, int32_t from)
 		for (const ValueName &name : logged_values(cluster.env.layout, node_record.shard, inputs_outputs)) {
 			if (name.kind == ValueKind::table_rows)
 				continue;
-			const LogPart kind_of_name =
-				name.kind == ValueKind::partial_sum ? LogPart::partial_sums : LogPart::shared;
-			if (kind_of_name == kind && !cluster.nodes[(size_t)node].storage.any_value(log, name))
+			const LogPart part_of_name =
+				name.kind == ValueKind::partial_sum ? LogPart::handoff_partial_sums : LogPart::shared;
+			if (part_of_name == part && !cluster.nodes[(size_t)node].storage.any_value(log, name))
 				false_records.push_back(std::format("{} says it has {} in its log, and has not",
 					at_node_on_request(node), name.str()));
 		}
@@ -232,7 +232,7 @@ void Oracle::check_values_of_other_stages(int node)
 		const int32_t shard = stage * layout.P + layout.rank(node_record.shard);
 		for (const ValueName &name : logged_values(layout, shard,
 			     graph.step_inputs_outputs(request, steps, shard, node, node_record.storage_diff, step)))
-			check_is_held(node, name);
+			check_claim(node, name);
 	}
 }
 
@@ -245,13 +245,13 @@ void Oracle::check_values_of_step(int node)
 	const StepInputsOutputs inputs_outputs = graph.step_inputs_outputs(request, steps, node_record.shard, node,
 		node_record.storage_diff, process.lane().record().computing_step);
 	for (const Allreduce &allreduce : inputs_outputs.allreduces) {
-		check_is_held(node, allreduce.sum);
+		check_claim(node, allreduce.sum);
 		for (const ValueName &partial_sum : allreduce.partial_sums)
 			if (partial_sum.stage_or_shard == node_record.shard)
-				check_is_held(node, partial_sum);
+				check_claim(node, partial_sum);
 	}
 	for (const ValueName &name : inputs_outputs.outputs)
-		check_is_held(node, name);
+		check_claim(node, name);
 }
 
 // ---- after an input: the shard it left
@@ -263,7 +263,7 @@ void Oracle::check_shard_left(int node, int shard)
 	const Node &process = process_of(node);
 	Departure departure{ .confirmed_by = process.move_confirmed_by(),
 		.confirmed_by_incarnation = {},
-		.process_number = cluster.nodes[(size_t)node].device.incarnation };
+		.incarnation_number = cluster.nodes[(size_t)node].device.incarnation };
 	const auto &records = process.membership().peer_records.records_by_node;
 	if (const auto record = records.find(departure.confirmed_by); record != records.end())
 		departure.confirmed_by_incarnation = record->second.record_stamp.incarnation;
@@ -301,7 +301,7 @@ bool Oracle::is_excused_by_failure(const Departure &departure, int shard) const
 			return true;
 		const auto its_departure = departures_.find({ current->confirmed_by, shard });
 		const bool has_left = its_departure != departures_.end() &&
-			its_departure->second.process_number == speaker.incarnation;
+			its_departure->second.incarnation_number == speaker.incarnation;
 		current = has_left ? &its_departure->second : nullptr;
 	}
 	return false;
@@ -314,7 +314,7 @@ bool Oracle::is_excused_by_failure(const Departure &departure, int shard) const
 void Oracle::check_not_idle(int node)
 {
 	const SimulatedNode &simulated_node = cluster.nodes[(size_t)node];
-	const int32_t shard = truth.computing_shard(node);
+	const int32_t shard = truth.loaded_shard(node);
 	if (shard == no_shard || !simulated_node.device.is_core_free())
 		return;
 	const Lane &lane = process_of(node).lane();
@@ -335,15 +335,15 @@ void Oracle::check_not_idle(int node)
 	const auto is_here = [&](const std::optional<ValueName> &name) { return !name || lane.is_in_memory(*name); };
 	if (!is_here(inputs_outputs.input) || !is_here(inputs_outputs.table_rows))
 		return;
-	if (idle_seconds == 0)
+	if (idle_count == 0)
 		first_idle = std::format("{} (shard {}): request {} step {}; {}", at_node(node), shard, request, next,
 			process_of(node).describe_waiting());
-	idle_seconds++;
+	idle_count++;
 }
 
 // ---- every second: requests that stand still
 
-double Recovery::duration_s(const RequestSteps &steps, int32_t next, int32_t behind, int pulls) const
+double RecoveryBound::longest_s(const RequestSteps &steps, int32_t next, int32_t behind, int pulls) const
 {
 	const auto step_s = [&](int32_t step) { return steps.token_count(step) > 1 ? chunk_s : token_s; };
 	next = std::clamp(next, 0, steps.step_count() - 1);
@@ -355,10 +355,10 @@ double Recovery::duration_s(const RequestSteps &steps, int32_t next, int32_t beh
 
 bool Oracle::is_over(uint32_t request) const
 {
-	const Requester *requester = cluster.requester_of(request);
+	const Requester *requester = cluster.process_of_request(request);
 	if (!requester)
 		return false;
-	if (requester->has_all_tokens() || !cluster.is_powered(requester->id) || cluster.is_given_up(request))
+	if (requester->has_all_tokens() || !cluster.has_process(requester->id) || cluster.is_given_up(request))
 		return true;
 	if (!cluster.network.is_cut_off_for_good(requester->id))
 		return false;
@@ -369,27 +369,29 @@ bool Oracle::is_over(uint32_t request) const
 
 std::vector<Oracle::NodePosition> Oracle::positions_for(uint32_t request, const std::vector<int> &connected_nodes) const
 {
-	std::vector<NodePosition> on((size_t)cluster.env.layout.N);
+	std::vector<NodePosition> positions((size_t)cluster.env.layout.N);
 	for (int node : connected_nodes)
-		on[(size_t)node] = NodePosition{ .life = cluster.nodes[(size_t)node].device.life,
+		positions[(size_t)node] = NodePosition{ .life = cluster.nodes[(size_t)node].device.life,
 			.shard = truth.current_shard(node),
 			.step = truth.kv_cache_step(node, request) };
-	return on;
+	return positions;
 }
 
 // Whether the request lost something it stood on. Either a node failed or is no longer connected, and no other node on
-// its shard is as far as it was, or one step less. Or a node moved, and its shard has no node now.
+// its shard is as far as it was, or one step less. (The nodes of a shard are often a step apart, so one step less is no
+// loss.) Or a node moved, and its shard has no node now. (Moving is the protocol's own decision: only a shard left
+// empty is a loss.)
 bool Oracle::is_position_lost(const std::vector<NodePosition> &before, const std::vector<NodePosition> &now) const
 {
 	for (size_t node = 0; node < before.size(); node++) {
 		const NodePosition &previous = before[node];
-		const bool has_failed = now[node].life != previous.life;
+		const bool is_gone_or_restarted = now[node].life != previous.life;
 		const bool has_moved = now[node].shard != previous.shard;
-		if (previous.life == 0 || (!has_failed && !has_moved))
+		if (!previous.is_connected() || (!is_gone_or_restarted && !has_moved))
 			continue;
 		const auto stands_for_it = [&](const NodePosition &other) {
-			const bool is_on_its_shard = other.life != 0 && other.shard == previous.shard;
-			return is_on_its_shard && (!has_failed || other.step >= previous.step - 1);
+			const bool is_on_its_shard = other.is_connected() && other.shard == previous.shard;
+			return is_on_its_shard && (!is_gone_or_restarted || other.step >= previous.step - 1);
 		};
 		if (std::ranges::none_of(now, stands_for_it))
 			return true;
@@ -408,9 +410,9 @@ void Oracle::on_second()
 	const std::vector<int> connected_nodes = truth.connected_nodes();
 	const bool feasible =
 		!connected_nodes.empty() && cluster.is_feasible({ connected_nodes.begin(), connected_nodes.end() });
-	const uint32_t first = truth.next_request(connected_nodes);
+	const uint32_t to_compute = truth.request_to_compute(connected_nodes);
 	const int pulls = pulls_to_come(connected_nodes);
-	std::set<uint32_t> to_go_on;
+	std::set<uint32_t> requests_to_progress;
 	for (const auto &[request, reference] : cluster.env.references) {
 		if (is_over(request)) {
 			watched_requests_.erase(request);
@@ -418,13 +420,13 @@ void Oracle::on_second()
 		}
 		WatchedRequest &watched = watched_requests_[request];
 		update_progress(request, connected_nodes, watched);
-		if (!feasible || !should_progress(request, connected_nodes, first, watched.progress))
+		if (!feasible || !should_progress(request, connected_nodes, to_compute, watched.progress))
 			continue;
-		to_go_on.insert(request);
+		requests_to_progress.insert(request);
 		add_stalled_second(watched, pulls);
 		check_not_stalled(request, watched);
 	}
-	pace.on_second(connected_nodes, feasible, to_go_on);
+	pace.on_second(connected_nodes, feasible, requests_to_progress);
 }
 
 // The pulls still to come: one for each node whose storage lacks its shard's weights, and one for each vacant shard.
@@ -446,13 +448,13 @@ int Oracle::pulls_to_come(const std::vector<int> &connected_nodes) const
 void Oracle::update_progress(uint32_t request, const std::vector<int> &connected_nodes, WatchedRequest &watched) const
 {
 	Progress &progress = watched.progress;
-	const size_t had = cluster.requester_of(request)->tokens().tokens.size();
-	std::vector<NodePosition> on = positions_for(request, connected_nodes);
-	if (!progress.has_started || is_position_lost(watched.positions, on))
+	const size_t had = cluster.process_of_request(request)->tokens().tokens.size();
+	std::vector<NodePosition> positions = positions_for(request, connected_nodes);
+	if (!progress.has_started || is_position_lost(watched.positions, positions))
 		progress = Progress{ .has_started = true,
-			.last_step_made = truth.last_step_left(request, connected_nodes),
+			.last_step_made = truth.last_step_replayable(request, connected_nodes),
 			.token_count = had };
-	watched.positions = std::move(on);
+	watched.positions = std::move(positions);
 	const int32_t last_step = truth.last_step_made(request, connected_nodes);
 	if (last_step > progress.last_step_made || had > progress.token_count)
 		progress = Progress{ .has_started = true,
@@ -462,26 +464,26 @@ void Oracle::update_progress(uint32_t request, const std::vector<int> &connected
 
 // Whether the request should make progress, given that these nodes can compute a request. If its last step is made, it
 // should when its requester is connected to them, to get a further token. Before that, it must be its turn: it is the
-// request to compute now (`first`), or there is none yet (0). And the nodes must have it, or its requester must be
+// request to compute now (`to_compute`), or there is none yet (0). And the nodes must have it, or its requester must be
 // connected to them.
 bool Oracle::should_progress(
-	uint32_t request, const std::vector<int> &connected_nodes, uint32_t first, const Progress &progress) const
+	uint32_t request, const std::vector<int> &connected_nodes, uint32_t to_compute, const Progress &progress) const
 {
-	const Requester &requester = *cluster.requester_of(request);
+	const Requester &requester = *cluster.process_of_request(request);
 	const bool has_requester = requester.has_started() && truth.is_connected_to(requester.id, connected_nodes);
 	if (progress.last_step_made == cluster.env.references.at(request).last_step())
 		return has_requester;
-	const bool is_in_turn = first == 0 || first == request;
+	const bool is_in_turn = to_compute == 0 || to_compute == request;
 	return is_in_turn && (has_requester || truth.is_known_to(request, connected_nodes));
 }
 
 // The last step of the shard furthest behind. Each shard counts by its most advanced node (before_first_step: that
 // shard has no node, or no step).
-int32_t Oracle::slowest_shard_step(const std::vector<NodePosition> &on) const
+int32_t Oracle::slowest_shard_step(const std::vector<NodePosition> &positions) const
 {
 	std::vector<int32_t> farthest((size_t)cluster.env.layout.S, before_first_step);  // by shard
-	for (const NodePosition &position : on)
-		if (position.life != 0 && position.shard != no_shard)
+	for (const NodePosition &position : positions)
+		if (position.is_connected() && position.shard != no_shard)
 			farthest[(size_t)position.shard] = std::max(farthest[(size_t)position.shard], position.step);
 	return std::ranges::min(farthest);
 }
@@ -498,8 +500,8 @@ void Oracle::add_stalled_second(WatchedRequest &watched, int pulls) const
 void Oracle::check_not_stalled(uint32_t request, WatchedRequest &watched)
 {
 	Progress &progress = watched.progress;
-	const double max_s = recovery.duration_s(cluster.env.references.at(request).steps, progress.last_step_made + 1,
-		progress.max_steps_behind, progress.max_pulls);
+	const double max_s = recovery_bound.longest_s(cluster.env.references.at(request).steps,
+		progress.last_step_made + 1, progress.max_steps_behind, progress.max_pulls);
 	max_stall_share = std::max(max_stall_share, progress.stalled_s / max_s);
 	if (progress.is_reported || progress.stalled_s <= max_s)
 		return;
@@ -531,43 +533,45 @@ static std::string describe_step(int32_t step)
 
 // What the request waits at after `last_step`, its last step made: the shard furthest behind, that shard's nodes, and
 // what the most advanced of them waits for.
-std::string Oracle::describe_stall(uint32_t request, const std::vector<NodePosition> &on, int32_t last_step) const
+std::string Oracle::describe_stall(
+	uint32_t request, const std::vector<NodePosition> &positions, int32_t last_step) const
 {
 	const Reference &reference = cluster.env.references.at(request);
 	const std::string has = std::format("{} of {} tokens at its requester",
-		cluster.requester_of(request)->tokens().tokens.size(), reference.n_gen);
+		cluster.process_of_request(request)->tokens().tokens.size(), reference.n_gen);
 	if (last_step == reference.last_step())
 		return "its last step is made, " + has;
 	if (last_step == no_step)
 		return "no node has it";
 
 	// By shard: its most advanced node, the lowest of equals.
-	std::vector<int> farthest((size_t)cluster.env.layout.S, no_node);
-	for (size_t node = 0; node < on.size(); node++) {
-		if (on[node].life == 0 || on[node].shard == no_shard)
+	std::vector<int> farthest_nodes((size_t)cluster.env.layout.S, no_node);
+	for (size_t node = 0; node < positions.size(); node++) {
+		if (!positions[node].is_connected() || positions[node].shard == no_shard)
 			continue;
-		int &best = farthest[(size_t)on[node].shard];
-		if (best == no_node || on[node].step > on[(size_t)best].step)
+		int &best = farthest_nodes[(size_t)positions[node].shard];
+		if (best == no_node || positions[node].step > positions[(size_t)best].step)
 			best = (int)node;
 	}
 	// A shard with no node is behind all others.
-	const auto step_of = [&](int node) { return node == no_node ? no_step - 1 : on[(size_t)node].step; };
-	const auto behind = std::ranges::min_element(farthest, {}, step_of);
-	const int shard = (int)(behind - farthest.begin());
+	const auto step_of = [&](int node) { return node == no_node ? no_step - 1 : positions[(size_t)node].step; };
+	const auto slowest = std::ranges::min_element(farthest_nodes, {}, step_of);
+	const int slowest_shard = (int)(slowest - farthest_nodes.begin());
+	const int slowest_node = *slowest;
 
 	std::string nodes;
-	for (size_t node = 0; node < on.size(); node++)
-		if (on[node].life != 0 && on[node].shard == shard)
-			nodes += std::format(" {}:{}", node, describe_step(on[node].step));
+	for (size_t node = 0; node < positions.size(); node++)
+		if (positions[node].is_connected() && positions[node].shard == slowest_shard)
+			nodes += std::format(" {}:{}", node, describe_step(positions[node].step));
 	return std::format(
 		"step {} is not made, {}; the furthest behind, shard {}, by node the step its KV cache is after:{}{}",
-		last_step + 1, has, shard, nodes.empty() ? " no node" : nodes,
-		*behind == no_node ? "" : "; " + process_of(*behind).describe_waiting());
+		last_step + 1, has, slowest_shard, nodes.empty() ? " no node" : nodes,
+		slowest_node == no_node ? "" : "; " + process_of(slowest_node).describe_waiting());
 }
 
 // A line for each unfinished request, then what each node waits for. The nodes are the connected ones, or all that run
 // if there are none.
-std::vector<std::string> Oracle::describe_waiting(size_t max_lines) const
+std::vector<std::string> Oracle::describe_waiting(size_t max_nodes) const
 {
 	std::vector<int> nodes = truth.connected_nodes();
 	if (nodes.empty())
@@ -576,17 +580,17 @@ std::vector<std::string> Oracle::describe_waiting(size_t max_lines) const
 				nodes.push_back(node);
 	std::vector<std::string> lines;
 	for (const auto &[request, reference] : cluster.env.references) {
-		const Requester *requester = cluster.requester_of(request);
+		const Requester *requester = cluster.process_of_request(request);
 		if (!requester || !requester->has_started() || is_over(request))
 			continue;
-		const int32_t last_step = truth.last_step_left(request, nodes);
+		const int32_t last_step = truth.last_step_replayable(request, nodes);
 		lines.push_back(std::format(
 			"request {}: {}", request, describe_stall(request, positions_for(request, nodes), last_step)));
 	}
 	if (lines.empty())
 		return lines;
 	for (int node : nodes)
-		if (lines.size() < max_lines + cluster.env.references.size())
+		if (lines.size() < max_nodes + cluster.env.references.size())
 			lines.push_back("  " + process_of(node).describe_waiting());
 	return lines;
 }
@@ -613,16 +617,16 @@ Oracle::Verdict Oracle::verify() const
 	append_first(problems, stalled_requests);
 	append_first(problems, unexcused_rollbacks);
 	append_first(problems, pace.find_slow_parts());
-	if (idle_seconds > 0)
+	if (idle_count > 0)
 		problems.push_back(std::format("a node idle with its next step's inputs, {} times seen; the first {}",
-			idle_seconds, first_idle));
+			idle_count, first_idle));
 	append_first(problems, describe_emptied_shards());
 	// Every request must have come to its end, with the reference's tokens at its requester and in every storage.
 	for (const auto &[request, reference] : cluster.env.references) {
-		const Requester *requester = cluster.requester_of(request);
+		const Requester *requester = cluster.process_of_request(request);
 		if (!requester || !requester->has_started()) {
 			// A requester that went away before it asked is no problem.
-			if (!requester || cluster.is_powered(requester->id))
+			if (!requester || cluster.has_process(requester->id))
 				problems.push_back(std::format("request {}: no requester started", request));
 			continue;
 		}
@@ -657,7 +661,7 @@ static std::optional<int32_t> token_at(const Reference &reference, int64_t place
 // Reports the first of the requester's tokens that differs from the reference. Returns how many differ.
 size_t Oracle::check_requester_tokens(uint32_t request, std::vector<std::string> &problems) const
 {
-	const std::vector<int32_t> &tokens = cluster.requester_of(request)->tokens().tokens;
+	const std::vector<int32_t> &tokens = cluster.process_of_request(request)->tokens().tokens;
 	size_t wrong_count = 0;
 	for (size_t place = 0; place < tokens.size(); place++) {
 		const std::optional<int32_t> expected = token_at(cluster.env.references.at(request), (int64_t)place);
@@ -675,7 +679,7 @@ void Oracle::check_node_tokens(uint32_t request, std::vector<std::string> &probl
 {
 	const Reference &reference = cluster.env.references.at(request);
 	const auto is_its_header = [&](const LogId &log) {
-		return is_header_log(log) && cluster.env.request_number(log.request) == request;
+		return is_header_log(log) && cluster.env.number_in_run(log.request) == request;
 	};
 	for (const SimulatedNode &simulated_node : cluster.nodes)
 		for (const auto &[log, values] : simulated_node.storage.logs) {
@@ -704,7 +708,7 @@ std::vector<std::string> Oracle::find_unreleased_state() const
 {
 	std::vector<std::string> lines;
 	for (const auto &[request, reference] : cluster.env.references) {
-		const Requester *requester = cluster.requester_of(request);
+		const Requester *requester = cluster.process_of_request(request);
 		const bool has_ended = requester && (requester->has_all_tokens() || cluster.is_given_up(request));
 		if (!has_ended || !cluster.is_part_of_group(requester->id))
 			continue;
@@ -727,7 +731,7 @@ std::vector<std::string> Oracle::find_unreleased_state_on(int node, uint32_t req
 	if (truth.is_open_on(node, request))
 		lines.push_back(std::format("node {} does not know that request {} ended", node, request));
 	for (const auto &[run, kv_cache] : cluster.nodes[(size_t)node].compute.kv_caches)
-		if (cluster.env.request_number(kv_cache.request) == request)
+		if (cluster.env.number_in_run(kv_cache.request) == request)
 			lines.push_back(
 				std::format("node {}'s compute side still holds request {}'s KV cache", node, request));
 	if (truth.has_log(node, request))

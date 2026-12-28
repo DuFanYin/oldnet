@@ -19,12 +19,12 @@ static Reference reference_on(int stages, int shards_per_stage)
 	settings.chunk_len = 4;
 	FakeModel model;
 	model.allreduce_count = 3;
-	model.output_bytes = 4096;
-	model.output_bytes_with_handoff = 4100;
-	model.partial_bytes = 1024;
-	model.own_bytes = 64;
+	model.output_bytes_per_token = 4096;
+	model.output_bytes_per_token_with_handoff = 4100;
+	model.partial_sum_bytes_per_token = 1024;
+	model.own_bytes_per_token = 64;
 	model.vocab_size = 1000;
-	model.head_input_bytes = 1024;
+	model.head_input_bytes_per_token = 1024;
 	const ModelOnLayout model_on_layout(layout, settings, model);
 	return compute_reference(model_on_layout, 1, { 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 }, 5);
 }

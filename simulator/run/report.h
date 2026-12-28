@@ -19,7 +19,7 @@ struct UnsuitableSetting {
 	std::string setting;
 	std::string reason;
 };
-void print_unsuited_setting(const UnsuitableSetting &unsuited);
+void print_unsuitable_setting(const UnsuitableSetting &unsuitable);
 
 struct RunResult {
 	std::vector<UnsuitableSetting> unsuitable_settings;
@@ -37,16 +37,16 @@ struct RunResult {
 	double max_first_token_s = 0;
 	double max_last_token_s = 0;
 	double max_pause_s = 0;
-	double end_s = 0;            // when the run ended
-	double last_made_at_s = 0;   // when the last token of the last request was made
-	double first_made_at_s = 0;  // when the first request's last token was made (0: it was not)
+	double end_s = 0;                    // when the run ended
+	double last_request_made_at_s = 0;   // when the last token of the last request was made
+	double first_request_made_at_s = 0;  // when the first request's last token was made (0: it was not)
 
 	// ---- what the nodes did
 	uint64_t move_count = 0;
 	// Times that nodes went from a request to an earlier one. The nodes that follow the first do not count again.
 	uint64_t put_off_count = 0;
 	uint64_t replayed_step_count = 0;         // steps replayed from a node's own log (Oracle)
-	uint64_t rollback_count = 0;              // KV caches that went back (Oracle)
+	uint64_t kv_cache_rollback_count = 0;     // KV caches that went back (Oracle)
 	uint64_t remote_row_count = 0;            // steps with table rows from another node
 	uint64_t self_emptied_storage_count = 0;  // emptied because their own process asked for it
 	uint64_t storage_blocked_count = 0;       // steps that had to wait for their node's storage
@@ -67,7 +67,7 @@ struct NodeTotals {
 	uint64_t written_incarnation_count = 0;
 	uint64_t storage_wait_ns = 0;
 	uint64_t remote_row_count = 0;
-	uint64_t forgotten_answer_count = 0;
+	uint64_t dropped_step_answer_count = 0;
 };
 NodeTotals node_totals(const SimulatedCluster &cluster);
 
@@ -79,8 +79,8 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 // ...).
 void report(const Oracle &oracle, const RunResult &result, const ResultLine &line);
 
-// For the runs of a batch, which print nothing themselves: prints each unsuited setting once, after the first run that
-// has it.
+// For the runs of a batch, which print nothing themselves: prints each unsuitable setting once, after the first run
+// that has it.
 class UnsuitableSettingPrinter {
 public:
 	void print_new(const RunResult &result);
@@ -90,6 +90,7 @@ private:
 };
 
 // --pace: appends the parts of the run's recoveries to the file, and what switching providers cost in duplicate pieces.
-void add_pace(const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed);
+void append_pace_lines(
+	const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed);
 
 }  // namespace simulator

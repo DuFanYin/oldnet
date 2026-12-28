@@ -50,7 +50,7 @@ ModelBudget layout_budget(const GgufModel &gguf, const Layout &layout, const dev
 	const Settings &settings, int64_t graph_cap, const device::Devices &devices, const Stages *given)
 {
 	ModelBudget budget;
-	budget.splits = choose_splits(gguf, layout.P, Speeds{ network, devices.nominal().gbs });
+	budget.splits = choose_splits(gguf, layout.P, Speeds{ network, devices.nominal().memory_gbs });
 	const planning::ModelData data =
 		model_costs(gguf, layout.P, layout.S, settings.n_ctx, settings.chunk_len, budget.splits);
 	const uint64_t max_graph_bytes = graph_cap < 0 ? default_graph_cap

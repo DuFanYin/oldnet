@@ -126,8 +126,8 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 	// A step of one token on the slowest stage: its compute and its waits.
 	const std::vector<int> nominal((size_t)layout.G, 0);
 	const RecoveryRates::Step::Stage &stage = rates.token_step.stages[rates.token_step.slowest_stage(nominal)];
-	CHECK(same(stage.compute_s[0] + stage.wait_s, conditions.step_s),
-		std::format("a step in {:.4f} s, by the plan {:.4f}", stage.compute_s[0] + stage.wait_s,
+	CHECK(same(stage.compute_s[0] + stage.wait_for_others_s, conditions.step_s),
+		std::format("a step in {:.4f} s, by the plan {:.4f}", stage.compute_s[0] + stage.wait_for_others_s,
 			conditions.step_s));
 }
 
@@ -168,7 +168,7 @@ TEST(build_plans_the_same_allreduces_as_the_profile)
 	const Layout layout = layout_of(options);
 	const Settings settings = run_settings(options);
 	const planning::Demands plan = planning::demands_of(
-		*options.model_data, layout, plan_of(options, layout, settings).first, options.device.gbs);
+		*options.model_data, layout, plan_of(options, layout, settings).first, options.device.memory_gbs);
 	const ModelOnLayout profile(layout, settings, options.config.model);
 	for (int stage = 0; stage < layout.G; stage++) {
 		const ModelShape::StageShape &planned = plan.shape.stages[(size_t)stage],
@@ -226,22 +226,24 @@ TEST(build_limits_each_node_to_its_devices_memory)
 TEST(build_max_run_s_follows_the_pace_of_the_run)
 {
 	const SimulateOptions options = small_layout(16);
-	const double max_s = max_run_s(options);
+	const double max_s = longest_unharmed_request_s(options);
 	const RunResult result = run(options, 1);
-	CHECK(result.is_ok && result.last_made_at_s - options.start < max_s &&
-			result.last_made_at_s - options.start > max_s / 3,
-		std::format(
-			"made {:.1f} s after its start, within {:.1f}", result.last_made_at_s - options.start, max_s));
+	CHECK(result.is_ok && result.last_request_made_at_s - options.first_start_s < max_s &&
+			result.last_request_made_at_s - options.first_start_s > max_s / 3,
+		std::format("made {:.1f} s after its start, within {:.1f}",
+			result.last_request_made_at_s - options.first_start_s, max_s));
 	SimulateOptions without_kept_asks = options;
 	without_kept_asks.settings.kept_asks = 0;
 	const RunResult slower_result = run(without_kept_asks, 1);
-	CHECK(slower_result.is_ok && slower_result.last_made_at_s > result.last_made_at_s &&
-			slower_result.last_made_at_s - options.start < max_run_s(without_kept_asks),
+	CHECK(slower_result.is_ok && slower_result.last_request_made_at_s > result.last_request_made_at_s &&
+			slower_result.last_request_made_at_s - options.first_start_s <
+				longest_unharmed_request_s(without_kept_asks),
 		std::format("made {:.1f} s after its start, within {:.1f}",
-			slower_result.last_made_at_s - options.start, max_run_s(without_kept_asks)));
+			slower_result.last_request_made_at_s - options.first_start_s,
+			longest_unharmed_request_s(without_kept_asks)));
 	SimulateOptions twice_the_tokens = options;
 	twice_the_tokens.n_gen *= 2;
-	CHECK(max_run_s(twice_the_tokens) > 1.5 * max_s);
+	CHECK(longest_unharmed_request_s(twice_the_tokens) > 1.5 * max_s);
 }
 
 // Nodes of other kinds of device (--kind) differ from the others only in what their options say. A slow node (--slow)
@@ -254,7 +256,7 @@ TEST(build_gives_each_node_the_device_of_its_kind)
 		{ "--kind", "old:1,4-5:mem-gbs=0.25,storage-mbs=10", "--storage-ms", "2", "--slow", "7", "--mem-mb",
 			"200" }));
 	const device::Devices devices = devices_of(options);
-	CHECK(devices.kinds.size() == 3 && devices.at(0).gbs == 0.5 && devices.at(0).storage.mbs == 20 &&
+	CHECK(devices.kinds.size() == 3 && devices.at(0).memory_gbs == 0.5 && devices.at(0).storage.mbs == 20 &&
 		devices.at(0).storage.ms == 2);
 	for (int node : { 1, 4, 5 })
 		CHECK(devices.kinds[(size_t)devices.kind(node)].name == "old" && devices.at(node).storage.mbs == 10 &&
@@ -291,10 +293,10 @@ TEST(build_gives_a_run_of_slow_nodes_more_time)
 	SimulateOptions options;
 	options.G = 2, options.P = 2, options.replication = 1, options.extra_nodes = 0, options.shards_per_node = 1,
 	options.n_gen = 40;
-	const uint64_t nominal = longest_run_ns(options, *build(options, 1));
+	const uint64_t nominal = latest_end_ns(options, *build(options, 1));
 	options.kinds = { "old:0-3:mem-gbs=0.02" };
 	const RunResult result = run(options, 1);
-	CHECK(result.is_done && result.last_made_at_s > nominal / 1e9,
-		std::format("made at {:.0f} s, a run of the nominal device is given {:.0f} s", result.last_made_at_s,
-			nominal / 1e9));
+	CHECK(result.is_done && result.last_request_made_at_s > nominal / 1e9,
+		std::format("made at {:.0f} s, a run of the nominal device is given {:.0f} s",
+			result.last_request_made_at_s, nominal / 1e9));
 }

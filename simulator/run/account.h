@@ -6,7 +6,6 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -22,13 +21,13 @@ namespace simulator {
 // present nodes (Placement::counterpart). When every value comes from the counterpart, each uplink carries the share of
 // one asker. A whole sum has no counterpart.
 enum class PieceClass {
-	partial_sum_paired,
-	partial_sum_other,
-	slice_paired,
-	slice_other,
+	partial_sum_from_counterpart,
+	partial_sum_from_another,
+	slice_from_counterpart,
+	slice_from_another,
 	whole_sum,
-	stage_output_paired,
-	stage_output_other,
+	stage_output_from_counterpart,
+	stage_output_from_another,
 	rest
 };
 constexpr size_t piece_classes = 8;
@@ -51,18 +50,24 @@ struct EndpointTraffic {
 
 // The datagrams of one node in a span of time (--account-node). Each datagram with asks is kept as it is. The pieces of
 // a value to or from one peer are kept together.
-struct WatchedNode {
+struct WatchedTraffic {
 	int node = protocol::no_node;
 	uint64_t from = 0;
 	uint64_t to = 0;
+	struct PiecesKey {
+		bool is_sent;  // by the node; otherwise it is sent to it
+		int peer;
+		protocol::ValueName value;
+		auto operator<=>(const PiecesKey &) const = default;
+	};
 	struct Pieces {
 		uint64_t first = 0;
 		uint64_t last = 0;
 		uint64_t count = 0;
 		uint64_t bytes = 0;
 	};
-	std::map<std::tuple<bool, int, protocol::ValueName>, Pieces> pieces;  // by (sent by it, the peer, the value)
-	std::vector<std::pair<uint64_t, std::string>> asks;                   // when, and the line to print
+	std::map<PiecesKey, Pieces> pieces;
+	std::vector<std::pair<uint64_t, std::string>> asks;  // when, and the line to print
 
 	bool is_watching(int sender, int receiver, uint64_t now) const
 	{
@@ -80,7 +85,7 @@ public:
 
 private:
 	void record_datagram(const SimulatedCluster &cluster, int from, int to, const std::vector<char> &bytes);
-	void follow_sender(const SimulatedCluster &cluster, int from);
+	void update_sender_shard(const SimulatedCluster &cluster, int from);
 	void count_datagram(int from, int to, const protocol::Datagram &datagram);
 	void count_piece(const SimulatedCluster &cluster, int from, int to, const protocol::Piece &piece);
 
@@ -89,15 +94,15 @@ private:
 	void print_busiest_nodes(const SimulatedCluster &cluster) const;
 	void print_node(const SimulatedCluster &cluster, int node) const;
 
-	StepTimings steps_;
+	StepTimings step_timings_;
 	std::vector<EndpointTraffic> by_endpoint_;
 	std::map<std::pair<int, int>, uint64_t> bytes_between_;  // by (sender, receiver)
 	uint64_t unread_ = 0;                                    // datagrams that could not be decoded
 	// Where the nodes really are, not where any of them believes the others to be. Updated for a node when it
 	// sends.
-	std::optional<protocol::Placement> placement_;
-	std::vector<int32_t> last_shard_;  // by node: its shard in placement_, at first its home
-	WatchedNode watched_;
+	std::optional<protocol::Placement> true_placement_;
+	std::vector<int32_t> last_shard_;  // by node: its shard in true_placement_, at first its home
+	WatchedTraffic watched_;
 };
 
 }  // namespace simulator

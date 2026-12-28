@@ -21,7 +21,7 @@ private:
 	struct Ages {
 		uint64_t oldest = 0;
 		uint64_t median = 0;
-		uint64_t thousandth = 0;
+		uint64_t reached_by_one_in_thousand = 0;
 		size_t false_failures = 0;      // pairs in which a running node is taken as failed
 		size_t unnoticed_failures = 0;  // pairs in which one that does not run is not
 

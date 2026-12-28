@@ -19,11 +19,11 @@ static constexpr double mib = 1024.0 * 1024.0;
 
 void Account::attach(SimulatedCluster &cluster, const SimulateOptions &options)
 {
-	cluster.env.step_timings = &steps_;
+	cluster.env.step_timings = &step_timings_;
 	watched_.node = options.account_node;
 	watched_.from = s_to_ns(options.account_from);
 	watched_.to = s_to_ns(options.account_to);
-	placement_.emplace(cluster.env.graph);
+	true_placement_.emplace(cluster.env.graph);
 	for (int32_t node = 0; node < cluster.env.layout.N; node++)
 		last_shard_.push_back(cluster.env.layout.home_shard(node));
 	cluster.network.on_send = [this, &cluster](int from, int to, const std::vector<char> &bytes) {
@@ -32,9 +32,9 @@ void Account::attach(SimulatedCluster &cluster, const SimulateOptions &options)
 }
 
 // nullptr: not a node, or powered off.
-static const Node *process_of(const SimulatedCluster &cluster, int endpoint)
+static const Node *find_process(const SimulatedCluster &cluster, int endpoint)
 {
-	if (!cluster.env.layout.is_node(endpoint) || !cluster.is_powered(endpoint))
+	if (!cluster.env.layout.is_node(endpoint) || !cluster.has_process(endpoint))
 		return nullptr;
 	return cluster.nodes[(size_t)endpoint].device.node.get();
 }
@@ -43,7 +43,7 @@ void Account::record_datagram(const SimulatedCluster &cluster, int from, int to,
 {
 	const uint32_t group = cluster.env.model.group_id;
 	const uint64_t now = cluster.env.queue.now;
-	follow_sender(cluster, from);
+	update_sender_shard(cluster, from);
 	by_endpoint_.resize(std::max(by_endpoint_.size(), (size_t)std::max(from, to) + 1));
 	bytes_between_[{ from, to }] += bytes.size();
 	const std::optional<ReceivedPiece> received = decode_piece(bytes, group);
@@ -64,13 +64,13 @@ void Account::record_datagram(const SimulatedCluster &cluster, int from, int to,
 		count_piece(cluster, from, to, received->piece);
 }
 
-void Account::follow_sender(const SimulatedCluster &cluster, int from)
+void Account::update_sender_shard(const SimulatedCluster &cluster, int from)
 {
-	const Node *sender = process_of(cluster, from);
+	const Node *sender = find_process(cluster, from);
 	if (!sender || sender->current_shard() == last_shard_[(size_t)from])
 		return;
 	last_shard_[(size_t)from] = sender->current_shard();
-	placement_->update_node(from, sender->current_shard(), {}, {});
+	true_placement_->update_node(from, sender->current_shard(), {}, {});
 }
 
 void Account::count_datagram(int from, int to, const Datagram &datagram)
@@ -89,17 +89,19 @@ void Account::count_datagram(int from, int to, const Datagram &datagram)
 	}
 }
 
-static PieceClass class_of(const ValueName &name, bool is_paired)
+static PieceClass class_of(const ValueName &name, bool is_from_counterpart)
 {
 	switch (name.kind) {
 	case ValueKind::partial_sum:
-		return is_paired ? PieceClass::partial_sum_paired : PieceClass::partial_sum_other;
+		return is_from_counterpart ? PieceClass::partial_sum_from_counterpart
+					   : PieceClass::partial_sum_from_another;
 	case ValueKind::sum:
 		if (name.slice < 0)
 			return PieceClass::whole_sum;
-		return is_paired ? PieceClass::slice_paired : PieceClass::slice_other;
+		return is_from_counterpart ? PieceClass::slice_from_counterpart : PieceClass::slice_from_another;
 	case ValueKind::stage_output:
-		return is_paired ? PieceClass::stage_output_paired : PieceClass::stage_output_other;
+		return is_from_counterpart ? PieceClass::stage_output_from_counterpart
+					   : PieceClass::stage_output_from_another;
 	default:
 		return PieceClass::rest;
 	}
@@ -107,21 +109,22 @@ static PieceClass class_of(const ValueName &name, bool is_paired)
 
 void Account::count_piece(const SimulatedCluster &cluster, int from, int to, const Piece &piece)
 {
-	const Node *receiver = process_of(cluster, to);
+	const Node *receiver = find_process(cluster, to);
 	const int32_t shard = receiver ? receiver->current_shard() : no_shard;
 	// The counterpart depends on which nodes are present: those on the receiver's shard, and those on the shard
 	// that produces the value.
 	if (receiver)
-		for (int32_t of : { shard, placement_->graph.producer_shard_for(piece.name, shard) })
-			for (int32_t node : placement_->listed_nodes(of))
-				placement_->set_failed(node, !process_of(cluster, node));
-	const bool is_paired = shard != no_shard && placement_->counterpart(piece.name, shard, to) == from;
+		for (int32_t of : { shard, true_placement_->graph.producer_shard_for(piece.name, shard) })
+			for (int32_t node : true_placement_->listed_nodes(of))
+				true_placement_->set_failed(node, !find_process(cluster, node));
+	const bool is_from_counterpart =
+		shard != no_shard && true_placement_->counterpart(piece.name, shard, to) == from;
 	EndpointTraffic &sender = by_endpoint_[(size_t)from];
 	sender.sent_piece_datagrams++;
-	sender.piece_bytes[(size_t)class_of(piece.name, is_paired)] += piece.bytes.size();
+	sender.piece_bytes[(size_t)class_of(piece.name, is_from_counterpart)] += piece.bytes.size();
 }
 
-void WatchedNode::record_asks(int sender, int receiver, uint64_t now, const Datagram &datagram)
+void WatchedTraffic::record_asks(int sender, int receiver, uint64_t now, const Datagram &datagram)
 {
 	const bool is_sent = sender == node;
 	std::string line = std::format("{} {}{}:", is_sent ? "to" : "from", is_sent ? receiver : sender,
@@ -131,7 +134,7 @@ void WatchedNode::record_asks(int sender, int receiver, uint64_t now, const Data
 	asks.emplace_back(now, line);
 }
 
-void WatchedNode::record_piece(int sender, int receiver, uint64_t now, const Piece &piece)
+void WatchedTraffic::record_piece(int sender, int receiver, uint64_t now, const Piece &piece)
 {
 	const bool is_sent = sender == node;
 	Pieces &of_value = pieces[{ is_sent, is_sent ? receiver : sender, piece.name }];
@@ -158,17 +161,17 @@ namespace {
 using StageTimes = std::vector<StepTimings::StepTiming>;  // of one step, by stage
 
 struct AccountedRequest {
-	const SimulatedCluster &sim;
+	const SimulatedCluster &cluster;
 	const uint32_t request;
 	const Reference &reference;
-	const Requester *const requester = sim.requester_of(request);
-	const size_t stages = (size_t)sim.env.layout.G;
+	const Requester *const requester = cluster.process_of_request(request);
+	const size_t stages = (size_t)cluster.env.layout.G;
 	const int32_t prompt_steps = reference.steps.prompt_step_count();
 
 	const StageTimes *ended_step(int32_t step) const;  // (nullptr: it did not end on every stage)
 	double model_ms(size_t stage, int32_t step) const
 	{
-		return sim.env.config.model.step_duration_ms((int)stage, reference.steps.token_count(step));
+		return cluster.env.config.model.step_duration_ms((int)stage, reference.steps.token_count(step));
 	}
 	uint64_t started_at() const { return requester ? requester->started_at() : 0; }
 };
@@ -190,7 +193,7 @@ struct StepSums {
 
 const StageTimes *AccountedRequest::ended_step(int32_t step) const
 {
-	const auto &steps = sim.env.step_timings->steps;
+	const auto &steps = cluster.env.step_timings->steps;
 	const auto found = steps.find({ request, step });
 	if (found == steps.end() || found->second.size() != stages)
 		return nullptr;
@@ -367,7 +370,7 @@ static void print_prompt_by_stage(const AccountedRequest &request)
 static double run_ns(const SimulatedCluster &cluster) { return (double)std::max<uint64_t>(cluster.env.queue.now, 1); }
 
 // The share of the run in which a node's uplink was busy.
-static double busy_share(const SimulatedCluster &cluster, int node)
+static double uplink_busy_share(const SimulatedCluster &cluster, int node)
 {
 	return (size_t)node < cluster.network.up_busy_ns.size()
 		? (double)cluster.network.up_busy_ns[(size_t)node] / run_ns(cluster)
@@ -387,7 +390,7 @@ static int stage_of(const SimulatedCluster &cluster, int node)
 }
 
 // The uplinks of a stage's nodes: their busy share on average, and the busiest node's ("": the stage has no node).
-static std::string describe_links(const SimulatedCluster &cluster, int stage)
+static std::string describe_uplinks(const SimulatedCluster &cluster, int stage)
 {
 	double sum = 0;
 	double max_busy = 0;
@@ -396,7 +399,7 @@ static std::string describe_links(const SimulatedCluster &cluster, int stage)
 	for (int node = 0; node < cluster.env.layout.N; node++) {
 		if (stage_of(cluster, node) != stage)
 			continue;
-		const double busy = busy_share(cluster, node);
+		const double busy = uplink_busy_share(cluster, node);
 		nodes++;
 		sum += busy;
 		if (busiest == no_node || busy > max_busy) {
@@ -411,18 +414,18 @@ static std::string describe_links(const SimulatedCluster &cluster, int stage)
 }
 
 // The uplinks by stage. A node counts for the stage it is on at the end. Those on no shard are taken together.
-static void print_links(const SimulatedCluster &cluster)
+static void print_uplinks(const SimulatedCluster &cluster)
 {
-	std::string links = describe_links(cluster, no_stage);
+	std::string links = describe_uplinks(cluster, no_stage);
 	for (int stage = 0; stage < cluster.env.layout.G; stage++)
-		links += describe_links(cluster, stage);
+		links += describe_uplinks(cluster, stage);
 	std::println("account: the links up by stage, busy of the run on average and the busiest node's{}", links);
 }
 
-static bool is_off_pairing(PieceClass piece_class)
+static bool is_not_from_counterpart(PieceClass piece_class)
 {
-	return piece_class == PieceClass::partial_sum_other || piece_class == PieceClass::slice_other ||
-		piece_class == PieceClass::whole_sum || piece_class == PieceClass::stage_output_other;
+	return piece_class == PieceClass::partial_sum_from_another || piece_class == PieceClass::slice_from_another ||
+		piece_class == PieceClass::whole_sum || piece_class == PieceClass::stage_output_from_another;
 }
 
 // The pieces sent, by class. The model of a step's time assumes that every value comes from the asker's counterpart.
@@ -431,7 +434,7 @@ void Account::print_pieces(const SimulatedCluster &cluster) const
 {
 	struct StageBytes {
 		double all = 0;
-		double off_pairing = 0;
+		double not_from_counterpart = 0;
 	};
 	std::array<double, piece_classes> by_class{};
 	std::vector<StageBytes> by_stage((size_t)cluster.env.layout.G);
@@ -444,8 +447,8 @@ void Account::print_pieces(const SimulatedCluster &cluster) const
 			if (stage == no_stage)
 				continue;
 			by_stage[(size_t)stage].all += bytes;
-			if (is_off_pairing((PieceClass)piece_class))
-				by_stage[(size_t)stage].off_pairing += bytes;
+			if (is_not_from_counterpart((PieceClass)piece_class))
+				by_stage[(size_t)stage].not_from_counterpart += bytes;
 		}
 	}
 	std::string classes;
@@ -454,8 +457,8 @@ void Account::print_pieces(const SimulatedCluster &cluster) const
 			by_class[piece_class] / mib);
 	std::string stages;
 	for (size_t stage = 0; stage < by_stage.size(); stage++)
-		stages += std::format(
-			"; {}: {:.0f} of {:.0f}", stage, by_stage[stage].off_pairing / mib, by_stage[stage].all / mib);
+		stages += std::format("; {}: {:.0f} of {:.0f}", stage, by_stage[stage].not_from_counterpart / mib,
+			by_stage[stage].all / mib);
 	std::println(
 		"account: the pieces the nodes sent, MiB: {} ({} datagrams not read); of another than the counterpart or a sum whole, by the "
 		"sender's stage{}",
@@ -471,7 +474,7 @@ void Account::print_busiest_nodes(const SimulatedCluster &cluster) const
 	for (int node = 0; node < nodes; node++)
 		shown.push_back(node);
 	std::stable_sort(shown.begin(), shown.end(),
-		[&](int a, int b) { return busy_share(cluster, a) > busy_share(cluster, b); });
+		[&](int a, int b) { return uplink_busy_share(cluster, a) > uplink_busy_share(cluster, b); });
 	shown.resize(std::min(busiest_count, shown.size()));
 	for (int node = 0; node < nodes; node++)
 		if (stage_of(cluster, node) == no_stage && std::find(shown.begin(), shown.end(), node) == shown.end())
@@ -566,11 +569,11 @@ void Account::print_node(const SimulatedCluster &cluster, int node) const
 		"{} datagrams sent ({:.0f} a second): {} with a piece, {} asking, {} with asks{}; {} sent to it ({:.0f} a second): {} asking, "
 		"{} with asks{}; pieces taken {}, of them not used {}; its core at the protocol's and the kernel's work {:.1f}% of the "
 		"run, {} inputs waited for it, {:.1f} ms on average, {:.1f} at the most",
-		node, where, 100 * busy_share(cluster, node), sent.all / mib, sent.receivers, sent.own_shard / mib,
-		sent.own_stage / mib, sent.stage_after / mib, sent.stage_before / mib, sent.rest / mib,
-		describe_pieces(traffic), traffic.sent_datagrams, (double)traffic.sent_datagrams / run_s,
-		traffic.sent_piece_datagrams, traffic.sent_wants_answer, traffic.sent_ask_datagrams,
-		describe_asks(traffic.sent_asks), traffic.received_datagrams,
+		node, where, 100 * uplink_busy_share(cluster, node), sent.all / mib, sent.receivers,
+		sent.own_shard / mib, sent.own_stage / mib, sent.stage_after / mib, sent.stage_before / mib,
+		sent.rest / mib, describe_pieces(traffic), traffic.sent_datagrams,
+		(double)traffic.sent_datagrams / run_s, traffic.sent_piece_datagrams, traffic.sent_wants_answer,
+		traffic.sent_ask_datagrams, describe_asks(traffic.sent_asks), traffic.received_datagrams,
 		(double)traffic.received_datagrams / run_s, traffic.received_wants_answer,
 		traffic.received_ask_datagrams, describe_asks(traffic.received_asks), counts.pieces_in,
 		counts.pieces_unused, 100 * (double)device.core_charged_ns / run_ns(cluster), device.core_wait_count,
@@ -583,12 +586,11 @@ void Account::print_watched_node() const
 	if (watched_.node == no_node)
 		return;
 	std::vector<std::pair<uint64_t, std::string>> lines = watched_.asks;
-	for (const auto &[what, pieces] : watched_.pieces) {
-		const auto &[is_sent, peer, name] = what;
+	for (const auto &[key, pieces] : watched_.pieces)
 		lines.emplace_back(pieces.first,
-			std::format("{} {}: pieces of {} until {:.3f}, {} of them, {} bytes", is_sent ? "to" : "from",
-				peer, name.str(), (double)pieces.last / 1e9, pieces.count, pieces.bytes));
-	}
+			std::format("{} {}: pieces of {} until {:.3f}, {} of them, {} bytes",
+				key.is_sent ? "to" : "from", key.peer, key.value.str(), (double)pieces.last / 1e9,
+				pieces.count, pieces.bytes));
 	std::stable_sort(lines.begin(), lines.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
 	for (const auto &[began, line] : lines)
 		std::println("account: {:.3f} node {} {}", (double)began / 1e9, watched_.node, line);
@@ -598,13 +600,13 @@ void Account::print(const SimulatedCluster &cluster) const
 {
 	print_watched_node();
 	for (const auto &[number, reference] : cluster.env.references) {
-		const AccountedRequest request{ .sim = cluster, .request = number, .reference = reference };
+		const AccountedRequest request{ .cluster = cluster, .request = number, .reference = reference };
 		print_decode_steps(request);
 		print_prompt_average(request);
 		print_each_prompt_step(request);
 		print_prompt_by_stage(request);
 	}
-	print_links(cluster);
+	print_uplinks(cluster);
 	print_pieces(cluster);
 	print_busiest_nodes(cluster);
 }

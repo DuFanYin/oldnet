@@ -6,50 +6,50 @@
 
 namespace simulator {
 
-std::vector<int> RecoveryRates::Step::pacing_kinds(const std::vector<std::set<int>> &kinds) const
+std::vector<int> RecoveryRates::Step::pacing_device_kinds(const std::vector<std::set<int>> &kinds) const
 {
-	std::vector<int> paced;
+	std::vector<int> device_kind_by_stage;
 	const size_t shards_a_stage = kinds.size() / stages.size();
 	for (size_t stage = 0; stage < stages.size(); stage++) {
 		const std::vector<double> &compute_s = stages[stage].compute_s;
 		const auto is_faster = [&](int a, int b) { return compute_s[(size_t)a] < compute_s[(size_t)b]; };
-		std::optional<int> last;  // the kind of the slowest shard so far, by its fastest node
+		std::optional<int> slowest;  // the kind of the slowest shard so far, by its fastest node
 		for (size_t shard = stage * shards_a_stage; shard < (stage + 1) * shards_a_stage; shard++) {
 			if (kinds[shard].empty())
 				continue;
-			const int first = *std::min_element(kinds[shard].begin(), kinds[shard].end(), is_faster);
-			if (!last || is_faster(*last, first))
-				last = first;
+			const int fastest = *std::min_element(kinds[shard].begin(), kinds[shard].end(), is_faster);
+			if (!slowest || is_faster(*slowest, fastest))
+				slowest = fastest;
 		}
-		paced.push_back(last.value_or(0));
+		device_kind_by_stage.push_back(slowest.value_or(0));
 	}
-	return paced;
+	return device_kind_by_stage;
 }
 
-double RecoveryRates::Step::all_stages_s(const std::vector<int> &paced) const
+double RecoveryRates::Step::all_stages_s(const std::vector<int> &device_kind_by_stage) const
 {
 	double computed_s = 0;
-	for (int kind : paced)
+	for (int kind : device_kind_by_stage)
 		computed_s = std::max(computed_s, head_s[(size_t)kind]);
 	double waited_s = ask_s;
 	for (size_t stage = 0; stage < stages.size(); stage++) {
-		computed_s += stages[stage].compute_s[(size_t)paced[stage]];
-		waited_s += stages[stage].wait_s;
+		computed_s += stages[stage].compute_s[(size_t)device_kind_by_stage[stage]];
+		waited_s += stages[stage].wait_for_others_s;
 	}
 	return computed_s + waited_s;
 }
 
-double RecoveryRates::Step::catch_up_s(size_t stage, const std::vector<int> &paced) const
+double RecoveryRates::Step::catch_up_s(size_t stage, const std::vector<int> &device_kind_by_stage) const
 {
 	const Stage &on = stages[stage];
-	return std::max(on.compute_s[(size_t)paced[stage]] + on.wait_s, on.log_s);
+	return std::max(on.compute_s[(size_t)device_kind_by_stage[stage]] + on.wait_for_others_s, on.log_s);
 }
 
-size_t RecoveryRates::Step::slowest_stage(const std::vector<int> &paced) const
+size_t RecoveryRates::Step::slowest_stage(const std::vector<int> &device_kind_by_stage) const
 {
 	size_t slowest = 0;
 	for (size_t stage = 1; stage < stages.size(); stage++)
-		if (catch_up_s(stage, paced) > catch_up_s(slowest, paced))
+		if (catch_up_s(stage, device_kind_by_stage) > catch_up_s(slowest, device_kind_by_stage))
 			slowest = stage;
 	return slowest;
 }

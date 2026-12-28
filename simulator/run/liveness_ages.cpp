@@ -24,7 +24,7 @@ struct Histogram {
 		all++;
 	}
 	// The upper end of the highest bucket such that at least one pair in `count` is in it or in a higher one.
-	uint64_t past_by_one_in(size_t count) const
+	uint64_t age_reached_by_one_in(size_t count) const
 	{
 		size_t past = 0;
 		for (size_t bucket = pairs.size(); bucket-- > 0;) {
@@ -42,7 +42,7 @@ void LivenessAges::Ages::keep_max(const Ages &other)
 {
 	oldest = std::max(oldest, other.oldest);
 	median = std::max(median, other.median);
-	thousandth = std::max(thousandth, other.thousandth);
+	reached_by_one_in_thousand = std::max(reached_by_one_in_thousand, other.reached_by_one_in_thousand);
 	false_failures = std::max(false_failures, other.false_failures);
 	unnoticed_failures = std::max(unnoticed_failures, other.unnoticed_failures);
 }
@@ -78,8 +78,8 @@ LivenessAges::Ages LivenessAges::ages_now(const SimulatedCluster &cluster)
 			histogram.add(age);
 		}
 	}
-	ages.thousandth = histogram.past_by_one_in(1000);
-	ages.median = histogram.past_by_one_in(2);
+	ages.reached_by_one_in_thousand = histogram.age_reached_by_one_in(1000);
+	ages.median = histogram.age_reached_by_one_in(2);
 	return ages;
 }
 
@@ -97,8 +97,8 @@ void LivenessAges::print() const
 	for (const auto &[second, ages] : samples_)
 		std::println(
 			"liveness-ages: second {}: the oldest {:.3f} s, one in a thousand past {:.3f}, the median {:.3f}; {} pairs mistaken, {} not noticed yet",
-			second, ages.oldest / 1e9, ages.thousandth / 1e9, ages.median / 1e9, ages.false_failures,
-			ages.unnoticed_failures);
+			second, ages.oldest / 1e9, ages.reached_by_one_in_thousand / 1e9, ages.median / 1e9,
+			ages.false_failures, ages.unnoticed_failures);
 }
 
 }  // namespace simulator

@@ -151,16 +151,17 @@ TEST(compute_device_charges_work_outside_a_step_as_an_op)
 		});
 		return device_ns() - t;
 	};
-	const double gbs = spec.gbs;       // bytes a ns
-	CHECK(work(8000000) >= 22400000);  // 8 MB at 0.5 GB/s: 16 ms, under 22.4 x 1 ms
-	CHECK(counts.cold_ops == 1 && counts.cold_bytes == 8000000 && counts.mem_ns == (uint64_t)(8000000 / gbs));
+	const double memory_gbs = spec.memory_gbs;  // bytes a ns
+	CHECK(work(8000000) >= 22400000);           // 8 MB at 0.5 GB/s: 16 ms, under 22.4 x 1 ms
+	CHECK(counts.cold_ops == 1 && counts.cold_bytes == 8000000 &&
+		counts.mem_ns == (uint64_t)(8000000 / memory_gbs));
 	CHECK(counts.pad_ns >= 21400000 && counts.bound_ns == 0);
-	const uint64_t memory_ns = (uint64_t)(80000000 / gbs);
+	const uint64_t memory_ns = (uint64_t)(80000000 / memory_gbs);
 	CHECK(work(80000000) >= memory_ns);  // 80 MB: 160 ms, the memory the longer
 	CHECK(counts.cold_ops == 1 && counts.mem_ns == memory_ns);
 	CHECK(counts.bound_ns + counts.pad_ns > memory_ns - 10000000 && counts.bound_ns + counts.pad_ns < memory_ns);
 	work(100000);  // less than the cache: from memory all the same
-	CHECK(counts.cold_ops == 1 && counts.mem_ns == (uint64_t)(100000 / gbs) && counts.pad_ns >= 21400000 &&
+	CHECK(counts.cold_ops == 1 && counts.mem_ns == (uint64_t)(100000 / memory_gbs) && counts.pad_ns >= 21400000 &&
 		counts.bound_ns == 0);
 }
 
@@ -302,7 +303,7 @@ TEST(compute_device_charges_a_product_by_its_measured_cost)
 		CHECK(c > 0 && c < 1);  // ns a byte: in a core's cache, far under 1
 	// fixed_ns is not checked: F32 weights multiply an F32 input as it is, so it is about nothing.
 	DeviceSpec spec = duo();
-	spec.gbs = 400;  // a memory fast enough that the product is compute-bound
+	spec.memory_gbs = 400;  // a memory fast enough that the product is compute-bound
 	SmallDevice small(weights, spec, { costs, made_up_ops({}) });
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
@@ -387,7 +388,7 @@ TEST(compute_device_charges_a_product_by_the_table_given)
 	Weights weights;
 	weights.index["w"] = matrix;
 	DeviceSpec spec = duo();
-	spec.gbs = 400;  // compute-bound
+	spec.memory_gbs = 400;  // compute-bound
 	const auto table = [](const std::vector<std::string> &lines) {
 		MatmulCosts costs;
 		std::string why;
@@ -436,7 +437,7 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 	ggml_backend_cpu_set_n_threads(backend, 1);
 	Weights weights;
 	DeviceSpec spec = duo();
-	spec.gbs = 400;  // compute-bound
+	spec.memory_gbs = 400;  // compute-bound
 	HostCosts costs;
 	std::string why;
 	CHECK(costs.matmuls.parse({ "products 9 8 300" }, why), why);

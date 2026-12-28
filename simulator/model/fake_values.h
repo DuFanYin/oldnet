@@ -81,7 +81,7 @@ inline uint64_t partial_sum_hash(uint64_t kv_cache, uint64_t running_hash, int a
 }
 
 // What a value of `size` bytes can hold of a hash: its first `size` bytes, at most 8, then zeros.
-inline uint64_t leading_bytes(uint64_t hash, size_t size)
+inline uint64_t truncated_hash(uint64_t hash, size_t size)
 {
 	uint64_t leading = 0;
 	memcpy(&leading, &hash, size < 8 ? size : 8);
@@ -116,7 +116,7 @@ inline uint64_t digest_of_slice(uint64_t hash, size_t added, int slice, int P)
 		[slice_hash, size = slice_range.size](size_t offset) { return word_at(slice_hash, size, offset); });
 }
 // The hash that a slice of the sum carries. slices: this slice (`size` bytes) of each partial sum, in rank order.
-inline uint64_t hash_of_slices(const std::vector<const char *> &slices, size_t size)
+inline uint64_t hash_of_slice_sum(const std::vector<const char *> &slices, size_t size)
 {
 	uint64_t hash = 0;
 	for (const char *slice : slices)
@@ -124,14 +124,14 @@ inline uint64_t hash_of_slices(const std::vector<const char *> &slices, size_t s
 	return hash;
 }
 // Adds the bytes offset .. offset + size of the partial sums (the added bytes of each, in rank order) and puts the
-// result at `offset` of `out`: a value that carries hash_of_slices() of them. Done for each slice of the added bytes,
-// this gives the whole sum (protocol/base/reduce.h, sum_partial_sums_with).
+// result at `offset` of `out`: a value that carries hash_of_slice_sum() of them. Done for each slice of the added
+// bytes, this gives the whole sum (protocol/base/reduce.h, sum_partial_sums_with).
 inline void sum_range(char *out, const std::vector<const char *> &partial_sums, size_t offset, size_t size)
 {
 	std::vector<const char *> slices;
 	for (const char *partial_sum : partial_sums)
 		slices.push_back(partial_sum + offset);
-	const uint64_t hash = hash_of_slices(slices, size);
+	const uint64_t hash = hash_of_slice_sum(slices, size);
 	memcpy(out + offset, &hash, size < 8 ? size : 8);
 }
 inline void sum_by_slices(char *out, const std::vector<const char *> &partial_sums, size_t added, int P)

@@ -243,7 +243,7 @@ TEST(storage_drops_a_requests_log_once_all_its_tokens_are_written)
 	const auto sim = build(options, 1);
 	const int32_t prompt_step_count = 3;  // a prompt of 20 tokens in chunks of 8: 3 steps
 	const auto token_count = [&] {
-		return sim->requester_of(1) ? (int)sim->requester_of(1)->tokens().tokens.size() : 0;
+		return sim->process_of_request(1) ? (int)sim->process_of_request(1)->tokens().tokens.size() : 0;
 	};
 	sim->run_until(s_to_ns(120), [&] { return token_count() == options.n_gen - 2; });
 	CHECK(token_count() == options.n_gen - 2);
@@ -317,11 +317,11 @@ TEST(storage_has_the_speed_of_its_own_device)
 // The nodes' logs hold the same bytes under one name only once. Other bytes under the same name are kept apart.
 TEST(storage_shares_logged_values_of_the_same_bytes)
 {
-	SharedLogValues logged;
+	LogValuePool logged;
 	const RequestId request{ 77, 1 };
 	const LogId id{ request, 0 };
 	const ValueName output = stage_output_name(request, 0, 0);
-	const SharedLogValues::Bytes first = logged.share(id, output, value(10, 'a')), other = value(10, 'b');
+	const LogValuePool::Bytes first = logged.share(id, output, value(10, 'a')), other = value(10, 'b');
 	CHECK(logged.share(id, output, value(10, 'a')) == first);
 	CHECK(logged.share(id, output, other) == other && (*first)[0] == 'a');
 }

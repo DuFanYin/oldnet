@@ -13,21 +13,21 @@ constexpr uint64_t answer_stream = 0x636200000000ULL;
 
 // The average work of the protocol on an input of this kind, in instructions. A `link` input is charged by the pieces
 // it sends instead (SimulatedDevice::charge_send).
-uint64_t average_work(const InputCosts &costs, WorkMeter::Input kind)
+uint64_t average_work(const InputInstructions &instructions, WorkMeter::Input kind)
 {
 	switch (kind) {
 	case WorkMeter::Input::message:
-		return costs.message;
+		return instructions.message;
 	case WorkMeter::Input::piece:
-		return costs.piece;
-	case WorkMeter::Input::bulk:
-		return costs.bulk_piece;
+		return instructions.piece;
+	case WorkMeter::Input::bulk_piece:
+		return instructions.bulk_piece;
 	case WorkMeter::Input::tick:
-		return costs.tick;
-	case WorkMeter::Input::call:
-		return costs.call;
-	case WorkMeter::Input::noted:
-		return costs.note;
+		return instructions.tick;
+	case WorkMeter::Input::answer:
+		return instructions.answer;
+	case WorkMeter::Input::noted_answer:
+		return instructions.noted_answer;
 	case WorkMeter::Input::link:
 		return 0;
 	}
@@ -48,13 +48,13 @@ SimulatedDevice::SimulatedDevice(SimulationEnvironment &env, int id)
 
 void SimulatedDevice::call_after(uint64_t delay, std::function<void()> callback)
 {
-	env.queue.push(
-		env.queue.now + delay, EventKind::device_call, id, life, env.queue.store_call(std::move(callback)));
+	env.queue.push(env.queue.now + delay, EventKind::device_callback, id, life,
+		env.queue.store_callback(std::move(callback)));
 }
 
-void SimulatedDevice::on_call(uint64_t at_life, uint32_t slot)
+void SimulatedDevice::on_callback(uint64_t at_life, uint32_t slot)
 {
-	std::function<void()> callback = env.queue.take_call(slot);
+	std::function<void()> callback = env.queue.take_callback(slot);
 	if (life != at_life || power == Power::off)
 		return;
 	if (power == Power::stopped)
@@ -146,27 +146,27 @@ void SimulatedDevice::wake_storage_at(uint64_t at)
 
 // ---- its core
 
-void SimulatedDevice::answer_later(std::function<void(Node &)> callback)
+void SimulatedDevice::give_compute_answer_later(std::function<void(Node &)> callback)
 {
 	const double max_delay_ms = env.config.model.max_callback_delay_ms;
 	const uint64_t delay = max_delay_ms > 0 ? (uint64_t)(max_delay_ms * 1e6 * callback_random.uniform()) : 0;
 	call_after(delay, [this, callback = std::move(callback)]() mutable {
-		send_call([this, callback = std::move(callback)] { callback(*node); });
+		give_answer([this, callback = std::move(callback)] { callback(*node); });
 	});
 }
 
-void SimulatedDevice::send_input(ProtocolInput &&input)
+void SimulatedDevice::give_input(ProtocolInput &&input)
 {
 	if (is_core_free()) {
-		run(std::move(input));
+		handle_input(std::move(input));
 		return;
 	}
 	input.arrived_at = env.queue.now;
 	waiting_for_core_.push_back(std::move(input));
-	drain_core();
+	schedule_core_turn();
 }
 
-void SimulatedDevice::drain_core()
+void SimulatedDevice::schedule_core_turn()
 {
 	if (is_core_turn_due_ || waiting_for_core_.empty() || power != Power::up)
 		return;
@@ -187,9 +187,9 @@ void SimulatedDevice::on_core_turn(uint64_t at_life)
 		core_wait_count++;
 		core_wait_ns += waited;
 		max_core_wait_ns = std::max(max_core_wait_ns, waited);
-		run(std::move(input));
+		handle_input(std::move(input));
 	}
-	drain_core();
+	schedule_core_turn();
 }
 
 // A tick takes its turn on the core like any input. Ticks go on while the node is stopped, but give it no input.
@@ -198,17 +198,17 @@ void SimulatedDevice::on_tick(uint64_t at_life)
 	if (life != at_life || power == Power::off)
 		return;
 	if (power == Power::up)
-		send_input({ .kind = WorkMeter::Input::tick });
+		give_input({ .kind = WorkMeter::Input::tick });
 	env.queue.push(env.queue.now + node->tick_ns(), EventKind::tick, id, life);
 }
 
-void SimulatedDevice::run(ProtocolInput &&input)
+void SimulatedDevice::handle_input(ProtocolInput &&input)
 {
-	const uint64_t work = average_work(env.config.model.input_costs, input.kind);
+	const uint64_t work = average_work(env.config.model.input_instructions, input.kind);
 	switch (input.kind) {
 	case WorkMeter::Input::message:
 	case WorkMeter::Input::piece:
-	case WorkMeter::Input::bulk: {
+	case WorkMeter::Input::bulk_piece: {
 		// The kernel's work on the datagram.
 		charge_core(spec.core.in);
 		charge_instructions(work);
@@ -225,11 +225,11 @@ void SimulatedDevice::run(ProtocolInput &&input)
 		node->input(local_time(), WakeupInput::tick);
 		break;
 	}
-	case WorkMeter::Input::call:
-	case WorkMeter::Input::noted: {
+	case WorkMeter::Input::answer:
+	case WorkMeter::Input::noted_answer: {
 		charge_instructions(work);
 		WorkMeter::ProtocolSection section(meter, input.kind);
-		input.call();
+		input.callback();
 		break;
 	}
 	case WorkMeter::Input::link: {
@@ -241,8 +241,8 @@ void SimulatedDevice::run(ProtocolInput &&input)
 	}
 	}
 	schedule_link_call();
-	if (after_input)
-		after_input();
+	if (on_input_handled)
+		on_input_handled();
 }
 
 void SimulatedDevice::schedule_link_call()
@@ -259,14 +259,14 @@ void SimulatedDevice::schedule_link_call()
 	call_after(at - env.queue.now, [this, at] {
 		// Unless the node has asked for an earlier time since.
 		if (link_call_at_ == at && link_call_life_ == life)
-			send_input({ .kind = WorkMeter::Input::link });
+			give_input({ .kind = WorkMeter::Input::link });
 	});
 }
 
 uint64_t SimulatedDevice::charge_send(ModelOnLayout::DatagramContent content)
 {
 	if (content != ModelOnLayout::DatagramContent::message) {
-		charge_instructions(env.config.model.input_costs.bulk_piece_sent);
+		charge_instructions(env.config.model.input_instructions.sent_piece);
 		meter.record_piece_sent();
 	}
 	return charge_core(spec.core.out);

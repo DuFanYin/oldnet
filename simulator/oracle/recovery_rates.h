@@ -13,7 +13,7 @@ struct RecoveryRates {
 	struct Step {
 		struct Stage {
 			std::vector<double> compute_s;  // to compute it, by kind of device (device::Devices::kinds)
-			double wait_s = 0;              // its waits for other nodes
+			double wait_for_others_s = 0;   // its waits for other nodes
 			double log_s = 0;               // to write its log, on the slowest storage
 			double uplink_s = 0;            // for an uplink to send each value of a node once
 		};
@@ -24,14 +24,14 @@ struct RecoveryRates {
 		// By stage, the kind of device that sets its pace, given the kinds of the nodes on each shard. A shard
 		// is as fast as its fastest node, and a stage waits for its slowest shard. A shard with no node is left
 		// out. A stage with no node at all counts as the nominal device.
-		std::vector<int> pacing_kinds(const std::vector<std::set<int>> &kinds) const;
+		std::vector<int> pacing_device_kinds(const std::vector<std::set<int>> &kinds) const;
 
-		// paced: what pacing_kinds returned. all_stages_s: a step through every stage and the head, which the
-		// slowest of these kinds sets the pace of. catch_up_s: the step on one stage, or the write of its log
-		// if that is longer. slowest_stage: the stage where catch_up_s is longest.
-		double all_stages_s(const std::vector<int> &paced) const;
-		double catch_up_s(size_t stage, const std::vector<int> &paced) const;
-		size_t slowest_stage(const std::vector<int> &paced) const;
+		// device_kind_by_stage: what pacing_device_kinds returned. all_stages_s: a step through every stage and
+		// the head, which the slowest of these kinds sets the pace of. catch_up_s: the step on one stage, or
+		// the write of its log if that is longer. slowest_stage: the stage where catch_up_s is longest.
+		double all_stages_s(const std::vector<int> &device_kind_by_stage) const;
+		double catch_up_s(size_t stage, const std::vector<int> &device_kind_by_stage) const;
+		size_t slowest_stage(const std::vector<int> &device_kind_by_stage) const;
 
 		double max_log_s() const;  // the largest of any stage
 		double max_uplink_s() const;
@@ -53,6 +53,7 @@ struct RecoveryRates {
 
 	double uplink_bytes_per_second = 0;
 	double downlink_bytes_per_second = 0;
+	int max_providers = 2;  // how many nodes a downlink takes from at once (Link::max_providers)
 	std::vector<Storage> storage_by_device_kind;  // by kind of device (device::Devices::kinds)
 	// The longest piece of a read or write on the slowest storage (0: no time). A log's write waits for one under
 	// way.
@@ -62,10 +63,9 @@ struct RecoveryRates {
 	Step token_step;  // a step of one token
 	Step chunk_step;  // a step of a prompt chunk
 	// With kept asks off (Settings::kept_asks), a stage output is asked of one candidate after another: the nodes
-	// of its stage and of the next one. This is the time of one round. A value that only one node has comes half a
-	// round late. (The last stage's output and the tokens have slightly fewer or more candidates, which is left
-	// out.)
-	double ask_round_s = 0;
+	// of its stage and of the next one. A value that only one of them has comes half a round of asking late. (The
+	// last stage's output and the tokens have slightly fewer or more candidates, which is left out.)
+	double lone_value_delay_s = 0;
 };
 
 }  // namespace simulator

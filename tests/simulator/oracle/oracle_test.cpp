@@ -36,12 +36,12 @@ struct Watched {
 	Oracle oracle;
 	explicit Watched(const SimulateOptions &options)
 		: sim(build(options, 1)),
-		  oracle(*sim, recovery_of(options, sim->env.layout, sim->env.settings),
+		  oracle(*sim, recovery_bound_of(options, sim->env.layout, sim->env.settings),
 			  rates_of(options, sim->env.layout, sim->env.settings))
 	{
 		sim->watcher = &oracle;
 	}
-	bool is_done() const { return sim->requester_of(1)->has_all_tokens(); }
+	bool is_done() const { return sim->process_of_request(1)->has_all_tokens(); }
 	void run_to(double seconds, bool stops_when_done = false)
 	{
 		sim->run_until(s_to_ns(seconds), [&] { return stops_when_done && is_done(); });
@@ -110,7 +110,7 @@ TEST(oracle_finds_nothing_wrong_when_a_shard_recovers_from_the_logs)
 	watched.run_to(120);
 	CHECK(watched.is_done() && watched.oracle.is_over(1) && watched.oracle.stalled_requests.empty() &&
 		watched.oracle.false_records.empty() && watched.oracle.unexcused_rollbacks.empty() &&
-		watched.oracle.idle_seconds == 0);
+		watched.oracle.idle_count == 0);
 	CHECK(watched.oracle.max_stall_share > 0.1 && watched.oracle.max_stall_share < 0.8,
 		std::format("{:.2f} of the longest a recovery takes", watched.oracle.max_stall_share));
 	CHECK(watched.oracle.verify().problems.empty() && watched.oracle.find_unreleased_state().empty() &&
@@ -125,27 +125,27 @@ TEST(oracle_counts_replayed_steps_and_kv_caches_that_go_back)
 	Watched without_faults(with({}));
 	without_faults.run_to(80, true);
 	CHECK(without_faults.is_done() && without_faults.oracle.replayed_step_count == 0 &&
-		without_faults.oracle.rollback_count == 0);
+		without_faults.oracle.kv_cache_rollback_count == 0);
 	Watched lost(with({ "kill:4,13@10" }));
 	lost.run_to(80, true);
-	CHECK(lost.is_done() && lost.oracle.replayed_step_count >= 5 && lost.oracle.rollback_count == 1,
+	CHECK(lost.is_done() && lost.oracle.replayed_step_count >= 5 && lost.oracle.kv_cache_rollback_count == 1,
 		std::format("{} steps of a log, {} KV caches taken back", lost.oracle.replayed_step_count,
-			lost.oracle.rollback_count));
+			lost.oracle.kv_cache_rollback_count));
 }
 
 // The longest a recovery may take, by what was lost: nothing; steps to make again, prompt chunks among them; weights to
 // pull, on no more nodes than max_pulls.
 TEST(oracle_allows_a_recovery_time_by_what_was_lost)
 {
-	const Recovery recovery{
+	const RecoveryBound recovery{
 		.detect_s = 24, .pull_s = 17, .max_pulls = 5, .load_s = 15, .chunk_s = 3, .token_s = 2, .stages = 3
 	};
 	const RequestSteps steps(20, 8, 40);  // the prompt has steps 0 to 2, and the last step is 41
-	CHECK(recovery.duration_s(steps, 10, 0, 0) == 24 + 15 + 2 + 2 * 2);
-	CHECK(recovery.duration_s(steps, 10, 10, 0) == 24 + 15 + 3 * 3 + 8 * 2 + 2 * 2);
-	CHECK(recovery.duration_s(steps, 10, 0, 2) == recovery.duration_s(steps, 10, 0, 0) + 34 &&
-		recovery.duration_s(steps, 10, 0, 9) == recovery.duration_s(steps, 10, 0, 0) + 85);
-	CHECK(recovery.duration_s(steps, 42, 0, 0) == recovery.duration_s(steps, 41, 0, 0));  // only a token on its way
+	CHECK(recovery.longest_s(steps, 10, 0, 0) == 24 + 15 + 2 + 2 * 2);
+	CHECK(recovery.longest_s(steps, 10, 10, 0) == 24 + 15 + 3 * 3 + 8 * 2 + 2 * 2);
+	CHECK(recovery.longest_s(steps, 10, 0, 2) == recovery.longest_s(steps, 10, 0, 0) + 34 &&
+		recovery.longest_s(steps, 10, 0, 9) == recovery.longest_s(steps, 10, 0, 0) + 85);
+	CHECK(recovery.longest_s(steps, 42, 0, 0) == recovery.longest_s(steps, 41, 0, 0));  // only a token on its way
 }
 
 // Shard 4's nodes compute nothing from 10 s on and answer as ever, so the protocol has no fault to find. The oracle
@@ -165,9 +165,10 @@ TEST(oracle_reports_a_stalled_request_whatever_happens_beside_it)
 		Watched watched(options);
 		const std::string name = faults.empty() ? "alone" : faults[0];
 		watched.run_to(11);
-		const Recovery recovery = recovery_of(options, watched.sim->env.layout, watched.sim->env.settings);
+		const RecoveryBound recovery =
+			recovery_bound_of(options, watched.sim->env.layout, watched.sim->env.settings);
 		// At most a few steps have to be made again, and one storage filled.
-		const double max_stall_s = recovery.duration_s(watched.sim->env.references.at(1).steps, 12, 12, 1);
+		const double max_stall_s = recovery.longest_s(watched.sim->env.references.at(1).steps, 12, 12, 1);
 		watched.run_to(20);
 		CHECK(watched.oracle.stalled_requests.empty(), name);
 		watched.run_to(12 + max_stall_s);
@@ -206,7 +207,7 @@ TEST(oracle_allows_a_stall_the_time_of_the_most_work_there_was)
 		Watched watched(with({ "hang:4,13@10", fault }));
 		CHECK(run_until_stalled(watched) > 0, fault);
 		const double max_s =
-			watched.oracle.recovery.duration_s(watched.sim->env.references.at(1).steps, 8, 8, pulls);
+			watched.oracle.recovery_bound.longest_s(watched.sim->env.references.at(1).steps, 8, 8, pulls);
 		CHECK(watched.oracle.stalled_requests.size() == 1 &&
 				has_text(watched.oracle.stalled_requests,
 					std::format(
@@ -229,7 +230,7 @@ TEST(oracle_expects_no_tokens_at_a_stopped_requester_and_no_steps_out_of_turn)
 	SimulateOptions two_requests = with({});
 	two_requests.n_gen = 120;
 	two_requests.requests = 2;
-	two_requests.every = 0;
+	two_requests.gap_after_start_s = 0;
 	Watched in_turn(two_requests);
 	in_turn.run_to(120);
 	CHECK(in_turn.oracle.stalled_requests.empty(),
@@ -250,7 +251,7 @@ TEST(oracle_knows_when_a_request_is_over)
 	SimulateOptions options = with({});
 	options.requests = 2;
 	options.one_requester = true;
-	options.every = 10;
+	options.gap_after_start_s = 10;
 	Watched given_up(options);
 	given_up.run_to(10);
 	CHECK(!given_up.oracle.is_over(1));
@@ -308,10 +309,10 @@ TEST(oracle_reports_each_claimed_value_that_a_node_lacks)
 	watched.run_to(21);
 	const FakeStorage &storage = watched.sim->nodes[4].storage;
 	const Lane &lane = watched.sim->nodes[4].device.node->lane();
-	const auto check_reported = [&](const LogId &log, const ValueName &name, const LogProgress &looked_at) {
+	const auto check_reported = [&](const LogId &log, const ValueName &name, const LogProgress &already_checked) {
 		NodeState before = watched.sim->nodes[4].device.node->state();
 		before.lane_record.first_missing_token_step = 0;  // as if its record had been another
-		before.lane_record.log_progress = looked_at;
+		before.lane_record.log_progress = already_checked;
 		const std::vector<std::string> false_records = false_records_without(watched, 4, log, name, before);
 		CHECK(false_records.size() == 1 &&
 				has_text(false_records, "node 4 (shard 4, request 1) says it has " + name.str()),
@@ -366,11 +367,11 @@ TEST(oracle_reports_an_idle_node)
 			node.device.is_core_free();
 	});
 	watched.oracle.on_second();
-	CHECK(watched.oracle.idle_seconds == 0);
+	CHECK(watched.oracle.idle_count == 0);
 	lane_of(node).store_value(input(), std::vector<char>(4));
 	watched.oracle.on_second();
 	watched.oracle.on_second();
-	CHECK(watched.oracle.idle_seconds == 2, std::format("{} times", watched.oracle.idle_seconds));
+	CHECK(watched.oracle.idle_count == 2, std::format("{} times", watched.oracle.idle_count));
 	CHECK(watched.oracle.first_idle.find(std::format(
 		      "node 4 (shard 4): request 1 step {}", lane.record().kv_cache_step + 1)) != std::string::npos,
 		watched.oracle.first_idle);
@@ -408,20 +409,20 @@ TEST(oracle_reports_a_kv_cache_that_goes_back_unless_its_node_moved)
 	watched.run_to(20);
 	NodeState before = watched.sim->nodes[4].device.node->state();
 	watched.oracle.on_input_handled(4, before);
-	CHECK(watched.oracle.rollback_count == 0);
+	CHECK(watched.oracle.kv_cache_rollback_count == 0);
 	before.lane_record.kv_cache_step += 2;
 	before.shard = 3;
 	watched.oracle.on_input_handled(4, before);
-	CHECK(watched.oracle.rollback_count == 1 && watched.oracle.unexcused_rollbacks.empty());
+	CHECK(watched.oracle.kv_cache_rollback_count == 1 && watched.oracle.unexcused_rollbacks.empty());
 	before.shard = 4;
 	watched.oracle.on_input_handled(4, before);
-	CHECK(watched.oracle.rollback_count == 2 &&
+	CHECK(watched.oracle.kv_cache_rollback_count == 2 &&
 		has_text(watched.oracle.verify().problems, "neither failed nor moved"));
 	watched.sim->nodes[4].device.incarnation++;  // a new process, so its KV cache is another one
 	watched.oracle.on_input_handled(4, before);
-	CHECK(watched.oracle.rollback_count == 2);
+	CHECK(watched.oracle.kv_cache_rollback_count == 2);
 	watched.oracle.on_input_handled(4, before);
-	CHECK(watched.oracle.rollback_count == 3);
+	CHECK(watched.oracle.kv_cache_rollback_count == 3);
 }
 
 // A node leaves its shard without another's word, and no node is on it: reported. While another node is still there,
@@ -473,7 +474,7 @@ TEST(oracle_reports_a_wrong_token)
 {
 	Watched watched(with({}));
 	watched.run_to(20);
-	CHECK(watched.sim->requester_of(1)->tokens().tokens.size() > 5 &&
+	CHECK(watched.sim->process_of_request(1)->tokens().tokens.size() > 5 &&
 		!has_text(watched.oracle.verify().problems, "the reference's"));
 	watched.sim->env.references.at(1).tokens[3]++;
 	const std::vector<std::string> problems = watched.oracle.verify().problems;
@@ -527,7 +528,7 @@ TEST(oracle_verdict_includes_everything_reported)
 	watched.oracle.broken_rules.push_back("a node has two KV caches");
 	watched.oracle.false_records.push_back("a node says it has what it has not");
 	watched.oracle.stalled_requests.push_back("a request stands still");
-	watched.oracle.idle_seconds = 3;
+	watched.oracle.idle_count = 3;
 	watched.oracle.first_idle = "node 4";
 	watched.sim->env.references.at(1).tokens[3]++;
 	const Oracle::Verdict verdict = watched.oracle.verify();

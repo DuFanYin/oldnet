@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <format>
 
+#include "protocol/exchange/reads_for_peers.h"
+#include "protocol/serving/hosted_shard.h"
 #include "protocol/serving/log.h"
 
 using namespace protocol;
@@ -98,7 +100,7 @@ std::vector<std::string> RecoveryPace::find_slow_parts() const
 				now_s(), shard, vacant_s, due_s, vacant_s / due_s, max_ratio));
 	}
 	for (const auto &[node, refill] : refills_)
-		if (refill.copies.remaining_bytes <= 0)
+		if (refill.copies.bytes_not_due <= 0)
 			judge({ .part = RecoveryPart::refilled,
 				      .node = node,
 				      .shard = truth_.current_shard(node),
@@ -107,7 +109,7 @@ std::vector<std::string> RecoveryPace::find_slow_parts() const
 				      .due_s = refill.copies.total_due_s(rates_.first_answer_s) },
 				", and lacks some still");
 	for (const Pull &pull : pulls_)
-		if (pull.is_timed && pull.weights.remaining_bytes <= 0)
+		if (pull.is_timed && pull.weights.bytes_not_due <= 0)
 			judge({ .part = RecoveryPart::pulled,
 				      .node = pull.node,
 				      .shard = pull.shard,
@@ -117,7 +119,7 @@ std::vector<std::string> RecoveryPace::find_slow_parts() const
 				", and has not all");
 	for (const auto &[request, recovering] : recovering_) {
 		const bool has_step_to_make =
-			recovering.target_step + 1 < cluster_.env.references.at(request).steps.step_count();
+			recovering.last_step_at_start + 1 < cluster_.env.references.at(request).steps.step_count();
 		if (recovering.phase != RecoveryPhase::waiting && has_step_to_make)
 			judge({ .part = recovering.phase == RecoveryPhase::stepping ? RecoveryPart::resumed
 										    : RecoveryPart::caught_up,
@@ -132,7 +134,7 @@ std::vector<std::string> RecoveryPace::find_slow_parts() const
 
 // ---- the inputs, the seconds, the end
 
-void RecoveryPace::on_input_handled(int node, bool made)
+void RecoveryPace::on_input_handled(int node, bool has_kv_cache_step_changed)
 {
 	const WatchedNode before = watched_nodes_[node];
 	update_node(node);
@@ -141,20 +143,21 @@ void RecoveryPace::on_input_handled(int node, bool made)
 		return;
 	const bool has_loaded = before.activity == NodeActivity::loading && state.activity == NodeActivity::none;
 	if (before.life != state.life || before.shard != state.shard || has_loaded)
-		update_computed_shards();
-	if (!made)
+		update_loaded_shards();
+	if (!has_kv_cache_step_changed)
 		return;
-	const int shard = truth_.computing_shard(node);
-	for (uint32_t request : unfinished_requests_) {
+	const int shard = truth_.loaded_shard(node);
+	for (uint32_t request : requests_to_progress_) {
 		start_catching_up_if_behind(request);
 		if (const auto it = recovering_.find(request); it != recovering_.end())
 			record_recovery_step(node, request, it->second);
 		else if (shard != no_shard && cluster_.env.layout.is_last_stage(shard))
-			record_walk_step(request, truth_.last_step_made(request, connected_nodes_));
+			record_steady_step(request, truth_.last_step_made(request, connected_nodes_));
 	}
 }
 
-void RecoveryPace::on_second(const std::vector<int> &connected_nodes, bool feasible, const std::set<uint32_t> &requests)
+void RecoveryPace::on_second(
+	const std::vector<int> &connected_nodes, bool feasible, const std::set<uint32_t> &requests_to_progress)
 {
 	std::set<int> running;
 	for (const SimulatedNode &simulated_node : cluster_.nodes)
@@ -168,22 +171,22 @@ void RecoveryPace::on_second(const std::vector<int> &connected_nodes, bool feasi
 	}
 	const bool was_timing = is_timing();
 	connected_nodes_ = connected_nodes;
-	for (uint32_t request : unfinished_requests_)
-		if (!requests.count(request))
-			end_walk(request);
-	unfinished_requests_ = requests;
-	std::erase_if(recovering_, [&](const auto &entry) { return !unfinished_requests_.count(entry.first); });
+	for (uint32_t request : requests_to_progress_)
+		if (!requests_to_progress.count(request))
+			end_steady_steps(request);
+	requests_to_progress_ = requests_to_progress;
+	std::erase_if(recovering_, [&](const auto &entry) { return !requests_to_progress_.count(entry.first); });
 
-	const std::map<int, uint64_t> shards_left = record_failures(running);
+	const std::map<int, uint64_t> shards_of_failed = record_failures(running);
 	if (was_timing)
-		for (const auto &[shard, since] : shards_left)
+		for (const auto &[shard, since] : shards_of_failed)
 			record_vacant_shard(shard, since);
 	// A node that was stopped and runs again fills its shard itself.
 	for (int node : running)
 		vacant_shards_.erase(truth_.current_shard(node));
-	if (!shards_left.empty() || !was_timing || !is_every_shard_computed_)
-		update_computed_shards();
-	for (uint32_t request : unfinished_requests_)
+	if (!shards_of_failed.empty() || !was_timing || !is_every_shard_loaded_)
+		update_loaded_shards();
+	for (uint32_t request : requests_to_progress_)
 		start_catching_up_if_behind(request);
 	for (int node : running)
 		update_refill(node);
@@ -199,7 +202,7 @@ void RecoveryPace::stop_timing(const std::set<int> &running)
 		pull.is_timed = false;
 	refills_.clear();
 	recovering_.clear();
-	walks_.clear();
+	steady_steps_.clear();
 	for (auto &[node, state] : watched_nodes_)
 		if (state.activity == NodeActivity::loading)
 			state.activity = NodeActivity::none;
@@ -211,7 +214,7 @@ void RecoveryPace::stop_timing(const std::set<int> &running)
 std::map<int, uint64_t> RecoveryPace::record_failures(const std::set<int> &running)
 {
 	uint64_t last_failed = 0;  // (0: none)
-	std::map<int, uint64_t> shards_left;
+	std::map<int, uint64_t> shards_of_failed;
 	for (int node : running_) {
 		if (running.count(node))
 			continue;
@@ -219,7 +222,7 @@ std::map<int, uint64_t> RecoveryPace::record_failures(const std::set<int> &runni
 		last_failed = std::max(last_failed, failed);
 		WatchedNode &state = watched_nodes_[node];
 		if (state.shard != no_shard)
-			shards_left[state.shard] = std::max(shards_left[state.shard], failed);
+			shards_of_failed[state.shard] = std::max(shards_of_failed[state.shard], failed);
 		drop_pulls_of(node);
 		refills_.erase(node);
 		state = { .life = state.life, .since = cluster_.env.queue.now, .is_down = true };
@@ -228,17 +231,18 @@ std::map<int, uint64_t> RecoveryPace::record_failures(const std::set<int> &runni
 	if (last_failed) {
 		for (auto &[shard, vacant_shard] : vacant_shards_)
 			vacant_shard.due_at = std::max(vacant_shard.due_at, replacement_due_at(last_failed));
-		// Each walk begins again at the next step made: the steps wait until the nodes notice the loss.
-		for (uint32_t request : unfinished_requests_)
-			end_walk(request);
+		// The steady steps begin again at the next step made: until then the steps wait for the nodes to notice
+		// the loss.
+		for (uint32_t request : requests_to_progress_)
+			end_steady_steps(request);
 	}
-	return shards_left;
+	return shards_of_failed;
 }
 
 void RecoveryPace::on_run_end()
 {
 	for (const auto &[request, reference] : cluster_.env.references)
-		end_walk(request);
+		end_steady_steps(request);
 	add_busiest_core(RecoveryPart::core_steady, &CoreUse::steady);
 	add_busiest_core(RecoveryPart::core_recovery, &CoreUse::recovering);
 }
@@ -258,7 +262,7 @@ void RecoveryPace::update_node(int node)
 		record_arrival(node, state);
 	if (state.activity == NodeActivity::pulling && simulated_node.storage.shards.count(state.shard))
 		record_pulled(node, state);
-	if (state.activity == NodeActivity::loading && truth_.computing_shard(node) == state.shard)
+	if (state.activity == NodeActivity::loading && truth_.loaded_shard(node) == state.shard)
 		record_loaded(node, state);
 	update_refill(node);
 }
@@ -295,14 +299,14 @@ void RecoveryPace::record_arrival(int node, WatchedNode &state)
 		record_vacant_shard(before.shard, now);
 
 	// The first loads of a run are not timed. Nor is a return to a shard that is still loaded.
-	const bool takes_time = has_moved || has_started_again;
-	if (state.shard == no_shard || !takes_time || truth_.computing_shard(node) == state.shard)
+	const bool is_first_load = !has_moved && !has_started_again;
+	if (state.shard == no_shard || is_first_load || truth_.loaded_shard(node) == state.shard)
 		return;
 	if (!simulated_node.storage.shards.count(state.shard)) {
 		state.activity = NodeActivity::pulling;
 		pulls_.push_back({ .node = node,
 			.shard = state.shard,
-			.weights = { .total_bytes = rates_.shard_bytes, .remaining_bytes = rates_.shard_bytes },
+			.weights = { .total_bytes = rates_.shard_bytes, .bytes_not_due = rates_.shard_bytes },
 			.is_timed = is_timing() });
 	} else if (is_timing())
 		state.activity = NodeActivity::loading;
@@ -312,7 +316,7 @@ void RecoveryPace::record_pulled(int node, WatchedNode &state)
 {
 	advance_transfers();
 	for (const Pull &pull : pulls_)
-		if (pull.node == node && pull.is_timed && (pull.is_first || pull.weights.remaining_bytes <= 0))
+		if (pull.node == node && pull.is_timed && (pull.is_first_copy || pull.weights.bytes_not_due <= 0))
 			add_measured_part({ .part = RecoveryPart::pulled,
 				.node = node,
 				.shard = state.shard,
@@ -351,26 +355,28 @@ void RecoveryPace::record_vacant_shard(int shard, uint64_t since)
 
 uint64_t RecoveryPace::replacement_due_at(uint64_t failed) const
 {
-	return failed + s_to_ns(rates_.timeout_s + 2 * rates_.spread_s + rates_.first_answer_s);
+	// The second is for two nodes that moved to the same shard.
+	constexpr int spreads_to_replace = 2;
+	return failed + s_to_ns(rates_.timeout_s + spreads_to_replace * rates_.spread_s + rates_.first_answer_s);
 }
 
 // ---- the weights
 
-void RecoveryPace::Transfer::advance(double arrived_bytes, double seconds)
+void RecoveryPace::ExpectedTransfer::advance(double arrived_bytes, double seconds)
 {
-	due_s += arrived_bytes >= remaining_bytes ? seconds * remaining_bytes / arrived_bytes : seconds;
-	remaining_bytes = std::max(0.0, remaining_bytes - arrived_bytes);
+	due_s += arrived_bytes >= bytes_not_due ? seconds * bytes_not_due / arrived_bytes : seconds;
+	bytes_not_due = std::max(0.0, bytes_not_due - arrived_bytes);
 }
 
 // How long all the bytes were due to take, with the answer before the first of them (0: none could come). If they were
 // there sooner than they could come, the storage held some before, and the rate until then counts for all of them.
-double RecoveryPace::Transfer::total_due_s(double answer_s) const
+double RecoveryPace::ExpectedTransfer::total_due_s(double answer_s) const
 {
-	const double arrived_bytes = total_bytes - remaining_bytes;
+	const double arrived_bytes = total_bytes - bytes_not_due;
 	return arrived_bytes > 0 ? due_s * total_bytes / arrived_bytes + answer_s : 0;
 }
 
-void RecoveryPace::on_sent(int from, size_t bytes) { queued_uplink_bytes_[from] += (double)bytes; }
+void RecoveryPace::on_sent_ahead_of_weights(int from, size_t bytes) { queued_uplink_bytes_[from] += (double)bytes; }
 
 // Works out what the links and storages could carry since the last call. A provider divides what it can send among the
 // nodes that pull a first copy from it. Only if there are none, it gives to the nodes that refill from it.
@@ -382,7 +388,7 @@ void RecoveryPace::advance_transfers()
 	if (seconds <= 0)
 		return;
 	for (Pull &pull : pulls_)
-		pull.is_first = is_first_copy(pull);
+		pull.is_first_copy = is_first_copy(pull);
 	BytesByProvider bytes_for_pulls;
 	BytesByProvider bytes_for_refills;
 	for (const SimulatedNode &simulated_node : cluster_.nodes) {
@@ -401,10 +407,10 @@ void RecoveryPace::advance_transfers()
 
 double RecoveryPace::take_spare_uplink_bytes(int node, double seconds)
 {
-	double &ahead = queued_uplink_bytes_[node];
-	const double left = std::max(0.0, rates_.uplink_bytes_per_second * seconds - ahead);
-	ahead = std::max(0.0, ahead - rates_.uplink_bytes_per_second * seconds);
-	return left;
+	double &queued_bytes = queued_uplink_bytes_[node];
+	const double spare_bytes = std::max(0.0, rates_.uplink_bytes_per_second * seconds - queued_bytes);
+	queued_bytes = std::max(0.0, queued_bytes - rates_.uplink_bytes_per_second * seconds);
+	return spare_bytes;
 }
 
 // Its storage reads the weights of its own shard, for its compute side.
@@ -415,17 +421,21 @@ bool RecoveryPace::is_loading(int node) const
 }
 
 // What each of these takers can get from a node with this much uplink left. The storage has to read it. While it loads
-// its own node's shard, it takes turns between that load and three ranges for others. A taker asks for two ranges at
-// once: while the last pieces of one are asked for again, the other is sent.
+// its own node's shard, it takes turns between that load and the ranges it reads for others, a few at a time
+// (ReadsForPeers). A taker asks for two ranges at once: while the last pieces of one are asked for again, the other is
+// sent.
 double RecoveryPace::bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds) const
 {
+	constexpr double ranges_a_turn = ReadsForPeers::values_per_priority;
+	const double share_for_others = is_loading(provider) ? ranges_a_turn / (ranges_a_turn + 1) : 1;
 	const double rate = storage_rates_of(provider).bytes_per_second;
-	const double readable = rate * seconds * (is_loading(provider) ? 3.0 / 4 : 1);
+	const double readable = rate * seconds * share_for_others;
 	const double each = (rate > 0 ? std::min(uplink_left, readable) : uplink_left) / (double)takers;
 	if (each <= 0)
 		return 0;
 	const double range_s = seconds * rates_.range_bytes / each;
-	return seconds * rates_.range_bytes / std::max(range_s, (range_s + rates_.range_retry_s) / 2);
+	const double retried_range_s = (range_s + rates_.range_retry_s) / HostedShard::ranges_per_provider;
+	return seconds * rates_.range_bytes / std::max(range_s, retried_range_s);
 }
 
 // The bytes that arrive at a node to which these are offered. At most this many nodes give to it at once, and those
@@ -457,7 +467,7 @@ double RecoveryPace::take_in(
 // The time does not count while no node can give the weights.
 void RecoveryPace::advance_pull(Pull &pull, const BytesByProvider &bytes_by_provider, double seconds)
 {
-	if (!pull.is_first)
+	if (!pull.is_first_copy)
 		return;
 	bool has_provider = false;
 	std::vector<Offer> offers;
@@ -472,7 +482,7 @@ void RecoveryPace::advance_pull(Pull &pull, const BytesByProvider &bytes_by_prov
 	if (!has_provider)
 		return;
 	pull.took_s += seconds;
-	if (const double missing_bytes = pull.weights.remaining_bytes; missing_bytes > 0)
+	if (const double missing_bytes = pull.weights.bytes_not_due; missing_bytes > 0)
 		pull.weights.advance(take_in(pull.node, offers, offers.size(), missing_bytes, seconds), seconds);
 }
 
@@ -488,15 +498,14 @@ void RecoveryPace::advance_refill(int node, Refill &refill, const BytesByProvide
 	if (!has_provider)
 		return;
 	refill.took_s += seconds;
-	if (refill.copies.remaining_bytes <= 0)
+	if (refill.copies.bytes_not_due <= 0)
 		return;
 	std::vector<Offer> offers;
 	for (const auto &[provider, bytes] : bytes_by_provider)
 		if (can_refill(provider, node))
 			offers.push_back({ .provider = provider, .bytes = bytes });
-	const size_t max_providers =
-		(size_t)std::max(2, (int)(rates_.downlink_bytes_per_second / rates_.uplink_bytes_per_second));
-	const double arrived_bytes = take_in(node, offers, max_providers, refill.copies.remaining_bytes, seconds);
+	const double arrived_bytes =
+		take_in(node, offers, (size_t)rates_.max_providers, refill.copies.bytes_not_due, seconds);
 	if (!is_catching_up(node))
 		refill.copies.advance(arrived_bytes, seconds);
 }
@@ -523,7 +532,7 @@ bool RecoveryPace::is_first_copy(const Pull &pull) const
 long RecoveryPace::count_pulls_from(int provider) const
 {
 	return std::count_if(pulls_.begin(), pulls_.end(), [&](const Pull &pull) {
-		return pull.is_first && pull.weights.remaining_bytes > 0 && can_provide(provider, pull);
+		return pull.is_first_copy && pull.weights.bytes_not_due > 0 && can_provide(provider, pull);
 	});
 }
 
@@ -569,7 +578,7 @@ void RecoveryPace::end_refill_if_over(int node, const std::vector<ValueName> &mi
 		refill.missing = missing;
 		return;
 	}
-	if (missing.empty() || refill.copies.remaining_bytes <= 0)
+	if (missing.empty() || refill.copies.bytes_not_due <= 0)
 		add_measured_part({ .part = RecoveryPart::refilled,
 			.node = node,
 			.shard = truth_.current_shard(node),
@@ -589,7 +598,7 @@ void RecoveryPace::start_refill(int node, const std::vector<ValueName> &objects)
 	refills_[node] = { .life = cluster_.nodes[(size_t)node].device.life,
 		.objects = objects,
 		.missing = objects,
-		.copies = { .total_bytes = bytes, .remaining_bytes = bytes } };
+		.copies = { .total_bytes = bytes, .bytes_not_due = bytes } };
 }
 
 RecoveryPace::MissingData RecoveryPace::missing_on(int node) const
@@ -644,7 +653,7 @@ double RecoveryPace::bytes_of(const ValueName &object) const
 // is the one the node is pulling.
 const ValueName &RecoveryPace::object_due_now(const Refill &refill) const
 {
-	double arrived_bytes = refill.copies.total_bytes - refill.copies.remaining_bytes;
+	double arrived_bytes = refill.copies.total_bytes - refill.copies.bytes_not_due;
 	for (const ValueName &object : refill.objects) {
 		arrived_bytes -= bytes_of(object);
 		if (arrived_bytes < 0 && std::ranges::contains(refill.missing, object))
@@ -668,16 +677,16 @@ long RecoveryPace::count_refills_from(int provider) const
 {
 	return std::count_if(refills_.begin(), refills_.end(), [&](const auto &entry) {
 		const auto &[node, refill] = entry;
-		return refill.copies.remaining_bytes > 0 && can_refill(provider, node);
+		return refill.copies.bytes_not_due > 0 && can_refill(provider, node);
 	});
 }
 
 // Its KV cache is more than one step behind a request that should make progress.
 bool RecoveryPace::is_catching_up(int node) const
 {
-	if (truth_.computing_shard(node) == no_shard)
+	if (truth_.loaded_shard(node) == no_shard)
 		return false;
-	return std::any_of(unfinished_requests_.begin(), unfinished_requests_.end(), [&](uint32_t request) {
+	return std::any_of(requests_to_progress_.begin(), requests_to_progress_.end(), [&](uint32_t request) {
 		return truth_.kv_cache_step(node, request) + 1 < truth_.last_step_made(request, connected_nodes_);
 	});
 }
@@ -686,16 +695,16 @@ bool RecoveryPace::is_catching_up(int node) const
 
 // Looks whether every shard has a node that computes. If not, every request waits for that. Once it is so, each waiting
 // request begins to catch up.
-void RecoveryPace::update_computed_shards()
+void RecoveryPace::update_loaded_shards()
 {
 	std::set<int> shards;
-	for (const auto &[node, shard] : computing_nodes())
+	for (const auto &[node, shard] : nodes_with_loaded_shard())
 		shards.insert(shard);
-	is_every_shard_computed_ = (int)shards.size() == cluster_.env.layout.S;
-	if (!is_every_shard_computed_) {
-		for (uint32_t request : unfinished_requests_) {
+	is_every_shard_loaded_ = (int)shards.size() == cluster_.env.layout.S;
+	if (!is_every_shard_loaded_) {
+		for (uint32_t request : requests_to_progress_) {
 			recovering_[request] = {};
-			end_walk(request);
+			end_steady_steps(request);
 		}
 		return;
 	}
@@ -706,9 +715,9 @@ void RecoveryPace::update_computed_shards()
 
 void RecoveryPace::start_catching_up_if_behind(uint32_t request)
 {
-	if (!is_every_shard_computed_ || recovering_.count(request) || !is_behind(request))
+	if (!is_every_shard_loaded_ || recovering_.count(request) || !is_behind(request))
 		return;
-	end_walk(request);
+	end_steady_steps(request);
 	start_catching_up(request, recovering_[request]);
 }
 
@@ -729,30 +738,29 @@ void RecoveryPace::start_catching_up(uint32_t request, RecoveringRequest &recove
 {
 	recovering = { .phase = RecoveryPhase::catching_up,
 		.since = cluster_.env.queue.now,
-		.target_step = truth_.last_step_left(request, connected_nodes_) };
+		.last_step_at_start = truth_.last_step_replayable(request, connected_nodes_) };
 	const int32_t from = std::max(std::ranges::min(farthest_step_by_shard(request)), before_first_step);
-	for (int32_t step = from + 1; step <= recovering.target_step; step++)
+	for (int32_t step = from + 1; step <= recovering.last_step_at_start; step++)
 		recovering.due_s += catch_up_step_s(request, step);
 	if (recovering.due_s > 0)
-		recovering.due_s += (rates_.stage_count - 1) * catch_up_step_s(request, recovering.target_step);
+		recovering.due_s += (rates_.stage_count - 1) * catch_up_step_s(request, recovering.last_step_at_start);
 	else
-		start_step(request, recovering);
+		start_step(request, recovering, false);
 }
 
 // One more step. After a catch-up it also waits for logs to be written.
-void RecoveryPace::start_step(uint32_t request, RecoveringRequest &recovering)
+void RecoveryPace::start_step(uint32_t request, RecoveringRequest &recovering, bool has_caught_up)
 {
-	const bool has_caught_up = recovering.due_s > 0;
 	const int32_t last_step = std::max(truth_.last_step_made(request, connected_nodes_), before_first_step);
 	double logs_s = 0;
 	if (has_caught_up) {
 		const RecoveryRates::Step &rates = step_rates(request, last_step);
-		logs_s = max_unwritten_steps * rates.stages[rates.slowest_stage(pacing_kinds())].log_s;
+		logs_s = max_unwritten_steps * rates.stages[rates.slowest_stage(pacing_device_kinds())].log_s;
 	}
 	recovering = { .phase = RecoveryPhase::stepping,
 		.since = cluster_.env.queue.now,
-		.target_step = last_step,
-		.due_s = all_stages_step_s(request, last_step + 1) + rates_.stage_count * rates_.ask_round_s / 2 +
+		.last_step_at_start = last_step,
+		.due_s = all_stages_step_s(request, last_step + 1) + rates_.stage_count * rates_.lone_value_delay_s +
 			logs_s };
 }
 
@@ -768,12 +776,12 @@ void RecoveryPace::record_recovery_step(int node, uint32_t request, RecoveringRe
 			.due_s = recovering.due_s });
 	};
 	if (recovering.phase == RecoveryPhase::catching_up) {
-		if (std::ranges::min(farthest_step_by_shard(request)) < recovering.target_step)
+		if (std::ranges::min(farthest_step_by_shard(request)) < recovering.last_step_at_start)
 			return;
 		add_part(RecoveryPart::caught_up);
-		start_step(request, recovering);
+		start_step(request, recovering, true);
 	} else if (recovering.phase == RecoveryPhase::stepping &&
-		truth_.last_step_made(request, connected_nodes_) > recovering.target_step) {
+		truth_.last_step_made(request, connected_nodes_) > recovering.last_step_at_start) {
 		add_part(RecoveryPart::resumed);
 		recovering_.erase(request);
 	}
@@ -781,42 +789,43 @@ void RecoveryPace::record_recovery_step(int node, uint32_t request, RecoveringRe
 
 // ---- a request that goes on with nothing lost
 
-void RecoveryPace::record_walk_step(uint32_t request, int32_t last_step)
+void RecoveryPace::record_steady_step(uint32_t request, int32_t last_step)
 {
-	Walk &walk = walks_[request];
-	if (last_step <= before_first_step || last_step <= walk.last_step)
+	SteadySteps &steady = steady_steps_[request];
+	if (last_step <= before_first_step || last_step <= steady.last_step)
 		return;
 	const uint64_t now = cluster_.env.queue.now;
-	if (walk.first_step != no_step) {
-		walk.due_s += (last_step - walk.last_step) * all_stages_step_s(request, last_step);
-		walk.last_step = last_step;
-		walk.last_at = now;
+	if (steady.first_step != no_step) {
+		steady.due_s += (last_step - steady.last_step) * all_stages_step_s(request, last_step);
+		steady.last_step = last_step;
+		steady.last_at = now;
 	} else if (cluster_.env.references.at(request).steps.token_count(last_step) == 1)
-		walk = { .since = now, .first_step = last_step, .last_step = last_step };
+		steady = { .since = now, .first_step = last_step, .last_step = last_step };
 }
 
-void RecoveryPace::end_walk(uint32_t request)
+void RecoveryPace::end_steady_steps(uint32_t request)
 {
-	const auto it = walks_.find(request);
-	if (it == walks_.end())
+	const auto it = steady_steps_.find(request);
+	if (it == steady_steps_.end())
 		return;
-	const Walk &walk = it->second;
-	// A few steps say too little about the pace.
-	if (walk.last_step >= walk.first_step + 5)
+	const SteadySteps &steady = it->second;
+	// Fewer steps say too little about the pace.
+	constexpr int min_steady_steps = 5;
+	if (steady.last_step >= steady.first_step + min_steady_steps)
 		add_measured_part({ .part = RecoveryPart::steady,
 			.request = request,
-			.took_s = (walk.last_at - walk.since) / 1e9,
-			.due_s = walk.due_s });
-	walks_.erase(it);
+			.took_s = (steady.last_at - steady.since) / 1e9,
+			.due_s = steady.due_s });
+	steady_steps_.erase(it);
 }
 
 // ---- how long a step is to take
 
-std::vector<RecoveryPace::ComputingNode> RecoveryPace::computing_nodes() const
+std::vector<RecoveryPace::LoadedNode> RecoveryPace::nodes_with_loaded_shard() const
 {
-	std::vector<ComputingNode> computing;
+	std::vector<LoadedNode> computing;
 	for (const SimulatedNode &simulated_node : cluster_.nodes)
-		if (const int shard = truth_.computing_shard(simulated_node.device.id); shard != no_shard)
+		if (const int shard = truth_.loaded_shard(simulated_node.device.id); shard != no_shard)
 			computing.push_back({ .node = simulated_node.device.id, .shard = shard });
 	return computing;
 }
@@ -825,7 +834,7 @@ std::vector<RecoveryPace::ComputingNode> RecoveryPace::computing_nodes() const
 std::vector<int32_t> RecoveryPace::farthest_step_by_shard(uint32_t request) const
 {
 	std::vector<int32_t> farthest((size_t)cluster_.env.layout.S, no_step);
-	for (const auto &[node, shard] : computing_nodes())
+	for (const auto &[node, shard] : nodes_with_loaded_shard())
 		farthest[(size_t)shard] = std::max(farthest[(size_t)shard], truth_.kv_cache_step(node, request));
 	return farthest;
 }
@@ -845,38 +854,48 @@ double RecoveryPace::all_stages_step_s(uint32_t request, int32_t step) const
 	double resend_s = 0;
 	for (size_t stage = 0; stage < send_counts.size(); stage++)
 		resend_s += (send_counts[stage] - 1) * rates.stages[stage].uplink_s;
-	const double step_s = rates.all_stages_s(pacing_kinds()) + resend_s;
+	const double step_s = rates.all_stages_s(pacing_device_kinds()) + resend_s;
 	const double log_s = rates.max_log_s();
 	const bool may_be_held_up = rates_.max_piece_s + log_s > step_s;  // by the copies that storages take in
-	return shared_among_requests(may_be_held_up ? std::max(step_s, copying_with_rows_s(log_s)) : step_s);
+	double held_up_s = 0;
+	if (may_be_held_up) {
+		// The step also reads the table rows of the token before it. If every storage with a stage's tables is
+		// busy with copies, that read waits for a piece too, and only one step goes by for each piece.
+		const Copies copies = copies_under_way();
+		const int steps_per_piece = do_table_rows_wait_for(copies) ? 1 : max_unwritten_steps;
+		held_up_s = min_step_beside_copies_s(copies, log_s, steps_per_piece);
+	}
+	return with_requests_taking_turns_s(std::max(step_s, held_up_s));
 }
 
 // A step on the slowest stage, and the sending on the stage that sends most.
 double RecoveryPace::catch_up_step_s(uint32_t request, int32_t step) const
 {
 	const RecoveryRates::Step &rates = step_rates(request, step);
-	const std::vector<int> paced = pacing_kinds();
-	const size_t slowest = rates.slowest_stage(paced);
+	const std::vector<int> device_kind_by_stage = pacing_device_kinds();
+	const size_t slowest = rates.slowest_stage(device_kind_by_stage);
 	const double resend_s = (std::ranges::max(send_count_by_stage()) - 1) * rates.max_uplink_s();
-	const double step_s = rates.catch_up_s(slowest, paced) + resend_s;
+	const double step_s = rates.catch_up_s(slowest, device_kind_by_stage) + resend_s;
 	const double log_s = rates.stages[slowest].log_s;
 	const bool may_be_held_up = rates_.max_piece_s + log_s > step_s;
-	return shared_among_requests(may_be_held_up ? std::max(step_s, copying_s(log_s)) : step_s);
+	const double held_up_s =
+		may_be_held_up ? min_step_beside_copies_s(copies_under_way(), log_s, max_unwritten_steps) : 0;
+	return with_requests_taking_turns_s(std::max(step_s, held_up_s));
 }
 
 // The requests that should make progress take turns on the nodes.
-double RecoveryPace::shared_among_requests(double step_s) const
+double RecoveryPace::with_requests_taking_turns_s(double step_s) const
 {
-	return step_s * (double)std::max<size_t>(1, unfinished_requests_.size());
+	return step_s * (double)std::max<size_t>(1, requests_to_progress_.size());
 }
 
-// By stage: the kind of device whose pace it has now (RecoveryRates::Step::pacing_kinds).
-std::vector<int> RecoveryPace::pacing_kinds() const
+// By stage: the kind of device whose pace it has now (RecoveryRates::Step::pacing_device_kinds).
+std::vector<int> RecoveryPace::pacing_device_kinds() const
 {
 	std::vector<std::set<int>> kinds((size_t)cluster_.env.layout.S);
-	for (const auto &[node, shard] : computing_nodes())
+	for (const auto &[node, shard] : nodes_with_loaded_shard())
 		kinds[(size_t)shard].insert(cluster_.env.devices.kind(node));
-	return rates_.token_step.pacing_kinds(kinds);
+	return rates_.token_step.pacing_device_kinds(kinds);
 }
 
 // By stage: how many times a node sends each of its values in a step, for the shard whose nodes send most. The nodes of
@@ -886,7 +905,7 @@ std::vector<double> RecoveryPace::send_count_by_stage() const
 {
 	const Layout &layout = cluster_.env.layout;
 	std::vector<int> nodes_on((size_t)layout.S);  // by shard
-	for (const auto &[node, shard] : computing_nodes())
+	for (const auto &[node, shard] : nodes_with_loaded_shard())
 		nodes_on[(size_t)shard]++;
 	std::vector<double> send_counts((size_t)layout.G, 1.0);
 	for (int shard = 0; shard < layout.S; shard++) {
@@ -911,23 +930,11 @@ std::vector<double> RecoveryPace::send_count_by_stage() const
 }
 
 // The least a step takes while storages take in copies (0: none do). A storage reads or writes one piece at a time, and
-// what a step waits for goes before the next piece. So the write of a log waits for one piece, and max_unwritten_steps
-// steps go by for each piece.
-double RecoveryPace::copying_s(double log_s) const
+// what a step waits for goes before the next piece. So the write of a log waits for one piece, and this many steps go
+// by for each piece.
+double RecoveryPace::min_step_beside_copies_s(const Copies &copies, double log_s, int steps_per_piece) const
 {
-	return copies_under_way().takers.empty() ? 0 : rates_.max_piece_s / max_unwritten_steps + log_s;
-}
-
-// The same for a step through every stage. Such a step also reads the table rows of the token before it. If every
-// storage with a stage's tables is busy with copies, that read waits for a piece too, and only one step goes by for
-// each piece.
-double RecoveryPace::copying_with_rows_s(double log_s) const
-{
-	const Copies copies = copies_under_way();
-	if (copies.takers.empty())
-		return 0;
-	const int steps_a_piece = do_rows_wait_for(copies) ? 1 : max_unwritten_steps;
-	return rates_.max_piece_s / steps_a_piece + log_s;
+	return copies.takers.empty() ? 0 : rates_.max_piece_s / steps_per_piece + log_s;
 }
 
 // What the storages of running nodes lack of the layout's: written there, and read from the storages that have it.
@@ -949,7 +956,7 @@ RecoveryPace::Copies RecoveryPace::copies_under_way() const
 }
 
 // Whether, for some stage, every storage with its tables takes in or gives a copy.
-bool RecoveryPace::do_rows_wait_for(const Copies &copies) const
+bool RecoveryPace::do_table_rows_wait_for(const Copies &copies) const
 {
 	const auto can_read_at_once = [&](const SimulatedNode &simulated_node, int stage) {
 		const int node = simulated_node.device.id;
@@ -970,30 +977,30 @@ bool RecoveryPace::do_rows_wait_for(const Copies &copies) const
 void RecoveryPace::count_cores(const std::set<int> &running)
 {
 	const bool is_recovering =
-		!vacant_shards_.empty() || !pulls_.empty() || !recovering_.empty() || !is_every_shard_computed_;
+		!vacant_shards_.empty() || !pulls_.empty() || !recovering_.empty() || !is_every_shard_loaded_;
 	for (const SimulatedNode &simulated_node : cluster_.nodes) {
 		const int node = simulated_node.device.id;
 		CoreUse &core = core_uses_[node];
 		const bool ran_all_along = core.life == simulated_node.device.life && running.count(node);
-		if (ran_all_along && !unfinished_requests_.empty() && is_timing()) {
+		if (ran_all_along && !requests_to_progress_.empty() && is_timing()) {
 			CoreShare &share = is_recovering || !missing_on(node).empty() ? core.recovering : core.steady;
 			share.seconds++;
-			share.took_s += (simulated_node.device.core_charged_ns - core.last_charged_ns) / 1e9;
+			share.busy_s += (simulated_node.device.core_charged_ns - core.last_charged_ns) / 1e9;
 		}
 		core.life = simulated_node.device.life;
 		core.last_charged_ns = simulated_node.device.core_charged_ns;
 	}
 }
 
-// Less than 5 s says too little about the share.
 void RecoveryPace::add_busiest_core(RecoveryPart part, CoreShare CoreUse::*share)
 {
+	constexpr double min_core_seconds = 5;  // less says too little about the share
 	int busiest = no_node;
 	double max_share = 0;
 	for (const auto &[node, core] : core_uses_) {
 		const CoreShare &of_node = core.*share;
-		if (of_node.seconds >= 5 && of_node.took_s / of_node.seconds > max_share) {
-			max_share = of_node.took_s / of_node.seconds;
+		if (of_node.seconds >= min_core_seconds && of_node.busy_s / of_node.seconds > max_share) {
+			max_share = of_node.busy_s / of_node.seconds;
 			busiest = node;
 		}
 	}
@@ -1003,7 +1010,7 @@ void RecoveryPace::add_busiest_core(RecoveryPart part, CoreShare CoreUse::*share
 	add_measured_part({ .part = part,
 		.node = busiest,
 		.shard = truth_.current_shard(busiest),
-		.took_s = of_busiest.took_s,
+		.took_s = of_busiest.busy_s,
 		.due_s = of_busiest.seconds });
 }
 

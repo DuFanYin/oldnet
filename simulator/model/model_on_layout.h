@@ -28,29 +28,30 @@ struct ModelOnLayout {
 	{
 		return layout.P > 1 && (!fake_model.stage_allreduces.empty() || fake_model.allreduce_count > 0);
 	}
-	bool hands_off(int stage) const { return is_tensor_parallel() && stage < layout.G - 1; }
-	bool has_handoff(int stage) const { return stage > 0 && hands_off(stage - 1); }
+	bool hands_off_last_sum(int stage) const { return is_tensor_parallel() && stage < layout.G - 1; }
+	bool waits_for_handoff(int stage) const { return stage > 0 && hands_off_last_sum(stage - 1); }
 	// The model's shape as the nodes and requesters get it: for each stage the all-reduces of a step, the handoff,
 	// the size of its output, weights and tables, and how many earlier tokens its table rows depend on.
 	protocol::ModelShape shape;
 	uint32_t group_id = 0;  // the group's id, with which its datagrams begin
 	int stage_allreduce_count(int stage) const { return (int)shape.stages[(size_t)stage].allreduces.size(); }
-	size_t output_bytes() const
+	size_t output_bytes_per_token() const
 	{
-		return is_tensor_parallel() ? fake_model.output_bytes_with_handoff : fake_model.output_bytes;
+		return is_tensor_parallel() ? fake_model.output_bytes_per_token_with_handoff
+					    : fake_model.output_bytes_per_token;
 	}
-	int allreduce_count(int shard, bool is_final) const;  // its own and, on a final step, the head's
+	int allreduce_count(int shard, bool yields_token) const;  // its own and, if the step yields a token, the head's
 	// A step computes before each all-reduce of its stage, the handoff included, and once more at the end.
 	int compute_stretch_count(int stage) const
 	{
-		return stage_allreduce_count(stage) + (hands_off(stage) ? 1 : 0) + 1;
+		return stage_allreduce_count(stage) + (hands_off_last_sum(stage) ? 1 : 0) + 1;
 	}
 	// How long one stretch of compute of a step takes, on a device so much slower than the nominal one. All
 	// stretches of a step are equally long.
-	// after_handoff_ns: what is left of the last two stretches once the stage's output is made. It is the same
+	// after_output_ns: what is left of the last two stretches once the stage's output is made. It is the same
 	// share of a step on every device.
 	double compute_stretch_ns(int stage, int token_count, const device::Slower &slower = {}) const;
-	double after_handoff_ns(int stage, int token_count, const device::Slower &slower = {}) const;
+	double after_output_ns(int stage, int token_count, const device::Slower &slower = {}) const;
 	// What a datagram carries, which decides the work it costs a device: a message that says something; a piece of
 	// a value that a step takes; or a piece of weights or tables (bulk_piece).
 	enum class DatagramContent : uint8_t { message, piece, bulk_piece };

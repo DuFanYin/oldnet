@@ -1,6 +1,6 @@
 // The event queue and its virtual clock. Events are handled in order of time; events of the same time, in the order
 // they were pushed. An event is a small record of fixed size. Rare ones (a fault, the start of a run) carry a callback,
-// which is stored apart (store_call).
+// which is stored apart (store_callback).
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -11,11 +11,11 @@
 namespace simulator {
 
 enum class EventKind : uint8_t {
-	call,                   // call_slot: the callback
-	device_call,            // subject: device; life: its life; call_slot: the callback, dropped after that life
-	tick,                   // subject: device; life: its life
-	requester_tick,         // subject: the request's index, from 0
-	core_turn,              // subject: device; life: its life
+	callback,         // callback_slot: the callback
+	device_callback,  // subject: device; life: its life; callback_slot: the callback, dropped after that life
+	tick,             // subject: device; life: its life
+	requester_tick,   // subject: the request's index, from 0
+	core_turn,  // the core is free, and an input that waits for it has its turn; subject: device; life: its life
 	datagram_at_link_down,  // subject: a datagram in flight, which reaches the receiver's downlink
 	datagram_delivered,     // subject: a datagram in flight, delivered to the receiver
 };
@@ -24,8 +24,8 @@ struct Event {
 	uint64_t at = 0, number = 0;
 	uint64_t life = 0;
 	int32_t subject = 0;
-	uint32_t call_slot = 0;
-	EventKind kind = EventKind::call;
+	uint32_t callback_slot = 0;
+	EventKind kind = EventKind::callback;
 };
 
 class EventQueue {
@@ -38,31 +38,31 @@ public:
 			.number = next_number_++,
 			.life = life,
 			.subject = subject,
-			.call_slot = slot,
+			.callback_slot = slot,
 			.kind = kind });
 		sift_up(heap_.size() - 1);
 	}
-	uint32_t store_call(std::function<void()> callback)
+	uint32_t store_callback(std::function<void()> callback)
 	{
 		if (free_.empty()) {
-			calls_.push_back(std::move(callback));
-			return (uint32_t)calls_.size() - 1;
+			callbacks_.push_back(std::move(callback));
+			return (uint32_t)callbacks_.size() - 1;
 		}
 		const uint32_t slot = free_.back();
 		free_.pop_back();
-		calls_[slot] = std::move(callback);
+		callbacks_[slot] = std::move(callback);
 		return slot;
 	}
-	std::function<void()> take_call(uint32_t slot)
+	std::function<void()> take_callback(uint32_t slot)
 	{
-		std::function<void()> callback = std::move(calls_[slot]);
-		calls_[slot] = nullptr;
+		std::function<void()> callback = std::move(callbacks_[slot]);
+		callbacks_[slot] = nullptr;
 		free_.push_back(slot);
 		return callback;
 	}
 	void call_at(uint64_t at, std::function<void()> callback)
 	{
-		push(at, EventKind::call, 0, 0, store_call(std::move(callback)));
+		push(at, EventKind::callback, 0, 0, store_callback(std::move(callback)));
 	}
 	// Removes and returns the next event due by `until`, and sets `now` to its time. nullopt: none is due.
 	std::optional<Event> take_next(uint64_t until)
@@ -77,12 +77,12 @@ public:
 		now = first.at;
 		return first;
 	}
-	uint64_t event_count() const { return next_number_; }
+	uint64_t pushed_count() const { return next_number_; }
 
 private:
 	static constexpr size_t children = 4;  // of a node of the heap
 	std::vector<Event> heap_;              // the earliest event first
-	std::vector<std::function<void()>> calls_;
+	std::vector<std::function<void()>> callbacks_;
 	std::vector<uint32_t> free_;
 	uint64_t next_number_ = 0;
 	static bool is_before(const Event &one, const Event &other)

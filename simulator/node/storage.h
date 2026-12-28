@@ -32,8 +32,8 @@ struct FakeStorage : protocol::NodeStorage {
 	StoredObjects written_objects() const;  // what is left of them if the process goes now
 	// The values of the requests' logs, by name. logs: written. unwritten_logs: being written, each with its
 	// request to the storage. dropping_logs: dropped by the process, to be deleted in the storage's turn. The bytes
-	// are shared with the node while it holds them, and with the other storages (SharedLogValues).
-	using Bytes = SharedLogValues::Bytes;
+	// are shared with the node while it holds them, and with the other storages (LogValuePool).
+	using Bytes = LogValuePool::Bytes;
 	struct PendingLogWrite {
 		Bytes bytes;
 		uint64_t request_id = 0, put_at = 0;  // put_at: when it was put
@@ -59,7 +59,7 @@ struct FakeStorage : protocol::NodeStorage {
 	void lose_logs();
 	// The `unread` fault. The next log value that is read fails, and from then on every value of the same step of
 	// that log. The bytes stay. A wipe ends it.
-	void fail_next_read() { will_fail_next_read_ = true; }
+	void fail_next_log_read() { will_fail_next_log_read_ = true; }
 	// For the report: how often an incarnation was written, and the longest time that a logged value was only in
 	// memory.
 	struct Counts {
@@ -84,7 +84,7 @@ private:
 	SimulationEnvironment &env_;
 	SimulatedDevice &device_;
 	// Asks for one access of that many bytes, in its turn. `done` is called once it has ended. Returns the request.
-	uint64_t ask(protocol::StorageTier tier, uint64_t bytes, std::function<void()> done);
+	uint64_t request_access(protocol::StorageTier tier, uint64_t bytes, std::function<void()> done);
 	void on_log_written(const protocol::LogId &id, const protocol::ValueName &name);
 	// A `bytes` of nullptr says that the value could not be read.
 	void give_log_value(const protocol::LogId &id, const protocol::ValueName &name, const Bytes &bytes);
@@ -94,9 +94,9 @@ private:
 		int32_t step = protocol::no_step;
 		bool operator==(const LogStep &) const = default;
 	};
-	bool will_fail_next_read_ = false;        // the next value read sets unreadable_step_
+	bool will_fail_next_log_read_ = false;    // the next value read sets unreadable_step_
 	std::optional<LogStep> unreadable_step_;  // the step that can no longer be read
-	void settle_unreadable(const LogStep &read);
+	void pick_unreadable_step(const LogStep &read);
 	bool is_unreadable(const LogStep &read) const { return unreadable_step_ == read; }
 };
 

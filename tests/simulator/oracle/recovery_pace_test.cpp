@@ -58,12 +58,13 @@ struct Paced {
 	explicit Paced(const SimulateOptions &options, const Watching &watching = {})
 		: sim(build(options, options.seed)),
 		  rates(rates_of(options, sim->env.layout, sim->env.settings)),
-		  oracle(*sim, recovery_of(options, sim->env.layout, sim->env.settings), taken_to_be(rates, watching))
+		  oracle(*sim, recovery_bound_of(options, sim->env.layout, sim->env.settings),
+			  taken_to_be(rates, watching))
 	{
 		sim->watcher = &oracle;
 		sim->run_until(s_to_ns(watching.seconds), [&] {
 			for (int request = 1; request <= options.requests; request++)
-				if (!sim->requester_of((uint32_t)request)->has_all_tokens())
+				if (!sim->process_of_request((uint32_t)request)->has_all_tokens())
 					return false;
 			return true;
 		});
@@ -82,7 +83,7 @@ struct Paced {
 			for (RecoveryRates::Step::Stage &stage : step->stages) {
 				for (double &compute_s : stage.compute_s)
 					compute_s /= watching.steps_faster;
-				for (double *part_s : { &stage.wait_s, &stage.log_s, &stage.uplink_s })
+				for (double *part_s : { &stage.wait_for_others_s, &stage.log_s, &stage.uplink_s })
 					*part_s /= watching.steps_faster;
 			}
 		}
@@ -207,7 +208,7 @@ struct ByHand {
 	void reach_step(const std::vector<int> &nodes, int32_t step)
 	{
 		const RequestId id{ .requester = sim->env.layout.N, .number = 1 };
-		sim->env.request_numbers[id] = 1;
+		sim->env.numbers_in_run[id] = 1;
 		const FakeComputeState::FakeKvCache kv_cache{ .position_count = step + 1, .request = id };
 		for (int node : nodes)
 			sim->nodes[(size_t)node].compute.kv_caches[1] = kv_cache;
@@ -385,7 +386,7 @@ TEST(recovery_pace_times_a_load_by_the_nodes_own_storage)
 TEST(recovery_pace_allows_a_slower_memory_only_its_longer_reads)
 {
 	SimulateOptions options = with({});
-	options.config.model.stage_ms = { 200, 200, 200 };
+	options.config.model.stage_read_ms = { 200, 200, 200 };
 	options.config.model.stage_ops_ms = { 60, 60, 60 };
 	SimulateOptions slower = options;
 	slower.kinds = { "old:0-21:mem-gbs=0.25" };
@@ -502,15 +503,15 @@ TEST(recovery_pace_times_a_stage_that_repeats_its_steps_as_a_catch_up)
 	options.shards_per_node = 3;
 	options.n_gen = 24;
 	options.requests = 2;
-	options.every = 3.03412;
+	options.gap_after_start_s = 3.03412;
 	options.seed = 6007;
 	options.network.jitter_ms = 2;
 	options.config.model.max_callback_delay_ms = 3.69371;
-	options.config.bugs.forgotten_answer_rate = 0.313759;
+	options.config.bugs.dropped_step_answer_rate = 0.313759;
 	options.faults = { "cut:~11,r1@before-begin+0.001-24.088", "wipe:self/feasible@after-evict#1+0.372-0.594",
 		"killrand:0.927/feasible@after-token#34+0.555" };
 	const Paced run(options);
-	CHECK(run.sim->requester_of(2)->has_all_tokens(), run.str());
+	CHECK(run.sim->process_of_request(2)->has_all_tokens(), run.str());
 	const std::vector<RecoveryPace::MeasuredPart> caught_up = run.measured(RecoveryPart::caught_up);
 	const auto second = std::ranges::find(caught_up, 2u, &RecoveryPace::MeasuredPart::request);
 	CHECK(second != caught_up.end() && second->took_s > 5, run.str());
@@ -609,7 +610,7 @@ TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 
 	// 25 bytes that go ahead of the weights keep the provider's uplink busy for 2.5 s.
 	ByHand behind_others;
-	behind_others.pace.on_sent(12, 25);
+	behind_others.pace.on_sent_ahead_of_weights(12, 25);
 	pulled_after(behind_others, 13);
 	CHECK(behind_others.measured_once(RecoveryPart::pulled, 13, 13), behind_others.str());
 
@@ -876,7 +877,7 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 		cluster.finish_loading(4);
 	};
 	RecoveryRates asked_in_rounds = round_rates();
-	asked_in_rounds.ask_round_s = 2;
+	asked_in_rounds.lone_value_delay_s = 1;
 	ByHand cluster(asked_in_rounds);
 	one_starts_again(cluster, 10);
 	CHECK(cluster.measured_once(RecoveryPart::loaded, 2, 2), cluster.str());

@@ -21,6 +21,8 @@
 
 namespace simulator {
 
+// stopped: the process does not run, but its kernel still takes in what arrives (HeldDatagram), unless the device is
+// frozen (SimulatedDevice::is_frozen). off: there is no process, and what arrives is lost.
 enum class Power { up, stopped, off };
 
 // A datagram that arrived while a process was stopped. The process takes it when it runs again.
@@ -53,7 +55,7 @@ struct SimulatedDevice {
 	protocol::Node::Counts past_counts;  // of the processes before this one
 	// Called when the process asks for its storage to be emptied and for a restart (NodeStorage::wipe_and_restart).
 	// The cluster sets it and carries it out like a `wipe` fault that ends at once.
-	std::function<void()> on_restart_emptied;
+	std::function<void()> on_wipe_and_restart;
 
 	// ---- its clock, like its kernel's CLOCK_MONOTONIC. It starts at a few seconds when the device boots, so it
 	// goes back when the device restarts. The protocol gets this clock; the queue's time is the world's.
@@ -70,31 +72,32 @@ struct SimulatedDevice {
 		WorkMeter::Input kind;
 		int from = protocol::no_node;  // of a datagram
 		std::vector<char> datagram = {};
-		std::function<void()> call = {};
+		std::function<void()> callback = {};
 		uint64_t arrived_at = 0;  // when it came, if it had to wait for the core
 	};
 	device::CoreTimeline core;
-	std::function<void()> after_input;  // called after each input of its process, if set
-	void send_input(ProtocolInput &&input);
-	void send_call(std::function<void()> callback)
+	std::function<void()> on_input_handled;  // called after each input of its process, if set
+	void give_input(ProtocolInput &&input);
+	void give_answer(std::function<void()> callback)
 	{
-		send_input({ .kind = WorkMeter::Input::call, .call = std::move(callback) });
+		give_input({ .kind = WorkMeter::Input::answer, .callback = std::move(callback) });
 	}
-	void send_note(std::function<void()> callback)
+	void give_noted_answer(std::function<void()> callback)
 	{
-		send_input({ .kind = WorkMeter::Input::noted, .call = std::move(callback) });
+		give_input({ .kind = WorkMeter::Input::noted_answer, .callback = std::move(callback) });
 	}
 	// Gives the protocol an answer of the compute side, a little later.
-	void answer_later(std::function<void(protocol::Node &)> callback);
+	void give_compute_answer_later(std::function<void(protocol::Node &)> callback);
 	void call_after(uint64_t delay, std::function<void()> callback);
 	bool is_core_free() const
 	{
 		return waiting_for_core_.empty() && core.free_at() <= env.queue.now && power == Power::up;
 	}
+	// Gives the core this much work and returns when it is done.
 	uint64_t charge_core(uint64_t ns)
 	{
 		core_charged_ns += ns;
-		return core.high(env.queue.now, ns);
+		return core.add_high_work(env.queue.now, ns);
 	}
 	// Charges the protocol's own work. Returns when it is done.
 	uint64_t charge_instructions(uint64_t instructions)
@@ -106,7 +109,7 @@ struct SimulatedDevice {
 	// Charges the work of sending; returns when the datagram has left.
 	uint64_t charge_send(ModelOnLayout::DatagramContent content);
 	void reset_core();
-	void drain_core();
+	void schedule_core_turn();
 	Rng callback_random;  // for its compute side
 
 	// ---- its storage (device/storage.h). One queue holds everyone's requests and runs them a piece at a time.
@@ -130,14 +133,14 @@ struct SimulatedDevice {
 
 	// ---- its events from the queue
 
-	void on_call(uint64_t at_life, uint32_t slot);
+	void on_callback(uint64_t at_life, uint32_t slot);
 	void on_core_turn(uint64_t at_life);
 	void on_tick(uint64_t at_life);
 
 private:
 	std::deque<ProtocolInput> waiting_for_core_;
 	bool is_core_turn_due_ = false;
-	void run(ProtocolInput &&input);
+	void handle_input(ProtocolInput &&input);
 	// The node asks to be called for its uplink at a time of its own clock (Node::next_link_wakeup_at). The call is
 	// an input of its own, in turn on the core. It is scheduled once, and again only if the node asks for an
 	// earlier time. link_call_at_: when it is due in the world's time, in the life link_call_life_ (0: none is

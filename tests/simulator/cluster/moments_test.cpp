@@ -16,7 +16,7 @@ TEST(moments_match_the_decisions_after_a_shard_is_lost)
 {
 	Run run(shard_lost);
 	run.until(80);
-	CHECK(run.sim->requester_of(1)->has_all_tokens());
+	CHECK(run.sim->process_of_request(1)->has_all_tokens());
 	CHECK(run.sim->counts().moves == 1);
 	CHECK(run.of("after-begin").size() == 1);
 	CHECK(run.of("after-token").size() == 20);
@@ -27,7 +27,7 @@ TEST(moments_match_the_decisions_after_a_shard_is_lost)
 	CHECK(left.size() == 1);
 	CHECK(left[0].moment.shard != no_shard);
 	CHECK(left[0].moment.shard != 4);
-	CHECK(left[0].moment.needed_shard == 4);
+	CHECK(left[0].moment.shard_to_read == 4);
 	const std::vector<Seen> back = run.of("after-replay");
 	CHECK(back.size() == 1);
 	CHECK(back[0].moment.node == left[0].moment.node);

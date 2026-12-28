@@ -14,7 +14,7 @@
 namespace device {
 
 struct NominalDevice {
-	double gbs = 0;  // its memory's bandwidth, GB/s
+	double memory_gbs = 0;  // its memory's bandwidth, GB/s
 	CoreCosts core;
 	SocketLimits sock;  // ... which hold for a requester's sockets too, a process on no node
 };
@@ -66,10 +66,10 @@ struct Devices {
 	Slower slower(int kind) const
 	{
 		const DeviceSpec &nominal = kinds[0].spec, &own = kinds[(size_t)kind].spec;
-		return { nominal.gbs > 0 && own.gbs > 0 ? nominal.gbs / own.gbs : 1,
+		return { nominal.memory_gbs > 0 && own.memory_gbs > 0 ? nominal.memory_gbs / own.memory_gbs : 1,
 			(1 + own.ops) / (1 + nominal.ops) };
 	}
-	NominalDevice nominal() const { return { kinds[0].spec.gbs, kinds[0].spec.core, kinds[0].spec.sock }; }
+	NominalDevice nominal() const { return { kinds[0].spec.memory_gbs, kinds[0].spec.core, kinds[0].spec.sock }; }
 };
 
 }  // namespace device

@@ -84,7 +84,7 @@ void FakeStorage::wipe()
 	lost_log_version++;
 	shards.clear();
 	tables.clear();
-	will_fail_next_read_ = false;
+	will_fail_next_log_read_ = false;
 	unreadable_step_.reset();
 }
 
@@ -96,7 +96,7 @@ void FakeStorage::lose_logs()
 	lost_log_version++;
 }
 
-uint64_t FakeStorage::ask(StorageTier tier, uint64_t bytes, std::function<void()> done)
+uint64_t FakeStorage::request_access(StorageTier tier, uint64_t bytes, std::function<void()> done)
 {
 	return device_.request_storage(
 		tier, [this, bytes] { return device_.spec.storage.ns(1, bytes); }, std::move(done));
@@ -112,9 +112,9 @@ void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes
 		return;
 	const size_t size = bytes->size();
 	PendingLogWrite &put = unwritten_logs[id][name];
-	put.bytes = env_.shared_log_values.share(id, name, std::move(bytes));
+	put.bytes = env_.log_value_pool.share(id, name, std::move(bytes));
 	put.put_at = env_.queue.now;
-	put.request_id = ask(StorageTier::log, size, [this, id, name] { on_log_written(id, name); });
+	put.request_id = request_access(StorageTier::log, size, [this, id, name] { on_log_written(id, name); });
 }
 
 // The write of a value has ended.
@@ -134,7 +134,7 @@ void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
 	if (log->second.empty())
 		unwritten_logs.erase(log);
 	// The node only notes this answer, which costs less than another.
-	device_.send_note(
+	device_.give_noted_answer(
 		[this, id, name] { device_.node->input(device_.local_time(), StorageAnswer::log_written(id, name)); });
 }
 
@@ -156,7 +156,7 @@ void FakeStorage::read_log(const LogId &id, const ValueName &name, bool is_for_s
 		const Bytes bytes = written_value(id, name);
 		const LogStep read{ .log = id, .step = name.step };
 		if (bytes)
-			settle_unreadable(read);
+			pick_unreadable_step(read);
 		give_log_value(id, name, is_unreadable(read) ? nullptr : bytes);
 	});
 }
@@ -165,17 +165,17 @@ void FakeStorage::give_log_value(const LogId &id, const ValueName &name, const B
 {
 	const bool is_read = bytes != nullptr;
 	std::vector<char> data = is_read ? *bytes : std::vector<char>();
-	device_.send_call([this, id, name, is_read, data = std::move(data)]() mutable {
+	device_.give_answer([this, id, name, is_read, data = std::move(data)]() mutable {
 		device_.node->input(device_.local_time(), StorageAnswer::log_read(id, name, is_read, std::move(data)));
 	});
 }
 
 // The first value read after the fault sets the step that can no longer be read. That read fails too.
-void FakeStorage::settle_unreadable(const LogStep &read)
+void FakeStorage::pick_unreadable_step(const LogStep &read)
 {
-	if (!will_fail_next_read_)
+	if (!will_fail_next_log_read_)
 		return;
-	will_fail_next_read_ = false;
+	will_fail_next_log_read_ = false;
 	unreadable_step_ = read;
 	device::Line line("unreadable");
 	line.put("node", device_.id)
@@ -198,9 +198,9 @@ void FakeStorage::drop_log(const LogId &id)
 	if (const auto written = logs.find(id); written != logs.end()) {
 		dropping_logs[id].merge(written->second);
 		logs.erase(written);
-		ask(StorageTier::log, 0, [this, id] {
+		request_access(StorageTier::log, 0, [this, id] {
 			dropping_logs.erase(id);
-			env_.shared_log_values.drop_unused(id);
+			env_.log_value_pool.drop_unused(id);
 		});
 	}
 }
@@ -214,7 +214,7 @@ void FakeStorage::write_mark(const RequestMark &mark)
 	};
 	device_.request_storage(StorageTier::log, write_ns, [this, mark] {
 		marks.put(mark);
-		device_.send_note(
+		device_.give_noted_answer(
 			[this, mark] { device_.node->input(device_.local_time(), StorageAnswer::mark_written(mark)); });
 	});
 }
@@ -230,7 +230,7 @@ void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 	const auto read_ns = [this, row_count, bytes] { return device_.spec.storage.ns(row_count, bytes); };
 	device_.request_storage(StorageTier::step, read_ns, [this, rows, bytes] {
 		std::vector<char> data(bytes, (char)(rows.stage_or_shard * 7 + rows.step));
-		device_.send_call([this, rows, data = std::move(data)]() mutable {
+		device_.give_answer([this, rows, data = std::move(data)]() mutable {
 			device_.node->input(
 				device_.local_time(), StorageAnswer::rows_read(rows, true, std::move(data)));
 		});
@@ -241,11 +241,11 @@ void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	ask(StorageTier::others, bytes, [this, range, bytes] {
+	request_access(StorageTier::others, bytes, [this, range, bytes] {
 		const bool is_held = holds(range);
 		std::vector<char> data(
 			is_held ? bytes : 0, (char)(range.stage_or_shard * 31 + range.step + (int)range.kind));
-		device_.send_call([this, range, is_held, data = std::move(data)]() mutable {
+		device_.give_answer([this, range, is_held, data = std::move(data)]() mutable {
 			device_.node->input(
 				device_.local_time(), StorageAnswer::range_read(range, is_held, std::move(data)));
 		});
@@ -255,8 +255,8 @@ void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 void FakeStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	ask(StorageTier::write, data.size(), [this, range] {
-		device_.send_call([this, range] {
+	request_access(StorageTier::write, data.size(), [this, range] {
+		device_.give_answer([this, range] {
 			device_.node->input(device_.local_time(), StorageAnswer::range_written(range));
 		});
 	});
@@ -271,7 +271,7 @@ void FakeStorage::mark_object_stored(const ValueName &object)
 	std::set<int> &unwritten = is_shard ? unwritten_weights : unwritten_tables;
 	stored.insert(object.stage_or_shard);
 	unwritten.insert(object.stage_or_shard);
-	ask(StorageTier::write, 0,
+	request_access(StorageTier::write, 0,
 		[&unwritten, stage_or_shard = object.stage_or_shard] { unwritten.erase(stage_or_shard); });
 }
 
@@ -282,7 +282,7 @@ void FakeStorage::raise_incarnation(uint32_t incarnation)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	counts.written_incarnation_count++;
-	ask(StorageTier::write, 0, [this, incarnation] { device_.incarnation = incarnation; });
+	request_access(StorageTier::write, 0, [this, incarnation] { device_.incarnation = incarnation; });
 }
 
 // Not inside this call: like the storage's answers, it comes later. The cluster restarts the node.
@@ -290,8 +290,8 @@ void FakeStorage::wipe_and_restart()
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	device_.call_after(0, [this] {
-		if (device_.on_restart_emptied)
-			device_.on_restart_emptied();
+		if (device_.on_wipe_and_restart)
+			device_.on_wipe_and_restart();
 	});
 }
 

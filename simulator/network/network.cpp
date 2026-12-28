@@ -96,7 +96,7 @@ bool Network::draw_loss(int from, size_t bytes, uint64_t at)
 
 bool Network::can_reach(int from, int to) const
 {
-	return hosts_.is_powered(from) && hosts_.is_powered(to) && is_path_open(from, to, Counted::every_cut);
+	return hosts_.has_process(from) && hosts_.has_process(to) && is_path_open(from, to, Counted::every_cut);
 }
 
 bool Network::has_path(int endpoint, Counted counted) const
@@ -127,7 +127,7 @@ bool Network::Cut::blocks(int from, int to) const
 	return is_forward || (is_backward && !is_oneway);
 }
 
-std::vector<int> Network::connected_sides() const
+std::vector<int> Network::side_number_by_endpoint() const
 {
 	std::map<std::vector<char>, int> numbers;  // by the endpoint's side of every cut
 	std::vector<int> side_by_endpoint;
@@ -249,7 +249,7 @@ Network::Flight Network::take_out(uint32_t id)
 	return std::exchange(flights_[id], {});
 }
 
-void Network::flight_down(uint32_t id)
+void Network::reach_downlink(uint32_t id)
 {
 	const Flight &flight = flights_[id];
 	if (flight.is_unsent) {
@@ -259,18 +259,18 @@ void Network::flight_down(uint32_t id)
 	}
 	const uint64_t through_at = take_link_down(flight.receiver, flight.datagram.size());
 	if (flight.copy_delay_ns)
-		events_.call_at(through_at + flight.copy_delay_ns,
+		events_.call_at(through_at + *flight.copy_delay_ns,
 			[this, copy = flight]() mutable { arrive(std::move(copy)); });
 	events_.push(through_at + flight.late_ns, EventKind::datagram_delivered, (int32_t)id);
 }
 
-void Network::flight_in(uint32_t id) { arrive(take_out(id)); }
+void Network::leave_downlink(uint32_t id) { arrive(take_out(id)); }
 
 void Network::arrive(Flight &&flight)
 {
 	const int from = flight.sender, to = flight.receiver;
 	// The path may have broken while the datagram was in flight. What became of the sender does not matter.
-	if (!is_path_open(from, to, Counted::every_cut) || !hosts_.is_powered(to) || !hosts_.has_started(to)) {
+	if (!is_path_open(from, to, Counted::every_cut) || !hosts_.has_process(to) || !hosts_.can_take_datagrams(to)) {
 		dropped_count++;
 		return;
 	}
@@ -283,10 +283,10 @@ void Network::on_event(const Event &event)
 {
 	switch (event.kind) {
 	case EventKind::datagram_at_link_down:
-		flight_down((uint32_t)event.subject);
+		reach_downlink((uint32_t)event.subject);
 		break;
 	case EventKind::datagram_delivered:
-		flight_in((uint32_t)event.subject);
+		leave_downlink((uint32_t)event.subject);
 		break;
 	default:
 		break;

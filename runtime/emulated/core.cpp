@@ -35,7 +35,7 @@ void EmulatedCore::run(std::move_only_function<void()> event)
 void EmulatedCore::take_datagram(uint64_t arrived_at, std::move_only_function<void()> event)
 {
 	const uint64_t now = device_ns(), from = arrived_at ? std::min(arrived_at, now) : now;
-	const uint64_t taken = shared.high(from, shared.costs.in);
+	const uint64_t taken = shared.add_high_work(from, shared.costs.in);
 	counts.core_in++;
 	counts.core_in_ns += shared.costs.in;
 	run_event_at(taken - shared.costs.in, event);
@@ -47,7 +47,7 @@ uint64_t EmulatedCore::charge_datagram_out()
 		charge_work();
 	counts.core_out++;
 	counts.core_out_ns += shared.costs.out;
-	return shared.high(time(), shared.costs.out);
+	return shared.add_high_work(time(), shared.costs.out);
 }
 
 void EmulatedCore::record_late_datagram(uint64_t sent_at, uint64_t now)
@@ -103,7 +103,7 @@ void EmulatedCore::charge_work()
 	counts.core_instructions += instructions;
 	counts.core_work_ns += work_ns;
 	if (work_ns > 0)
-		shared.high(time(), work_ns);
+		shared.add_high_work(time(), work_ns);
 }
 
 }  // namespace runtime

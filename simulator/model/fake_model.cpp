@@ -46,36 +46,36 @@ std::map<std::string, Field> fields_by_key(FakeModel &model)
 {
 	return {
 		{ "step_ms", &model.step_ms },
-		{ "stage_ms", &model.stage_ms },
+		{ "stage_ms", &model.stage_read_ms },
 		{ "stage_ops_ms", &model.stage_ops_ms },
 		{ "stage_token_ms", &model.stage_token_ms },
-		{ "stage_tail_ms", &model.stage_tail_ms },
+		{ "stage_tail_ms", &model.stage_after_output_ms },
 		{ "head_ms", &model.head_ms },
 		{ "allreduces", &model.allreduce_count },
-		{ "hidden_bytes", &model.output_bytes },
-		{ "handed_bytes", &model.output_bytes_with_handoff },
-		{ "partial_bytes", &model.partial_bytes },
-		{ "own_bytes", &model.own_bytes },
-		{ "head_in_bytes", &model.head_input_bytes },
+		{ "hidden_bytes", &model.output_bytes_per_token },
+		{ "handed_bytes", &model.output_bytes_per_token_with_handoff },
+		{ "partial_bytes", &model.partial_sum_bytes_per_token },
+		{ "own_bytes", &model.own_bytes_per_token },
+		{ "head_in_bytes", &model.head_input_bytes_per_token },
 		{ "vocab", &model.vocab_size },
 		{ "shard_mb", &model.shard_mb },
 		{ "tables_mb", &model.tables_mb },
-		{ "rows_embd", &model.rows_embd },
-		{ "rows_ple", &model.embedding_rows_per_token },
-		{ "rows_history", &model.rows_history },
-		{ "row_embd_bytes", &model.row_embd_bytes },
-		{ "row_ple_bytes", &model.embedding_row_bytes },
+		{ "rows_embd", &model.embd_rows_per_token },
+		{ "rows_ple", &model.ple_rows_per_token },
+		{ "rows_history", &model.row_history_tokens },
+		{ "row_embd_bytes", &model.embd_row_bytes },
+		{ "row_ple_bytes", &model.ple_row_bytes },
 		{ "mem_base", &model.base_memory_mb },
 		{ "mem_tok_kb", &model.memory_per_token_kb },
 		{ "graph_mb", &model.compute_graph_mb },
 		{ "kv_cache_kb", &model.kv_cache_kb },
-		{ "work_message", &model.input_costs.message },
-		{ "work_tick", &model.input_costs.tick },
-		{ "work_call", &model.input_costs.call },
-		{ "work_piece_in", &model.input_costs.piece },
-		{ "work_bulk_in", &model.input_costs.bulk_piece },
-		{ "work_bulk_out", &model.input_costs.bulk_piece_sent },
-		{ "work_noted", &model.input_costs.note },
+		{ "work_message", &model.input_instructions.message },
+		{ "work_tick", &model.input_instructions.tick },
+		{ "work_call", &model.input_instructions.answer },
+		{ "work_piece_in", &model.input_instructions.piece },
+		{ "work_bulk_in", &model.input_instructions.bulk_piece },
+		{ "work_bulk_out", &model.input_instructions.sent_piece },
+		{ "work_noted", &model.input_instructions.noted_answer },
 	};
 }
 
@@ -113,7 +113,7 @@ bool read_line(FakeModel &model, const std::map<std::string, Field> &fields, con
 
 }  // namespace
 
-void read_profile(FakeModel &model, const std::string &path)
+void read_model_profile(FakeModel &model, const std::string &path)
 {
 	std::ifstream file(path);
 	if (!file)

@@ -16,7 +16,7 @@ TEST(kinds_said_of_devices)
 	DeviceSpec d = duo256m(), was = d;
 	for (const auto &[option, x] : kinds[0].has)
 		option->set(d, x);
-	CHECK(d.gbs == 0.25 && d.storage.mbs == 10 && d.storage.ms == 0 && d.storage.gb == was.storage.gb &&
+	CHECK(d.memory_gbs == 0.25 && d.storage.mbs == 10 && d.storage.ms == 0 && d.storage.gb == was.storage.gb &&
 		d.memory == was.memory);
 	kinds[1].has[0].first->set(d, kinds[1].has[0].second);
 	CHECK(d.memory == 301ull << 19);

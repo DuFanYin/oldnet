@@ -8,8 +8,8 @@ using namespace runtime;
 // Its compute or its memory, never their sum. What running an op alone takes comes on top.
 TEST(roofline_is_the_time_of_the_slowest_resource)
 {
-	const auto total_ns = [](uint64_t compute_ns, uint64_t single_op_ns, uint64_t cold_bytes, double gbs) {
-		return roofline(compute_ns, single_op_ns, cold_bytes, gbs).total_ns;
+	const auto total_ns = [](uint64_t compute_ns, uint64_t single_op_ns, uint64_t cold_bytes, double memory_gbs) {
+		return roofline(compute_ns, single_op_ns, cold_bytes, memory_gbs).total_ns;
 	};
 	CHECK(total_ns(22400000, 0, 8000000, 0.4) == 22400000);          // compute: 22.4 > 20 ms
 	CHECK(total_ns(22400000, 0, 16000000, 0.4) == 40000000);         // memory: 40 > 22.4 ms

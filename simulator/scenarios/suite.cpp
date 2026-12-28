@@ -41,15 +41,16 @@ namespace simulator {
 // - A node that lost its KV cache replays its own log. No other node has to go back for it.
 // A pause is measured and printed. It is predicted only where the scenario is about a wait (Prediction::min_pause_s).
 //
-// Some faults must fall after a request is made, or before. Their times follow from the run's own pace (Timed): from
-// when the first request's last token is due at the latest (max_run_s, run/build.h). A fixed time would only suit the
-// default settings.
+// Some faults must fall after a request is made, or before. Their times follow from the run's own pace (Deadlines):
+// from when the first request's last token is due at the latest (longest_unharmed_request_s, run/build.h). A fixed time
+// would only suit the default settings.
 namespace {
 
-struct Timed {
-	std::vector<std::string> args;  // added to the scenario's arguments
-	double made_by = 0;             // as Prediction::made_by
-	double made_from = 0;           // not before then (0: not predicted)
+// By when the last token is to be made, and what else of a scenario follows from the run's pace. In seconds of the run.
+struct Deadlines {
+	double last_token_by_s = 0;          // as Prediction::last_token_by_s
+	double last_token_from_s = 0;        // not before then (0: not predicted)
+	std::vector<std::string> args = {};  // added to the scenario's arguments
 };
 
 // What must come of a scenario. The defaults predict for every one that no node goes from a request to an earlier one,
@@ -60,24 +61,24 @@ struct Prediction {
 	bool has_remote_rows = false;
 	// The last token of all is made by then, whether or not a requester is there to take it. In seconds of the run
 	// (0: not predicted).
-	double made_by = 0;
+	double last_token_by_s = 0;
 	// The first request's last token is made by then. In seconds of the run (0: not predicted). For a scenario
 	// whose fault has a fixed time and must fall after that request is made.
-	double first_made_by = 0;
+	double first_request_by_s = 0;
 	// The longest time between two tokens of a request is at least so long, in seconds (0: not predicted).
 	double min_pause_s = 0;
 	// The least number of steps that nodes replay from their own logs.
 	std::optional<int> min_replayed_steps = std::nullopt;
 	// KV caches that go back while their process stays on its request.
-	std::optional<int> rollback_count = std::nullopt;
+	std::optional<int> kv_cache_rollback_count = std::nullopt;
 	// Storages emptied because their own process asked for it.
 	std::optional<int> self_emptied_storage_count = std::nullopt;
 	bool is_blocked_by_storage = false;  // some step waits for a storage (false: none does)
 	// Times that nodes go from a request to an earlier one (nullopt: not predicted).
 	std::optional<int> put_off_count = 0;
-	// What follows from the run's pace (nullptr: nothing). made: the second of the run by which the first request's
-	// last token is due. within: the same, counted from the request's start.
-	Timed (*deadlines_from_pace)(double made, double within) = nullptr;
+	// What follows from the run's pace (nullptr: nothing). first_request_due_s: the second of the run by which the
+	// first request's last token is due. first_request_takes_s: the same, counted from the request's start.
+	Deadlines (*deadlines_from_pace)(double first_request_due_s, double first_request_takes_s) = nullptr;
 	// Run with this many seeds, from the given one on. The prediction is for each of them.
 	int seed_count = 1;
 };
@@ -101,26 +102,27 @@ struct BrokenScenario {
 
 // ---- the scenarios
 
-// Every process starts again once the first request is surely made. Its requester is stopped until 20 s after that, and
-// then has 3 s to take the tokens.
-static Timed deadlines_after_full_restart(double made, double)
+// Every process starts again once the first request is surely made (0-21: all nodes of the scenarios' layout). Its
+// requester is stopped until 20 s after that, and then has 3 s to take the tokens.
+static Deadlines deadlines_after_full_restart(double first_request_due_s, double)
 {
-	return { .args = { "--fault", std::format("stop:r0@6-{:.0f}", made + 20), "--fault",
-			 std::format("restart:0-21@{:.0f}-{:.0f}", made, made + 1), "--seconds",
-			 std::format("{:.0f}", made + 23) },
-		.made_by = made };
+	const double due_s = first_request_due_s;
+	return { .last_token_by_s = due_s,
+		.args = { "--fault", std::format("stop:r0@6-{:.0f}", due_s + 20), "--fault",
+			std::format("restart:0-21@{:.0f}-{:.0f}", due_s, due_s + 1), "--seconds",
+			std::format("{:.0f}", due_s + 23) } };
 }
 
-static Timed deadlines_by_step_time(double made, double within)
+static Deadlines deadlines_by_step_time(double first_request_due_s, double first_request_takes_s)
 {
-	return {
-		.args = {}, .made_by = made, .made_from = made - within + within / max_ratio_of(RecoveryPart::steady)
-	};
+	return { .last_token_by_s = first_request_due_s,
+		.last_token_from_s = first_request_due_s - first_request_takes_s +
+			first_request_takes_s / max_ratio_of(RecoveryPart::steady) };
 }
 
 // As many shards as in the target layout, two nodes on each, and 5% of the datagrams lost. A hundred shards go down to
 // one node, and shard 5 loses both of its nodes. 8 steps.
-static Scenario of_the_target_layout()
+static Scenario with_target_shard_count()
 {
 	Scenario scenario{ "q  320 shards, 5% loss, 100 shards down to one node, a shard lost",
 		{ "--stages", "20", "--shards-per-stage", "16", "--replication", "2", "--extra-nodes", "0",
@@ -171,12 +173,12 @@ static std::vector<Scenario> scenarios()
 		// that the others made since, from the logs that have them.
 		{ "b8 a node of shard 4 started again: it replays its log", { "--fault", "restart:13@10-11" },
 			"no move: node 13 replays the steps its log holds; no other node's KV cache goes back",
-			{ .move_count = 0, .min_replayed_steps = 5, .rollback_count = 0 } },
+			{ .move_count = 0, .min_replayed_steps = 5, .kv_cache_rollback_count = 0 } },
 		// The same for the only node on its shard: every other node waits for it.
 		{ "b9 the only node of shard 4 started again: it replays its log",
 			{ "--fault", "kill:13@5", "--fault", "restart:4@10-11" },
 			"no move: node 4 replays the steps its log holds while the others wait for it",
-			{ .move_count = 0, .min_replayed_steps = 5, .rollback_count = 0 } },
+			{ .move_count = 0, .min_replayed_steps = 5, .kv_cache_rollback_count = 0 } },
 		// A node fills its log from its stage's other nodes. Two stages of two shards, with one node on each
 		// shard and two more. Node 3, the only one on shard 3, is killed at 8 s. Node 4 moves there from stage
 		// 0, so it has no log of stage 1. While it pulls and loads the weights, it asks node 2, on the other
@@ -187,14 +189,14 @@ static std::vector<Scenario> scenarios()
 			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "1", "--extra-nodes", "2",
 				"--shards-per-node", "2", "--n-gen", "40", "--set", "verify=1", "--fault", "kill:3@8" },
 			"one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0",
-			{ .move_count = 1, .min_replayed_steps = 5, .rollback_count = 1 } },
+			{ .move_count = 1, .min_replayed_steps = 5, .kv_cache_rollback_count = 1 } },
 		// The same for a node that is back late. Node 13 is off from 10 s to 20 s, so its log ends ten seconds
 		// of steps before those of its stage's other nodes. It replays its own log, and meanwhile fills in the
 		// rest from theirs.
 		{ "b11 a node of shard 4 started again late: it fills its log of its stage's nodes",
 			{ "--fault", "restart:13@10-20" },
 			"no move: node 13 replays its own log and what it filled of the others'; no other node's KV cache goes back",
-			{ .move_count = 0, .min_replayed_steps = 12, .rollback_count = 0 } },
+			{ .move_count = 0, .min_replayed_steps = 12, .kv_cache_rollback_count = 0 } },
 		// The storages write 0.5 MB/s, which is slower than the steps make values. Stage 0 has the whole prompt
 		// of 64 chunks from the start. A node begins no step while two earlier ones are not written yet
 		// (max_unwritten_steps). So its memory never holds more of them than its budget counts, and the steps
@@ -316,12 +318,12 @@ static std::vector<Scenario> scenarios()
 		// The same, but when the cut heals the first request already has every token, and its requester is
 		// stopped. The other half is in the middle of the second request. It takes over the tokens and goes on
 		// with what it computes. (If the first request were not made by then, it would be right to go to it.
-		// first_made_by tells such a run apart.)
+		// first_request_by_s tells such a run apart.)
 		{ "u11 one half done with a request nobody takes, the other in the midst of the next",
 			{ "--requests", "2", "--every", "18", "--n-gen", "16", "--fault",
 				"cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-32", "--fault", "stop:r0@8-60" },
 			"both done; no node leaves the second request",
-			{ .move_count = 0, .made_by = 60, .first_made_by = 32, .seed_count = 20 } },
+			{ .move_count = 0, .last_token_by_s = 60, .first_request_by_s = 32, .seed_count = 20 } },
 		// Both requesters take number 1 at the same time. In the queue, requester 22's request comes first. The
 		// nodes that hear of requester 23's first begin it, and go to the other when they hear of that. When it
 		// is done, they go back to the second and replay their logs of it.
@@ -355,7 +357,7 @@ static std::vector<Scenario> scenarios()
 		{ "v4 the requester stopped while a shard is lost and the rest computed",
 			{ "--n-gen", "16", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" },
 			"one move, and the last token made before the requester runs again at 50 s",
-			{ .move_count = 1, .made_by = 50 } },
+			{ .move_count = 1, .last_token_by_s = 50 } },
 		// A wiped storage has no log, no weights and no tables. Its node says so (NodeRecord::storage_diff). It
 		// pulls the weights of its own shard first, and then the rest of what the layout assigns to it. Node 4,
 		// back at 12 s, pulls shard 4 while node 13 goes on.
@@ -426,7 +428,7 @@ static std::vector<Scenario> scenarios()
 			"one move onto shard 3, by as much slower as its stage's nodes are: the last token no sooner than its steps take on them",
 			{ .move_count = 1, .deadlines_from_pace = deadlines_by_step_time } },
 	};
-	all.push_back(of_the_target_layout());
+	all.push_back(with_target_shard_count());
 	return all;
 }
 
@@ -476,12 +478,6 @@ static SimulateOptions options_of(const SimulateOptions &base, const std::vector
 
 namespace {
 
-struct Deadlines {
-	double made_by = 0;
-	double made_from = 0;
-	std::string description = {};  // the deadlines, as text to print
-};
-
 // The run of one seed, held against the prediction.
 struct SeedRun {
 	uint64_t seed;
@@ -500,20 +496,26 @@ struct SeedRun {
 }  // namespace
 
 // Works out the deadlines from the run's pace, and adds the arguments that follow from them to the options.
-static Deadlines follow_the_pace(SimulateOptions &options, const Prediction &predicted)
+static Deadlines derive_deadlines(SimulateOptions &options, const Prediction &predicted)
 {
-	const double within = max_run_s(options);
-	const double made = std::ceil(options.start + within);
-	const Timed timed = predicted.deadlines_from_pace(made, within);
-	add_options(options, timed.args);
-	std::string description = std::format("the first request's last token is to be made by {:.0f} s", made);
-	if (timed.made_from > 0)
-		description += std::format(" and not before {:.0f} s", timed.made_from);
-	if (!timed.args.empty())
-		description += ", and so:";
-	for (const std::string &argument : timed.args)
-		description += " " + argument;
-	return { .made_by = timed.made_by, .made_from = timed.made_from, .description = description };
+	const double first_request_takes_s = longest_unharmed_request_s(options);
+	const double first_request_due_s = std::ceil(options.first_start_s + first_request_takes_s);
+	const Deadlines deadlines = predicted.deadlines_from_pace(first_request_due_s, first_request_takes_s);
+	add_options(options, deadlines.args);
+	return deadlines;
+}
+
+static std::string describe_deadlines(const Deadlines &deadlines)
+{
+	std::string text =
+		std::format("the first request's last token is to be made by {:.0f} s", deadlines.last_token_by_s);
+	if (deadlines.last_token_from_s > 0)
+		text += std::format(" and not before {:.0f} s", deadlines.last_token_from_s);
+	if (!deadlines.args.empty())
+		text += ", and so:";
+	for (const std::string &argument : deadlines.args)
+		text += " " + argument;
+	return text;
 }
 
 static std::vector<std::string> misses_of(
@@ -531,25 +533,26 @@ static std::vector<std::string> misses_of(
 	if (differs(result.put_off_count, predicted.put_off_count))
 		miss(std::format("went from a request to one before it {} times (predicted {})", result.put_off_count,
 			*predicted.put_off_count));
-	if (deadlines.made_by > 0 && (result.last_made_at_s <= 0 || result.last_made_at_s >= deadlines.made_by))
-		miss(std::format("the last token made at {:.1f} s (predicted before {:.1f})", result.last_made_at_s,
-			deadlines.made_by));
-	if (deadlines.made_from > 0 && result.last_made_at_s < deadlines.made_from)
+	if (deadlines.last_token_by_s > 0 &&
+		(result.last_request_made_at_s <= 0 || result.last_request_made_at_s >= deadlines.last_token_by_s))
+		miss(std::format("the last token made at {:.1f} s (predicted before {:.1f})",
+			result.last_request_made_at_s, deadlines.last_token_by_s));
+	if (deadlines.last_token_from_s > 0 && result.last_request_made_at_s < deadlines.last_token_from_s)
 		miss(std::format("the last token made at {:.1f} s (predicted no sooner than {:.1f})",
-			result.last_made_at_s, deadlines.made_from));
-	if (predicted.first_made_by > 0 &&
-		(result.first_made_at_s <= 0 || result.first_made_at_s >= predicted.first_made_by))
+			result.last_request_made_at_s, deadlines.last_token_from_s));
+	if (predicted.first_request_by_s > 0 &&
+		(result.first_request_made_at_s <= 0 || result.first_request_made_at_s >= predicted.first_request_by_s))
 		miss(std::format("the first request's last token made at {:.1f} s (predicted before {:.1f})",
-			result.first_made_at_s, predicted.first_made_by));
+			result.first_request_made_at_s, predicted.first_request_by_s));
 	if (result.max_pause_s < predicted.min_pause_s)
 		miss(std::format("the longest pause {:.2f} s (predicted {:.0f} s at least)", result.max_pause_s,
 			predicted.min_pause_s));
 	if (predicted.min_replayed_steps && result.replayed_step_count < (uint64_t)*predicted.min_replayed_steps)
 		miss(std::format("steps replayed {} (predicted {} at least)", result.replayed_step_count,
 			*predicted.min_replayed_steps));
-	if (differs(result.rollback_count, predicted.rollback_count))
-		miss(std::format(
-			"KV caches taken back {} (predicted {})", result.rollback_count, *predicted.rollback_count));
+	if (differs(result.kv_cache_rollback_count, predicted.kv_cache_rollback_count))
+		miss(std::format("KV caches taken back {} (predicted {})", result.kv_cache_rollback_count,
+			*predicted.kv_cache_rollback_count));
 	if (differs(result.self_emptied_storage_count, predicted.self_emptied_storage_count))
 		miss(std::format("storages emptied {} (predicted {})", result.self_emptied_storage_count,
 			*predicted.self_emptied_storage_count));
@@ -571,14 +574,14 @@ static std::string measured(const Prediction &predicted, const Deadlines &deadli
 			result.max_pause_s, result.max_first_token_s, result.max_last_token_s, result.move_count);
 	if (result.remote_row_count)
 		text += std::format(", rows from another node in {} steps", result.remote_row_count);
-	if (deadlines.made_by > 0)
-		text += std::format(", the last token made at {:.2f} s", result.last_made_at_s);
-	if (predicted.first_made_by > 0)
-		text += std::format(", the first request's at {:.2f} s", result.first_made_at_s);
+	if (deadlines.last_token_by_s > 0)
+		text += std::format(", the last token made at {:.2f} s", result.last_request_made_at_s);
+	if (predicted.first_request_by_s > 0)
+		text += std::format(", the first request's at {:.2f} s", result.first_request_made_at_s);
 	if (predicted.min_replayed_steps)
 		text += std::format(", steps replayed {}", result.replayed_step_count);
-	if (predicted.rollback_count)
-		text += std::format(", KV caches taken back {}", result.rollback_count);
+	if (predicted.kv_cache_rollback_count)
+		text += std::format(", KV caches taken back {}", result.kv_cache_rollback_count);
 	if (predicted.self_emptied_storage_count)
 		text += std::format(", storages emptied {}", result.self_emptied_storage_count);
 	if (predicted.is_blocked_by_storage)
@@ -619,8 +622,9 @@ static bool run_scenario(const SimulateOptions &base, const Scenario &scenario, 
 {
 	const Prediction &predicted = scenario.prediction;
 	SimulateOptions options = options_of(base, scenario.args);
-	const Deadlines deadlines = predicted.deadlines_from_pace ? follow_the_pace(options, predicted)
-								  : Deadlines{ .made_by = predicted.made_by };
+	const Deadlines deadlines = predicted.deadlines_from_pace
+		? derive_deadlines(options, predicted)
+		: Deadlines{ .last_token_by_s = predicted.last_token_by_s };
 	std::vector<SeedRun> runs;
 	for (int index = 0; index < predicted.seed_count; index++) {
 		const uint64_t seed = options.seed + (uint64_t)index;
@@ -635,7 +639,7 @@ static bool run_scenario(const SimulateOptions &base, const Scenario &scenario, 
 	else
 		print_seeds(scenario, deadlines, runs);
 	if (predicted.deadlines_from_pace)
-		std::println("      timed: {}", deadlines.description);
+		std::println("      timed: {}", describe_deadlines(deadlines));
 	std::println("      predicted: {}", scenario.description);
 	for (const SeedRun &run : runs)
 		for (const std::string &problem : run.result.problems)

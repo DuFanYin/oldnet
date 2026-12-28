@@ -41,11 +41,11 @@ SimulatedCluster::SimulatedCluster(const Layout &layout, const Settings &setting
 	before_.assign((size_t)N, NodeState{});
 	for (int node = 0; node < N; node++) {
 		SimulatedDevice &device = nodes[(size_t)node].device;
-		device.after_input = [this, &device] { after_event(device); };
-		device.on_restart_emptied = [this, node] { restart_emptied(node); };
+		device.on_input_handled = [this, &device] { on_input_handled(device); };
+		device.on_wipe_and_restart = [this, node] { wipe_and_restart(node); };
 	}
 	for (int node = 0; node < N; node++)
-		env.queue.call_at(rng_start.next() % starts_within, [this, node] { start_first_time(node); });
+		env.queue.call_at(rng_start.next() % starts_within, [this, node] { start_at_drawn_time(node); });
 	env.queue.call_at(s_to_ns(1), [this] { on_second(); });
 	const auto has_memory_bound = [](const SimulatedNode &node) { return node.device.spec.memory > 0; };
 	if (std::any_of(nodes.begin(), nodes.end(), has_memory_bound))
@@ -90,10 +90,10 @@ void SimulatedCluster::add_request(RequestPlan plan)
 	request.starts_at = s_to_ns(plan.start_s);
 	if (plan.gap_s && request_index > 0)
 		request.gap_after_previous = s_to_ns(*plan.gap_s);
-	request.requester = std::make_unique<Requester>(env.layout, env.model.shape, env.settings, *requester.io,
+	request.process = std::make_unique<Requester>(env.layout, env.model.shape, env.settings, *requester.io,
 		requester.endpoint, std::move(plan.prompt), plan.n_gen);
 	if (env.settings.kept_asks)
-		request.requester->set_producer_forecast(will_produce_token);
+		request.process->set_producer_forecast(will_produce_token);
 	if (!request.gap_after_previous)
 		env.queue.call_at(request.starts_at, [this, request_index] { start_request(request_index); });
 }
@@ -106,7 +106,7 @@ void SimulatedCluster::start_request(int request_index)
 	if (request.has_started)
 		return;
 	if (requester.power == Power::off) {
-		request_ends(request_index);
+		schedule_request_after(request_index);
 		return;
 	}
 	if (requester.power == Power::stopped) {
@@ -117,15 +117,15 @@ void SimulatedCluster::start_request(int request_index)
 	const bool asked_before = requester.current_request_index >= 0;
 	// The new process must not reuse a number that the one before it used.
 	const uint32_t used =
-		asked_before ? requests[(size_t)requester.current_request_index].requester->highest_used_number() : 0;
+		asked_before ? requests[(size_t)requester.current_request_index].process->highest_used_number() : 0;
 	requester.current_request_index = request_index;
 	device::Line line("request");
 	line.put("requester", requester.endpoint)
-		.put("tokens", request.requester->request().n_gen)
-		.put("prompt", request.requester->request().prompt.size());
+		.put("tokens", request.process->request().n_gen)
+		.put("prompt", request.process->request().prompt.size());
 	env.record.write_event(endpoint_label(requester.endpoint), line);
-	request.requester->start(env.queue.now, used);
-	moments.record_ask();
+	request.process->start(env.queue.now, used);
+	moments.record_request_start();
 	env.queue.push(env.queue.now, EventKind::requester_tick, request_index);
 }
 
@@ -135,7 +135,7 @@ void SimulatedCluster::start_held_requests(SimulatedRequester &requester)
 		start_request(request_index);
 }
 
-void SimulatedCluster::request_ends(int request_index)
+void SimulatedCluster::schedule_request_after(int request_index)
 {
 	const int next = request_index + 1;
 	if ((size_t)next >= requests.size())
@@ -154,20 +154,20 @@ void SimulatedCluster::on_requester_tick(int request_index)
 		return;
 	env.record.mix_into_hash(requester_tick_mark ^ (uint64_t)request_index);
 	if (requester.power == Power::up)
-		request.requester->tick(env.queue.now);
-	if (request.requester->has_all_tokens())
-		request_ends(request_index);
-	env.queue.push(env.queue.now + request.requester->tick_ns(), EventKind::requester_tick, request_index);
+		request.process->tick(env.queue.now);
+	if (request.process->has_all_tokens())
+		schedule_request_after(request_index);
+	env.queue.push(env.queue.now + request.process->tick_ns(), EventKind::requester_tick, request_index);
 }
 
 void SimulatedCluster::dispatch(const Event &event)
 {
 	switch (event.kind) {
-	case EventKind::call:
-		env.queue.take_call(event.call_slot)();
+	case EventKind::callback:
+		env.queue.take_callback(event.callback_slot)();
 		break;
-	case EventKind::device_call:
-		nodes[(size_t)event.subject].device.on_call(event.life, event.call_slot);
+	case EventKind::device_callback:
+		nodes[(size_t)event.subject].device.on_callback(event.life, event.callback_slot);
 		break;
 	case EventKind::tick:
 		nodes[(size_t)event.subject].device.on_tick(event.life);
@@ -195,16 +195,16 @@ void SimulatedCluster::run_until(uint64_t until, const std::function<bool()> &st
 	env.queue.now = until;
 }
 
-const Requester *SimulatedCluster::requester_of(uint32_t request) const
+const Requester *SimulatedCluster::process_of_request(uint32_t request) const
 {
-	return request >= 1 && request <= requests.size() ? requests[request - 1].requester.get() : nullptr;
+	return request >= 1 && request <= requests.size() ? requests[request - 1].process.get() : nullptr;
 }
 
 bool SimulatedCluster::is_given_up(uint32_t request) const
 {
 	const SimulatedRequest &asked = requests.at(request - 1);
 	const bool is_asked_still = requesters[(size_t)asked.requester_index].current_request_index == (int)request - 1;
-	return asked.has_started && !is_asked_still && !asked.requester->has_all_tokens();
+	return asked.has_started && !is_asked_still && !asked.process->has_all_tokens();
 }
 
 Node::Counts SimulatedCluster::counts() const
@@ -225,9 +225,9 @@ void SimulatedCluster::on_second()
 		watcher->on_second();
 	if (!env.counters)
 		return;
-	WorkSample &work = work_by_second.emplace_back();
+	WorkSample &work = work_so_far_by_second.emplace_back();
 	for (const SimulatedRequest &request : requests)
-		work.tokens += request.requester->tokens().tokens.size();
+		work.tokens += request.process->tokens().tokens.size();
 	for (const SimulatedNode &node : nodes)
 		for (int input = 0; input < WorkMeter::input_kind_count; input++) {
 			work.by_input[input].instructions += node.device.meter.work[input].instructions;
@@ -242,7 +242,7 @@ void SimulatedCluster::check_memory()
 	const FakeModel &model = env.config.model;
 	for (int node_id = 0; node_id < env.layout.N; node_id++) {
 		const SimulatedNode &node = nodes[(size_t)node_id];
-		if (!is_powered(node_id))
+		if (!has_process(node_id))
 			continue;
 		int step_tokens = 1;  // of the largest step being computed
 		for (const auto &[run, step] : node.compute.steps)
@@ -268,7 +268,7 @@ void SimulatedCluster::check_memory()
 
 // A node's first start, at the random time drawn for it. A node that a fault turned off before then starts only when it
 // is restarted, which may already have happened. A stopped node starts when it resumes.
-void SimulatedCluster::start_first_time(int node)
+void SimulatedCluster::start_at_drawn_time(int node)
 {
 	SimulatedDevice &device = nodes[(size_t)node].device;
 	const bool has_started = device.node != nullptr;
@@ -301,7 +301,7 @@ void SimulatedCluster::start_node(int node)
 
 // Runs after each input of a node. It gives the state before the input to the watcher and to the moments, and writes
 // the events between the two states.
-void SimulatedCluster::after_event(SimulatedDevice &device)
+void SimulatedCluster::on_input_handled(SimulatedDevice &device)
 {
 	if (!device.node)
 		return;
@@ -321,7 +321,7 @@ void SimulatedCluster::after_event(SimulatedDevice &device)
 
 void SimulatedCluster::write_node_events(int node_id, const NodeState &before, const NodeState &now)
 {
-	if (!env.record.is_read() || now == before)
+	if (!env.record.has_reader() || now == before)
 		return;
 	const std::string node = endpoint_label(node_id);
 	for (const NodeEvent &event : events_between(before, now))
@@ -329,7 +329,7 @@ void SimulatedCluster::write_node_events(int node_id, const NodeState &before, c
 }
 
 // The same as a `wipe` fault that ends at once.
-void SimulatedCluster::restart_emptied(int node)
+void SimulatedCluster::wipe_and_restart(int node)
 {
 	self_emptied_storage_count++;
 	env.record.write_event(endpoint_label(node), device::Line("restarts").put("emptied", 1));
@@ -357,7 +357,7 @@ std::set<int> SimulatedCluster::present_nodes() const
 
 // ---- what the network asks (EndpointHost)
 
-bool SimulatedCluster::is_powered(int endpoint) const
+bool SimulatedCluster::has_process(int endpoint) const
 {
 	if (!network.is_node(endpoint))
 		return requester(endpoint).power != Power::off;
@@ -373,7 +373,7 @@ bool SimulatedCluster::is_running(int endpoint) const
 	return device.incarnation > 0 && device.power == Power::up;
 }
 
-bool SimulatedCluster::has_started(int endpoint) const
+bool SimulatedCluster::can_take_datagrams(int endpoint) const
 {
 	return network.is_node(endpoint) ? nodes[(size_t)endpoint].device.incarnation > 0
 					 : requester(endpoint).current_request_index >= 0;
@@ -393,11 +393,11 @@ void SimulatedCluster::deliver(int to, int from, std::vector<char> &&bytes)
 	if (network.is_node(to))
 		nodes[(size_t)to].receive(from, std::move(bytes));
 	else
-		requester_takes(to, from, std::move(bytes));
+		deliver_to_requester(to, from, std::move(bytes));
 }
 
 // A stopped requester also holds what arrives until it runs again.
-void SimulatedCluster::requester_takes(int endpoint, int from, std::vector<char> &&datagram)
+void SimulatedCluster::deliver_to_requester(int endpoint, int from, std::vector<char> &&datagram)
 {
 	env.record.mix_into_hash((uint64_t)endpoint << 32 ^ (uint64_t)(uint32_t)from << 8 ^ datagram.size());
 	SimulatedRequester &taker = requester(endpoint);
@@ -405,13 +405,13 @@ void SimulatedCluster::requester_takes(int endpoint, int from, std::vector<char>
 		taker.held_datagrams.push_back(HeldDatagram{ .from = from, .bytes = std::move(datagram) });
 		return;
 	}
-	Requester &process = *requests[(size_t)taker.current_request_index].requester;
+	Requester &process = *requests[(size_t)taker.current_request_index].process;
 	const size_t before = process.tokens().tokens.size();
 	process.receive_datagram(env.queue.now, from, std::move(datagram));
 	const RequestId id = process.request_id;
 	// A requester has no number until it has heard from enough nodes to choose one (0).
 	if (id.number)
-		env.request_numbers.try_emplace(id, (uint32_t)taker.current_request_index + 1);
+		env.numbers_in_run.try_emplace(id, (uint32_t)taker.current_request_index + 1);
 
 	const size_t now = process.tokens().tokens.size();
 	const size_t all = (size_t)process.request().n_gen;
@@ -446,7 +446,7 @@ void SimulatedCluster::power_off(int endpoint)
 	network.drop_unsent(endpoint);
 	env.record.write_event("run", device::Line("off").put("requester", endpoint));
 	if (stopped.current_request_index >= 0)
-		request_ends(stopped.current_request_index);
+		schedule_request_after(stopped.current_request_index);
 	start_held_requests(stopped);
 }
 
@@ -462,11 +462,11 @@ void SimulatedCluster::wipe_storage(int node)
 	nodes[(size_t)node].wipe();
 }
 
-void SimulatedCluster::restart(int node) { start_again(node, false); }
+void SimulatedCluster::restart(int node) { restart_node(node, false); }
 
-void SimulatedCluster::restart_wiped(int node) { start_again(node, true); }
+void SimulatedCluster::restart_wiped(int node) { restart_node(node, true); }
 
-void SimulatedCluster::start_again(int node, bool is_wiped)
+void SimulatedCluster::restart_node(int node, bool is_wiped)
 {
 	SimulatedDevice &device = nodes[(size_t)node].device;
 	if (device.power != Power::off)
@@ -597,7 +597,7 @@ bool SimulatedCluster::is_feasible(const std::set<int> &among, const std::map<in
 	return std::all_of(layout.table_stages.begin(), layout.table_stages.end(), are_tables_stored);
 }
 
-bool SimulatedCluster::will_come_back(int node) const
+bool SimulatedCluster::will_be_there(int node) const
 {
 	const SimulatedDevice &device = nodes[(size_t)node].device;
 	const bool is_on = device.power != Power::off || device.will_restart;
@@ -611,7 +611,7 @@ bool SimulatedCluster::can_lose(const std::set<int> &lost, LossKind loss) const
 	for (int node = 0; node < env.layout.N; node++) {
 		const bool is_lost = lost.contains(node);
 		const bool is_node_lost = is_lost && loss == LossKind::node;
-		if (is_node_lost || !will_come_back(node))
+		if (is_node_lost || !will_be_there(node))
 			continue;
 		remaining_nodes.insert(node);
 		if (is_lost)

@@ -24,7 +24,7 @@ namespace simulator {
 
 // Misbehaviour of the compute side that the protocol must tolerate.
 struct PlantedBugs {
-	double forgotten_answer_rate = 0;  // chance that a dropped step still answers, with wrong data
+	double dropped_step_answer_rate = 0;  // chance that a dropped step still answers, with wrong data
 };
 
 struct SimulationConfig {
@@ -37,7 +37,7 @@ struct StepTimings;
 // One copy of each logged value, shared by all nodes. The nodes of a stage log the same values of a request, and those
 // of a long prompt are large. share() returns the given bytes, or the copy already kept if it has the same name and the
 // same bytes. A value is freed once no storage holds it.
-class SharedLogValues {
+class LogValuePool {
 public:
 	using Bytes = std::shared_ptr<const std::vector<char>>;
 	Bytes share(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes)
@@ -71,17 +71,17 @@ struct SimulationEnvironment {
 	SimulationConfig config;
 	uint64_t seed;
 	std::map<uint32_t, Reference> references;  // by request number, from 1 in the order they were added
-	std::map<protocol::RequestId, uint32_t> request_numbers;           // the number in this run of each request
-	uint32_t request_number(const protocol::RequestId &request) const  // 0: no request has that name
+	std::map<protocol::RequestId, uint32_t> numbers_in_run;           // the number in this run of each request
+	uint32_t number_in_run(const protocol::RequestId &request) const  // 0: no request has that name
 	{
-		const auto found = request_numbers.find(request);
-		return found != request_numbers.end() ? found->second : 0;
+		const auto found = numbers_in_run.find(request);
+		return found != numbers_in_run.end() ? found->second : 0;
 	}
 	const device::ThreadCounters *counters = nullptr;  // measure the protocol's own work (null: not measured)
 	StepTimings *step_timings = nullptr;               // receives the times of each step (null: not kept)
 
 	RunRecord record{ queue };  // the hash, the events, the failed checks
-	SharedLogValues shared_log_values;
+	LogValuePool log_value_pool;
 
 	// The made-up model on the layout, and the protocol's graph of a request's values with every node on its home
 	// shard.

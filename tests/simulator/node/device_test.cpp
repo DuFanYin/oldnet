@@ -20,13 +20,13 @@ TEST(device_charges_a_datagram_by_what_it_carries)
 	SimulateOptions options;
 	options.G = 2, options.P = 1, options.requests = 0;
 	options.device.core = { .in = 1000, .out = 70, .instruction_ps = 1000 };  // 1 ns an instruction
-	options.config.model.input_costs = { .message = 500000,
+	options.config.model.input_instructions = { .message = 500000,
 		.tick = 10,
-		.call = 20,
+		.answer = 20,
 		.piece = 40000,
 		.bulk_piece = 3000,
-		.bulk_piece_sent = 200,
-		.note = 30 };
+		.sent_piece = 200,
+		.noted_answer = 30 };
 	const auto sim = build(options, 1);
 	SimulatedNode &node = sim->nodes[0];
 	const uint32_t group = sim->env.model.group_id;

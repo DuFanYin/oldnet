@@ -144,7 +144,7 @@ try {
 	const uint64_t graph_cap =
 		compute_node.graph_cap_mib < 0 ? UINT64_MAX : (uint64_t)(compute_node.graph_cap_mib * 1048576);
 	const auto conditions = [&](const planning::Budget &budget) {
-		return planning::conditions(planning::demands_of(data, layout, budget.first, device.gbs), layout,
+		return planning::conditions(planning::demands_of(data, layout, budget.first, device.memory_gbs), layout,
 			network, settings, devices);
 	};
 	// The default timeout depends on the conditions, and those on the division: a first budget gives it.

@@ -189,7 +189,7 @@ bool PlanReader::read_device_line(const std::string &line, device::DeviceSpec &s
 	std::string name;
 	words >> name;
 	if (name == "pad") {
-		if (!read_to_end(words, spec.ops, spec.sw, spec.gbs))
+		if (!read_to_end(words, spec.ops, spec.sw, spec.memory_gbs))
 			refuse_line("pad <ops> <sw> <GB/s>", line);
 	} else if (name == "cache_kib") {
 		double kib = 0;
@@ -305,7 +305,7 @@ void PlanReader::check_device(const device::DeviceSpec &spec) const
 {
 	if (spec.padded() && plan_.threads > 1)
 		refuse("padding counts one thread's CPU: threads 1 with a pad line");
-	if (spec.padded() && !(spec.cache > 0 && spec.gbs > 0))
+	if (spec.padded() && !(spec.cache > 0 && spec.memory_gbs > 0))
 		refuse("a pad line needs the device's bandwidth and cache_kib (each above 0)");
 	if (spec.core.on() && !spec.padded())
 		refuse("a core line needs a pad line (the device's compute waits behind its core's high work)");
@@ -388,7 +388,7 @@ std::vector<std::string> device_lines(const device::DeviceFacts &facts, double h
 		// how many ns more each ns of the host's work takes on the device
 		const double ghz = host_ghz > 0 ? host_ghz : device::core_measured.host_ghz;
 		lines.push_back(std::format("pad {:g} {:g} {:g}", std::max(0.0, ghz / facts.ops_ghz - 1),
-			std::max(0.0, ghz / facts.sw_ghz - 1), facts.gbs));
+			std::max(0.0, ghz / facts.sw_ghz - 1), facts.memory_gbs));
 		lines.push_back(std::format("cache_kib {}", facts.cache_kib));
 		if (is_core_charged) {
 			const device::CoreCosts core = device::core_costs(facts);

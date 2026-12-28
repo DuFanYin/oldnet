@@ -218,7 +218,7 @@ void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::v
 		if (!is_header_log(log.id))
 			continue;
 		RequesterEntry *entry = find_latest(log.id.request);
-		if (!entry || !entry->handed_mark.n_gen) {
+		if (!entry || !entry->handed_mark.has_request()) {
 			drop_header(log.id);
 			continue;
 		}
@@ -377,7 +377,7 @@ RequestReport RequestHeaders::report_for(int32_t requester) const
 		return RequestReport{ RequestId{ requester, 0 } };
 	const RequesterEntry &entry = found->second;
 	const RequestMark &mark = entry.written_mark;
-	const bool is_here = mark.n_gen && mark.request == entry.request;
+	const bool is_here = mark.has_request() && mark.request == entry.request;
 	return RequestReport{ mark.request, is_here ? entry.written_tokens.consecutive_count : request_not_held };
 }
 

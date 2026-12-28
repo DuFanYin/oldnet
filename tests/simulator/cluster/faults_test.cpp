@@ -20,7 +20,7 @@ namespace {
 std::unique_ptr<SimulatedCluster> cluster_of_two_requesters()
 {
 	SimulateOptions options = small_layout(16);
-	options.requests = 2, options.every = 1;
+	options.requests = 2, options.gap_after_start_s = 1;
 	return build(options, 1);
 }
 
@@ -32,7 +32,7 @@ std::set<int> off_after(const std::string &fault)
 	cluster->run_until(s_to_ns(2.1));
 	std::set<int> off;
 	for (int endpoint = 0; endpoint < cluster->network.endpoint_count(); endpoint++)
-		if (!cluster->is_powered(endpoint))
+		if (!cluster->has_process(endpoint))
 			off.insert(endpoint);
 	return off;
 }
@@ -97,7 +97,7 @@ TEST(faults_of_a_node_last_from_their_begin_to_their_end)
 		CHECK(cluster->is_running(4), kind);
 		cluster->run_until(s_to_ns(2.3));
 		CHECK(!cluster->is_running(4), kind);
-		CHECK(cluster->is_powered(4) == !goes_off, kind);
+		CHECK(cluster->has_process(4) == !goes_off, kind);
 		CHECK(node.device.is_frozen == (kind == "freeze"), kind);
 		CHECK(node.storage.shards == (is_wiped ? std::set<int>{} : stored), kind);
 		CHECK((goes_off ? cluster->died_at : cluster->stopped_at)[4] == s_to_ns(2.25), kind);
@@ -318,7 +318,7 @@ TEST(faults_freeze_loses_what_arrives_and_stop_keeps_it)
 	CHECK(!frozen.sim->is_running(4));
 	frozen.until(80);
 	CHECK(frozen.sim->is_running(4));
-	CHECK(frozen.sim->requester_of(1)->has_all_tokens());
+	CHECK(frozen.sim->process_of_request(1)->has_all_tokens());
 }
 
 // A read of a node's storage that fails (`unread`). There are two stages of one shard; nodes 1 and 3 are on stage 1.
@@ -360,7 +360,7 @@ TEST(faults_unread_empties_the_storage_and_the_request_is_still_done)
 
 	run.until(60);
 	CHECK(node.storage.shards == std::set<int>{ 1 });
-	CHECK(cluster.requester_of(1)->has_all_tokens());
+	CHECK(cluster.process_of_request(1)->has_all_tokens());
 	CHECK(cluster.wiped_storage_count == 1);
 }
 
@@ -533,7 +533,7 @@ TEST(faults_that_power_off_a_node_before_its_start_keep_it_off)
 	CHECK(schedule_fault(killed.get(), "kill:0-21@0"));
 	killed->run_until(s_to_ns(0.2));
 	for (const SimulatedNode &node : killed->nodes) {
-		CHECK(!killed->is_powered(node.device.id), node.device.name());
+		CHECK(!killed->has_process(node.device.id), node.device.name());
 		CHECK(node.device.incarnation == 0, node.device.name());
 	}
 
@@ -578,7 +578,7 @@ TEST(faults_of_a_shard_do_not_strike_nodes_not_yet_started)
 	for (int node = 0; node < 22; node++) {
 		const int shard = cluster->env.layout.home_shard(node);
 		const bool is_killed = shard == 0 || shard == 8;
-		CHECK(cluster->is_powered(node) == !is_killed, std::format("node {} of shard {}", node, shard));
+		CHECK(cluster->has_process(node) == !is_killed, std::format("node {} of shard {}", node, shard));
 	}
 }
 

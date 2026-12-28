@@ -55,6 +55,6 @@ inline planning::Speeds slow_speeds()
 {
 	planning::Speeds speeds;
 	speeds.net.delay_ms = 3;
-	speeds.gbs = 1e-6;
+	speeds.memory_gbs = 1e-6;
 	return speeds;
 }

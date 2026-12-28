@@ -102,7 +102,7 @@ Options parse_options(int argc, char **argv)
 		else if (name == "--pad") {
 			options.device.ops = atof(next());
 			options.device.sw = atof(next());
-			options.device.gbs = atof(next());
+			options.device.memory_gbs = atof(next());
 		} else if (name == "--cache-kib")
 			options.device.cache = (size_t)(atof(next()) * 1024);
 		else if (name == "--costs")
@@ -138,7 +138,7 @@ Options parse_options(int argc, char **argv)
 	if (options.model.empty())
 		throw std::invalid_argument("--model is needed");
 	const DeviceSpec &device = options.device;
-	if (device.padded() && !(device.cache > 0 && device.gbs > 0 && !options.costs_path.empty()))
+	if (device.padded() && !(device.cache > 0 && device.memory_gbs > 0 && !options.costs_path.empty()))
 		throw std::invalid_argument(
 			"--pad needs the device's bandwidth, --cache-kib (each above 0) and --costs");
 	if (options.n_ctx <= 0)

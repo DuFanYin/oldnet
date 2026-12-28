@@ -17,18 +17,18 @@ public:
 	void print() const;
 
 private:
-	// The spans of time in which something did not hold.
-	class Spans {
+	// The spans of time in which something was not settled.
+	class UnsettledSpans {
 	public:
-		void sample(bool holds, uint64_t now);
+		void sample(bool is_unsettled, uint64_t now);
 		std::string describe() const;
 
 	private:
 		std::vector<std::pair<uint64_t, uint64_t>> spans_;  // start and length
 		bool is_open_ = false;                              // the last span is not over
 	};
-	Spans unknown_placement_spans_;
-	Spans unequal_roster_spans_;
+	UnsettledSpans unknown_placement_spans_;
+	UnsettledSpans unequal_roster_spans_;
 };
 
 }  // namespace simulator

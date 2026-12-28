@@ -33,7 +33,7 @@ struct CoreCosts {
 class CoreTimeline {
 public:
 	// high work of w ns that comes at t: it starts once the high work before it is done; when it ends
-	uint64_t high(uint64_t t, uint64_t w)
+	uint64_t add_high_work(uint64_t t, uint64_t w)
 	{
 		forget(std::min(low_from_, t));
 		const uint64_t s = std::max(t, end_);
@@ -47,7 +47,7 @@ public:
 	}
 	uint64_t free_at() const { return end_; }  // when the high work charged so far is done
 	// low work of w ns that may start at t: when it ends, the high work charged so far having the core first
-	uint64_t low_end(uint64_t t, uint64_t w) const
+	uint64_t low_work_end(uint64_t t, uint64_t w) const
 	{
 		uint64_t at = t, left = w;
 		for (auto it = first_after(t); it != spans_.end(); ++it) {
@@ -70,10 +70,10 @@ public:
 			busy += std::min(it->second, t1) - std::max(it->first, t0);
 		return t1 - t0 - busy;
 	}
-	// low work runs from t on (the earliest time it is asked of: low_end, idle), or none does: the high work that
-	// ended before then is not kept
-	void low_from(uint64_t t) { low_from_ = t; }
-	void low_none() { low_from_ = UINT64_MAX; }
+	// low work runs from t on (the earliest time it is asked of: low_work_end, idle), or none does: the high work
+	// that ended before then is not kept
+	void begin_low_work(uint64_t t) { low_from_ = t; }
+	void end_low_work() { low_from_ = UINT64_MAX; }
 
 private:
 	std::deque<std::pair<uint64_t, uint64_t>>

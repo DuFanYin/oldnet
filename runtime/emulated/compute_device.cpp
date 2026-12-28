@@ -69,7 +69,7 @@ void EmulatedComputeDevice::resume()
 	in_graph_ = false;
 	done_at_ = counted_from_ = device_ns();
 	storage_waits_ns_ = 0;
-	core_.low_from(counted_from_);
+	core_.begin_low_work(counted_from_);
 	meter_.restart();
 }
 
@@ -182,7 +182,7 @@ ComputeDevice::Wait EmulatedComputeDevice::sleep_until_done()
 	// it. More high work may be charged during the sleep, so the end is looked up again.
 	const auto done_at = [&] {
 		const uint64_t compute_ns = done_at_ - counted_from_ - storage_waits_ns_;
-		return core_.low_end(counted_from_, compute_ns) + storage_waits_ns_;
+		return core_.low_work_end(counted_from_, compute_ns) + storage_waits_ns_;
 	};
 	const uint64_t now = device_ns();
 	uint64_t until = done_at();
@@ -210,7 +210,7 @@ ComputeDevice::Wait EmulatedComputeDevice::sleep_until_done()
 	counts_.late_ns += wait.late_ns;
 	done_at_ = counted_from_ = woke;
 	storage_waits_ns_ = 0;
-	core_.low_none();  // until the next resume
+	core_.end_low_work();  // until the next resume
 	meter_.restart();
 	return wait;
 }
@@ -324,7 +324,7 @@ EmulatedComputeDevice::Touched EmulatedComputeDevice::touch_operands(const ggml_
 uint64_t EmulatedComputeDevice::charge(
 	uint64_t host_ns, uint64_t compute_ns, uint64_t single_op_ns, uint64_t cold_bytes)
 {
-	const auto [total_ns, memory_ns] = roofline(compute_ns, single_op_ns, cold_bytes, spec_.gbs);
+	const auto [total_ns, memory_ns] = roofline(compute_ns, single_op_ns, cold_bytes, spec_.memory_gbs);
 	done_at_ += total_ns;
 	const uint64_t more_ns = compute_ns > host_ns ? compute_ns - host_ns : 0;
 	counts_.pad_ns += more_ns;
