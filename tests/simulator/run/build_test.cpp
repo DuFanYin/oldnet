@@ -7,6 +7,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "planning/budget.h"
 #include "simulator/run/build.h"
@@ -299,4 +301,32 @@ TEST(build_gives_a_run_of_slow_nodes_more_time)
 	CHECK(result.is_done && result.last_request_made_at_s > nominal / 1e9,
 		std::format("made at {:.0f} s, a run of the nominal device is given {:.0f} s",
 			result.last_request_made_at_s, nominal / 1e9));
+}
+
+// A fault that is not valid stops the run before it begins. The error names the fault and the part of it that is wrong.
+TEST(build_says_which_fault_is_not_valid_and_what_is_wrong_with_it)
+{
+	const std::vector<std::pair<std::string, std::string>> refused = {
+		{ "nonsense", "no @WHEN" },
+		{ "kil:3@2", "\"kil\" is not a kind of fault" },
+		{ "kill:3@2x", "\"2x\" is not T, T1-T2 with T2 later, or a moment" },
+		{ "stop:3@5-2", "\"5-2\" is not T, T1-T2 with T2 later, or a moment" },
+		{ "kill:9999@2", "\"9999\" is not a SET of this run's nodes and requesters" },
+		{ "wipe:r0@2-3", "\"r0\" is not a SET of this run's nodes" },
+		{ "oneway:3@2", "\"3\" is not SET|SET of this run's nodes and requesters" },
+		{ "killrand:1.5@2", "\"1.5\" is not a share of the nodes, 0 to 1" },
+		{ "stop:3@2", "stop needs an end (T1-T2)" },
+		{ "kill:3@2-3", "kill has no end" },
+	};
+	for (const auto &[fault, why] : refused) {
+		SimulateOptions options;
+		CHECK(parse(options, { "--fault", "kill:3@1", "--fault", fault }));
+		std::string error;
+		try {
+			build(options, 1);
+		} catch (const std::invalid_argument &thrown) {
+			error = thrown.what();
+		}
+		CHECK(error == std::format("--fault {}: {} (simulator/cluster/faults.h)", fault, why), error);
+	}
 }

@@ -25,10 +25,8 @@ struct Run {
 	explicit Run(const std::vector<std::string> &args)
 	{
 		SimulateOptions options = small_layout(20);
-		bool is_bad = false;
 		CHECK(parse(options, args));
-		sim = build(options, 1, &is_bad);
-		CHECK(!is_bad);
+		sim = build(options, 1);
 		sim->moments.on_every_moment = [this](const Moment &moment) {
 			seen.push_back({ sim->env.queue.now, moment });
 		};

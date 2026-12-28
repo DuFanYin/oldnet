@@ -43,13 +43,15 @@
 // (never with kill:4@0; at 0.05 s with restart:4@0-0.05). A stopped node starts when it resumes, and so does a request
 // whose requester is stopped when it is to start.
 #pragma once
+#include <expected>
 #include <string>
 
 #include "simulator/cluster/simulated_cluster.h"
 
 namespace simulator {
 
-// Queues fault f, or keeps it until its moment comes. False: f is not a valid fault.
-bool schedule_fault(SimulatedCluster *cluster, const std::string &spec);
+// Queues the fault, or keeps it until its moment comes. If the spec is not valid, nothing is queued, and the error says
+// which part of it is wrong.
+std::expected<void, std::string> schedule_fault(SimulatedCluster *cluster, const std::string &spec);
 
 }  // namespace simulator

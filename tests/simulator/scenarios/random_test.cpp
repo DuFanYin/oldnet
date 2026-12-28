@@ -129,9 +129,7 @@ TEST(random_faults_need_no_request_that_the_options_rule_out)
 			     { "--one-requester" }, { "--requests", "3" } }) {
 			const SimulateOptions options = random_options(options_with(args), seed);
 			CHECK(count_cuts_in_halves(options) == 0, args[0]);
-			bool is_bad = false;
-			build(options, options.seed, &is_bad);
-			CHECK(!is_bad, std::format("seed {} with {}", seed, args[0]));
+			build(options, options.seed);  // throws if a fault is not valid, and says which
 		}
 		with_a_second_requester += count_cuts_in_halves(random_options({}, seed)) > 0;
 		const SimulateOptions waiting =

@@ -31,10 +31,10 @@ planning::Budget plan_of(
 // The conditions of a run (planning/numbers.h). What the model costs is taken from its profile.
 planning::Conditions conditions_of(
 	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
-// The cluster of a run with this seed, with its faults scheduled. bad: set to true if a fault does not parse. Throws
-// std::invalid_argument if no group may run on the layout; and, with model data, if the data is of another layout or
-// the plan does not fit the nodes.
-std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed, bool *bad = nullptr);
+// The cluster of a run with this seed, with its faults scheduled. Throws std::invalid_argument if a fault is not
+// valid; if no group may run on the layout; and, with model data, if the data is of another layout or the plan does not
+// fit the nodes.
+std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed);
 
 // What the oracle judges recoveries by: the longest a whole one may take, and the rates its parts are held against.
 RecoveryBound recovery_bound_of(

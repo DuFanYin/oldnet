@@ -350,14 +350,9 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		record.events_file = events.get();
 		record.verbose = options.verbose;
 	};
-	bool has_bad_fault = false;
-	const std::unique_ptr<SimulatedCluster> built = build(options, seed, &has_bad_fault);
+	const std::unique_ptr<SimulatedCluster> built = build(options, seed);
 	SimulatedCluster &cluster = *built;
 	RunResult result;
-	if (has_bad_fault) {
-		result.problems.push_back("bad fault spec");
-		return result;
-	}
 	if (prints) {
 		events = open_events(options.events);
 		write_events_from_now(cluster.env.record);

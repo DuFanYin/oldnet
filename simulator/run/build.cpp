@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <expected>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -440,7 +441,7 @@ double longest_unharmed_request_s(const SimulateOptions &options)
 // ---- the run
 
 // The oracle is attached later (run.cpp). The same seed gives the same run.
-std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed, bool *bad)
+std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed)
 {
 	const Layout layout = layout_of(options);
 	const Settings settings = settings_or_throw(options, layout);
@@ -467,8 +468,9 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t
 		cluster->add_request(std::move(plan));
 	}
 	for (const std::string &fault : options.faults)
-		if (!schedule_fault(cluster.get(), fault) && bad)
-			*bad = true;
+		if (const std::expected<void, std::string> scheduled = schedule_fault(cluster.get(), fault); !scheduled)
+			throw std::invalid_argument(
+				std::format("--fault {}: {} (simulator/cluster/faults.h)", fault, scheduled.error()));
 	return cluster;
 }
 

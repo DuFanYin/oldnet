@@ -1,6 +1,8 @@
 // The faults of a run (faults.h has their syntax): a spec is parsed, its targets are chosen when it falls, and it is
 // applied.
 #include <algorithm>
+#include <expected>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -74,7 +76,7 @@ struct Fault {
 	}
 };
 
-// ---- parsing (nullopt, false: not a valid fault)
+// ---- parsing (nullopt, false, an error: not a valid fault)
 
 template <class Number> struct NumberPair {
 	Number first{};
@@ -239,8 +241,26 @@ bool parse_share(const SimulatedCluster &cluster, const std::string &text, Fault
 	return true;
 }
 
-// Parses KIND:WHOM@WHEN.
-std::optional<Fault> parse_fault(const SimulatedCluster &cluster, const std::string &spec)
+// What WHOM is for a fault of this kind.
+const char *describe_whom(Fault::Kind kind)
+{
+	switch (kind) {
+	case Fault::killrand:
+		return "a share of the nodes, 0 to 1";
+	case Fault::cut:
+		return "SET or SET|SET of this run's nodes and requesters";
+	case Fault::oneway:
+		return "SET|SET of this run's nodes and requesters";
+	case Fault::kill:
+	case Fault::stop:
+		return "a SET of this run's nodes and requesters";
+	default:
+		return "a SET of this run's nodes";
+	}
+}
+
+// Parses KIND:WHOM@WHEN. The error says which part is wrong.
+std::expected<Fault, std::string> parse_fault(const SimulatedCluster &cluster, const std::string &spec)
 {
 	static const std::map<std::string, Fault::Kind> kinds = {
 		{ "killrand", Fault::killrand },
@@ -258,13 +278,16 @@ std::optional<Fault> parse_fault(const SimulatedCluster &cluster, const std::str
 	};
 	const size_t at = spec.rfind('@');
 	if (at == std::string::npos)
-		return std::nullopt;
+		return std::unexpected("no @WHEN");
 	const std::optional<FaultInterval> when = parse_when(spec.substr(at + 1));
 	const std::string what = spec.substr(0, at);
 	const size_t colon = what.find(':');
 	const auto kind = kinds.find(what.substr(0, colon));
-	if (!when || kind == kinds.end())
-		return std::nullopt;
+	if (kind == kinds.end())
+		return std::unexpected(std::format("\"{}\" is not a kind of fault", what.substr(0, colon)));
+	if (!when)
+		return std::unexpected(
+			std::format("\"{}\" is not T, T1-T2 with T2 later, or a moment", spec.substr(at + 1)));
 
 	Fault fault{ .spec = spec, .kind = kind->second, .when = *when };
 	std::string whom = colon != std::string::npos ? what.substr(colon + 1) : "";
@@ -279,7 +302,12 @@ std::optional<Fault> parse_fault(const SimulatedCluster &cluster, const std::str
 		is_read = parse_sides(cluster, whom, fault);
 	else
 		is_read = parse_nodes(cluster, whom, fault);
-	return is_read && fault.has_a_valid_end() ? std::optional(fault) : std::nullopt;
+	if (!is_read)
+		return std::unexpected(std::format("\"{}\" is not {}", whom, describe_whom(fault.kind)));
+	if (!fault.has_a_valid_end())
+		return std::unexpected(
+			std::format("{} {}", kind->first, fault.is_absence() ? "needs an end (T1-T2)" : "has no end"));
+	return fault;
 }
 
 // ---- choosing the targets when a fault falls
@@ -485,21 +513,21 @@ void put_on_queue(SimulatedCluster *cluster, const Fault &fault, uint64_t from, 
 
 }  // namespace
 
-bool schedule_fault(SimulatedCluster *cluster, const std::string &spec)
+std::expected<void, std::string> schedule_fault(SimulatedCluster *cluster, const std::string &spec)
 {
-	const std::optional<Fault> fault = parse_fault(*cluster, spec);
+	const std::expected<Fault, std::string> fault = parse_fault(*cluster, spec);
 	if (!fault)
-		return false;
+		return std::unexpected(fault.error());
 	const FaultInterval &interval = fault->when;
 	if (!interval.moment) {
 		put_on_queue(cluster, *fault, 0, Moment{});
-		return true;
+		return {};
 	}
 	const auto falls = [cluster, fault = *fault](const Moment &moment) {
 		put_on_queue(cluster, fault, cluster->env.queue.now, moment);
 	};
 	cluster->moments.call_at_moment(*interval.moment, interval.nth, falls);
-	return true;
+	return {};
 }
 
 }  // namespace simulator
