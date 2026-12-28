@@ -36,9 +36,10 @@ struct Settings {
 	// old, or live nodes count as failed. So a layout that needs more than the default gets more, unless a value is
 	// set (planning::run_settings).
 	double failure_timeout_ms = 4000;
-	// The retry interval, the jitter and the link rates follow from the network (set_from_network). A value still
-	// missing after the retry interval is asked for again.
-	double retry_interval_ms = 50;
+	// The one-way delay, the retry interval, the jitter and the link rates follow from the network
+	// (set_from_network). A value still missing after the retry interval is asked for again.
+	double one_way_delay_ms = 24;  // the longest that nodes assume, jitter included
+	double retry_interval_ms = 73;
 	double jitter_ms = 4;    // the most by which one datagram's delay exceeds another's
 	double up_mbit = 20;     // uplink rate, Mbit/s
 	double down_mbit = 100;  // downlink rate, Mbit/s
@@ -72,13 +73,11 @@ struct Settings {
 // (for an integer setting, not a whole number that an int holds).
 bool set_setting(Settings &settings, const std::string &name, const std::string &value);
 
-// Sets the retry interval, the jitter and the link rates from the network. The retry interval is a round trip at the
-// longest delay plus a tick. The loss is not set: a run's network may lose nothing while its nodes still plan for
-// losses.
+// Sets the one-way delay, the retry interval, the jitter and the link rates from the network. The retry interval is a
+// round trip at the longest delay plus a tick, as the tick is then: a tick or a retry interval set afterwards changes
+// neither the other nor the delay. The loss is not set: a run's network may lose nothing while its nodes still plan
+// for losses.
 void set_from_network(Settings &settings, const device::NetworkSpec &network);
-
-// The longest one-way delay that nodes assume, ms: what is left of the retry interval without the tick, halved.
-inline double one_way_delay_ms(const Settings &settings) { return (settings.retry_interval_ms - settings.tick_ms) / 2; }
 
 // ---- the three parts the protocol keeps: GroupConfig, Optimizations, Timing
 
@@ -93,8 +92,8 @@ struct Link {
 
 	double one_way_delay_ms() const { return (double)one_way_delay_ns / 1e6; }
 
-	// How many providers' uplinks this downlink takes in, at least two. A value that several storages hold is
-	// fetched from this many nodes at once.
+	// How many providers' uplinks this downlink takes in. A value that several storages hold is fetched from this
+	// many nodes at once. At least two, also where the downlink takes in fewer: chosen by hand, no rule gives it.
 	int max_providers(const Link &provider_link) const
 	{
 		return std::max(2, (int)(down_mbit / provider_link.up_mbit));

@@ -28,10 +28,10 @@ TEST(settings_are_set_by_name)
 	CHECK(!set_setting(settings, "link_up_mbit", "20"));
 	CHECK(!set_setting(settings, "relay", "1"));
 	CHECK(!set_setting(settings, "no_such", "1"));
-	for (const char *name :
-		{ "tick_ms", "refresh_interval_ms", "gossip_interval_ms", "failure_timeout_ms", "retry_interval_ms",
-			"jitter_ms", "up_mbit", "down_mbit", "loss", "chunk_len", "n_ctx", "kept_asks",
-			"allreduce_slices", "parity", "max_requesters", "required_writers", "range_kb", "verify" })
+	for (const char *name : { "tick_ms", "refresh_interval_ms", "gossip_interval_ms", "failure_timeout_ms",
+		     "one_way_delay_ms", "retry_interval_ms", "jitter_ms", "up_mbit", "down_mbit", "loss", "chunk_len",
+		     "n_ctx", "kept_asks", "allreduce_slices", "parity", "max_requesters", "required_writers",
+		     "range_kb", "verify" })
 		CHECK(set_setting(settings, name, "3"), name);
 	CHECK(settings.gossip_interval_ms == 3 && settings.down_mbit == 3 && settings.required_writers == 3 &&
 		settings.verify == 3);
@@ -46,7 +46,12 @@ TEST(settings_follow_from_the_network)
 	CHECK(network.one_way_delay_ms() == 24);
 	Settings wide_area;
 	set_from_network(wide_area, network);
-	CHECK(wide_area.retry_interval_ms == 2 * 24 + wide_area.tick_ms && one_way_delay_ms(wide_area) == 24);
+	CHECK(wide_area.retry_interval_ms == 2 * 24 + wide_area.tick_ms && wide_area.one_way_delay_ms == 24);
+	// A tick set afterwards is the tick alone: the delay that nodes assume stays the network's.
+	CHECK(set_setting(wide_area, "tick_ms", "5") &&
+		make_group_config(wide_area, {}).link.one_way_delay_ns == ms_to_ns(24) &&
+		wide_area.retry_interval_ms == 2 * 24 + 25);
+	wide_area.tick_ms = 25;
 	CHECK(wide_area.up_mbit == 20);
 	CHECK(wide_area.jitter_ms == 4 && make_group_config(wide_area, {}).link.max_jitter_ns == ms_to_ns(4));
 	CHECK(window_kb(wide_area) == 256);  // 20 Mbit/s for 96 ms: 240 KB
@@ -54,7 +59,7 @@ TEST(settings_follow_from_the_network)
 	network.delay_ms = network.jitter_ms = 0;  // within one host: no delay, the smallest window
 	Settings one_host;
 	set_from_network(one_host, network);
-	CHECK(one_host.retry_interval_ms == one_host.tick_ms && one_way_delay_ms(one_host) == 0 &&
+	CHECK(one_host.retry_interval_ms == one_host.tick_ms && one_host.one_way_delay_ms == 0 &&
 		one_host.jitter_ms == 0);
 	CHECK(window_kb(one_host) == 64);
 
@@ -62,7 +67,7 @@ TEST(settings_follow_from_the_network)
 	network.delay_ms = 40;
 	Settings fast;
 	set_from_network(fast, network);
-	CHECK(fast.up_mbit == 100 && one_way_delay_ms(fast) == 40);
+	CHECK(fast.up_mbit == 100 && fast.one_way_delay_ms == 40);
 	CHECK(window_kb(fast) == 2048);  // 100 Mbit/s for 160 ms: 2000 KB
 }
 

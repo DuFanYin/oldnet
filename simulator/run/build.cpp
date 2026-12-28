@@ -76,6 +76,8 @@ Settings run_settings(const SimulateOptions &options)
 	Settings settings = options.settings;
 	Settings derived = settings;
 	set_from_network(derived, options.network);
+	if (!is_given("one_way_delay_ms"))
+		settings.one_way_delay_ms = derived.one_way_delay_ms;
 	if (!is_given("retry_interval_ms"))
 		settings.retry_interval_ms = derived.retry_interval_ms;
 	if (!is_given("up_mbit"))

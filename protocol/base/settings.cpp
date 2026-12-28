@@ -22,6 +22,7 @@ bool set_setting(Settings &settings, const std::string &name, const std::string 
 		{ "refresh_interval_ms", &Settings::refresh_interval_ms },
 		{ "gossip_interval_ms", &Settings::gossip_interval_ms },
 		{ "failure_timeout_ms", &Settings::failure_timeout_ms },
+		{ "one_way_delay_ms", &Settings::one_way_delay_ms },
 		{ "retry_interval_ms", &Settings::retry_interval_ms },
 		{ "jitter_ms", &Settings::jitter_ms },
 		{ "up_mbit", &Settings::up_mbit },
@@ -53,6 +54,7 @@ bool set_setting(Settings &settings, const std::string &name, const std::string 
 
 void set_from_network(Settings &settings, const device::NetworkSpec &network)
 {
+	settings.one_way_delay_ms = network.one_way_delay_ms();
 	settings.retry_interval_ms = 2 * network.one_way_delay_ms() + settings.tick_ms;
 	settings.jitter_ms = network.one_way_delay_ms() - network.delay_ms;
 	settings.up_mbit = network.up_mbit;
@@ -68,7 +70,7 @@ GroupConfig make_group_config(const Settings &settings, const ModelShape &model)
 		.range_bytes = (uint64_t)settings.range_kb * 1024,
 		.max_requesters = settings.max_requesters,
 		.link = {
-			.one_way_delay_ns = ms_to_ns(one_way_delay_ms(settings)),
+			.one_way_delay_ns = ms_to_ns(settings.one_way_delay_ms),
 			.up_mbit = settings.up_mbit,
 			.loss = settings.loss,
 			.down_mbit = settings.down_mbit,
