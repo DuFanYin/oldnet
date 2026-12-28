@@ -347,24 +347,38 @@ TEST(node_switches_from_a_silent_counterpart_after_a_retry_interval)
 
 // ---- a sum, or the partial sums it is made of
 
-// Node 2 lacks shard 3's partial sum of the head's all-reduce. While its counterpart, node 3, is still to produce it,
-// node 3 is asked for it and nobody for the sum. Once node 7 says that it has done the step, it holds the sum and is
-// asked for it.
-TEST(node_asks_for_a_sum_as_soon_as_a_node_holds_it)
+// Node 2 lacks shard 3's partial sum of the head's all-reduce. Its counterpart, node 3, is still to produce it and is
+// asked for it. Node 7 says that it has done the step, so it holds the sum. While the partial sum is on its way from
+// node 3, node 7 is not asked for the sum: the sum would only come besides what node 2 adds up itself. If node 3 has
+// never answered, the partial sum is not on its way, and node 7 is asked for the sum.
+TEST(node_asks_a_holder_for_a_sum_only_while_a_partial_sum_is_not_on_its_way)
 {
-	OnTheLastStage fixture;
-	const ValueName partial_sum = partial_sum_name(fixture.request_a, 3, head_allreduce, 0),
-			sum = sum_name(fixture.request_a, 1, head_allreduce, 0);
-	fixture.reach_head();
-	fixture.receive_stage_0_partial_sums();
-	CHECK(fixture.lane.is_in_memory(partial_sum_name(fixture.request_a, 2, head_allreduce, 0)));
-	fixture.hear_stage_peer(3, record_at_step(0));
-	fixture.sent_after(fixture.retry_interval());
-	CHECK(fixture.network.asked(3, partial_sum) && !fixture.network.asked(7, partial_sum));
-	CHECK(!fixture.network.asked(3, sum) && !fixture.network.asked(7, sum));
-	fixture.hear_stage_peer(7, record_past_step(0));
-	fixture.sent_after(fixture.retry_interval());
-	CHECK(fixture.network.asked(7, sum) && !fixture.network.asked(3, sum));
+	for (const bool is_counterpart_heard : { true, false }) {
+		OnTheLastStage fixture;
+		const ValueName partial_sum = partial_sum_name(fixture.request_a, 3, head_allreduce, 0),
+				sum = sum_name(fixture.request_a, 1, head_allreduce, 0);
+		fixture.reach_head();
+		fixture.receive_stage_0_partial_sums();
+		CHECK(fixture.lane.is_in_memory(partial_sum_name(fixture.request_a, 2, head_allreduce, 0)));
+		if (is_counterpart_heard) {
+			fixture.hear_stage_peer(3, record_at_step(0));
+			fixture.sent_after(fixture.retry_interval());
+			CHECK(fixture.network.asked(3, partial_sum) && !fixture.network.asked(7, partial_sum));
+			CHECK(!fixture.network.asked(3, sum) && !fixture.network.asked(7, sum));
+		}
+		fixture.hear_stage_peer(7, record_past_step(0));
+		bool is_holder_asked = false;
+		for (int k = 0; k < 4 && !is_holder_asked; k++) {
+			if (is_counterpart_heard)
+				fixture.hear_stage_peer(3, record_at_step(0));
+			fixture.sent_after(fixture.retry_interval());
+			is_holder_asked = fixture.network.asked(7, sum);
+			CHECK(!is_counterpart_heard || !fixture.network.asked(3, sum));
+		}
+		CHECK(is_holder_asked == !is_counterpart_heard,
+			std::format("the counterpart heard {}: the holder asked {}", is_counterpart_heard,
+				is_holder_asked));
+	}
 }
 
 // Here a step waits at one all-reduce of its own stage. Node 0, on shard 0, asks for shard 1's partial sum of the next

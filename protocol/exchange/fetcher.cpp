@@ -274,7 +274,10 @@ FetchTarget Fetcher::choose_target(const Attempt &attempt) const
 	const MissingValue &missing_value = attempt.missing_value;
 	const FetchState &fetch = attempt.fetch;
 	const uint64_t now = attempt.now;
-	const FetchTarget target = choose_provider(holders_, missing_value, fetch, now);
+	const bool is_due_soon = missing_value.can_be_summed_here
+		? attempt.fetch_table.are_partial_sums_expected(fetch)
+		: holders_.will_counterpart_produce_soon(missing_value, fetch, now);
+	const FetchTarget target = choose_provider(holders_, missing_value, fetch, is_due_soon, now);
 	if (target.node != no_node || missing_value.only_from_likely_holder)
 		return target;
 	if (hook_ && !needs_slot(missing_value)) {

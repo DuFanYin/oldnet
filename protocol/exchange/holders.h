@@ -76,6 +76,11 @@ public:
 		int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
 	// The same for FetchState::known_holder, whatever its record says, until it restarts.
 	bool can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	// The counterpart of the fetch computes the value's request and will produce the value soon
+	// (Graph::will_produce_soon), and this round has not passed over it. Waiting tells the counterpart nothing, so
+	// one that does not compute the request yet does not count.
+	bool will_counterpart_produce_soon(
+		const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
 
 	// ---- the value's candidates; for the log backfill, the nodes that may store this stage's log
 	// How far past its own place this node starts for the value: for the log backfill and for ranges of weights
@@ -84,9 +89,9 @@ public:
 	// Where this node starts among equal candidates that are in no order of their own, so that different askers
 	// ask different nodes: its position among its stage's nodes, and places_after.
 	uint32_t rotation_offset(const MissingValue &missing_value) const;
-	// Where this node starts among the nodes of a stage whose logs are equally far (PeerLogProgress::find_holder):
-	// Placement::home_node_at for this node's place and places_after.
-	int32_t own_start_node(const MissingValue &missing_value, int stage) const;
+	// The home node of a stage that is `places` after where this node starts there: Placement::home_node_at for
+	// this node's place and places_after. Going on from 0, it goes round the stage's home nodes.
+	int32_t home_node_after_own_place(const MissingValue &missing_value, int stage, uint32_t places) const;
 	// The producer that this node asks first for the value (Placement::counterpart). no_node: there is none, or
 	// none comes first, as for the log backfill. is_stand_in: with failed nodes counted in, the counterpart would
 	// be another node.
@@ -109,14 +114,20 @@ public:
 	// value that every node of a stage logs. For any other value choose_holder looks at the nearby candidates
 	// alone, so a farther one may hold it.
 	void verify_none_provides(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
-	// Visits the nodes of the producing stage whose logs do not have the value yet, the farthest log first, until
-	// is_suitable(node) returns true. Returns false, without a visit, if the value is not one that every node of a
-	// stage logs.
-	template <class Suitable> bool visit_lagging_producers(const ValueName &name, Suitable &&is_suitable) const
+	// Visits nodes of the producing stage until is_suitable(node) returns true: first max_candidates_looked_at
+	// home nodes, going round from this node's own place, so that askers at different places stop at different
+	// nodes; then the nodes whose logs do not have the value yet, the farthest log first. Returns false, without
+	// a visit, if the value is not one that every node of a stage logs.
+	template <class Suitable> bool visit_producers(const MissingValue &missing_value, Suitable &&is_suitable) const
 	{
+		const ValueName &name = missing_value.name;
 		if (!env_.graph.shared_log_stages(name))
 			return false;
-		log_progress_.find_closest_behind(env_.graph.producer_location(name).stage, name.step, is_suitable);
+		const int stage = env_.graph.producer_location(name).stage;
+		for (uint32_t places = 0; places < (uint32_t)max_candidates_looked_at; places++)
+			if (is_suitable(home_node_after_own_place(missing_value, stage, places)))
+				return true;
+		log_progress_.find_closest_behind(stage, name.step, is_suitable);
 		return true;
 	}
 	// The next candidate of the round, going on from FetchState::cursor. Before the round starts, the likely holder

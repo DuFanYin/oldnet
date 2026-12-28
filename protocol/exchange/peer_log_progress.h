@@ -43,32 +43,28 @@ public:
 		return by_stage_[(size_t)stage].rbegin()->step;
 	}
 
-	// A node of the stage whose log has this step and for which is_suitable(node) is true (no_node: none). The logs
-	// that just reached the step come first, the farthest last. Among logs that are equally far the search starts
-	// at first_node and goes round by id, so that askers with different first nodes find different ones.
+	// Whether the node says it is on this stage and its log has this step.
+	bool has_step(int32_t node, int stage, int32_t step) const
+	{
+		const LogPosition &log_position = by_node_[(size_t)node];
+		return stage != no_stage && log_position.stage == stage && log_position.step >= step;
+	}
+	// A node of the stage whose log has this step and for which is_suitable(node) is true (no_node: none). Of the
+	// first `limit` such nodes, the nearest logs first, it is the one at `offset` modulo their number, so that
+	// askers with different offsets take different ones. It is never just the first: every asker sees the same
+	// order, and a node that all of them ask falls behind and comes first all the more.
 	template <class Suitable>
-	int32_t find_holder(int stage, int32_t step, int32_t first_node, Suitable is_suitable) const
+	int32_t find_holder(int stage, int32_t step, uint32_t offset, size_t limit, Suitable is_suitable) const
 	{
 		if (max_step(stage) < step)
 			return no_node;
 		const std::set<LogEntry> &logs = by_stage_[(size_t)stage];
-		const auto find_among = [&](auto log, auto end) {
-			while (log != end && !is_suitable(log->node))
-				++log;
-			return log;
-		};
-		for (auto first = logs.lower_bound({ step, INT_MIN }); first != logs.end();) {
-			const auto start = logs.lower_bound({ first->step, first_node });
-			const auto end = logs.upper_bound({ first->step, INT_MAX });
-			if (const auto log = find_among(start, end); log != end)
-				return log->node;
-			if (const auto log = find_among(first, start); log != start)
-				return log->node;
-			first = end;
-		}
-		return no_node;
+		std::vector<int32_t> holders;
+		for (auto log = logs.lower_bound({ step, INT_MIN }); log != logs.end() && holders.size() < limit; ++log)
+			if (is_suitable(log->node))
+				holders.push_back(log->node);
+		return holders.empty() ? no_node : holders[offset % holders.size()];
 	}
-
 	// A node of the stage whose log does not have this step yet: the farthest for which is_suitable(node) is true
 	// (no_node: none).
 	template <class Suitable> int32_t find_closest_behind(int stage, int32_t step, Suitable is_suitable) const

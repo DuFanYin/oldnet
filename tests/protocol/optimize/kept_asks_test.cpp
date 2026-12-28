@@ -316,24 +316,32 @@ TEST(kept_asks_a_value_that_needs_a_slot_is_asked_of_one_node_at_a_time)
 	}
 }
 
-// It is repeated at the first until that node says again that it keeps it.
+// While the node that keeps the ask will produce the value soon, a node whose log should have the value is not asked:
+// the value is on its way. Once nothing fresh is known of the first node, the ask moves to the other. It is then
+// repeated at the first until that node says again that it keeps it.
 TEST(kept_asks_an_ask_moved_to_another_node_is_not_kept_by_the_first)
 {
 	OneFetcher fixture;
 	fixture.start_run();
 	const ValueName first = stage_output_name(fixture.request, 0, 0),
 			next = stage_output_name(fixture.request, 0, 1);
-	const auto advance = [&] {
+	const auto advance = [&](bool is_first_heard = true) {
 		fixture.now += fixture.retry_interval;
-		fixture.receive_record(0, before_first_step);
+		if (is_first_heard)
+			fixture.receive_record(0, before_first_step);
+		fixture.receive_record(2, 0, 0);  // its log should have the value, but when asked it says it does not
 		return fixture.make_asks();
 	};
 	advance();
 	for (const ValueName &name : { first, next })
 		fixture.receive_answer(0, name, false, true);
-	CHECK(names_asked_of(advance(), 0).empty());
-	fixture.receive_record(2, 0, 0);  // its log should have the value, but when asked it says it does not
-	CHECK(nodes_asked_for(advance(), first) == std::vector<int32_t>{ 2 });
+	for (int k = 0; k < 3; k++)
+		CHECK(names_asked_of(advance(), 0).empty() && nodes_asked_for(advance(), first).empty(),
+			std::to_string(k));
+	int intervals = 0;
+	while (intervals < 100 && nodes_asked_for(advance(false), first) != std::vector<int32_t>{ 2 })
+		intervals++;
+	CHECK(intervals > 0 && intervals < 100, std::format("node 2 asked after {} retry intervals", intervals));
 	fixture.receive_answer(2, first, false);
 	for (int k = 0; k < 3; k++)
 		CHECK(names_asked_of(advance(), 0) == std::set<ValueName>{ first }, std::to_string(k));

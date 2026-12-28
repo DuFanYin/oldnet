@@ -110,8 +110,10 @@ KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_to_leave_ask_with(
 	return preference;
 }
 
-// The node asked now or the counterpart, if it will produce the value soon. Else the producer whose log is closest
-// behind the value, if the logs are ordered (Holders::visit_lagging_producers). Else the best of the nearby candidates.
+// The node asked now or the counterpart, if it will produce the value soon. Else, for a value that every node of a
+// stage logs, the first node that will produce it soon, going round the producing stage from this node's own place, and
+// if there is none nearby, the producer whose log is closest behind the value (Holders::visit_producers). Else the best
+// of the nearby candidates.
 KeptAskFetcher::PreferredProducer KeptAskFetcher::find_producer(
 	const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
@@ -129,11 +131,15 @@ KeptAskFetcher::PreferredProducer KeptAskFetcher::find_producer(
 	consider(fetch.counterpart());
 	if (best.preference == ProducerPreference::soon)
 		return best;
+	// Going round, only a node that will produce the value soon ends the search. Among the lagging logs that
+	// follow, as before, the first that will produce it at all does.
+	uint32_t visited = 0;
 	const auto is_found_with = [&](int32_t node) {
 		consider(node);
-		return best.preference >= ProducerPreference::later;
+		const bool is_going_round = visited++ < (uint32_t)Holders::max_candidates_looked_at;
+		return best.preference >= (is_going_round ? ProducerPreference::soon : ProducerPreference::later);
 	};
-	if (!missing_value.is_for_log && holders.visit_lagging_producers(missing_value.name, is_found_with))
+	if (!missing_value.is_for_log && holders.visit_producers(missing_value, is_found_with))
 		return best;
 	CandidateChoice choice(fetch.asked_node(), fetch.counterpart());
 	for (int32_t node : holders.candidates_from_own_offset(missing_value))

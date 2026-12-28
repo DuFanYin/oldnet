@@ -1,6 +1,7 @@
 // Tests of which node is asked for a missing value (protocol/exchange/fetch_target.h).
 #include <algorithm>
 #include <cstdint>
+#include <format>
 #include <map>
 #include <set>
 #include <vector>
@@ -345,4 +346,47 @@ TEST(fetch_target_is_one_of_as_many_nodes_as_the_downlink_takes)
 	weights_table.replace_all({ first });
 	const int32_t holder = moment.choose_target(first, *weights_table.find(first.name)).node;
 	CHECK(holder >= 3 && holder < 21);
+}
+
+// The counterpart does not have the value yet, and the other nodes of its stage do. While the counterpart will produce
+// the value within fetch_ahead_steps, none of the others is asked: the value is on its way, and every node that knows
+// a node ahead of the others would ask that one. If the counterpart is further behind, a node that has the value is
+// asked at once. A node that the value is already asked from as a holder stays the node asked.
+TEST(fetch_target_is_no_other_holder_while_the_counterpart_will_produce_the_value_soon)
+{
+	const int shards_per_stage = 4, nodes = 16;  // two nodes a shard, eight a stage
+	const Layout layout = make_block_layout(2, shards_per_stage, nodes, 1);
+	const int32_t asker = shards_per_stage, step = 3;  // the first node of stage 1
+	const auto choose = [&](int32_t counterpart_step, int32_t node_asked_as_holder) {
+		World world(nodes, shards_per_stage, asker);
+		const MissingValue missing_value{ stage_output_name(world.request, 0, step) };
+		const int32_t counterpart =
+			AskerAt(world, 100, layout.home_shard(asker)).holders.counterpart(missing_value);
+		CHECK(counterpart != no_node && layout.stage(layout.home_shard(counterpart)) == 0);
+		for (int32_t node = 0; node < nodes; node++) {
+			if (node == asker)
+				continue;
+			world.log_step = node == counterpart ? counterpart_step : step;
+			world.receive_record(node, layout.home_shard(node), world.log_step, 150, 200);
+		}
+		FetchTable table;
+		table.replace_all({ missing_value });
+		FetchState &fetch = *table.find(missing_value.name);
+		if (node_asked_as_holder != no_node)
+			ask_node(table, fetch, node_asked_as_holder, 205);
+		AskerAt at(world, 210, layout.home_shard(asker));
+		const FetchTarget target = at.choose_target(missing_value, fetch);
+		return std::pair{ target, counterpart };
+	};
+	for (const int32_t counterpart_step : { step - 1, step - fetch_ahead_steps }) {
+		const auto [target, counterpart] = choose(counterpart_step, no_node);
+		CHECK(target.node == counterpart && target.role == TargetRole::candidate,
+			std::format("counterpart at step {}: node {} is asked", counterpart_step, target.node));
+	}
+	const auto [target, counterpart] = choose(step - fetch_ahead_steps - 1, no_node);
+	CHECK(target.role == TargetRole::holder && target.node != counterpart &&
+			layout.stage(layout.home_shard(target.node)) == 0,
+		std::format("counterpart far behind: node {} is asked", target.node));
+	const int32_t other = counterpart == 0 ? 1 : 0;
+	CHECK(choose(step - 1, other).first == FetchTarget(other, TargetRole::holder));
 }

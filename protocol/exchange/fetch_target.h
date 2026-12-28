@@ -37,9 +37,15 @@ struct FetchTarget {
 //   (Holders::choose_holder);
 // - another known holder.
 //
+// is_due_soon: the value comes without a holder being asked. Its counterpart will produce it soon
+// (Holders::will_counterpart_produce_soon), or it is a sum that this node adds up and all its partial sums are expected
+// (FetchTable::are_partial_sums_expected). Then no holder is chosen, unless the value is being asked from one already:
+// asking another node that has it first would bring the value twice, and every node that knows a node ahead of the
+// others would ask that one node, whose link up then serves them before the nodes it is the counterpart of.
+//
 // If likely_holder said it has the value, only that node is considered (MissingValue::only_from_likely_holder). A value
 // that needs a slot is asked only from a node that has one or can get one.
-FetchTarget choose_provider(
-	const Holders &holders, const MissingValue &missing_value, const FetchState &fetch, uint64_t now);
+FetchTarget choose_provider(const Holders &holders, const MissingValue &missing_value, const FetchState &fetch,
+	bool is_due_soon, uint64_t now);
 
 }  // namespace protocol

@@ -108,6 +108,20 @@ bool Holders::holds(int32_t endpoint, const PeerRecord &peer, const ValueName &n
 	return lane_record && env_.graph.holds(endpoint, peer.node_record, *lane_record, name);
 }
 
+bool Holders::will_counterpart_produce_soon(
+	const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
+{
+	const int32_t node = fetch.counterpart();
+	if (node == no_node || fetch.is_skipped(node) || fetch.is_counterpart_unresponsive())
+		return false;
+	const PeerRecord *peer = peer_records_.find_fresh_and_responsive(node, now);
+	if (!peer)
+		return false;
+	const ValueName &name = missing_value.name;
+	const LaneRecord *lane_record = name.request ? find_lane_record(*peer, name.request, now) : &not_started_record;
+	return lane_record && env_.graph.will_produce_soon(node, peer->node_record, *lane_record, name);
+}
+
 const LaneRecord *Holders::find_lane_record(const PeerRecord &peer, const RequestId &request, uint64_t now) const
 {
 	return peer_records_.is_fresh(peer, now) && peer.lane.request == request ? &peer.lane.record : nullptr;
@@ -176,10 +190,10 @@ uint32_t Holders::rotation_offset(const MissingValue &missing_value) const
 	return place_in_stage().position_in_stage + places_after(missing_value);
 }
 
-int32_t Holders::own_start_node(const MissingValue &missing_value, int stage) const
+int32_t Holders::home_node_after_own_place(const MissingValue &missing_value, int stage, uint32_t places) const
 {
 	const Candidates::ShardRange shards{ .first = stage * env_.layout.P, .end = (stage + 1) * env_.layout.P };
-	return placement_.home_node_at(shards, place_in_stage(), places_after(missing_value));
+	return placement_.home_node_at(shards, place_in_stage(), places_after(missing_value) + places);
 }
 
 int32_t Holders::counterpart(const MissingValue &missing_value) const
@@ -285,9 +299,12 @@ int32_t Holders::choose_unlogged_holder(const MissingValue &missing_value, const
 	return choice.choose(rotation_offset(missing_value), asked_count).node;
 }
 
-// For a value that every node of a stage logs. Logs that just reached the step are taken first: the farthest nodes are
-// left for askers that are behind and can ask nobody else. Values that no step waits for are spread as in
-// choose_unlogged_holder.
+// For a value that every node of a stage logs. The asker goes round the stage's home nodes from its own place and takes
+// the first that can provide the value: askers at different places take different nodes, and a node is taken by no
+// more askers than there are nodes in a row before it that cannot provide. How far a node's log is does not count: by
+// that every asker would choose the same node, and the node, slowed by all of them, would be chosen all the more. Only
+// if none of the max_candidates_looked_at nodes it looks at can provide does it take one by the order of the logs
+// (PeerLogProgress::find_holder). Values that no step waits for are spread as in choose_unlogged_holder.
 //
 // If any node can provide the value by its record, this finds one: only the producing and the consuming stage log it.
 int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const Graph::SharedLogStages &stages,
@@ -315,8 +332,14 @@ int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const G
 	for (int stage : { first_stage, second_stage }) {
 		if (stage == no_stage)
 			continue;
+		const int32_t step = missing_value.name.step;
+		for (uint32_t places = 0; places < (uint32_t)max_candidates_looked_at; places++) {
+			const int32_t node = home_node_after_own_place(missing_value, stage, places);
+			if (log_progress_.has_step(node, stage, step) && is_new_provider(node))
+				return node;
+		}
 		const int32_t node = log_progress_.find_holder(
-			stage, missing_value.name.step, own_start_node(missing_value, stage), is_new_provider);
+			stage, step, rotation_offset(missing_value), (size_t)max_candidates_looked_at, is_new_provider);
 		if (node != no_node)
 			return node;
 	}

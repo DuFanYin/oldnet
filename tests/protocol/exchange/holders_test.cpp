@@ -154,6 +154,36 @@ TEST(holders_askers_of_a_logged_value_each_start_at_another_node)
 		}
 }
 
+// The second node of each shard of the producing stage is behind the value. The askers whose counterparts are behind do
+// not all take one node: each node that has the value is asked by the asker it is the counterpart of and by one more.
+TEST(holders_askers_whose_counterparts_are_behind_take_different_nodes)
+{
+	const int shards_per_stage = 4, nodes = 16;  // two nodes a shard, eight a stage
+	const Layout layout = make_block_layout(2, shards_per_stage, nodes, 1);
+	std::map<int32_t, int> asked_counts;  // how many asked each node
+	for (int32_t asker = 0; asker < nodes; asker++) {
+		if (layout.stage(layout.home_shard(asker)) != 1)
+			continue;
+		World world(nodes, shards_per_stage, asker);
+		for (int32_t node = 0; node < nodes; node++) {
+			if (node == asker)
+				continue;
+			const bool is_behind = layout.stage(layout.home_shard(node)) == 0 && node >= layout.S;
+			world.log_step = is_behind ? 1 : 3;
+			world.receive_record(node, layout.home_shard(node), world.log_step, 150, 200);
+		}
+		const MissingValue missing_value{ stage_output_name(world.request, 0, 3) };
+		const AskerAt at(world, 210, layout.home_shard(asker));
+		const int32_t node = at.holders.choose_holder(missing_value, FetchState(), 210);
+		CHECK(node != no_node && layout.stage(layout.home_shard(node)) == 0 && node < layout.S,
+			std::format("asker {} takes node {}", asker, node));
+		asked_counts[node]++;
+	}
+	CHECK(asked_counts.size() == 4, std::format("{} nodes asked", asked_counts.size()));
+	for (const auto &[node, count] : asked_counts)
+		CHECK(count == 2, std::format("node {} is asked by {}", node, count));
+}
+
 TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 {
 	uint32_t random_state = 4321;
@@ -168,25 +198,31 @@ TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 		positions[(size_t)node] = { (int)draw_below(stages + 1) - 1, (int32_t)draw_below(9) - 1 };
 		log_progress.set_progress(node, positions[(size_t)node].first, positions[(size_t)node].second);
 		const int stage = (int)draw_below(stages);
-		const int32_t step = (int32_t)draw_below(9), first_node = (int32_t)draw_below(nodes),
-			      excluded = (int32_t)draw_below(nodes);
+		const int32_t step = (int32_t)draw_below(9), excluded = (int32_t)draw_below(nodes);
+		const uint32_t offset = draw_below(100);
+		const size_t limit = 1 + draw_below(6);
 		const auto is_suitable = [&](int32_t other) { return other % 3 != excluded % 3; };
 		int32_t max_step = no_step;
-		std::pair<std::tuple<int32_t, bool, int32_t>, int32_t> holder{ { INT32_MAX, false, 0 }, -1 };
+		std::vector<std::pair<int32_t, int32_t>> holders;  // the step of the log, the node
 		std::pair<std::pair<int32_t, int32_t>, int32_t> closest_behind{ { INT32_MIN, 0 }, -1 };
 		for (int32_t other = 0; other < nodes; other++) {
 			const auto &[other_stage, other_step] = positions[(size_t)other];
 			if (other_stage != stage)
 				continue;
 			max_step = std::max(max_step, other_step);
-			// The nearest log first; of equally far ones, those with an id before `first_node` last.
 			if (is_suitable(other) && other_step >= step)
-				holder = std::min(holder, { { other_step, other < first_node, other }, other });
+				holders.push_back({ other_step, other });
+			CHECK(log_progress.has_step(other, stage, step) == (other_step >= step),
+				std::format("after {} changes, node {}", iteration, other));
 			if (is_suitable(other) && other_step < step)
 				closest_behind = std::max(closest_behind, { { other_step, other }, other });
 		}
+		// Of the `limit` nearest logs, by step and then by id, the one at `offset` modulo their number.
+		std::sort(holders.begin(), holders.end());
+		holders.resize(std::min(holders.size(), limit));
+		const int32_t holder = holders.empty() ? -1 : holders[offset % holders.size()].second;
 		CHECK(log_progress.max_step(stage) == max_step &&
-				log_progress.find_holder(stage, step, first_node, is_suitable) == holder.second &&
+				log_progress.find_holder(stage, step, offset, limit, is_suitable) == holder &&
 				log_progress.find_closest_behind(stage, step, is_suitable) == closest_behind.second,
 			std::format("after {} changes", iteration));
 	}
