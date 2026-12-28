@@ -3,6 +3,7 @@
 #include "runtime/emulated/compute_device.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -448,7 +449,9 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
 	std::vector<char> junk(64 << 20);
-	// Returns the instructions of each op. The host's caches may hold something else before it.
+	// Returns the instructions of each op, in an array: ggml allocates memory for every op, and how many
+	// instructions that takes depends on how the heap was used before. So every run uses it in the same way. The
+	// host's caches may hold something else before it.
 	const auto run = [&](bool takes_the_caches) {
 		trace.clear();
 		if (takes_the_caches)
@@ -456,9 +459,10 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 		small.device.begin_step();
 		small.device.compute(backend, graph, 8);
 		CHECK(trace.size() == 4);
-		std::vector<uint64_t> instructions;
-		for (const OpTrace &op : trace) {
-			instructions.push_back(op.instructions);
+		std::array<uint64_t, 4> instructions;
+		for (size_t i = 0; i < 4; i++) {
+			const OpTrace &op = trace[i];
+			instructions[i] = op.instructions;
 			if (op.op == GGML_OP_RESHAPE) {
 				CHECK(op.device_ns == 300);
 				continue;
@@ -472,20 +476,9 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 	};
 	run(false);  // ggml does some work once
 	CHECK(ggml_get_f32_1d(sum, 0) == 3);
-	// An op retires as many instructions whether the caches were taken or not. The counter adds a few of its own.
-	std::vector<uint64_t> fewest(4, UINT64_MAX), fewest_after_junk(4, UINT64_MAX);
-	CHECK(tests::is_once_undisturbed([&] {
-		const std::vector<uint64_t> as_it_is = run(false), after_junk = run(true);
-		bool are_same = true;
-		for (size_t i = 0; i < 4; i++) {
-			fewest[i] = std::min(fewest[i], as_it_is[i]);
-			fewest_after_junk[i] = std::min(fewest_after_junk[i], after_junk[i]);
-			are_same = are_same &&
-				std::max(fewest[i], fewest_after_junk[i]) - std::min(fewest[i], fewest_after_junk[i]) <=
-					32;
-		}
-		return are_same;
-	}));
+	// An op retires as many instructions whether the caches were taken or not. Now and then more are counted: one
+	// for an interrupt, and some when the kernel sets the clock while it is read beside the op.
+	CHECK(tests::is_once_undisturbed([&] { return run(false) == run(true); }));
 	ggml_backend_free(backend);
 	ggml_free(context);
 }
