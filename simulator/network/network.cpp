@@ -17,6 +17,10 @@ namespace {
 constexpr uint64_t loss_stream = 0x6c6f730000ULL;
 constexpr uint64_t network_stream = 0x6e65740000ULL;
 
+// Of the packets that a datagram is lost by (NetworkConfig::mtu).
+constexpr int ip_header_bytes = 20;
+constexpr size_t udp_header_bytes = 8;
+
 }  // namespace
 
 Network::Network(const Layout &layout, const NetworkConfig &network_config, EventQueue &events, EndpointHost &hosts,
@@ -82,10 +86,10 @@ bool Network::draw_packet_loss(int from, uint64_t at)
 
 bool Network::draw_loss(int from, size_t bytes, uint64_t at)
 {
-	const size_t packet_bytes = (size_t)(config.mtu - 20);                 // without its IP header
-	const size_t packets = (8 + bytes + packet_bytes - 1) / packet_bytes;  // 8: the UDP header (first packet)
+	const size_t packet_bytes = (size_t)(config.mtu - ip_header_bytes);
+	const size_t packet_count = (udp_header_bytes + bytes + packet_bytes - 1) / packet_bytes;
 	bool is_lost = false;
-	for (size_t i = 0; i < packets; i++)
+	for (size_t packet = 0; packet < packet_count; packet++)
 		is_lost = draw_packet_loss(from, at) || is_lost;
 	return is_lost;
 }

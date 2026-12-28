@@ -52,10 +52,12 @@ def main():
     facts.say("round_trip_ms", f"{there_and_back * 1e3:.0f}", f"at most an ask again, {A * 1e3:.0f}")
     assert there_and_back <= A
     facts.say("datagram_ms", f"{link.datagram_s() * 1e3:.2f}", "a datagram on the link up: two answers compared apart")
-    w = token_time.target()
+    inputs = token_time.target()
     chunk = int(p.settings["chunk_len"])
     for key, tokens in (("token", 1), ("chunk", chunk)):
-        facts.say(f"step_{key}_link_up_s", f"{token_time.uplink_ms(w, tokens) / 1e3:.2f}", "a step's values, a node")
+        facts.say(
+            f"step_{key}_link_up_s", f"{token_time.step_uplink_ms(inputs, tokens) / 1e3:.2f}", "a step's values, a node"
+        )
     facts.say("makers_round_most", f"{F // A:.0f}", "nodes a shard, an ask each, within F")
 
 

@@ -41,16 +41,9 @@ Loop::Loop()
 	: epoll_(epoll_create1(EPOLL_CLOEXEC)),
 	  wakeup_fd_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC))
 {
-	if (epoll_ < 0 || wakeup_fd_ < 0)
+	if (!epoll_.is_open() || !wakeup_fd_.is_open())
 		throw_errno("making it");
-	add_to_epoll(wakeup_fd_);
-}
-
-Loop::~Loop()
-{
-	for (const int file : { signal_fd_, wakeup_fd_, epoll_ })
-		if (file >= 0)
-			close(file);
+	add_to_epoll(wakeup_fd_.number());
 }
 
 void Loop::add_to_epoll(int file)
@@ -58,7 +51,7 @@ void Loop::add_to_epoll(int file)
 	epoll_event event{};
 	event.events = EPOLLIN | EPOLLET;
 	event.data.fd = file;
-	if (epoll_ctl(epoll_, EPOLL_CTL_ADD, file, &event) != 0)
+	if (epoll_ctl(epoll_.number(), EPOLL_CTL_ADD, file, &event) != 0)
 		throw_errno("adding to its epoll");
 }
 
@@ -70,17 +63,17 @@ void Loop::post(std::move_only_function<void()> function)
 		has_posted_.store(true, std::memory_order_release);
 	}
 	const uint64_t one = 1;
-	(void)!write(wakeup_fd_, &one, sizeof(one));
+	(void)!write(wakeup_fd_.number(), &one, sizeof(one));
 }
 
 void Loop::on_signal(std::function<void(int)> callback)
 {
 	sigset_t blocked;
 	pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
-	signal_fd_ = signalfd(-1, &blocked, SFD_NONBLOCK | SFD_CLOEXEC);
-	if (signal_fd_ < 0)
+	signal_fd_ = common::FileDescriptor(signalfd(-1, &blocked, SFD_NONBLOCK | SFD_CLOEXEC));
+	if (!signal_fd_.is_open())
 		throw_errno("signalfd");
-	add_to_epoll(signal_fd_);
+	add_to_epoll(signal_fd_.number());
 	on_signal_ = std::move(callback);
 }
 
@@ -95,7 +88,7 @@ void Loop::read_again(int socket, uint64_t t) { sockets_.at(socket).read_at = t;
 void Loop::unwatch(int socket)
 {
 	if (sockets_.erase(socket) > 0)
-		epoll_ctl(epoll_, EPOLL_CTL_DEL, socket, nullptr);
+		epoll_ctl(epoll_.number(), EPOLL_CTL_DEL, socket, nullptr);
 }
 
 void Loop::run(uint64_t tick_interval, const std::function<void()> &tick)
@@ -131,18 +124,18 @@ std::vector<int> Loop::wait_for_events(uint64_t until)
 	const uint64_t wait_ns = until > now ? host_duration(until - now) : 0;
 	const timespec timeout{ (time_t)(wait_ns / 1000000000), (long)(wait_ns % 1000000000) };
 	epoll_event events[max_events];
-	const int count = epoll_pwait2(epoll_, events, max_events, &timeout, nullptr);
+	const int count = epoll_pwait2(epoll_.number(), events, max_events, &timeout, nullptr);
 	if (count < 0 && errno != EINTR)
 		throw_errno("epoll");
 	std::vector<int> signals;
 	for (int i = 0; i < count; i++) {
 		const int file = events[i].data.fd;
-		if (file == wakeup_fd_) {
+		if (file == wakeup_fd_.number()) {
 			uint64_t posts;
-			(void)!read(wakeup_fd_, &posts, sizeof(posts));
-		} else if (file == signal_fd_) {
+			(void)!read(wakeup_fd_.number(), &posts, sizeof(posts));
+		} else if (file == signal_fd_.number()) {
 			signalfd_siginfo info;
-			while (read(signal_fd_, &info, sizeof(info)) == (ssize_t)sizeof(info))
+			while (read(signal_fd_.number(), &info, sizeof(info)) == (ssize_t)sizeof(info))
 				signals.push_back((int)info.ssi_signo);
 		} else if (Watched &watched = sockets_.at(file); watched.read_at == never)
 			watched.read_at = 0;  // (one that is to read again later reads this then too)

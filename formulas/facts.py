@@ -5,7 +5,7 @@
                            an input (what simulate --profile takes)
   the model's data         simulator/profiles/qwen4-20x16-data.txt: what a node of the layout holds (the planning's);
                            qwen4-40x4-data.txt: ... of the other layout weighed, for its memory alone
-  the device, the network  model-info --device duo256m (device/spec.h, device/network.h)
+  the device, the network  device-info --device duo256m (device/spec.h, device/network.h)
   the plan                 plan (planning/main.cpp): the settings, the datagram's sizes, a node's memory item by item,
                            the steps that fit, the numbers chosen against their conditions; of any number of nodes
   the survival odds        survival-odds (formulas/survival_odds.cpp)
@@ -86,7 +86,7 @@ def device():
     """The compute node's facts as a run's plan has them: core (ns in, ns out, ps an instruction, instructions a
     message), storage_mbs, storage_ms, memory (MiB), link_* (the network's spec)."""
     d = {}
-    for line in program("model-info", "--device", DEVICE).splitlines():
+    for line in program("device-info", "--device", DEVICE).splitlines():
         key, *v = line.split()
         d[key] = [float(x) for x in v] if len(v) > 1 else float(v[0])
     return d
@@ -108,29 +108,19 @@ def core_ms(instructions):
 
 
 class Plan:
-    """What plan prints, parsed: settings, format, conditions (dicts of numbers); stages (a stage's items, MiB, each by
-    the name the header gives its column: weights, kv_cache, ... running, loading, peak; the parts in brackets aside);
-    tables_gib (by stage, the tables a storage holds of it); numbers (what follows of the numbers chosen, by name:
-    planning::Numbers::figures)."""
+    """What plan prints for programs (planning/main.cpp), dicts of numbers by name: settings, format, conditions;
+    numbers (its figures: what follows of the numbers chosen, planning::Numbers::figures); stages, one a stage (its
+    items in bytes: weights, kv_cache, .. running, loading, peak; and tables, which a storage holds of it)."""
 
     def __init__(self, text):
-        self.text = text
-        self.stages = []
-        self.tables_gib = []
-        self.numbers = {}
-        names = None
+        said = {}
         for line in text.splitlines():
-            words = line.split()
-            if line.startswith("# stage "):
-                names = [w.split("(")[0] for w in line[2:].split(";")[0].split() if not w.startswith(("(", "+"))]
-            elif words[0] in ("settings:", "format:", "conditions:", "figures:"):
-                read = {k: float(v) for k, v in zip(words[1::2], words[2::2], strict=True)}
-                setattr(self, "numbers" if words[0] == "figures:" else words[0][:-1], read)
-            elif words[0] == "stage":
-                self.tables_gib.append(float(words[-1]))
-                v = [w for w in words if not (w.startswith("(") or w.endswith(")"))]
-                s = dict(zip(names, v[1:], strict=False))
-                self.stages.append({k: float(x) for k, x in s.items() if k not in ("stage", "layers")})
+            name, _, rest = line.partition(": ")
+            if name in ("settings", "format", "conditions", "figures", "stage_bytes"):
+                words = rest.split()
+                said.setdefault(name, []).append({k: float(v) for k, v in zip(words[::2], words[1::2], strict=True)})
+        [self.settings], [self.format], [self.conditions] = said["settings"], said["format"], said["conditions"]
+        [self.numbers], self.stages = said["figures"], said["stage_bytes"]
 
     def heaviest(self):
         return max(self.stages, key=lambda s: s["peak"])
@@ -154,10 +144,16 @@ def plan(k=1, extra_nodes=0, shards_per_node=SHARDS_PER_NODE, sets=(), core=None
 # ---- the survival odds
 
 
+def odds_of_each(N, C, killed):
+    """{K: the probability that the requests finish with K of N nodes killed at once, each storing C shards}, for each K
+    of `killed`."""
+    lines = [line.split() for line in program("survival-odds", "--odds", N, C, *killed).splitlines()]
+    return {int(K): float(p) for K, p in lines}
+
+
 def odds(N, C, K):
-    """The probability that the requests finish with K of N nodes killed at once, each storing C shards."""
-    out = program("survival-odds", "--odds", N, C, K)
-    return float(out.split()[-1])
+    """The same for one K."""
+    return odds_of_each(N, C, [K])[K]
 
 
 def max_killed(N, C, p):

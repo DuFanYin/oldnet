@@ -53,7 +53,6 @@ public:
 	{
 		waiting_.emplace(Key{ .point = point, .nth = nth }, std::move(then));
 	}
-	Then on_every_moment;  // if set
 
 	// A node's state over one input. is_put_off: the request it computed before is still in its queue, behind the
 	// one it computes now.
@@ -63,18 +62,21 @@ public:
 	void record_tokens(size_t count_before, size_t count_now, size_t asked_count);
 	int count_of(Decision decision) const;  // made so far
 
+	Then on_every_moment;  // if set
+
 private:
 	struct Key {
 		DecisionPoint point;
 		int nth;
 		auto operator<=>(const Key &) const = default;
 	};
+	void record_moment(const Moment &moment);
+
 	std::multimap<Key, Then> waiting_;
 	std::map<DecisionPoint, int> count_;
 	std::set<protocol::RequestId> begun_;
 	// Each request put off, with the one computed instead.
 	std::set<std::pair<protocol::RequestId, protocol::RequestId>> put_off_;
-	void record_moment(const Moment &moment);
 };
 
 }  // namespace simulator

@@ -7,7 +7,7 @@
 
 namespace model {
 
-LayerCache layer_cache(ggml_context *ctx, const Hparams &hl, int il, int n_cells)
+LayerCache layer_cache(ggml_context *ctx, const ShardHparams &hl, int il, int n_cells)
 {
 	LayerCache s;
 	if (hl.is_recurrent(il)) {
@@ -31,10 +31,10 @@ void KvCache::init(const Model &m, ggml_backend_t be, int n_ctx_)
 {
 	static std::atomic<uint64_t> next{ 1 };
 	id = next++;
-	const Hparams &hp = m.shard.shard_hparams;  // this node's share of the heads
+	const ModelShard &shard = m.shard();
+	const ShardHparams &hp = shard.shard_hparams;  // this node's share of the heads
 	n_ctx = kv_cache_cells(n_ctx_);
-	const ShardKey of = m.shard.key();
-	ggml_init_params ip = { ggml_tensor_overhead() * (LayerCache::max_tensors * (of.last - of.first + 1) + 1),
+	ggml_init_params ip = { ggml_tensor_overhead() * (LayerCache::max_tensors * (shard.last - shard.first + 1) + 1),
 		nullptr, true };
 	ctx = ggml_init(ip);
 	conv.assign(hp.n_layer, nullptr);
@@ -43,7 +43,7 @@ void KvCache::init(const Model &m, ggml_backend_t be, int n_ctx_)
 	v.assign(hp.n_layer, nullptr);
 	idx_raw.assign(hp.n_layer, nullptr);
 	idx_pool.assign(hp.n_layer, nullptr);
-	for (int il = of.first; il <= of.last; il++) {
+	for (int il = shard.first; il <= shard.last; il++) {
 		const LayerCache ls = layer_cache(ctx, hp, il, n_ctx);
 		conv[il] = ls.conv;
 		ssm[il] = ls.ssm;

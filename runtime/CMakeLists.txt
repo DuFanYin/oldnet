@@ -14,5 +14,8 @@ target_link_libraries(emulated PUBLIC node)
 
 add_executable(compute-node node/node.cpp)
 target_link_libraries(compute-node PRIVATE emulated)
+# model-info: what a model holds, and what a node of a layout holds of it, by a real node's budget
+add_executable(model-info node/model_info.cpp)
+target_link_libraries(model-info PRIVATE node)
 add_executable(requester requester/requester.cpp)
 target_link_libraries(requester PRIVATE runtime)

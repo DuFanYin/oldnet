@@ -5,6 +5,6 @@
 namespace simulator {
 
 SimulateOptions random_options(const SimulateOptions &base, int seed);  // the run of this seed
-int random_runs(const SimulateOptions &base);                           // 0: every run passed
+int run_random_seeds(const SimulateOptions &base);                      // 0: every run passed
 
 }  // namespace simulator

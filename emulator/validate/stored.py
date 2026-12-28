@@ -1,13 +1,13 @@
-"""The nodes' storage (python -m emulator.validate storage): a memory file system each, emulator/storage.py."""
-from emulator import cgroup, launch
-from emulator import storage as storages
-from emulator.config import nodes_config
-from emulator.host import keyed
+"""The nodes' storage (python -m emulator.validate storage): a memory file system each, emulator/kernel/storage.py."""
+from emulator.cluster.config import nodes_config
+from emulator.host.facts import keyed
+from emulator.host.this_host import CORES2_BOTH
+from emulator.kernel import cgroup, launch
+from emulator.kernel import storage as storages
 from emulator.lifecycle import emulated
 
 MIB = 1 << 20
 MEMORY, EACH = 64, 16       # a node's memory and its storage, MiB
-CPUS = "2-3,34-35"
 
 
 def storage(t):
@@ -15,7 +15,7 @@ def storage(t):
     refuses its node's writes and no other's; its pages are its node's cgroup's, whose limit is the node's memory and
     its storage; what the emulator starts is the first killed when the container is out of memory; nothing is left
     mounted once it is down"""
-    cfg = nodes_config("stored4", 4, {"cpu": 1, "memory": f"{MEMORY}M"}, t.cpus or CPUS,
+    cfg = nodes_config("stored4", 4, {"cpu": 1, "memory": f"{MEMORY}M"}, t.cpus or CORES2_BOTH,
                        storage={"dir": str(t.out / "storage"), "each": f"{EACH}M"})
     bad = []
 
@@ -24,8 +24,8 @@ def storage(t):
             bad.append(what)
 
     with emulated(t, cfg) as emu:
-        nodes = emu.cluster["nodes"]
-        cg = {n["id"]: cgroup.NODES / n["ns"] for n in nodes}
+        nodes = emu.cluster.nodes
+        cg = {n.id: cgroup.NODES / n.ns for n in nodes}
 
         def shmem(i):
             return keyed(cg[i] / "memory.stat")["shmem"]
@@ -41,15 +41,15 @@ def storage(t):
         # each node's: mounted where the cluster says, of its size; and the process the first to be killed
         seen = {}
         for n in nodes:
-            _, out = sh(n["id"], f"cat /proc/self/oom_score_adj; df --output=size -B1 {n['storage']} | tail -1; "
-                                 f"findmnt -n -o SOURCE {n['storage']}", "where")
-            seen[n["id"]] = out
-            check(out == ["1000", str(EACH * MIB), storages.SOURCE], f"node {n['id']}: {out}")
+            _, out = sh(n.id, f"cat /proc/self/oom_score_adj; df --output=size -B1 {n.storage} | tail -1; "
+                                 f"findmnt -n -o SOURCE {n.storage}", "where")
+            seen[n.id] = out
+            check(out == ["1000", str(EACH * MIB), storages.SOURCE], f"node {n.id}: {out}")
         t.log(f"== where: {len(nodes)} nodes, each oom_score_adj, its storage's bytes and source: "
               f"{sorted(set(map(tuple, seen.values())))}")
 
         # what a process wrote is there for the next, and is counted in its node's cgroup alone
-        d = {n["id"]: n["storage"] for n in nodes}
+        d = {n.id: n.storage for n in nodes}
         rc_w, _ = sh(1, f"dd if=/dev/zero of={d[1]}/a bs=1M count=4 conv=fdatasync 2>/dev/null", "write")
         rc_r, size = sh(1, f"wc -c < {d[1]}/a", "read")
         counted = {i: shmem(i) for i in cg}

@@ -13,7 +13,7 @@ requires = ["uv_build>=0.13.7,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["common", "emulator", "experiments"]
+module-name = ["common", "emulator", "experiments", "formulas"]
 module-root = ""
 
 [tool.uv]
@@ -35,5 +35,9 @@ line-length = 120
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
 
+# (a formula as short as its name is a lambda)
+[tool.ruff.lint.per-file-ignores]
+"formulas/*" = ["E731"]
+
 [tool.ruff.lint.isort]
-known-first-party = ["common", "emulator", "experiments"]
+known-first-party = ["common", "emulator", "experiments", "formulas"]

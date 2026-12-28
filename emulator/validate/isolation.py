@@ -1,9 +1,12 @@
 """The nodes' isolation: cgroup, CPUs, memory, scheduler slice (python -m emulator.validate isolation)."""
 import subprocess
+from dataclasses import replace
 
-from emulator import cgroup, launch
-from emulator.config import wan32
-from emulator.host import CCD0, keyed, parse_list
+from common.ranges import parse_list
+from emulator.cluster.config import wan32
+from emulator.host.facts import keyed
+from emulator.host.this_host import CCD0
+from emulator.kernel import cgroup, launch
 from emulator.lifecycle import emulated
 
 
@@ -12,26 +15,26 @@ def isolation(t):
     other node is; the slice launch sets is the one the process runs with; RuntimeError if any is not so"""
     with emulated(t, wan32(cpus=t.cpus or CCD0)) as emu:
         cluster = emu.cluster
-        nodes = cluster["nodes"]
-        res = emu.run_nodes(t, {n["id"]: ["sh", "-c", "cat /proc/self/cgroup; nproc; "
+        nodes = cluster.nodes
+        res = emu.run_nodes(t, {n.id: ["sh", "-c", "cat /proc/self/cgroup; nproc; "
                                           "grep Cpus_allowed_list /proc/self/status"] for n in nodes},
                         "where", parse=False)
         bad = []
         for n in nodes:
-            lines = res[n["id"]].split()
+            lines = res[n.id].split()
             cg, cpus = lines[0], lines[-1]
-            want_cg = f"0::/{cgroup.NODES.relative_to(cgroup.CG)}/{n['ns']}"
-            if cg != want_cg or parse_list(cpus) != parse_list(n["cpus"]):
-                bad.append(f"{n['ns']}: {cg} on {cpus}, want {n['cpus']}")
+            want_cg = f"0::/{cgroup.NODES.relative_to(cgroup.CG)}/{n.ns}"
+            if cg != want_cg or parse_list(cpus) != parse_list(n.cpus):
+                bad.append(f"{n.ns}: {cg} on {cpus}, want {n.cpus}")
         t.log(f"== placement: {len(nodes)} nodes, {len(bad)} wrong" + "".join("\n  " + b for b in bad))
         t.data["placement_wrong"] = bad
 
         # memory: one node allocates half a GiB more than its memory.max
         victim, other = 1, 0
-        limit = int((cgroup.NODES / nodes[victim]["ns"] / "memory.max").read_text())
+        limit = int((cgroup.NODES / nodes[victim].ns / "memory.max").read_text())
 
         def ooms():
-            return {n["id"]: keyed(cgroup.NODES / n["ns"] / "memory.events")["oom_kill"] for n in nodes}
+            return {n.id: keyed(cgroup.NODES / n.ns / "memory.events")["oom_kill"] for n in nodes}
         before = ooms()
         p = emu.spawn(t, victim, ["python3", "-c", f"a = bytearray({limit + (512 << 20)}); print('allocated')"],
                   "oom")
@@ -46,7 +49,7 @@ def isolation(t):
         # slice: what launch -s sets is what the process runs with
         got = {}
         for s in (0, 300, 1000):
-            cluster_s = dict(cluster, cpu=dict(cluster["cpu"], slice_us=s))
+            cluster_s = replace(cluster, cpu=replace(cluster.cpu, slice_us=s))
             out = t.out / f"slice-{s}.out"
             with open(out, "w") as f:
                 subprocess.run(launch.argv(cluster_s, nodes[0], ["grep", "se.slice", "/proc/self/sched"]),

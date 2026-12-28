@@ -3,6 +3,7 @@
 // from the plan's lines (runtime/run_plan.h).
 #pragma once
 #include <cstdint>
+#include <expected>
 #include <map>
 #include <string>
 #include <unordered_set>
@@ -55,8 +56,8 @@ struct MatmulCosts {
 	// "products <columns> <experts a token> <ns of an op alone>", then a line a kind: "product <type> <buffer type>
 	// <row length> dense|experts", byte_ns, fixed_ns.
 	std::vector<std::string> plan_lines() const;
-	// False if these lines are not such a table: why says what is wrong.
-	bool parse(const std::vector<std::string> &lines, std::string &why);
+	// The table that such lines say, or what is wrong with them.
+	[[nodiscard]] static std::expected<MatmulCosts, std::string> parse(const std::vector<std::string> &lines);
 };
 
 // The other ops, and the work outside graphs: ns an instruction that they retire in user mode
@@ -72,7 +73,8 @@ struct OpCosts {
 	// "ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>", then a line a kind:
 	// "op <kind>" and its ns an instruction, by tokens from 1.
 	std::vector<std::string> plan_lines() const;
-	bool parse(const std::vector<std::string> &lines, std::string &why);
+	// The table that such lines say, or what is wrong with them.
+	[[nodiscard]] static std::expected<OpCosts, std::string> parse(const std::vector<std::string> &lines);
 };
 
 struct HostCosts {

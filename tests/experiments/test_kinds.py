@@ -6,9 +6,11 @@ nodes.
 import unittest
 from pathlib import Path
 
-from emulator import config
-from experiments.run import cli, kinds
-from experiments.run.procs import emulation_config
+from emulator.cluster.config import to_toml
+from experiments.run import kinds, options
+from experiments.run.host import NodeCpus
+from experiments.run.launchers import HostShare, emulated_places
+from experiments.run.plan_file import nominal_memory, plan_lines
 
 
 class Kinds(unittest.TestCase):
@@ -16,8 +18,8 @@ class Kinds(unittest.TestCase):
     DEVICE = {"pad": "pad 17 17 0.5", "core": "core 20000 10000 3200 7000"}
 
     def plan(self, *said):
-        a = cli.options([*self.ARGS, *said], checking=False)
-        return a, cli.plan_lines(a, Path("/run"))
+        o = options.parse([*self.ARGS, *said])
+        return o, plan_lines(o, Path("/run"), nominal_memory(o))
 
     def test_plan(self):
         """a line for each thing a kind has other than the nominal device, and its name on its nodes' lines; the other
@@ -43,17 +45,17 @@ class Kinds(unittest.TestCase):
                          ["pad 53 53 0.2"])
 
     def test_memory(self):
-        """each node's cgroup its kind's memory, whole MiB; the requesters' and the probe ends' the nominal device's;
-        a budget that asks what memory fits is told of none"""
-        a, _ = self.plan("--kind", "small:1:mem-mb=150.5", "--kind", "old:3:slow=2", "--node-mem", "180")
-        cfg, _, ends = emulation_config(a, {c: (0, c) for c in range(1, 5)})
+        """each node's cgroup its kind's memory, whole MiB; the requesters' and the probe ends' the nominal device's"""
+        o, _ = self.plan("--kind", "small:1:mem-mb=150.5", "--kind", "old:3:slow=2", "--node-mem", "180")
+        share = HostShare(NodeCpus(o.cpus, "given"), nominal_memory(o), 8, 0)
+        places = emulated_places(o, share, {c: (0, c) for c in range(1, 5)}, Path("/run"))
+        cfg = places.config
         self.assertEqual({p: cfg["profiles"][p]["memory"] for p in cfg["profiles"]},
                          {"nominal": "180M", "small": "151M", "old": "180M"})
         names = cfg["nodes"]["profile"]
         self.assertEqual({i: p for i, p in enumerate(names) if p != "nominal"}, {1: "small", 3: "old"})
-        self.assertEqual(len(names), a.N + 1 + len(ends))
-        config.to_toml(cfg)
-        self.assertFalse([x for x in cli.plan_lines(a, Path("/run"), memory=False) if "memory" in x.split()])
+        self.assertEqual(len(names), o.N + 1 + len(places.probes))
+        to_toml(cfg)
 
     def test_refused(self):
         for said, why in {"old": "NAME:NODES", "old:1:slow": "NAME:NODES", "old:8:slow=2": "nodes 0 to 7",
@@ -69,9 +71,9 @@ class Kinds(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "fits is every node's memory"):
             self.plan("--kind", "small:1:mem-mb=150", "--node-mem", "fits")
         with self.assertRaisesRegex(SystemExit, "emulates none"):
-            cli.options(["--emulate", "host", "--stages", "2", "--kind", "old:0:slow=2"], checking=False)
+            options.parse(["--emulate", "host", "--stages", "2", "--kind", "old:0:slow=2"])
         with self.assertRaisesRegex(SystemExit, "the emulator's"):
-            cli.options(["--stages", "2", "--kind", "old:0:storage-ms=2"], checking=False)
+            options.parse(["--stages", "2", "--kind", "old:0:storage-ms=2"])
 
 
 if __name__ == "__main__":

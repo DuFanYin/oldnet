@@ -9,7 +9,7 @@
 // Prints one JSON line.
 //
 // usage: scheduling --mode hiccup|wake [--thresh-us 20] [--period-us 1000] [--start <ns>] [--dur <s>]
-#include "common.h"
+#include "emulator/measure/probes/common.h"
 #include <sys/prctl.h>
 
 int main(int argc, char **argv)

@@ -45,12 +45,12 @@ public:
 	}
 	uint32_t put_callback(std::function<void()> callback)
 	{
-		if (free_.empty()) {
+		if (free_slots_.empty()) {
 			callbacks_.push_back(std::move(callback));
 			return (uint32_t)callbacks_.size() - 1;
 		}
-		const uint32_t slot = free_.back();
-		free_.pop_back();
+		const uint32_t slot = free_slots_.back();
+		free_slots_.pop_back();
 		callbacks_[slot] = std::move(callback);
 		return slot;
 	}
@@ -58,7 +58,7 @@ public:
 	{
 		std::function<void()> callback = std::move(callbacks_[slot]);
 		callbacks_[slot] = nullptr;
-		free_.push_back(slot);
+		free_slots_.push_back(slot);
 		return callback;
 	}
 	void call_at(uint64_t at, std::function<void()> callback)
@@ -82,10 +82,7 @@ public:
 
 private:
 	static constexpr size_t children = 4;  // of a node of the heap
-	std::vector<Event> heap_;              // the earliest event first
-	std::vector<std::function<void()>> callbacks_;
-	std::vector<uint32_t> free_;
-	uint64_t next_number_ = 0;
+
 	static bool is_before(const Event &one, const Event &other)
 	{
 		return one.at != other.at ? one.at < other.at : one.number < other.number;
@@ -107,7 +104,8 @@ private:
 		const Event event = heap_[index];
 		const size_t size = heap_.size();
 		for (;;) {
-			size_t best = index, first_child = children * index + 1;
+			const size_t first_child = children * index + 1;
+			size_t best = index;
 			const Event *first = &event;
 			for (size_t child = first_child; child < first_child + children && child < size; child++)
 				if (is_before(heap_[child], *first)) {
@@ -121,6 +119,11 @@ private:
 		}
 		heap_[index] = event;
 	}
+
+	std::vector<Event> heap_;  // the earliest event first
+	std::vector<std::function<void()>> callbacks_;
+	std::vector<uint32_t> free_slots_;  // of callbacks_
+	uint64_t next_number_ = 0;
 };
 
 }  // namespace simulator

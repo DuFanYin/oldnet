@@ -16,6 +16,12 @@ double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_
 	return (std::log(count) / std::log(3.0) + std::log(std::log(count))) * (gossip_interval_s + one_way_delay_s);
 }
 
+Chosen chosen_in(const protocol::Settings &settings)
+{
+	return { settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
+		settings.gossip_interval_ms / 1e3 };
+}
+
 // in ms, rounded up to a whole number, as a timeout is set
 static double whole_ms(double seconds) { return std::ceil(seconds * 1e3 - 1e-6); }
 
@@ -96,13 +102,12 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 	return result;
 }
 
-double failure_timeout_ms(
-	const Conditions &conditions, double chosen_ms, double refresh_interval_ms, double gossip_interval_ms)
+protocol::Settings run_settings(protocol::Settings given, bool is_timeout_set, const Conditions &conditions)
 {
-	return std::max(chosen_ms,
-		whole_ms(numbers(
-			conditions, Chosen{ chosen_ms / 1e3, refresh_interval_ms / 1e3, gossip_interval_ms / 1e3 })
-				.timeout_s.min));
+	if (!is_timeout_set)
+		given.failure_timeout_ms = std::max(
+			given.failure_timeout_ms, whole_ms(numbers(conditions, chosen_in(given)).timeout_s.min));
+	return given;
 }
 
 std::string Numbers::figures(const Chosen &chosen) const

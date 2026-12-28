@@ -94,8 +94,8 @@ struct DrivenCompute {
 	// This is the only failure reported since the test began.
 	void check_reported(const std::string &what) const
 	{
-		CHECK(reported().size() == 1, std::format("{} reported, not one: {}", reported().size(), what));
-		CHECK(reported()[0] == what, reported()[0]);
+		CHECK_EQ(reported().size(), 1, what);
+		CHECK_EQ(reported()[0], what);
 	}
 
 	const RunId run{ .number = run_number, .request = { .requester = 4, .number = 1 } };
@@ -112,7 +112,7 @@ TEST(compute_reports_nothing_for_a_correct_step)
 	driven.wait_at_first_allreduce();
 	driven.give(AllreduceInput::from_partial_sums(driven.first_partial_sums()));
 	driven.run_until([&] { return driven.node(0).compute.steps.empty(); });
-	CHECK(driven.node(0).compute.kv_caches.at(DrivenCompute::run_number).position_count == 8);
+	CHECK_EQ(driven.node(0).compute.kv_caches.at(DrivenCompute::run_number).position_count, 8);
 	CHECK(driven.reported().empty());
 }
 
@@ -264,7 +264,7 @@ TEST(compute_produces_the_values_written_down)
 	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
 	const Requester &requester = *cluster->process_of_request(1);
 	cluster->run_until(s_to_ns(60), [&] { return requester.tokens().tokens.size() == 6; });
-	CHECK(requester.tokens().tokens == (std::vector<int32_t>{ 966, 708, 979, 652, 243, 30 }));
+	CHECK_EQ(requester.tokens().tokens, (std::vector<int32_t>{ 966, 708, 979, 652, 243, 30 }));
 
 	const RequestId request = requester.request_id;
 	struct Written {
@@ -289,7 +289,7 @@ TEST(compute_produces_the_values_written_down)
 	for (const Written &written : all) {
 		const auto &log = cluster->nodes[(size_t)written.node].storage.logs.at(LogId{ request, written.stage });
 		CHECK(log.contains(written.name), written.name.str());
-		CHECK(hash_of_bytes(*log.at(written.name)) == written.hash, written.name.str());
+		CHECK_EQ(hash_of_bytes(*log.at(written.name)), written.hash, written.name.str());
 	}
 }
 
@@ -303,14 +303,16 @@ TEST(compute_takes_the_time_the_profile_gives_a_step)
 	options.G = 2;
 	options.P = 2;
 	FakeModel &model = options.config.model;
-	CHECK(model.step_duration_ms(0) == 260 && model.step_duration_ms(1, 8) == 260 + 7 * 13);
+	CHECK_EQ(model.step_duration_ms(0), 260);
+	CHECK_EQ(model.step_duration_ms(1, 8), 260 + 7 * 13);
 	model.stage_read_ms = { 100, 80 };
 	model.stage_ops_ms = { 10, 5 };
 	model.stage_token_ms = { 8, 7 };
-	CHECK(model.step_duration_ms(0) == 110 && model.step_duration_ms(0, 8) == 166 &&
-		model.step_duration_ms(1, 2) == 92);
-	CHECK(model.step_duration_ms(0, 8, { .read_ratio = 2 }) == 266 &&
-		model.step_duration_ms(0, 8, { .read_ratio = 2, .op_ratio = 3 }) == 200 + 3 * 66);
+	CHECK_EQ(model.step_duration_ms(0), 110);
+	CHECK_EQ(model.step_duration_ms(0, 8), 166);
+	CHECK_EQ(model.step_duration_ms(1, 2), 92);
+	CHECK_EQ(model.step_duration_ms(0, 8, { .read_ratio = 2 }), 266);
+	CHECK_EQ(model.step_duration_ms(0, 8, { .read_ratio = 2, .op_ratio = 3 }), 200 + 3 * 66);
 	auto total = [&](double head_ms) {
 		SimulateOptions with_head_ms = options;
 		with_head_ms.config.model.head_ms = head_ms;
@@ -321,7 +323,8 @@ TEST(compute_takes_the_time_the_profile_gives_a_step)
 		return (double)sim->env.queue.now / 1e6;
 	};
 	const double more = (total(200) - total(0)) / 9;
-	CHECK(more > 190 && more < 230);
+	CHECK(more > 190);
+	CHECK(more < 230);
 }
 
 // Whichever of the two comes last. If a step began with one of them alone, its KV cache would not be the reference's.
@@ -329,7 +332,11 @@ TEST(compute_takes_the_time_the_profile_gives_a_step)
 TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 {
 	SimulateOptions options;
-	options.G = 2, options.P = 2, options.replication = 2, options.extra_nodes = 0, options.shards_per_node = 4;
+	options.G = 2;
+	options.P = 2;
+	options.replication = 2;
+	options.extra_nodes = 0;
+	options.shards_per_node = 4;
 	Layout layout = layout_of(options);
 	layout.table_stages = { 0, 1 };
 	for (const double storage_mbs : { 100.0, 0.5 }) {
@@ -341,14 +348,14 @@ TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 		without_tables.storage.tables.erase(1);
 		cluster.add_request({ .prompt = { 3, 1, 4, 1, 5 }, .n_gen = 6, .start_s = 1 });
 		cluster.run_until(s_to_ns(1));
-		CHECK(without_tables.storage_diff_at_load().missing_tables == layout.table_bit(2, 1));
-		CHECK(cluster.nodes[3].storage_diff_at_load().missing_tables == 0);
+		CHECK_EQ(without_tables.storage_diff_at_load().missing_tables, layout.table_bit(2, 1));
+		CHECK_EQ(cluster.nodes[3].storage_diff_at_load().missing_tables, 0);
 
 		cluster.run_until(s_to_ns(60), [&] { return cluster.process_of_request(1)->has_all_tokens(); });
-		CHECK(cluster.process_of_request(1)->tokens().tokens == cluster.env.references.at(1).tokens);
+		CHECK_EQ(cluster.process_of_request(1)->tokens().tokens, cluster.env.references.at(1).tokens);
 		CHECK(cluster.env.record.failed_checks.empty(), cluster.env.record.failed_checks[0]);
 		CHECK(without_tables.compute.counts.remote_row_count > 0);
-		CHECK(cluster.nodes[3].compute.counts.remote_row_count == 0);
+		CHECK_EQ(cluster.nodes[3].compute.counts.remote_row_count, 0);
 	}
 }
 
@@ -365,11 +372,13 @@ TEST(compute_gives_the_stage_output_before_the_step_ends)
 		const auto sim = build(options, 1);
 		sim->run_until(s_to_ns(60),
 			[&] { return sim->process_of_request(1) && sim->process_of_request(1)->has_all_tokens(); });
-		CHECK(sim->process_of_request(1) && sim->process_of_request(1)->has_all_tokens());
+		CHECK(sim->process_of_request(1));
+		CHECK(sim->process_of_request(1)->has_all_tokens());
 		return (double)sim->env.queue.now / 9 / 1e6;
 	};
 	const double sooner = token_ms(2, 0) - token_ms(2, 40);
 	std::println("a token is {:.1f} ms sooner of 40", sooner);
-	CHECK(sooner > 1 && sooner <= 40);
-	CHECK(token_ms(1, 40) == token_ms(1, 0));
+	CHECK(sooner > 1);
+	CHECK(sooner <= 40);
+	CHECK_EQ(token_ms(1, 40), token_ms(1, 0));
 }

@@ -30,97 +30,111 @@ SHARE = 0.85  # the part of the ceiling's pace a token must reach
 WHOLE = 0.4  # of a partial sum, given whole at once: as the yardstick was set (0.45 would lower it by 0.02 s)
 READ_AHEAD_MS = 3.5  # of a stretch: what of its weights a core's 2 MiB of cache takes meanwhile, at the memory's rate
 TOKEN = 8  # bytes: a shard's best token and its score
-CHUNK_STAGE_S = 0.715  # a prompt's chunk on a stage, the pipeline full: measured (an earlier simulator)
+CHUNK_STAGE_S = 0.715  # a prompt's chunk on a stage, the pipeline full: measured in simulation
 
 
 class Walk:
     """tokens walked, `trials` of them on one stream of draws"""
 
-    def __init__(s, whole=0.0, read_ahead=0.0, trials=60, seed=1):
-        s.w, s.f, s.ahead, s.trials = token_time.target(), whole, read_ahead, trials
-        s.rng = random.Random(seed)
+    def __init__(self, whole=0.0, read_ahead=0.0, trials=60, seed=1):
+        self.inputs, self.f, self.ahead, self.trials = token_time.target(), whole, read_ahead, trials
+        self.rng = random.Random(seed)
         f, (into, *_) = link.fmt(), facts.device()["core"]
-        s.beside, s.piece, s.work = f["ip_udp_header_bytes"], f["piece_bytes"], into / 1e6
+        self.beside, self.piece, self.work = f["ip_udp_header_bytes"], f["piece_bytes"], into / 1e6
 
-    def out(s, b):
+    def out(self, b):
         """ms a value takes the uplink, each piece with IP's and UDP's header"""
-        return s.w.l(b + math.ceil(b / s.piece) * s.beside)
+        return self.inputs.uplink_ms(b + math.ceil(b / self.piece) * self.beside)
 
-    def way(s, b):
+    def way(self, b):
         """ms to a node and its downlink, a datagram of b bytes, but the jitter"""
-        return s.w.d + (b + s.beside) * 8 / s.w.down_mbit / 1e3
+        return self.inputs.d + (b + self.beside) * 8 / self.inputs.down_mbit / 1e3
 
-    def round(s, send, b, to_next=False):
-        return slices.round_of(send, s.out(b), s.way(b), 2 * s.w.j, s.rng, to_next, s.work)
+    def round(self, send, b, to_next=False):
+        return slices.round_of(send, self.out(b), self.way(b), 2 * self.inputs.j, self.rng, to_next, self.work)
 
-    def allreduce(s, produced_at, to_next=False):
+    def allreduce(self, produced_at, to_next=False):
         """when each node goes on: of its own stage, or of the next"""
-        b, P = s.w.partial_sum * (1 - s.f), s.w.P
-        first = s.round(produced_at, b / P, to_next)
-        end = s.round(first, b / P)
-        if not s.f:
+        b, P = self.inputs.partial_sum * (1 - self.f), self.inputs.P
+        first = self.round(produced_at, b / P, to_next)
+        end = self.round(first, b / P)
+        if not self.f:
             return end
         # the share given whole, behind the first round's slices
-        whole, n = s.w.partial_sum * s.f, P if to_next else P - 1
-        datagrams = math.ceil(whole / s.piece)
-        behind = [t + n * s.out(b / P) for t in produced_at]
+        whole, n = self.inputs.partial_sum * self.f, P if to_next else P - 1
+        datagrams = math.ceil(whole / self.piece)
+        behind = [t + n * self.out(b / P) for t in produced_at]
         got = slices.round_of(
-            behind, s.out(whole), s.way(whole / datagrams), 2 * s.w.j, s.rng, to_next, s.work * datagrams
+            behind,
+            self.out(whole),
+            self.way(whole / datagrams),
+            2 * self.inputs.j,
+            self.rng,
+            to_next,
+            self.work * datagrams,
         )
         return [max(x) for x in zip(end, got, strict=True)]
 
-    def last_of(s, n):
-        return max(s.rng.random() for _ in range(n)) * 2 * s.w.j
+    def last_of(self, n):
+        return max(self.rng.random() for _ in range(n)) * 2 * self.inputs.j
 
-    def stages(s):
+    def stages(self):
         """from the token at stage 0 to the last stage's last stretch, the last node's"""
-        w = s.w
-        t = [0.0] * w.P
-        for g in range(w.G):
-            stretch = w.c[g] - s.ahead
-            for b in w.allreduces[g]:
+        inputs = self.inputs
+        t = [0.0] * inputs.P
+        for g in range(inputs.G):
+            stretch = inputs.c[g] - self.ahead
+            for b in inputs.allreduces[g]:
                 produced_at = [x + stretch for x in t]
                 # (a small one whole, one round)
-                t = s.allreduce(produced_at) if b > w.piece else s.round(produced_at, b)
-            if g == w.G - 1:
+                t = self.allreduce(produced_at) if b > inputs.piece else self.round(produced_at, b)
+            if g == inputs.G - 1:
                 return max(t) + stretch
             # the last two stretches: its output is produced as they begin, but its partial sum
-            stage_outputs = [x + s.out(w.stage_output) for x in t]
-            produced_at = [max(x + stretch + w.c[g], h) for x, h in zip(t, stage_outputs, strict=True)]
-            t = s.allreduce(produced_at, True)
-            t = [max(x, h + s.way(s.piece) + s.last_of(1) + s.work) for x, h in zip(t, stage_outputs, strict=True)]
+            stage_outputs = [x + self.out(inputs.stage_output) for x in t]
+            produced_at = [max(x + stretch + inputs.c[g], h) for x, h in zip(t, stage_outputs, strict=True)]
+            t = self.allreduce(produced_at, True)
+            t = [
+                max(x, h + self.way(self.piece) + self.last_of(1) + self.work)
+                for x, h in zip(t, stage_outputs, strict=True)
+            ]
         raise AssertionError
 
-    def head_as_now(s):
+    def head_as_now(self):
         """the head's input whole to a node of every other stage, their bests back, all-reduced, and the token on"""
-        w = s.w
+        inputs = self.inputs
         ends = []
-        for _ in range(w.P):
-            there = [(i + 1) * s.out(w.headin) + w.d + 2 * w.j * s.rng.random() for i in range(w.G - 1)]
-            back = max(x + w.head_ms + w.d + 2 * w.j * s.rng.random() for x in there)
-            ends.append(back + s.out(TOKEN))
-        return max(s.round(ends, TOKEN * w.G)) + w.d + s.last_of(w.P) + s.out(TOKEN)
+        for _ in range(inputs.P):
+            there = [
+                (i + 1) * self.out(inputs.headin) + inputs.d + 2 * inputs.j * self.rng.random()
+                for i in range(inputs.G - 1)
+            ]
+            back = max(x + inputs.head_ms + inputs.d + 2 * inputs.j * self.rng.random() for x in there)
+            ends.append(back + self.out(TOKEN))
+        return max(self.round(ends, TOKEN * inputs.G)) + inputs.d + self.last_of(inputs.P) + self.out(TOKEN)
 
-    def head_at_best(s):
+    def head_at_best(self):
         """... in slices, a round among each stage's nodes more, and every shard's best to stage 0 at once"""
-        w = s.w
-        b = w.headin / w.P
-        far = max((i + 1) * s.out(b) + 2 * w.j * s.rng.random() for i in range(w.G - 1)) + w.d
-        got = far + max((i + 1) * s.out(b) + 2 * w.j * s.rng.random() for i in range(w.P - 1)) + w.d
-        return got + w.head_ms + w.d + s.last_of(w.G * w.P)
+        inputs = self.inputs
+        b = inputs.headin / inputs.P
+        far = max((i + 1) * self.out(b) + 2 * inputs.j * self.rng.random() for i in range(inputs.G - 1)) + inputs.d
+        got = (
+            far + max((i + 1) * self.out(b) + 2 * inputs.j * self.rng.random() for i in range(inputs.P - 1)) + inputs.d
+        )
+        return got + inputs.head_ms + inputs.d + self.last_of(inputs.G * inputs.P)
 
-    def token_s(s, head):
-        return st.mean(s.stages() + head() + s.w.rows for _ in range(s.trials)) / 1e3
+    def token_s(self, head):
+        return st.mean(self.stages() + head() + self.inputs.rows for _ in range(self.trials)) / 1e3
 
 
 def as_now_s():
-    w = Walk()
-    return w.token_s(w.head_as_now)
+    walk = Walk()
+    return walk.token_s(walk.head_as_now)
 
 
 def ceiling_s():
-    w = Walk(WHOLE, READ_AHEAD_MS)
-    return w.token_s(w.head_at_best)
+    walk = Walk(WHOLE, READ_AHEAD_MS)
+    return walk.token_s(walk.head_at_best)
 
 
 def ideal_s(chunks, tokens, token_s):

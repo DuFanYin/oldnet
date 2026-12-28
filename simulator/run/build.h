@@ -20,7 +20,7 @@ protocol::Layout layout_of(const SimulateOptions &options);
 // exist or is of another kind already.
 device::Devices devices_of(const SimulateOptions &options);
 // Of the settings not given (SimulateOptions::given), the ones about time and rate follow from the
-// network (set_from_network), and the failure timeout from the run's conditions (planning::failure_timeout_ms).
+// network (set_from_network), and the failure timeout from the run's conditions (planning::run_settings).
 protocol::Settings run_settings(const SimulateOptions &options);
 // Only with SimulateOptions::model_data. Throws std::invalid_argument if the data is of another layout.
 planning::Budget plan_of(

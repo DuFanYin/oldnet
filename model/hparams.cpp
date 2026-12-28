@@ -45,7 +45,7 @@ void Hparams::load(const GgufModel &g)
 	ple_mult = g.key_arr_i(std::string(A) + "ple.layer_multipliers");
 	ple_off = g.key_arr_i(std::string(A) + "ple.head_offsets");
 	ple_vocab = g.key_arr_i(std::string(A) + "ple.head_vocab_sizes");
-	n_vocab = g.get("output.weight").meta->ne[1];
+	n_vocab = g.index.get(head_rows_name).meta->ne[1];
 	qsa_budget = k("attention.indexer.top_k");
 	idx_heads = k("attention.indexer.head_count");
 	idx_dim = k("attention.indexer.key_length");
@@ -60,6 +60,9 @@ void Hparams::load(const GgufModel &g)
 		}
 
 	// what this engine implements; anything else would compute something different without notice
+	for (const auto &[name, info] : g.index.tensors)
+		if (!find_tensor(name))
+			throw std::runtime_error(std::format("{}: a tensor that this engine does not know", name));
 	if ((int)recurrent.size() != n_layer)
 		throw std::runtime_error(
 			std::format("recurrent_layers has {} entries for {} layers", recurrent.size(), n_layer));
@@ -85,15 +88,32 @@ void Hparams::load(const GgufModel &g)
 		throw std::runtime_error(std::format(
 			"QSA: {} compress ratios for {} layers, block size {}, budget {}, {} indexer heads of {}",
 			compress.size(), n_layer, kpool, qsa_budget, idx_heads, idx_dim));
-	if (hc_lr <= 0 || n_embd * hc != (int)g.get("output_hc_norm.weight").meta->ne[0])
+	if (hc_lr <= 0 || n_embd * hc != (int)g.index.get(head_mix_norm_name).meta->ne[0])
 		throw std::runtime_error("hyper-connection sizes do not match the output mixer");
 }
 
-bool Hparams::is_ple(int il) const
+bool UnsplitHparams::is_ple(int il) const
 {
 	for (int64_t l : ple_layers)
 		if (l == il)
 			return true;
+	return false;
+}
+
+bool UnsplitHparams::has(int il, TensorLayers layers) const
+{
+	switch (layers) {
+	case TensorLayers::all:
+		return true;
+	case TensorLayers::deltanet:
+		return is_recurrent(il);
+	case TensorLayers::attention:
+		return !is_recurrent(il);
+	case TensorLayers::indexed:
+		return is_qsa(il);
+	case TensorLayers::ple:
+		return is_ple(il);
+	}
 	return false;
 }
 
@@ -104,19 +124,19 @@ bool Hparams::splits(int P) const
 		n_embd % P == 0 && (n_embd / P) % 32 == 0;
 }
 
-Hparams Hparams::share(int P) const
+ShardHparams Hparams::share(int P) const
 {
 	if (!splits(P))
 		throw std::runtime_error(
 			std::format("split over {} nodes: needs a divisor of {} key heads, {} query heads, {} experts, "
 				    "{}/32 inner rows of the shared expert and {}/32 of n_embd, at least {}",
 				P, ssm_kheads, n_head, n_expert, shexp_ff, n_embd, n_head_kv));
-	Hparams h = *this;
-	h.ssm_kheads /= P;
-	h.ssm_vheads /= P;
-	h.n_head /= P;
-	if (P > 1)
-		h.n_head_kv = 1;
+	ShardHparams h;
+	static_cast<UnsplitHparams &>(h) = *this;
+	h.ssm_kheads = ssm_kheads / P;
+	h.ssm_vheads = ssm_vheads / P;
+	h.n_head = n_head / P;
+	h.n_head_kv = P > 1 ? 1 : n_head_kv;
 	return h;
 }
 

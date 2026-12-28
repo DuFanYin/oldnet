@@ -1,104 +1,72 @@
 #include "model/model.h"
 
-#include <malloc.h>
-
 #include <format>
 #include <stdexcept>
 
 namespace model {
 
-bool Model::load(const std::string &path, const ShardSpec &spec, bool private_mem, std::function<bool()> stop)
+static void check_architecture(const GgufModel &gguf, const std::string &of)
 {
-	g.open(path);
-	if (g.arch != "qwen4exp")
-		throw std::runtime_error(std::format("{}: architecture {}, expected qwen4exp", path, g.arch));
-	hp.load(g);
-	shard = model_shard(hp, spec);
-	WeightSpec weight_spec = shard_weight_spec(hp, shard, private_mem);
-	weight_spec.stop = std::move(stop);
-	g.drop_metadata();  // all read (hp): it does not stay in memory with the weights (a node of 200 MiB: 22 MiB of
-			    // it)
-	malloc_trim(0);     // and goes back to the system before the weights take their place (5 MiB of the heap)
-	if (!w.load(g, weight_spec))
+	if (gguf.arch != "qwen4exp")
+		throw std::runtime_error(std::format("{}architecture {}, expected qwen4exp", of, gguf.arch));
+}
+
+void Model::open(const std::string &path, const ShardSpec &spec)
+{
+	GgufModel gguf;
+	gguf.open(path);
+	check_architecture(gguf, path + ": ");
+	hp.load(gguf);
+	shard_ = model_shard(hp, spec);
+	index = std::move(gguf.index);
+}
+
+bool Model::load_weights(const std::function<bool()> &stop)
+{
+	if (!w.load(index, shard_tensors(hp, shard_, index), hp.n_used, stop))
 		return false;
-	wire(g);
+	wire(index);
 	return true;
+}
+
+bool Model::load(const std::string &path, const ShardSpec &spec, const std::function<bool()> &stop)
+{
+	open(path, spec);
+	return load_weights(stop);
 }
 
 void Model::describe(const GgufModel &src, const ShardSpec &spec)
 {
-	if (src.arch != "qwen4exp")
-		throw std::runtime_error(std::format("architecture {}, expected qwen4exp", src.arch));
+	check_architecture(src, "");
 	hp.load(src);
-	shard = model_shard(hp, spec);
-	w.describe(src, shard_weight_spec(hp, shard, true));
-	wire(src);
+	shard_ = model_shard(hp, spec);
+	w.describe(src.index, shard_tensors(hp, shard_, src.index), hp.n_used);
+	wire(src.index);
 }
 
-void Model::wire(const GgufModel &src)
+// A layer's tensors by the table's rows: each that the layer has, in its field.
+void Model::wire(const TensorIndex &src)
 {
 	bool ple = false;
 	for (int64_t l : hp.ple_layers)
-		ple = ple || (l >= shard.first && l <= shard.last);
-	tables[tab_embd] = table_info(src, tab_embd, shard.has_embd);
+		ple = ple || (l >= shard_.first && l <= shard_.last);
+	tables[tab_embd] = table_info(src, tab_embd, shard_.has_embd);
 	tables[tab_ple] = table_info(src, tab_ple, ple);
-	if (shard.has_head_mix) {
-		out_norm = w.get("output_hc_norm.weight");
-		out_down = w.get("output_hc_down.weight");
-		out_up = w.get("output_hc_up.weight");
+	if (shard_.has_head_mix) {
+		out_norm = w.get(head_mix_norm_name);
+		out_down = w.get(head_mix_down_name);
+		out_up = w.get(head_mix_up_name);
 	}
-	if (shard.has_head)
-		output = w.get("output.weight");
+	if (shard_.has_head)
+		output = w.get(head_rows_name);
 	L.assign(hp.n_layer, LayerWeights{});
-	for (int il = shard.first; il <= shard.last; il++) {
-		auto t = [&](const char *n) { return w.find(std::format("blk.{}.{}", il, n)); };
-		auto r = [&](const char *n) { return w.get(std::format("blk.{}.{}", il, n)); };
-		LayerWeights &l = L[il];
-		l.hc_attn_norm = r("hc_attn_norm.weight");
-		l.hc_attn_down_inject = r("hc_attn_down_inject.weight");
-		l.hc_attn_up = r("hc_attn_up.weight");
-		l.hc_ffn_norm = r("hc_ffn_norm.weight");
-		l.hc_ffn_down_inject = r("hc_ffn_down_inject.weight");
-		l.hc_ffn_up = r("hc_ffn_up.weight");
-		if (hp.is_recurrent(il)) {
-			l.qkvz = r("attn_qkv_gate.weight");
-			l.ba = r("ssm_beta_alpha.weight");
-			l.ssm_a = r("ssm_a");
-			l.ssm_dt = r("ssm_dt.bias");
-			l.conv1d = r("ssm_conv1d.weight");
-			l.ssm_norm = r("ssm_norm.weight");
-			l.ssm_out = r("ssm_out.weight");
-		} else {
-			l.wq = r("attn_q.weight");
-			l.wk = r("attn_k.weight");
-			l.wv = r("attn_v.weight");
-			l.wo = r("attn_output.weight");
-			if (hp.is_qsa(il)) {
-				l.idx_q = r("indexer.q_proj.weight");
-				l.idx_k = r("indexer.k_proj.weight");
-				l.idx_q_norm = r("indexer.q_norm.weight");
-				l.idx_k_norm = r("indexer.k_norm.weight");
-			}
-			l.q_norm = r("attn_q_norm.weight");
-			l.k_norm = r("attn_k_norm.weight");
+	for (int il = shard_.first; il <= shard_.last; il++)
+		for (const LayerTensor &row : layer_tensors()) {
+			if (!hp.has(il, row.layers))
+				continue;
+			const std::string name = layer_tensor_name(il, row);
+			L[il].*row.field = row.may_be_absent ? w.find(name) : w.get(name);
 		}
-		l.gate_inp = r("ffn_gate_inp.weight");
-		l.up_exps = r("ffn_up_exps.weight");
-		l.gate_exps = r("ffn_gate_exps.weight");
-		l.down_exps = r("ffn_down_exps.weight");
-		l.up_sh = t("ffn_up_shexp.weight");
-		l.gate_sh = t("ffn_gate_shexp.weight");
-		l.down_sh = t("ffn_down_shexp.weight");
-		l.gate_inp_sh = t("ffn_gate_inp_shexp.weight");
-		if (hp.is_ple(il)) {
-			l.ple_key = r("ple_key.weight");
-			l.ple_value = r("ple_value.weight");
-			l.ple_norm_key = r("ple_norm_key.weight");
-			l.ple_norm_query = r("ple_norm_query.weight");
-			l.ple_norm_conv = r("ple_norm_conv.weight");
-			l.ple_conv1d = r("ple_conv1d.weight");
-		}
-	}
 }
 
 }  // namespace model

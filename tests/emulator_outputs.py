@@ -21,6 +21,7 @@ import shutil
 import signal
 import sys
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from unittest import mock
 
@@ -34,8 +35,10 @@ sys.path.insert(0, str(ROOT))
 def EMULATOR():
     from common import record, signals
     from emulator import __main__ as cli_main
-    from emulator import config, launch, lifecycle, network, noise
-    from emulator.host import parse_list
+    from emulator import lifecycle
+    from emulator.cluster import config, network
+    from emulator.kernel import launch
+    from emulator.measure import noise
     from emulator.validate import __main__ as checks_main
     from emulator.validate import scale
     return {
@@ -45,7 +48,7 @@ def EMULATOR():
         "pi5": lambda memory: {**config.PROFILES["pi5"], "cpu": 1, "memory": memory},
         "scale_config": scale.config,
         "to_toml": config.to_toml,
-        "layout": lambda cfg: lifecycle.layout(cfg, cfg.get("name")),     # config -> cluster, on this host's facts
+        "layout": lambda cfg: lifecycle.cluster_of(cfg, cfg.get("name")),     # config -> cluster, on this host's facts
         "refused": lifecycle.RefusedError,
         "up": lambda out, cfg, say: lifecycle.emulated(record.ExperimentRecord(out), cfg, log=say),
         "argv": launch.argv,
@@ -57,7 +60,6 @@ def EMULATOR():
         "checks": {**{name: (checks_main.main, [name]) for name in checks_main.CHECKS},
                    "scale": (scale.main, ["--nodes", "8", "40", "--idle", "1"])},
         "records": record,          # the module whose ROOT is where the checks' records go (runs/)
-        "parse_list": parse_list,
     }
 
 
@@ -161,9 +163,9 @@ def layouts(E, out):
                     except E["refused"] as e:
                         (d / f"{name}.refused").write_text(k.text(str(e)) + "\n")
                         continue
-                    (d / f"{name}.json").write_text(dump(cluster))
+                    (d / f"{name}.json").write_text(dump(asdict(cluster)))
                     (d / f"{name}.argv").write_text("".join(
-                        k.text(" ".join(E["argv"](cluster, n, ["prog", "-x", 1]))) + "\n" for n in cluster["nodes"]))
+                        k.text(" ".join(E["argv"](cluster, n, ["prog", "-x", 1]))) + "\n" for n in cluster.nodes))
 
 
 def in_order(lines):
@@ -258,10 +260,10 @@ def command_line(E, out):
                 (d / f"{tag}.txt").write_text(k.text(buf.getvalue()))
             cluster = E["layout"](cfgs["burn14"])
             state = {"config": "x.toml", "run_dir": "runs/emulator-up/burn14", "started": "2026-12-21 00:00:00",
-                     "cluster": cluster}
+                     "timing_s": {}, "cluster": asdict(cluster)}
             (k.roots[ROOT / "runs" / "emulator-up"] / "active.json").write_text(json.dumps(state))
-            k.ns = {n["ns"] for n in cluster["nodes"][:-2]} | {"wan"}
-            for c in cluster["burn"][:-1]:
+            k.ns = {n.ns for n in cluster.nodes[:-2]} | {"wan"}
+            for c in cluster.burn[:-1]:
                 (k.roots[CG] / "nodes" / f"burn{c}").mkdir()
                 (k.roots[CG] / "nodes" / f"burn{c}" / "cgroup.procs").write_text("" if c == 1 else "77\n")
             buf = io.StringIO()
@@ -271,7 +273,7 @@ def command_line(E, out):
             lines = []
             for target in ("all", "3", "n3", "0-7", "12-13", "x", "99"):
                 try:
-                    lines.append(f"{target}: {[n['ns'] for n in E['select'](cluster['nodes'], target)]}")
+                    lines.append(f"{target}: {[n.ns for n in E['select'](cluster.nodes, target)]}")
                 except SystemExit as e:
                     lines.append(f"{target}: exit {e.code}")
             (d / "select.txt").write_text("\n".join(lines) + "\n")
@@ -283,9 +285,13 @@ def layout(stages, shards_per_stage, *more):
 
 def experiments_run(E, out):
     """experiments.run's emulated nodes, where its processes go and the plan it writes, for a few runs"""
-    from emulator.host import ccd_and_core_of
-    from experiments.run import cli
-    from experiments.run.procs import emulation_config
+    from common.ranges import parse_list
+    from emulator.host.facts import ccd_and_core_of
+    from experiments.run import options
+    from experiments.run.device import cpu_lines
+    from experiments.run.host import NodeCpus
+    from experiments.run.launchers import HostShare, emulated_places
+    from experiments.run.plan_file import nominal_memory, plan_lines, write_plan
     d = out / "run"
     d.mkdir()
     duo = ["--emulate", "duo256m"]
@@ -306,28 +312,31 @@ def experiments_run(E, out):
         k = Kernel(tmp, "all")
         with k.patched():
             for name, args in runs.items():
-                a = cli.options(args, checking=False)
-                if a.emulate and a.cpus:
-                    cfg, max_per_thread, ends = emulation_config(a, ccd_and_core_of(E["parse_list"](a.cpus)))
+                o = options.parse(args)
+                if o.emulate and o.cpus:
+                    share = HostShare(NodeCpus(o.cpus, "given"), nominal_memory(o), 8, 0)
+                    places = emulated_places(o, share, ccd_and_core_of(parse_list(o.cpus)), Path("/run/run"))
+                    cfg = {k: v for k, v in places.config.items() if k != "storage"}
                     (d / f"{name}.toml").write_text(E["to_toml"](cfg))
                     cluster = E["layout"](cfg)
-                    (d / f"{name}.json").write_text(dump(cluster))
-                    text = [f"most on a thread {max_per_thread}"]
-                    text += [f"process {p} node {p} thread {x['cpus']}" for p, x in enumerate(cluster["nodes"][:a.N])]
-                    text += [f"probe end {k} node {p} thread {cluster['nodes'][p]['cpus']}" for k, p in enumerate(ends)]
+                    (d / f"{name}.json").write_text(dump(asdict(cluster)))
+                    text = [f"most on a thread {places.max_per_thread}"]
+                    text += [f"process {p} node {p} thread {x.cpus}" for p, x in enumerate(cluster.nodes[:o.N])]
+                    text += [f"probe end {k} node {p} thread {cluster.nodes[p].cpus}"
+                             for k, p in enumerate(places.probes)]
                     (d / f"{name}.placed").write_text("\n".join(text) + "\n")
-                launcher_ = mock.Mock(pad=cli.cpu_lines(a.device) if a.emulate else [], device=a.device,
-                                      ip=lambda i: f"10.1.{i // 128}.{2 * (i % 128) + 1}")
+                at = mock.Mock(pad=cpu_lines(o.device) if o.emulate else [], device=o.device,
+                               ip=lambda i: f"10.1.{i // 128}.{2 * (i % 128) + 1}")
                 pd = Path(tmp) / name
                 pd.mkdir()
-                plan = cli.write_plan(a, pd, launcher_, 0)
+                plan = write_plan(plan_lines(o, pd, nominal_memory(o), places=at), pd / "plan.txt")
                 (d / f"{name}.plan").write_text(k.text((pd / plan.name).read_text()))
 
 
 def run_cuts(E, out):
     """what a run's cuts have the router do (experiments.run: --fault cut and oneway, begun and healed), each batch"""
     from experiments.run import faults
-    from experiments.run.procs import EmulatedLauncher
+    from experiments.run.launchers import EmulatedLauncher
     events, cuts = faults.parse(["cut:1,5@2-12", "oneway:0-1|3,r@3-4", "cut:r|2@5"], 8, 1)
     with tempfile.TemporaryDirectory() as tmp:
         k = Kernel(tmp, "ccd0")

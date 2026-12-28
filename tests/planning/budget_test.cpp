@@ -1,9 +1,11 @@
 // Tests of a layout's budget (planning/budget.h), on made-up data.
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <vector>
 
 #include "planning/budget.h"
+#include "planning/step_time.h"
 #include "protocol/transport/datagram.h"
 #include "tests/check.h"
 #include "tests/planning/harness.h"
@@ -33,14 +35,23 @@ ModelData make_data_with_a_slow_layer(const Settings &settings)
 	return data;
 }
 
+// On the default network, with no cap on the graphs.
+Deployment deployment_of(const Layout &layout, const Settings &settings, const device::Devices &devices,
+	const std::vector<int> &division = {})
+{
+	return {
+		.layout = layout, .devices = devices, .settings = settings, .is_timeout_set = true, .division = division
+	};
+}
+
 // Its budget on two stages of two shards, with a node's memory in bytes (0: unknown).
-Budget budget_with(const ModelData &data, uint64_t memory, const std::vector<int> *given = nullptr)
+Budget budget_with(const ModelData &data, uint64_t memory, const std::vector<int> &division = {})
 {
 	device::DeviceSpec device;
 	device.memory_gbs = 1e-6;
 	device.memory_bytes = memory;
-	return layout_budget(data, make_block_layout(2, 2, 8, 1), device::NetworkSpec{}, Settings{}, UINT64_MAX,
-		device::Devices(device), given);
+	return layout_budget(
+		data, deployment_of(make_block_layout(2, 2, 8, 1), Settings{}, device::Devices(device), division));
 }
 
 // The same division, and the same items on every stage.
@@ -68,9 +79,8 @@ TEST(budget_refuses_a_plan_that_exceeds_the_memory_or_the_socket_limits)
 	const Layout layout = make_block_layout(2, 2, 8, 1);
 	const Settings settings;
 	const ModelData data = make_data(settings);
-	const device::NetworkSpec network;
 	device::DeviceSpec device;  // no memory given: nothing is refused
-	const Budget unlimited = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	const Budget unlimited = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	CHECK(unlimited.fits());
 	CHECK(unlimited.first.size() == 3 && unlimited.first.front() == 0 && unlimited.first.back() == 4 &&
 		unlimited.node.size() == 2);
@@ -81,52 +91,52 @@ TEST(budget_refuses_a_plan_that_exceeds_the_memory_or_the_socket_limits)
 	// With just enough memory the plan is the same. With a byte less it is refused: no item shrinks to fit.
 	device.memory_bytes = unlimited.heaviest().peak();
 	const Budget exact =
-		layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &unlimited.first);
+		layout_budget(data, deployment_of(layout, settings, device::Devices(device), unlimited.first));
 	CHECK(exact.fits() && is_same_plan(exact, unlimited));
 	device.memory_bytes--;
 	const Budget one_byte_less =
-		layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &unlimited.first);
+		layout_budget(data, deployment_of(layout, settings, device::Devices(device), unlimited.first));
 	CHECK(!one_byte_less.fits() && is_same_plan(one_byte_less, unlimited) &&
 		one_byte_less.refusal().find("heaviest node") != std::string::npos);
 	// socket buffers beyond the device's limits are refused, whatever the memory
 	device.memory_bytes = 0;
 	device.socket_limits = { 1000, 1000 };
-	CHECK(!layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device)).fits());
+	CHECK(!layout_budget(data, deployment_of(layout, settings, device::Devices(device))).fits());
 	device.socket_limits = {};
 	// A given division is taken as it is. One that does not divide the data's layers into the layout's stages is
 	// refused.
 	const std::vector<int> given = { 0, 3, 4 }, wrong_count = { 0, 2, 3 }, too_short = { 0, 4 };
-	CHECK(layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &given).first ==
-		given);
-	CHECK_THROWS(layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &wrong_count),
+	CHECK(layout_budget(data, deployment_of(layout, settings, device::Devices(device), given)).first == given);
+	CHECK_THROWS(layout_budget(data, deployment_of(layout, settings, device::Devices(device), wrong_count)),
 		std::invalid_argument);
-	CHECK_THROWS(layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &too_short),
+	CHECK_THROWS(layout_budget(data, deployment_of(layout, settings, device::Devices(device), too_short)),
 		std::invalid_argument);
 	// with a cap on the kept graphs a node is lighter
-	CHECK(layout_budget(data, layout, network, settings, 4, device::Devices(device)).heaviest().peak() <
-		unlimited.heaviest().peak());
+	Deployment capped = deployment_of(layout, settings, device::Devices(device));
+	capped.graph_cap = 4;
+	CHECK(layout_budget(data, capped).heaviest().peak() < unlimited.heaviest().peak());
 	// data made for another layout, context or chunk is refused
 	Settings other_settings = settings;
 	other_settings.n_ctx = settings.n_ctx / 2;
-	CHECK_THROWS(layout_budget(data, layout, network, other_settings, UINT64_MAX, device::Devices(device)),
+	CHECK_THROWS(layout_budget(data, deployment_of(layout, other_settings, device::Devices(device))),
 		std::invalid_argument);
 	other_settings = settings;
 	other_settings.chunk_len = settings.chunk_len + 1;
-	CHECK_THROWS(layout_budget(data, layout, network, other_settings, UINT64_MAX, device::Devices(device)),
+	CHECK_THROWS(layout_budget(data, deployment_of(layout, other_settings, device::Devices(device))),
 		std::invalid_argument);
-	CHECK_THROWS(layout_budget(data, make_block_layout(2, 1, 4, 1), network, settings, UINT64_MAX,
-			     device::Devices(device)),
+	CHECK_THROWS(
+		layout_budget(data, deployment_of(make_block_layout(2, 1, 4, 1), settings, device::Devices(device))),
 		std::invalid_argument);
-	CHECK_THROWS(layout_budget(data, make_block_layout(3, 2, 8, 1), network, settings, UINT64_MAX,
-			     device::Devices(device)),
+	CHECK_THROWS(
+		layout_budget(data, deployment_of(make_block_layout(3, 2, 8, 1), settings, device::Devices(device))),
 		std::invalid_argument);
 	// data read back from its text gives the same plan, with a memory and without
 	const ModelData read_back = model_data_of(model_data_text(data));
 	CHECK(is_same_plan(
-		layout_budget(read_back, layout, network, settings, UINT64_MAX, device::Devices(device)), unlimited));
+		layout_budget(read_back, deployment_of(layout, settings, device::Devices(device))), unlimited));
 	device.memory_bytes = unlimited.heaviest().peak() - 1;
-	CHECK(is_same_plan(layout_budget(read_back, layout, network, settings, UINT64_MAX, device::Devices(device)),
-		layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device))));
+	CHECK(is_same_plan(layout_budget(read_back, deployment_of(layout, settings, device::Devices(device))),
+		layout_budget(data, deployment_of(layout, settings, device::Devices(device)))));
 }
 
 // The protocol's memory grows with the all-reduces of the stage that has most. Here the fastest division has seven on a
@@ -139,7 +149,7 @@ TEST(budget_takes_no_division_that_does_not_fit_with_its_own_protocol_memory)
 	for (int layer = 0; layer < 3; layer++)
 		data.layer[(size_t)layer].weights = 5000;  // so the lightest has two layers on each stage
 	const std::vector<int> fastest = { 0, 3, 4 }, lightest = { 0, 2, 4 };
-	const Budget of_fastest = budget_with(data, 0, &fastest), of_lightest = budget_with(data, 0, &lightest);
+	const Budget of_fastest = budget_with(data, 0, fastest), of_lightest = budget_with(data, 0, lightest);
 	const uint64_t enough = of_fastest.heaviest().peak(), least = of_lightest.heaviest().peak();
 	// The range: it fits there with the other's protocol memory.
 	const uint64_t range_begin = enough - (of_fastest.node[0].bookkeeping - of_lightest.node[0].bookkeeping);
@@ -148,7 +158,7 @@ TEST(budget_takes_no_division_that_does_not_fit_with_its_own_protocol_memory)
 		const Budget budget = budget_with(data, memory);
 		CHECK(budget.first == (memory < enough ? lightest : fastest), std::format("{} below", enough - memory));
 		CHECK(budget.fits() && budget.heaviest().peak() <= memory, budget.refusal());
-		CHECK(is_same_plan(budget, budget_with(data, memory, &budget.first)));
+		CHECK(is_same_plan(budget, budget_with(data, memory, budget.first)));
 	}
 	CHECK(budget_with(data, enough - 1).first == lightest && budget_with(data, enough).first == fastest);
 	// Without a memory, or with too little for any division, it is the lightest.
@@ -169,8 +179,8 @@ TEST(budget_takes_the_fastest_division_that_fits_with_its_own_protocol_memory)
 	data.layer[1].weights = 6000;
 	data.layer[2].weights = 13000;
 	const std::vector<int> slowest = { 0, 1, 4 }, middle = { 0, 2, 4 }, fastest = { 0, 3, 4 };
-	const Budget of_slowest = budget_with(data, 0, &slowest), of_middle = budget_with(data, 0, &middle),
-		     of_fastest = budget_with(data, 0, &fastest);
+	const Budget of_slowest = budget_with(data, 0, slowest), of_middle = budget_with(data, 0, middle),
+		     of_fastest = budget_with(data, 0, fastest);
 	// What a node takes under the division if the protocol takes what it does under the other one.
 	const auto peak_with = [](const Budget &budget, const Budget &other) {
 		return budget.heaviest().peak() + other.node[0].bookkeeping - budget.node[0].bookkeeping;
@@ -181,7 +191,33 @@ TEST(budget_takes_the_fastest_division_that_fits_with_its_own_protocol_memory)
 	CHECK(peak_with(of_middle, of_slowest) < memory && peak_with(of_middle, of_fastest) > memory + 1000);
 	const Budget budget = budget_with(data, memory);
 	CHECK(budget.first == middle && budget.fits() && is_same_plan(budget, of_middle), budget.refusal());
-	CHECK(budget_with(data, memory, &slowest).fits() && !budget_with(data, memory, &fastest).fits());
+	CHECK(budget_with(data, memory, slowest).fits() && !budget_with(data, memory, fastest).fits());
+}
+
+// What --set and --division say, of a run or of a plan alone.
+TEST(deployment_takes_its_settings_from_the_network_and_then_from_what_is_set)
+{
+	Deployment deployment;
+	deployment.network.delay_ms = 5;
+	Settings defaults;
+	defaults.n_ctx = 512;
+	assign_settings(deployment, defaults, { "tick_ms=20", "loss=0.01" });
+	const double from_network = deployment.settings.retry_interval_ms;
+	CHECK(deployment.settings.n_ctx == 512 && deployment.settings.tick_ms == 20 &&
+		deployment.settings.loss == 0.01 && !deployment.is_timeout_set);
+	assign_settings(deployment, defaults, { "retry_interval_ms=99", "failure_timeout_ms=5000" });
+	CHECK(deployment.settings.retry_interval_ms == 99 && from_network < 99 &&
+		deployment.settings.failure_timeout_ms == 5000 && deployment.is_timeout_set);
+	for (const char *wrong : { "x=1", "x", "n_ctx=a", "=1" })
+		CHECK_THROWS(assign_settings(deployment, defaults, { wrong }), std::invalid_argument);
+}
+
+TEST(division_is_read_from_the_first_layers_of_the_stages_after_the_first)
+{
+	CHECK(read_division("1,3", 4) == make_division({ 1, 3 }, 4));
+	CHECK(!parse_division("0,1") && !parse_division("2,2") && !parse_division("1,,2") && !parse_division("1,x"));
+	CHECK_THROWS(read_division("3,1", 4), std::invalid_argument);
+	CHECK_THROWS(read_division("1,4", 4), std::invalid_argument);
 }
 
 TEST(budget_uses_a_division_that_is_given_whole_and_no_other)
@@ -192,9 +228,30 @@ TEST(budget_uses_a_division_that_is_given_whole_and_no_other)
 	const ModelData data = make_data(Settings{});
 	const std::vector<int> given = make_division({ 3 }, 4), of_three_stages = make_division({ 1, 2 }, 4),
 			       of_another_model = make_division({ 3 }, 5);
-	CHECK(budget_with(data, 0, &given).first == given);
-	CHECK_THROWS(budget_with(data, 0, &of_three_stages), std::invalid_argument);
-	CHECK_THROWS(budget_with(data, 0, &of_another_model), std::invalid_argument);
+	CHECK(budget_with(data, 0, given).first == given);
+	CHECK_THROWS(budget_with(data, 0, of_three_stages), std::invalid_argument);
+	CHECK_THROWS(budget_with(data, 0, of_another_model), std::invalid_argument);
+}
+
+// Where nodes gossip seldom, a live node's news gets older than the default failure timeout allows. A plan whose
+// timeout no one set takes a longer one, and can run. One that is set too short by hand is kept, and refused.
+TEST(budget_lengthens_a_failure_timeout_that_no_one_set)
+{
+	Settings settings;
+	settings.gossip_interval_ms = 3000;
+	Deployment deployment = deployment_of(make_block_layout(2, 2, 8, 1), settings, device::Devices());
+	const ModelData data = make_data(settings);
+	const Budget kept = layout_budget(data, deployment);
+	CHECK(kept.settings.failure_timeout_ms == 4000 && kept.refusal().starts_with("failure_timeout_ms: "),
+		kept.refusal());
+	deployment.is_timeout_set = false;
+	const Budget lengthened = layout_budget(data, deployment);
+	CHECK(lengthened.fits() &&
+			lengthened.settings.failure_timeout_ms == std::ceil(kept.numbers.timeout_s.min * 1e3),
+		lengthened.refusal());
+	// Where the default is long enough it stays.
+	deployment.settings.gossip_interval_ms = 250;
+	CHECK(layout_budget(data, deployment).settings.failure_timeout_ms == 4000);
 }
 
 // The fullest storage (Budget::kinds, KindBudget::stored) holds the shards assigned to a node, their stages' tables and
@@ -204,9 +261,8 @@ TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 	const Layout layout = make_block_layout(2, 2, 8, 2);  // two blocks of two shards: stage 0's and stage 1's
 	Settings settings;
 	const ModelData data = make_data(settings);
-	const device::NetworkSpec network;
 	device::DeviceSpec device;  // no storage given: nothing is refused for it
-	const Budget budget = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	const Budget budget = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	const NodeStored &stored = budget.kinds[0].stored;
 	const uint64_t block0 = 2 * budget.node[0].stage.weights + budget.node[0].stage.tables,
 		       block1 = 2 * budget.node[1].stage.weights + budget.node[1].stage.tables;
@@ -216,20 +272,20 @@ TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 	// Nodes 0 and 2 are the first of the two blocks.
 	CHECK(stored.weights + stored.tables == std::max(block0, block1) && stored.node == (block0 >= block1 ? 0 : 2));
 	// one block with every shard: all weights, and every stage's tables
-	const NodeStored every_shard = layout_budget(
-		data, make_block_layout(2, 2, 8, 4), network, settings, UINT64_MAX, device::Devices(device))
-					       .kinds[0]
-					       .stored;
+	const NodeStored every_shard =
+		layout_budget(data, deployment_of(make_block_layout(2, 2, 8, 4), settings, device::Devices(device)))
+			.kinds[0]
+			.stored;
 	CHECK(every_shard.shards == 4 &&
 		every_shard.weights == 2 * (budget.node[0].stage.weights + budget.node[1].stage.weights) &&
 		every_shard.tables == budget.node[0].stage.tables + budget.node[1].stage.tables &&
 		every_shard.logs == stored.logs);
 	// a storage just larger fits, one just smaller refuses the plan
 	device.storage.size_gb = (double)stored.all() * 1.001 / 1e9;
-	const Budget fitting = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	const Budget fitting = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	CHECK(fitting.fits() && fitting.kinds[0].storage == device.storage.size_bytes());
 	device.storage.size_gb = (double)stored.all() * 0.999 / 1e9;
-	const Budget refused = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	const Budget refused = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	CHECK(!refused.fits() && refused.refusal().find("storage") != std::string::npos &&
 		refused.kinds[0].stored.all() == stored.all());
 }
@@ -244,8 +300,9 @@ TEST(budget_refuses_a_layout_of_one_shard)
 		data.S = G;
 		data.n_ctx = settings.n_ctx;
 		data.tokens = settings.chunk_len;
-		return layout_budget(data, make_block_layout(G, 1, nodes, 1), device::NetworkSpec{}, settings,
-			UINT64_MAX, device::Devices(device::DeviceSpec{}))
+		return layout_budget(data,
+			deployment_of(
+				make_block_layout(G, 1, nodes, 1), settings, device::Devices(device::DeviceSpec{})))
 			.refusal();
 	};
 	for (int nodes : { 1, 2, 5 })
@@ -255,24 +312,23 @@ TEST(budget_refuses_a_layout_of_one_shard)
 
 // Nodes of several kinds of device. A node of any kind must hold the heaviest stage, wherever its home is, since it may
 // move there. Of the storage it must hold only what is assigned to the nodes of its kind. A refusal names the kind and
-// its nodes. Each condition follows from the kind it is hardest on.
+// its nodes.
 TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 {
 	const Layout layout = make_block_layout(2, 2, 8, 2);
 	const Settings settings;
 	const ModelData data = make_data(settings);
-	const device::NetworkSpec network;
 	device::DeviceSpec device;
 	device.memory_gbs = 1e-6;
 	device.storage = { 20, 0.5, 0 };
-	const Budget nominal = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	const Budget nominal = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	const uint64_t peak = nominal.heaviest().peak();
 	const auto budget_with = [&](auto &&change, const std::vector<int> &nodes) {
 		device::DeviceSpec other = device;
 		change(other);
 		device::Devices devices(device);
 		devices.add("other", other, nodes);
-		return layout_budget(data, layout, network, settings, UINT64_MAX, devices);
+		return layout_budget(data, deployment_of(layout, settings, devices));
 	};
 	// Its home is on the lighter stage: it must hold the heavier one all the same.
 	const int light_node = nominal.heaviest().stage_index == 0 ? 2 : 0;
@@ -303,79 +359,48 @@ TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 	CHECK(storage_refusal.starts_with(
 		      std::format("device other (nodes 0, 2): node {}'s storage holds", fuller_node)),
 		storage_refusal);
-	// The socket limits are the kind's own. A storage half as fast doubles the load. A memory half as fast makes a
-	// step longer.
+	// The socket limits are the kind's own.
 	CHECK(budget_with([](device::DeviceSpec &device) { device.socket_limits = { 1000, 1000 }; }, { 5 })
 			.refusal()
 			.starts_with("device other (nodes 5): a UDP socket's"));
-	const auto conditions_with = [&](const device::DeviceSpec &other) {
-		device::Devices devices(device);
-		devices.add("other", other, { 5 });
-		return conditions(
-			demands_of(data, layout, nominal.first, device.memory_gbs), layout, network, settings, devices);
-	};
-	const Conditions same = conditions_with(device);
-	device::DeviceSpec slow = device, fast = device;
-	slow.storage.rate_mbs = 10, slow.storage.latency_ms = 1, slow.memory_gbs /= 2;
-	fast.storage.rate_mbs = 40, fast.memory_gbs *= 2;
-	const Conditions slower = conditions_with(slow), faster = conditions_with(fast);
-	CHECK(std::abs(slower.load_s - 2 * same.load_s) < 1e-8 && slower.step_s > same.step_s &&
-		slower.one_way_delay_s == same.one_way_delay_s && slower.pull_s == same.pull_s);
-	CHECK(faster.load_s == same.load_s && faster.step_s == same.step_s);
-	// a core slower at each datagram makes the all-reduces, and so a step, take longer
-	device::DeviceSpec busy = device;
-	busy.core.datagram_in_ns = busy.core.datagram_out_ns = 1000000;
-	CHECK(conditions_with(busy).step_s > same.step_s && conditions_with(busy).load_s == same.load_s);
 }
 
-// The figures give each amount beside its limit, for the kind of device that comes closest to it, and 0 0 if no limit
-// is known. They also give the log bytes of a token.
-TEST(budget_figures_give_each_amount_beside_its_limit)
+// What programs read of a budget: a line a stage with its items in bytes, the log bytes of a token among the figures,
+// and the refusal of one that is refused.
+TEST(budget_prints_for_programs_its_bytes_its_figures_and_its_refusal)
 {
+	const auto printed = [](const Budget &budget) {
+		std::FILE *file = std::tmpfile();
+		budget.print(file);
+		std::rewind(file);
+		std::string text;
+		for (int c; (c = std::fgetc(file)) != EOF;)
+			text += (char)c;
+		std::fclose(file);
+		return text;
+	};
 	const Layout layout = make_block_layout(2, 2, 8, 2);
 	const Settings settings;
 	const ModelData data = make_data(settings);
-	device::DeviceSpec device, small;
-	device.memory_gbs = small.memory_gbs = 1e-6;
-	device.memory_bytes = 1ull << 40, small.memory_bytes = 1000;
-	device.socket_limits = { 1 << 20, 1 << 30 };
-	small.storage.size_gb = 2e-6;
-	device::Devices devices(device);
-	devices.add("small", small, { 5 });
-	const Budget budget = layout_budget(data, layout, device::NetworkSpec{}, settings, UINT64_MAX, devices);
-	const auto has_figure = [&](const std::string &name, uint64_t value) {
-		return (" " + budget.figures() + " ").find(std::format(" {} {} ", name, value)) != std::string::npos;
-	};
+	device::DeviceSpec device;
+	const Budget budget = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
+	const std::string text = printed(budget);
+	for (const NodeBudget &node : budget.node) {
+		CHECK(text.contains(std::format("\nstage_bytes: stage {} first {} last {} weights {} ",
+			      node.stage_index, node.first, node.last, node.stage.weights)),
+			text);
+		CHECK(text.contains(std::format(" running {} loading {} peak {} read {} tables {}\n", node.running(),
+			      node.loading(), node.peak(), node.stage.read, node.stage.tables)),
+			text);
+	}
 	CHECK(budget.kinds[0].stored.logs_token > 0 &&
-			has_figure("logs_token_bytes", budget.kinds[0].stored.logs_token),
-		budget.figures());
-	CHECK(has_figure("shards", 4) && has_figure("shards_least", 2) &&
-			has_figure("peak_bytes", budget.heaviest().peak()) && has_figure("memory_bytes", 1000),
-		budget.figures());
-	CHECK(has_figure("stored_bytes", budget.kinds[1].stored.all()) && has_figure("storage_bytes", 2000),
-		budget.figures());
-	CHECK(has_figure("receive_bytes", (uint64_t)budget.kinds[0].udp.receive_bytes / 2) &&
-			has_figure("rmem_max", 1 << 20) && has_figure("wmem_max", 1 << 30),
-		budget.figures());
-	const Budget without_limits = layout_budget(
-		data, layout, device::NetworkSpec{}, settings, UINT64_MAX, device::Devices(device::DeviceSpec{}));
-	CHECK(without_limits.figures().ends_with(
-		      "peak_bytes 0 memory_bytes 0 stored_bytes 0 storage_bytes 0 receive_bytes 0 rmem_max 0 send_bytes 0 wmem_max 0"),
-		without_limits.figures());
-}
+			text.contains(std::format(" logs_token_bytes {}\n", budget.kinds[0].stored.logs_token)),
+		text);
+	CHECK(!text.contains("refused: "), text);
 
-// Each all-reduce of a stage's layers is counted once. The last one of a stage with a handoff is the handoff, at which
-// the stage does not wait. The last stage has no handoff.
-TEST(budget_demands_count_each_allreduce_once)
-{
-	const Settings settings;
-	ModelData data = make_data(settings);
-	data.handoff_bytes_per_token = 9;
-	// Layers 0 and 1, the PLE layer, have two and three all-reduces.
-	const std::vector<int> first_layers{ 0, 2, data.n_layer() };
-	const Demands demands = demands_of(data, make_block_layout(2, 2, 8, 2), first_layers, 1e-6);
-	CHECK(demands.shape.stages[0].allreduces.size() == 4 && demands.shape.stages[0].handoff.added == 9);
-	CHECK(demands.shape.stages[1].allreduces.size() == 4 && demands.shape.stages[1].handoff == AllreduceBytes{});
+	device.memory_bytes = 1000;
+	const Budget refused = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
+	CHECK(printed(refused).ends_with(std::format("\nrefused: {}\n", refused.refusal())), printed(refused));
 }
 
 // All nodes must come to the same division and the same group id (make_group_id), whatever kinds of device they are and
@@ -389,9 +414,8 @@ TEST(budget_gives_every_node_the_same_division_and_group_id)
 	data.S = 4;
 	data.n_ctx = settings.n_ctx;
 	data.tokens = settings.chunk_len;
-	device::NetworkSpec network;
 	const auto group_id_with = [&](const device::Devices &devices) {
-		const Budget budget = layout_budget(data, layout, network, settings, UINT64_MAX, devices);
+		const Budget budget = layout_budget(data, deployment_of(layout, settings, devices));
 		Layout layout_with_tables = layout;
 		layout_with_tables.table_stages = budget.table_stages;
 		return make_group_id(layout_with_tables,

@@ -102,13 +102,14 @@ public:
 	const std::string &str() const { return text_; }
 
 private:
-	std::string text_;
 	void begin(std::string_view name)
 	{
 		text_ += ' ';
 		text_ += name;
 		text_ += '=';
 	}
+
+	std::string text_;
 };
 
 // Any line of a process's output.

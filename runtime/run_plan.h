@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "device/devices.h"
@@ -49,8 +48,11 @@ struct RunPlan {
 	// link_up_mbit <x>, link_down_mbit <x>, link_delay_ms <x>, link_jitter_ms <x>, link_loss <x>: device/network.h
 	// says what each is, and its default. What a datagram costs a core is the nominal device's `core` line
 	device::NetworkSpec network;
-	// set <name> <value>, n_ctx <n> (protocol/base/settings.h). The times that no line sets follow from the network
+	// set <name> <value>, n_ctx <n> (protocol/base/settings.h). The times that no line sets follow from the
+	// network. How long the failure timeout has to be follows from the budget, which gives its `set` line
+	// (budget_lines)
 	protocol::Settings settings;
+	bool is_timeout_set = false;  // a `set` line gives the failure timeout
 
 	// The devices that the nodes stand for (device/spec.h). These lines say the nominal one. `device <name> <one of
 	// these lines>` says what a kind of that name has other than it, a line each, anywhere in the plan.
@@ -67,9 +69,9 @@ struct RunPlan {
 	std::string calibrated;
 
 	int threads = 1;  // threads <n>: the threads a node computes with
-	// graph_cap <MiB>|none: how much a node keeps of its steps' graphs, in bytes. Below 0: the Runner's own cap.
-	// INT64_MAX: none
-	int64_t graph_cap = -1;
+	// graph_cap <MiB>|none: the most a node keeps of its steps' graphs, in bytes (the compute node's cap). None: no
+	// cap
+	std::optional<uint64_t> graph_cap = device::compute_node.graph_cap_bytes();
 	// division <F1,..>: the first layers of stages 1 to G - 1, rising. Empty: the budget divides the layers
 	std::vector<int> division;
 
@@ -81,15 +83,5 @@ struct RunPlan {
 
 // Throws a runtime_error that says what is wrong with the plan.
 RunPlan read_plan(const std::string &path);
-
-// The first layers of the stages after the first, as a `division` line gives them: "F1,F2,..", each at least 1, rising.
-// Nothing if the text is not that.
-std::optional<std::vector<int>> parse_division(std::string_view text);
-
-// The lines of a plan that say this device and the default network. experiments/run copies them into a plan (model-info
-// --device). host_ghz: the frequency that the run's host cores hold, which its CPU is slowed against (0: the one that
-// the core's costs were measured at). is_core_charged: whether there is a core line. Where the device says no socket
-// limits, they are this machine's.
-std::vector<std::string> device_lines(const device::DeviceFacts &facts, double host_ghz, bool is_core_charged);
 
 }  // namespace runtime

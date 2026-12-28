@@ -47,11 +47,13 @@ void Oracle::on_input_handled(int node, const NodeState &before)
 	check_one_kv_cache(node);
 	if (request && is_same_request && !has_restarted)
 		check_rollback(node, before);
+	const bool computes = request && shard != no_shard && lane_record.computing_step != no_step;
 	const bool is_another_step =
 		lane_record.computing_step != before.lane_record.computing_step || !is_same_request;
-	if (request && shard != no_shard && lane_record.computing_step != no_step && is_another_step)
+	if (computes && is_another_step)
 		check_step_start(node);
-	if (has_lost_log || lane_record != before.lane_record || !is_same_request) {
+	const bool has_another_record = lane_record != before.lane_record || !is_same_request;
+	if (has_another_record || has_lost_log) {
 		const bool is_same_log = !has_lost_log && is_same_request && shard == before.shard;
 		check_record(node, is_same_log ? before.lane_record.log_progress : LogProgress{});
 	}
@@ -308,9 +310,10 @@ void Oracle::check_not_idle(int node)
 		return;
 	const Lane &lane = process_of(node).lane();
 	const LaneRecord &lane_record = lane.record();
+	const bool has_kv_cache = lane.run() && lane_record.has_request && lane_record.kv_cache_step != no_step;
 	const bool computes =
 		lane_record.computing_step != no_step || simulated_node.compute.steps.contains(lane.run_number());
-	if (!lane.run() || !lane_record.has_request || lane_record.kv_cache_step == no_step || computes)
+	if (!has_kv_cache || computes)
 		return;
 	const uint32_t request = request_of(node);
 	const RequestSteps &steps = cluster.env.references.at(request).steps;

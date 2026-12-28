@@ -9,7 +9,7 @@
 // Keep the arrays well above L3 (32 MB per CCD here). Prints one JSON line.
 //
 // usage: stream --mode triad|read --mb <MB> [--on-us A --off-us B] [--start <ns>] [--dur <s>]
-#include "common.h"
+#include "emulator/measure/probes/common.h"
 
 int main(int argc, char **argv)
 {

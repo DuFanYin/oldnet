@@ -19,8 +19,8 @@ struct StorageReads {
 // This one is the host itself, at its own speed: only compute, and what the caller gives to be done, do anything. One
 // that stands for a slower device makes each call last as long as it would there (runtime/emulated/).
 //
-// A Runner calls it on the thread that holds the node's CPU. Several states' steps take turns on it, each on a thread
-// of its own: a step that goes on after another says so (resume).
+// A Runner calls it on the thread that holds the node's CPU. Several requests' steps take turns on it, each on a
+// thread of its own: a step that goes on after another says so (resume).
 class ComputeDevice {
 public:
 	ComputeDevice() = default;

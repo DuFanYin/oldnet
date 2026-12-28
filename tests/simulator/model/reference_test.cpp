@@ -32,13 +32,13 @@ static Reference reference_on(int stages, int shards_per_stage)
 TEST(reference_of_two_stages_of_two_shards_is_as_written_down)
 {
 	const Reference reference = reference_on(2, 2);
-	CHECK(reference.last_step() == 6);
-	CHECK(reference.tokens == (std::vector<int32_t>{ 792, 490, 932, 113, 932 }));
-	CHECK(reference.kv_cache_hashes.size() == 7);
-	CHECK(reference.kv_cache_hashes.front() ==
+	CHECK_EQ(reference.last_step(), 6);
+	CHECK_EQ(reference.tokens, (std::vector<int32_t>{ 792, 490, 932, 113, 932 }));
+	CHECK_EQ(reference.kv_cache_hashes.size(), 7);
+	CHECK_EQ(reference.kv_cache_hashes.front(),
 		(std::vector<uint64_t>{
 			0x45d0d374e91aca54ULL, 0x7e334eb02fa920c9ULL, 0x72a982cd9dba508eULL, 0x3340d90ea4055113ULL }));
-	CHECK(reference.kv_cache_hashes.back() ==
+	CHECK_EQ(reference.kv_cache_hashes.back(),
 		(std::vector<uint64_t>{
 			0x88d9e406b88a0e04ULL, 0xe51a3ad6f2c90840ULL, 0x353ea7f19924f9d2ULL, 0x8124e3aeeef24e0dULL }));
 }
@@ -47,10 +47,10 @@ TEST(reference_of_two_stages_of_two_shards_is_as_written_down)
 TEST(reference_of_two_stages_of_one_shard_is_as_written_down)
 {
 	const Reference reference = reference_on(2, 1);
-	CHECK(reference.tokens == (std::vector<int32_t>{ 121, 457, 203, 136, 518 }));
-	CHECK(reference.kv_cache_hashes.front() ==
+	CHECK_EQ(reference.tokens, (std::vector<int32_t>{ 121, 457, 203, 136, 518 }));
+	CHECK_EQ(reference.kv_cache_hashes.front(),
 		(std::vector<uint64_t>{ 0xa434f62a3f753a1bULL, 0x8e4e19d970aa1100ULL }));
-	CHECK(reference.kv_cache_hashes.back() ==
+	CHECK_EQ(reference.kv_cache_hashes.back(),
 		(std::vector<uint64_t>{ 0x54bcff9f660f5010ULL, 0x35e7568dd82c70d2ULL }));
 }
 

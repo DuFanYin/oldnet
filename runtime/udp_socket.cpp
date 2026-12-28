@@ -46,35 +46,36 @@ std::string host_limit(const char *name)
 }
 
 // Gives the socket a buffer of so many bytes, as the kernel counts them: twice what it is asked for. It is forced where
-// the process may, but it is never larger than the device's limit (0: unknown). Returns why the socket has not got it
-// (empty: it has).
-std::string set_buffer(int socket, const BufferKind &kind, int64_t bytes, int64_t device_limit)
+// the process may, but it is never larger than the device's limit (0: unknown). Returns why the socket has not got it,
+// if it has not.
+std::expected<void, std::string> set_buffer(int socket, const BufferKind &kind, int64_t bytes, int64_t device_limit)
 {
 	const int asked = (int)std::min<int64_t>(bytes / 2, INT32_MAX);
 	if (const std::string why = planning::buffer_refusal(
 		    std::format("a UDP socket's {} buffer", kind.name).c_str(), asked, device_limit, kind.limit_name);
 		!why.empty())
-		return why;  // (a plan's budget is refused for it before: planning/budget.h)
+		return std::unexpected(why);  // (a plan's budget is refused for it before: planning/budget.h)
 	if (setsockopt(socket, SOL_SOCKET, kind.forced_option, &asked, sizeof(asked)) != 0)
 		setsockopt(socket, SOL_SOCKET, kind.option, &asked, sizeof(asked));
 	int given = 0;
 	socklen_t size = sizeof(given);
 	if (getsockopt(socket, SOL_SOCKET, kind.option, &given, &size) != 0)
-		return std::format("cannot read a UDP socket's buffer: {}", strerror(errno));
+		return std::unexpected(std::format("cannot read a UDP socket's buffer: {}", strerror(errno)));
 	if ((int64_t)given >= 2 * (int64_t)asked)
-		return "";
-	return std::format(
+		return {};
+	return std::unexpected(std::format(
 		"a UDP socket's {} buffer: the budget needs {} bytes, the host's kernel gives {} (net.core.{} is "
 		"{}{}): raise it to at least {} (sysctl -w net.core.{}={}), or run the node with CAP_NET_ADMIN",
 		kind.name, 2 * (int64_t)asked, given, kind.limit_name, host_limit(kind.limit_name),
-		device_limit > 0 ? std::format(", the device's {}", device_limit) : "", asked, kind.limit_name, asked);
+		device_limit > 0 ? std::format(", the device's {}", device_limit) : "", asked, kind.limit_name, asked));
 }
 
-std::string set_buffers(int socket, const planning::UdpBuffers &buffers)
+std::expected<void, std::string> set_buffers(int socket, const planning::UdpBuffers &buffers)
 {
-	const std::string why =
-		set_buffer(socket, receive_buffer, buffers.receive_bytes, buffers.limits.max_receive_bytes);
-	return !why.empty() ? why : set_buffer(socket, send_buffer, buffers.send_bytes, buffers.limits.max_send_bytes);
+	return set_buffer(socket, receive_buffer, buffers.receive_bytes, buffers.limits.max_receive_bytes)
+		.and_then([&] {
+		return set_buffer(socket, send_buffer, buffers.send_bytes, buffers.limits.max_send_bytes);
+	});
 }
 
 int64_t ns_of(const timespec &time) { return (int64_t)time.tv_sec * 1000000000 + time.tv_nsec; }
@@ -102,27 +103,25 @@ std::optional<sockaddr_in> make_socket_address(const std::string &ip, int port)
 	return address;
 }
 
-int bind_udp(const std::string &ip, int port, const planning::UdpBuffers &buffers)
+common::FileDescriptor bind_udp(const std::string &ip, int port, const planning::UdpBuffers &buffers)
 {
 	const std::optional<sockaddr_in> address = make_socket_address(ip, port);
 	if (!address)
 		throw std::runtime_error(std::format("bad address {}", ip));
-	const int socket = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (socket < 0 || bind(socket, (const sockaddr *)&*address, sizeof(*address)) != 0)
+	common::FileDescriptor socket(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+	if (!socket.is_open() || bind(socket.number(), (const sockaddr *)&*address, sizeof(*address)) != 0)
 		throw std::system_error(errno, std::generic_category(), std::format("cannot bind UDP {}:{}", ip, port));
-	if (const std::string why = set_buffers(socket, buffers); !why.empty())
-		throw std::runtime_error(why);
+	if (const auto has_buffers = set_buffers(socket.number(), buffers); !has_buffers)
+		throw std::runtime_error(has_buffers.error());
 	return socket;
 }
 
-std::string host_buffers_refusal(const planning::UdpBuffers &buffers)
+std::expected<void, std::string> check_host_buffers(const planning::UdpBuffers &buffers)
 {
-	const int socket = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (socket < 0)
-		return std::format("cannot make a UDP socket: {}", strerror(errno));
-	const std::string why = set_buffers(socket, buffers);
-	close(socket);
-	return why;
+	const common::FileDescriptor socket(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+	if (!socket.is_open())
+		return std::unexpected(std::format("cannot make a UDP socket: {}", strerror(errno)));
+	return set_buffers(socket.number(), buffers);
 }
 
 void enable_arrival_times(int socket)

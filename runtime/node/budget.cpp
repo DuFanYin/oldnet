@@ -10,6 +10,7 @@
 #include "model/costs/splits.h"
 #include "model/run/runner.h"
 #include "model/step/stage_plan.h"
+#include "planning/step_time.h"
 
 using namespace model;
 using namespace protocol;
@@ -20,9 +21,9 @@ namespace {
 
 // The model's shape at one stage of a budget.
 ModelShape::StageShape stage_shape(
-	const Hparams &hparams, const planning::ModelData &data, const ModelBudget &budget, int P, int stage)
+	const Hparams &hparams, const planning::ModelData &data, const ModelBudget &model_budget, int P, int stage)
 {
-	const Stages stages = budget.stages();
+	const Stages stages = model_budget.stages();
 	const int64_t first = stages.begin(stage), end = stages.end(stage);
 	const StagePlan plan = stage_plan(hparams, P, stages.splits, first, end - 1, true);
 	ModelShape::StageShape shape;
@@ -35,43 +36,61 @@ ModelShape::StageShape stage_shape(
 	const bool reads_ple =
 		std::ranges::any_of(hparams.ple_layers, [&](int64_t layer) { return layer >= first && layer < end; });
 	shape.row_history_tokens = reads_ple ? hparams.ple_ngram - 1 : 0;
-	shape.weights_bytes = budget.node.at((size_t)stage).stage.weights;
-	shape.tables_bytes = budget.node.at((size_t)stage).stage.tables;
+	const planning::StageCost &cost = model_budget.budget.node.at((size_t)stage).stage;
+	shape.weights_bytes = cost.weights;
+	shape.tables_bytes = cost.tables;
 	return shape;
 }
 
 }  // namespace
 
-ModelBudget layout_budget(const GgufModel &gguf, const Layout &layout, const device::NetworkSpec &network,
-	const Settings &settings, int64_t graph_cap, const device::Devices &devices, const Stages *given)
+Splits choose_splits(const GgufModel &gguf, int P, const planning::Speeds &speeds)
 {
-	ModelBudget budget;
-	budget.splits = choose_splits(gguf, layout.P, planning::Speeds{ network, devices.nominal().memory_gbs });
+	if (P < 2)
+		return {};
+	const auto is_faster = [&](const Splits &family) {
+		return planning::is_split_faster(split_effect(gguf, P, family), P, speeds);
+	};
+	return { .mixes = is_faster({ .mixes = true }), .ple = is_faster({ .ple = true }) };
+}
+
+std::string splits_text(const Splits &splits)
+{
+	return splits.mixes ? (splits.ple ? "mixes,ple" : "mixes") : (splits.ple ? "ple" : "none");
+}
+
+ModelBudget layout_budget(const GgufModel &gguf, const planning::Deployment &deployment)
+{
+	const Layout &layout = deployment.layout;
+	const Settings &settings = deployment.settings;
+	ModelBudget model_budget;
+	model_budget.splits = choose_splits(gguf, layout.P, deployment.speeds());
 	const planning::ModelData data =
-		model_costs(gguf, layout.P, layout.S, settings.n_ctx, settings.chunk_len, budget.splits);
-	const uint64_t max_graph_bytes = graph_cap < 0 ? default_graph_cap
-		: graph_cap == INT64_MAX               ? UINT64_MAX
-						       : (uint64_t)graph_cap;
-	static_cast<planning::Budget &>(budget) = planning::layout_budget(
-		data, layout, network, settings, max_graph_bytes, devices, given ? &given->first : nullptr);
+		model_costs(gguf, layout.P, layout.S, settings.n_ctx, settings.chunk_len, model_budget.splits);
+	model_budget.budget = planning::layout_budget(data, deployment);
 	Hparams hparams;
 	hparams.load(gguf);
-	budget.n_vocab = hparams.n_vocab;
-	budget.shape = ModelShape(budget.stages().G());
-	for (int stage = 0; stage < budget.stages().G(); stage++)
-		budget.shape.stages[(size_t)stage] = stage_shape(hparams, data, budget, layout.P, stage);
-	return budget;
+	model_budget.n_vocab = hparams.n_vocab;
+	model_budget.shape = ModelShape(model_budget.stages().G());
+	for (int stage = 0; stage < model_budget.stages().G(); stage++)
+		model_budget.shape.stages[(size_t)stage] = stage_shape(hparams, data, model_budget, layout.P, stage);
+	return model_budget;
 }
 
 ModelBudget plan_budget(const GgufModel &gguf, const RunPlan &plan)
 {
-	if (plan.division.empty())
-		return layout_budget(gguf, plan.layout, plan.network, plan.settings, plan.graph_cap, plan.devices);
-	Hparams hparams;
-	hparams.load(gguf);
-	Stages given;
-	given.first = planning::make_division(plan.division, hparams.n_layer);
-	return layout_budget(gguf, plan.layout, plan.network, plan.settings, plan.graph_cap, plan.devices, &given);
+	planning::Deployment deployment{ .layout = plan.layout,
+		.network = plan.network,
+		.devices = plan.devices,
+		.settings = plan.settings,
+		.is_timeout_set = plan.is_timeout_set,
+		.graph_cap = plan.graph_cap };
+	if (!plan.division.empty()) {
+		Hparams hparams;
+		hparams.load(gguf);
+		deployment.division = planning::make_division(plan.division, hparams.n_layer);
+	}
+	return layout_budget(gguf, deployment);
 }
 
 ModelBudget plan_budget(const RunPlan &plan)
@@ -83,21 +102,19 @@ ModelBudget plan_budget(const RunPlan &plan)
 
 void ModelBudget::print(FILE *file) const
 {
-	planning::Budget::print(file);
-	// (in the words that model-check --splits takes)
-	std::println(file, "splits: {}",
-		splits.mixes ? (splits.ple ? "mixes,ple" : "mixes") : (splits.ple ? "ple" : "none"));
+	budget.print(file);
+	std::println(file, "splits: {}", splits_text(splits));
 }
 
-std::vector<std::string> budget_lines(const ModelBudget &budget)
+std::vector<std::string> budget_lines(const ModelBudget &model_budget)
 {
 	std::string tables;
-	for (const int stage : budget.table_stages)
+	for (const int stage : model_budget.budget.table_stages)
 		tables += std::format("{}{}", tables.empty() ? "" : ",", stage);
 	std::vector<std::string> lines{ std::format("tables {}", tables.empty() ? "none" : tables),
-		std::format("vocab {}", budget.n_vocab) };
-	for (size_t stage = 0; stage < budget.shape.stages.size(); stage++) {
-		const ModelShape::StageShape &shape = budget.shape.stages[stage];
+		std::format("vocab {}", model_budget.n_vocab) };
+	for (size_t stage = 0; stage < model_budget.shape.stages.size(); stage++) {
+		const ModelShape::StageShape &shape = model_budget.shape.stages[stage];
 		std::string &line = lines.emplace_back(
 			std::format("stage {} weights {} tables {} history {} handoff {} {} handed {} allreduces",
 				stage, shape.weights_bytes, shape.tables_bytes, shape.row_history_tokens,
@@ -105,19 +122,23 @@ std::vector<std::string> budget_lines(const ModelBudget &budget)
 		for (const AllreduceBytes &allreduce : shape.allreduces)
 			line += std::format(" {} {}", allreduce.own, allreduce.added);
 	}
+	lines.push_back(std::format("set failure_timeout_ms {}", model_budget.budget.settings.failure_timeout_ms));
 	return lines;
 }
 
-std::optional<std::string> difference_from_plan(const RunPlan &plan, const ModelBudget &budget)
+std::optional<std::string> difference_from_plan(const RunPlan &plan, const ModelBudget &model_budget)
 {
-	if (budget.table_stages == plan.layout.table_stages && budget.shape == plan.shape &&
-		budget.n_vocab == plan.n_vocab)
+	const planning::Budget &budget = model_budget.budget;
+	if (budget.table_stages == plan.layout.table_stages && model_budget.shape == plan.shape &&
+		model_budget.n_vocab == plan.n_vocab &&
+		budget.settings.failure_timeout_ms == plan.settings.failure_timeout_ms)
 		return std::nullopt;
 	std::string lines;
-	for (const std::string &line : budget_lines(budget))
+	for (const std::string &line : budget_lines(model_budget))
 		lines += std::format("{}{}", lines.empty() ? "" : "; ", line);
 	return std::format(
-		"the plan's budget takes other tables' stages, or its model another shape or other tokens, than the plan says: "
+		"the plan's budget takes other tables' stages or another failure timeout, or its model another shape or other tokens, "
+		"than the plan says: "
 		"the plan is to say: {}",
 		lines);
 }

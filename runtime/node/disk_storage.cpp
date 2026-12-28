@@ -17,6 +17,7 @@
 #include <system_error>
 #include <utility>
 
+#include "common/file_descriptor.h"
 #include "common/line.h"
 #include "device/clock.h"
 #include "runtime/log.h"
@@ -57,7 +58,8 @@ bool read_all(int file, uint64_t begin, std::span<char> bytes)
 	return true;
 }
 
-// Writes a file anew, whole or not at all: beside it, synced, and then renamed into its place.
+// Writes a file anew, whole or not at all: beside it, synced, and then renamed into its place. The file is closed by
+// hand: if that fails, the file is not written.
 bool replace_file(const std::string &path, std::span<const char> bytes)
 {
 	const std::string beside = path + ".tmp";
@@ -77,15 +79,14 @@ bool replace_file(const std::string &path, std::span<const char> bytes)
 // Nothing if the file could not be read.
 std::optional<std::vector<char>> read_file(const std::string &path)
 {
-	const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-	if (file < 0)
+	const common::FileDescriptor file(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+	if (!file.is_open())
 		return std::nullopt;
 	struct stat about;
-	bool ok = fstat(file, &about) == 0;
+	bool ok = fstat(file.number(), &about) == 0;
 	std::vector<char> bytes(ok ? (size_t)about.st_size : 0);
-	ok = ok && read_all(file, 0, bytes);
-	posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED);
-	close(file);
+	ok = ok && read_all(file.number(), 0, bytes);
+	posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
 	return ok ? std::optional(std::move(bytes)) : std::nullopt;
 }
 
@@ -99,20 +100,15 @@ void truncate_file(const std::string &path, uint64_t bytes)
 // where they begin, or nothing if they could not be written.
 std::optional<uint64_t> append_to_file(const std::string &path, std::initializer_list<std::span<const char>> parts)
 {
-	const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-	if (file < 0)
-		return std::nullopt;
+	const common::FileDescriptor file(open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644));
 	struct stat about;
-	if (fstat(file, &about) != 0) {
-		close(file);
+	if (!file.is_open() || fstat(file.number(), &about) != 0)
 		return std::nullopt;
-	}
 	bool ok = true;
 	for (const std::span<const char> part : parts)
-		ok = ok && write_all(file, part);
-	ok = ok && fdatasync(file) == 0;
-	posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED);
-	close(file);
+		ok = ok && write_all(file.number(), part);
+	ok = ok && fdatasync(file.number()) == 0;
+	posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
 	const uint64_t begin = (uint64_t)about.st_size;
 	if (ok)
 		return begin;
@@ -219,7 +215,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 {
 	for (const std::string &dir : { run_dir, dir_, dir_ + "/logs" })
 		mkdir(dir.c_str(), 0755);
-	if (access((dir_ + "/emptied").c_str(), F_OK) == 0 && !erase_files())
+	if (access((dir_ + "/emptied").c_str(), F_OK) == 0 && !wipe_files())
 		throw std::runtime_error(std::format("cannot empty {}", dir_));
 	incarnation_ = begin_incarnation();
 	if (std::ifstream shards(dir_ + "/stores"); shards) {
@@ -244,7 +240,7 @@ void DiskStorage::start(Hooks hooks) { hooks_ = std::move(hooks); }
 // Leaves what a wiped storage leaves: no log, no mark, no incarnation and no tables. The file of the shards is there
 // and names none, as a missing one would be written anew from the layout. The mark `emptied` goes last: if this is cut
 // short, the next start does it again. False: it could not be done.
-bool DiskStorage::erase_files()
+bool DiskStorage::wipe_files()
 {
 	std::error_code error;
 	for (const auto &log : std::filesystem::directory_iterator(dir_ + "/logs", error))
@@ -330,9 +326,9 @@ void DiskStorage::load_marks()
 uint64_t DiskStorage::add_job(StorageTier tier, std::function<StorageWork()> start, std::function<void()> done)
 {
 	return storage_thread_.add_job(tier, device_ns(), [this, start = std::move(start)] {
-		return is_to_be_emptied_ ? StorageWork{} : start();
+		return is_to_be_wiped_ ? StorageWork{} : start();
 	}, [this, done = std::move(done)](uint64_t) {
-		if (!is_to_be_emptied_)
+		if (!is_to_be_wiped_)
 			done();
 	});
 }
@@ -340,7 +336,7 @@ uint64_t DiskStorage::add_job(StorageTier tier, std::function<StorageWork()> sta
 // The mark comes first, whole and synced: whatever becomes of this process then, the next one wipes the storage.
 void DiskStorage::wipe_and_restart()
 {
-	if (is_to_be_emptied_.exchange(true))
+	if (is_to_be_wiped_.exchange(true))
 		return;
 	log_own(common::Line("restarts").put("emptied", 1).str());  // an event
 	if (!replace_file(dir_ + "/emptied", {}))
@@ -430,16 +426,20 @@ void DiskStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 {
 	struct Read {
 		std::vector<int32_t> tokens;
-		std::vector<char> data;
-		bool ok = false;
+		std::optional<model::StoredRows> stored;
 	};
 	const auto read = std::make_shared<Read>();
 	read->tokens = std::move(tokens);
 	add_job(StorageTier::step, [this, read, stage = rows.stage(), token_count] {
-		uint64_t row_count = 0;
-		read->ok = hooks_.read_rows(stage, token_count, read->tokens, read->data, row_count);
-		return read->ok ? StorageWork{ .accesses = row_count, .bytes = read->data.size() } : StorageWork{};
-	}, [this, read, rows] { hooks_.answer(StorageAnswer::rows_read(rows, read->ok, std::move(read->data))); });
+		read->stored = hooks_.read_rows(stage, token_count, read->tokens);
+		return read->stored
+			? StorageWork{ .accesses = read->stored->row_count, .bytes = read->stored->bytes.size() }
+			: StorageWork{};
+	}, [this, read, rows] {
+		const bool is_read = read->stored.has_value();
+		hooks_.answer(StorageAnswer::rows_read(
+			rows, is_read, is_read ? std::move(read->stored->bytes) : std::vector<char>{}));
+	});
 }
 
 // ---- the requests' logs
@@ -460,12 +460,12 @@ void DiskStorage::append_log(const LogId &log, const ValueName &name, std::share
 	const auto unwritten = unwritten_.find(log);
 	if (find_extent(log, name) || (unwritten != unwritten_.end() && unwritten->second.count(name)))
 		return;
-	const uint64_t request = add_job(StorageTier::log,
+	const uint64_t job = add_job(StorageTier::log,
 		[this, log, name, bytes] { return write_log_value(log, name, *bytes); }, [this, log, name, bytes] {
 		if (take_unwritten(log, name, bytes))
 			hooks_.answer(StorageAnswer::log_written(log, name));
 	});
-	unwritten_[log][name] = { std::move(bytes), request };
+	unwritten_[log][name] = { std::move(bytes), job };
 }
 
 StorageWork DiskStorage::write_log_value(const LogId &log, const ValueName &name, const std::vector<char> &bytes)
@@ -530,13 +530,11 @@ std::optional<std::vector<char>> DiskStorage::read_log_value(const LogId &log, c
 		const std::lock_guard<std::mutex> lock(logs_mutex_);
 		extent = find_extent(log, name);
 	}
-	const int file = extent ? open(log_path(log).c_str(), O_RDONLY | O_CLOEXEC) : -1;
-	if (file < 0)
+	const common::FileDescriptor file(extent ? open(log_path(log).c_str(), O_RDONLY | O_CLOEXEC) : -1);
+	if (!file.is_open())
 		return std::nullopt;
 	std::vector<char> bytes(extent->bytes);
-	const bool ok = read_all(file, extent->begin, bytes);
-	close(file);
-	return ok ? std::optional(std::move(bytes)) : std::nullopt;
+	return read_all(file.number(), extent->begin, bytes) ? std::optional(std::move(bytes)) : std::nullopt;
 }
 
 // The log is gone from the process at once, and what waits to be written of it is not written. Its file is deleted in

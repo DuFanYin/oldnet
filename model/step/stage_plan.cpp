@@ -1,11 +1,24 @@
 #include "model/step/stage_plan.h"
 
+#include <algorithm>
 #include <format>
 #include <stdexcept>
 
 namespace model {
 
-StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int last, bool handoff)
+void SumFormat::put_token_by_token(std::vector<float> &value, std::vector<float> &shares) const
+{
+	if (per_token.own == 0 || token_count == 1)  // no shares, or one token's: in order as they are
+		return;
+	const size_t token_floats = (size_t)per_token.own;
+	shares.assign(value.begin(), value.begin() + (long)added_begin());
+	for (int rank = 0; rank < P; rank++)
+		for (int token = 0; token < token_count; token++)
+			std::copy_n(shares.data() + ((size_t)rank * token_count + token) * token_floats, token_floats,
+				value.data() + ((size_t)token * P + rank) * token_floats);
+}
+
+StagePlan stage_plan(const UnsplitHparams &hp, int P, const Splits &sp, int first, int last, bool handoff)
 {
 	if (P < 1 || first < 0 || last >= hp.n_layer || first > last)
 		throw std::logic_error(std::format(

@@ -6,7 +6,7 @@ import resource
 from pathlib import Path
 
 from common import BUILD as BUILD  # (its programs take it from here)
-from common import ROOT
+from common import ROOT, main_checkout
 
 LLAMA = ROOT / "third_party" / "llama.cpp"      # its own checkout at the commit followed (dd3417b)
 MODEL_FILE = "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
@@ -18,11 +18,7 @@ MODEL = MODELS_RAM / MODEL_FILE if (MODELS_RAM / MODEL_FILE).exists() else ROOT 
 def checkouts():
     """This checkout of the repository and, of a worktree, the main one too: what is made once, whatever our code
     (llama.cpp's reference outputs, runs/ref), is in either"""
-    at = ROOT / ".git"
-    if not at.is_file():
-        return [ROOT]
-    ours = ROOT / at.read_text().partition("gitdir:")[2].strip()    # <the main one>/.git/worktrees/<name>
-    return [ROOT, ours.resolve().parents[2]]
+    return list(dict.fromkeys([ROOT, main_checkout(ROOT)]))
 
 
 def model_tag(model):

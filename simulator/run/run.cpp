@@ -118,6 +118,14 @@ static void report_bytes_ahead_of_weights(SimulatedCluster &cluster, RecoveryPac
 	};
 }
 
+// Only --verbose prints them.
+static void note_moments_and_faults(SimulatedCluster &cluster)
+{
+	const auto write_note = [&cluster](const auto &what) { cluster.env.record.write_note(what.str()); };
+	cluster.moments.on_every_moment = write_note;
+	cluster.on_fault = write_note;
+}
+
 // ---- as it runs
 
 namespace {
@@ -129,41 +137,39 @@ struct Samples {
 
 }  // namespace
 
+// It moves later when a fault aimed at a moment falls due (latest_end_at).
+static uint64_t time_limit(const SimulatedCluster &cluster, const SimulateOptions &options)
+{
+	return options.time_limit_s > 0 ? s_to_ns(options.time_limit_s) : latest_end_at(options, cluster);
+}
+
+static bool are_all_requests_over(const SimulatedCluster &cluster, const Oracle &oracle)
+{
+	return std::ranges::all_of(
+		cluster.env.references, [&](const auto &entry) { return oracle.is_over(entry.first); });
+}
+
 // Until every request is over, or until the time limit. Returns whether they are all over.
 static bool run_to_its_end(
 	SimulatedCluster &cluster, const SimulateOptions &options, const Oracle &oracle, Samples &samples)
 {
-	const auto limit = [&] {
-		return options.time_limit_s > 0 ? s_to_ns(options.time_limit_s) : latest_end_at(options, cluster);
-	};
-	const auto are_all_over = [&] {
-		return std::all_of(
-			cluster.env.references.begin(), cluster.env.references.end(), [&](const auto &entry) {
-			const auto &[request, reference] = entry;
-			return oracle.is_over(request);
-		});
-	};
 	const uint64_t tick = ms_to_ns(cluster.env.settings.tick_ms);
-	uint64_t next = 0;
-	const auto take_samples = [&] {
+	uint64_t next_look_at = 0;
+	// At most once a tick.
+	const auto is_to_stop = [&] {
+		if (cluster.env.queue.now < next_look_at)
+			return false;
+		next_look_at = cluster.env.queue.now + tick;
 		if (options.roster_convergence)
 			samples.roster_convergence.sample(cluster);
 		if (options.liveness_ages)
 			samples.liveness_ages.sample(cluster);
+		return are_all_requests_over(cluster, oracle);
 	};
-	// At most once a tick.
-	const auto is_to_stop = [&] {
-		if (cluster.env.queue.now < next)
-			return false;
-		next = cluster.env.queue.now + tick;
-		take_samples();
-		return are_all_over();
-	};
-	// The limit moves later when a fault aimed at a moment falls due.
 	do
-		cluster.run_until(limit(), is_to_stop);
-	while (!are_all_over() && cluster.env.queue.now < limit());
-	return are_all_over();
+		cluster.run_until(time_limit(cluster, options), is_to_stop);
+	while (!are_all_requests_over(cluster, oracle) && cluster.env.queue.now < time_limit(cluster, options));
+	return are_all_requests_over(cluster, oracle);
 }
 
 static void print_where_nodes_stand(const SimulatedCluster &cluster)
@@ -218,13 +224,17 @@ static std::vector<std::string> disabled_mechanism_problems(const SimulatedClust
 	return problems;
 }
 
-static void judge(RunResult &result, const SimulatedCluster &cluster, const Oracle &oracle)
+static void judge(
+	RunResult &result, const SimulatedCluster &cluster, const Oracle &oracle, const SimulateOptions &options)
 {
 	Oracle::Verdict verdict = oracle.verify();
 	result.wrong_count = verdict.wrong_count;
 	result.problems = std::move(verdict.problems);
 	std::ranges::move(budget_problems(cluster), std::back_inserter(result.problems));
 	std::ranges::move(disabled_mechanism_problems(cluster), std::back_inserter(result.problems));
+	const bool has_faults = !options.faults.empty();
+	std::ranges::move(
+		check_protocol_cost(cluster, options.protocol_cost, has_faults), std::back_inserter(result.problems));
 }
 
 // Runs on for a time in which every node should have learned that the requests ended, and have dropped them. It counts
@@ -331,6 +341,20 @@ static void write_end_event(RunRecord &record, const RunEnd &run_end)
 	record.write_event_at(run_end.at, "run", event);
 }
 
+// What the options ask to be printed of the run beside its result.
+static void print_reports(
+	const SimulatedCluster &cluster, const SimulateOptions &options, const Account &account, const Samples &samples)
+{
+	if (options.account)
+		account.print(cluster);
+	if (options.protocol_cost >= 0)
+		print_protocol_cost(cluster);
+	if (options.roster_convergence)
+		samples.roster_convergence.print();
+	if (options.liveness_ages)
+		samples.liveness_ages.print();
+}
+
 // ---- a run
 
 static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bool prints)
@@ -351,18 +375,13 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		write_events_from_now(cluster.env.record);
 		write_run_event(cluster, options, seed);
 	}
-	// Printed only with --verbose.
-	if (options.moments) {
-		const auto print = [&cluster](const auto &what) { cluster.env.record.write_note(what.str()); };
-		cluster.moments.on_every_moment = print;
-		cluster.on_fault = print;
-	}
+	if (options.moments)
+		note_moments_and_faults(cluster);
 	Account account;
 	if (prints && options.account)
 		account.attach(cluster, options);
 	result.unsuitable_settings = unsuitable_settings_or_throw(cluster, options, prints);
-	const bool counts_cost = options.protocol_cost >= 0;
-	if (counts_cost && device::thread_counters().can_count_instructions_and_cycles())
+	if (options.protocol_cost >= 0 && device::thread_counters().can_count_instructions_and_cycles())
 		cluster.env.counters = &device::thread_counters();
 	Oracle oracle(cluster, recovery_bound_of(options, cluster.env.layout, cluster.env.settings),
 		rates_of(options, cluster.env.layout, cluster.env.settings));
@@ -374,7 +393,7 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 	if (prints && options.verbose)
 		print_where_nodes_stand(cluster);
 	oracle.pace.on_run_end();
-	judge(result, cluster, oracle);
+	judge(result, cluster, oracle, options);
 	if (!options.pace.empty())
 		append_pace_lines(oracle.pace, cluster, options, seed);
 	fill_counts(result, cluster, oracle);
@@ -384,21 +403,10 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		.kv_cache_rollback_count = oracle.kv_cache_rollback_count,
 		.unexcused_rollback_count = oracle.unexcused_rollbacks.size() };
 
-	if (prints)
+	if (prints) {
 		write_last_counts(cluster);
-	if (prints && options.account)
-		account.print(cluster);
-	if (counts_cost) {
-		if (prints)
-			print_protocol_cost(cluster);
-		const bool has_faults = !options.faults.empty();
-		std::ranges::move(check_protocol_cost(cluster, options.protocol_cost, has_faults),
-			std::back_inserter(result.problems));
+		print_reports(cluster, options, account, samples);
 	}
-	if (prints && options.roster_convergence)
-		samples.roster_convergence.print();
-	if (prints && options.liveness_ages)
-		samples.liveness_ages.print();
 	if (result.is_done)
 		std::ranges::move(run_on_and_find_unreleased(cluster, oracle), std::back_inserter(result.problems));
 

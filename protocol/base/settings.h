@@ -33,7 +33,7 @@ struct Settings {
 	double gossip_interval_ms = 250;
 	// A node not heard of for this long counts as failed. It must be longer than the news of a live node can be
 	// old, or live nodes count as failed. So a layout that needs more than the default gets more, unless a value is
-	// set (planning::failure_timeout_ms).
+	// set (planning::run_settings).
 	double failure_timeout_ms = 4000;
 	// The retry interval, the jitter and the link rates follow from the network (set_from_network). A value still
 	// missing after the retry interval is asked for again.

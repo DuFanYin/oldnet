@@ -1,7 +1,6 @@
 #include "runtime/udp_network.h"
 
 #include <arpa/inet.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <utility>
@@ -40,19 +39,15 @@ UdpNetwork::UdpNetwork(const RunPlan &plan, int id, const EndpointAddress &own_a
 			node_by_address_[address_key(*address)] = node;
 	}
 	socket_ = bind_udp(own_address.ip, own_address.port, buffers);
-	enable_arrival_times(socket_);  // the gate is told when each datagram came
+	enable_arrival_times(socket_.number());  // the gate is told when each datagram came
 }
 
-UdpNetwork::~UdpNetwork()
-{
-	loop_.unwatch(socket_);
-	close(socket_);
-}
+UdpNetwork::~UdpNetwork() { loop_.unwatch(socket_.number()); }
 
 void UdpNetwork::start(std::function<void(int, std::vector<char> &&)> deliver)
 {
 	deliver_ = std::move(deliver);
-	loop_.watch(socket_, [this] { read_datagrams(); });
+	loop_.watch(socket_.number(), [this] { read_datagrams(); });
 }
 
 std::string UdpNetwork::counts_line() const { return common::Line("counts net").add(counts_).str(); }
@@ -86,13 +81,13 @@ std::optional<int> UdpNetwork::identify_sender(const ReceivedDatagram &datagram)
 void UdpNetwork::read_datagrams()
 {
 	for (int reads = 0; reads < max_reads_per_pass && gate_.is_open(); reads++) {
-		UdpReadResult read = read_udp(socket_);
+		UdpReadResult read = read_udp(socket_.number());
 		if (read.is_empty)
 			return;
 		if (read.datagram)
 			receive(std::move(*read.datagram));
 	}
-	loop_.read_again(socket_, gate_.opens_at());
+	loop_.read_again(socket_.number(), gate_.opens_at());
 }
 
 void UdpNetwork::receive(ReceivedDatagram &&datagram)
@@ -116,7 +111,7 @@ void UdpNetwork::send(int to, std::vector<char> &&bytes)
 	}
 	counts_.out_udp++;
 	counts_.out_bytes += bytes.size();
-	const int error = send_udp(socket_, *address, bytes);
+	const int error = send_udp(socket_.number(), *address, bytes);
 	counts_.lost += error != 0;
 	counts_.lost_at_buffer += error == EAGAIN || error == EWOULDBLOCK || error == ENOBUFS;
 }

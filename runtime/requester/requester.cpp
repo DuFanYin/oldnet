@@ -12,7 +12,6 @@
 // timeout came first. 3 if it was asked to end first (SIGINT, SIGTERM, SIGHUP).
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <format>
 #include <print>
 #include <stdexcept>
@@ -28,8 +27,10 @@
 #include "runtime/input_gate.h"
 #include "runtime/log.h"
 #include "runtime/loop.h"
+#include "runtime/options.h"
 #include "runtime/process.h"
 #include "runtime/requester/number.h"
+#include "runtime/requester/token_files.h"
 #include "runtime/run_plan.h"
 #include "runtime/udp_network.h"
 
@@ -38,60 +39,18 @@ using namespace protocol;
 
 namespace runtime {
 
-static std::vector<int32_t> read_prompt(const std::string &path)
+namespace {
+
+// The program. Returns its exit status.
+int run_requester(int argc, char **argv)
 {
-	FILE *file = fopen(path.c_str(), "r");
-	if (!file)
-		throw std::runtime_error(std::format("cannot read {}", path));
-	std::vector<int32_t> tokens;
-	for (int token; fscanf(file, "%d", &token) == 1;)
-		tokens.push_back(token);
-	fclose(file);
-	return tokens;
-}
-
-static void write_tokens(const std::string &path, const std::vector<int32_t> &tokens)
-{
-	FILE *file = fopen(path.c_str(), "w");
-	if (!file)
-		throw std::runtime_error(std::format("cannot write {}", path));
-	std::print(file, "tokens");
-	for (const int32_t token : tokens)
-		std::print(file, " {}", token);
-	std::println(file);
-	fclose(file);
-}
-
-}  // namespace runtime
-
-using namespace runtime;
-
-int main(int argc, char **argv)
-try {
-	std::string plan_path, ip, prompt_path, out_path;
-	int id = -1, port = 0, n_gen = 0;
-	double timeout_s = 600;
-	for (int i = 1; i + 1 < argc; i += 2) {
-		const std::string option = argv[i], value = argv[i + 1];
-		if (option == "--plan")
-			plan_path = value;
-		else if (option == "--id")
-			id = atoi(value.c_str());
-		else if (option == "--ip")
-			ip = value;
-		else if (option == "--port")
-			port = atoi(value.c_str());
-		else if (option == "--prompt")
-			prompt_path = value;
-		else if (option == "--n-gen")
-			n_gen = atoi(value.c_str());
-		else if (option == "--out")
-			out_path = value;
-		else if (option == "--timeout")
-			timeout_s = atof(value.c_str());
-		else
-			throw std::invalid_argument(std::format("requester: unknown option {}", option));
-	}
+	const Options options(
+		argc, argv, { "--plan", "--id", "--ip", "--port", "--prompt", "--n-gen", "--out", "--timeout" });
+	const std::string plan_path = options.text("--plan"), ip = options.text("--ip");
+	const std::string prompt_path = options.text("--prompt"), out_path = options.text("--out");
+	const int id = options.number("--id", -1), port = options.number("--port", 0);
+	const int n_gen = options.number("--n-gen", 0);
+	const double timeout_s = options.number("--timeout", 600.0);
 	if (plan_path.empty() || ip.empty() || prompt_path.empty() || out_path.empty() || port <= 0 || n_gen <= 0)
 		throw std::invalid_argument(
 			"usage: requester --plan <file> --id <n> --ip <ip> --port <p> --prompt <file> "
@@ -174,6 +133,15 @@ try {
 	log_own(network.counts_line());
 	write_tokens(out_path, requester.tokens().tokens);
 	return exit_code;
+}
+
+}  // namespace
+
+}  // namespace runtime
+
+int main(int argc, char **argv)
+try {
+	return runtime::run_requester(argc, argv);
 } catch (const std::exception &e) {
 	std::println(stderr, "{}", e.what());
 	return 1;

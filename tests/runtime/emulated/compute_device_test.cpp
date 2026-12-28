@@ -1,5 +1,5 @@
 // Tests of how a small device's time is charged (runtime/emulated/compute_device.h): the reads of its storage, products
-// by their measured costs, other ops by their instructions, work outside a graph, its cache, weights in a file mapping.
+// by their measured costs, other ops by their instructions, work outside a graph, its cache.
 #include "runtime/emulated/compute_device.h"
 
 #include <algorithm>
@@ -249,37 +249,6 @@ TEST(compute_device_charges_a_write_of_rows_by_the_rows_written)
 	}
 }
 
-// Their page faults would be charged as compute.
-TEST(compute_device_refuses_weights_in_a_file_mapping)
-{
-	for (int mapped = 0; mapped < 2; mapped++) {
-		ggml_init_params params = { 1 << 20, nullptr, false };
-		ggml_context *context = ggml_init(params);
-		ggml_tensor *a = ggml_new_tensor_1d(context, GGML_TYPE_F32, 4),
-			    *b = ggml_new_tensor_1d(context, GGML_TYPE_F32, 4);
-		ggml_set_f32(a, 1);
-		ggml_set_f32(b, 2);
-		ggml_tensor *sum_tensor = ggml_add(context, a, b);
-		ggml_cgraph *graph = ggml_new_graph(context);
-		ggml_build_forward_expand(graph, sum_tensor);
-		ggml_backend_t backend = ggml_backend_cpu_init();
-		Weights weights;
-		weights.mapped = mapped;
-		SmallDevice small(weights, duo(), { {}, made_up_ops({ op_line("ADD:f32:f32", 1) }) });
-		small.device.begin_step();
-		bool threw = false;
-		try {
-			small.device.compute(backend, graph, 1);
-		} catch (const std::runtime_error &) {
-			threw = true;
-		}
-		const float sum = ggml_get_f32_1d(sum_tensor, 3);
-		ggml_backend_free(backend);
-		ggml_free(context);
-		CHECK(threw == (mapped == 1) && (mapped || sum == 3));
-	}
-}
-
 // So it is charged the same each time, whatever the host does meanwhile.
 TEST(compute_device_charges_a_product_by_its_measured_cost)
 {
@@ -392,10 +361,7 @@ TEST(compute_device_charges_a_product_by_the_table_given)
 	DeviceSpec spec = duo();
 	spec.memory_gbs = 400;  // compute-bound
 	const auto table = [](const std::vector<std::string> &lines) {
-		MatmulCosts costs;
-		std::string why;
-		CHECK(costs.parse(lines, why), why);
-		return HostCosts{ costs, made_up_ops({}) };
+		return HostCosts{ costs_of<MatmulCosts>(lines), made_up_ops({}) };
 	};
 	const HostCosts costs =
 		table({ "products 4 8 300", "product f32 plain 512 dense 0.5 0.25 0.125 0.0625 1000 2000 3000 4000" });
@@ -442,8 +408,7 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 	DeviceSpec spec = duo();
 	spec.memory_gbs = 400;  // compute-bound
 	HostCosts costs;
-	std::string why;
-	CHECK(costs.matmuls.parse({ "products 9 8 300" }, why), why);
+	costs.matmuls = costs_of<MatmulCosts>({ "products 9 8 300" });
 	costs.others = made_up_ops({ "op ADD:f32:f32 1 1 1 1 1 1 1 0.5", op_line("UNARY.SILU:f32:f32", 2),
 					   op_line("SCALE:f32:f32", 0.25) },
 		40);
@@ -471,7 +436,8 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 				CHECK(op.device_ns == 300);
 				continue;
 			}
-			const double instruction_ns = op.op == GGML_OP_ADD ? 0.5 : op.op == GGML_OP_UNARY ? 2 : 0.25;
+			const bool is_scale = op.op != GGML_OP_ADD && op.op != GGML_OP_UNARY;
+			const double instruction_ns = is_scale ? 0.25 : (op.op == GGML_OP_ADD ? 0.5 : 2);
 			const double host_ns = instruction_ns * (double)(op.instructions - 40);
 			CHECK(op.instructions > 40 &&
 				op.compute_ns == (uint64_t)(host_ns + spec.extra_ns_per_op_ns * host_ns) &&

@@ -3,9 +3,9 @@
   docker exec -u root oldnet uv run -m emulator.validate isolation network      # or: all
   docker exec -u root oldnet uv run -m emulator.validate scheduling --quick     # short runs, to try things out
 
-Each check brings up the configs it needs, runs the probes (emulator/validate/probes/, built into build/probes/)
-inside the nodes through build/launch, and writes every node's raw output, summary.txt and summary.json to
-runs/emulator/<check>-<time>/. Idle nodes at scale have their own: uv run -m emulator.validate.scale.
+Each check brings up the configs it needs, runs the probes (built into build/probes/) inside the nodes through
+build/launch, and writes every node's raw output, summary.txt and summary.json to runs/emulator/<check>-<time>/. Idle
+nodes at scale have their own: uv run -m emulator.validate.scale.
 """
 import argparse
 import time
@@ -13,7 +13,7 @@ import time
 from common.record import ExperimentTest
 from common.signals import end_on
 from emulator.lifecycle import needs_root_and_nothing_up
-from emulator.noise import log_noise
+from emulator.measure.noise import log_noise
 from emulator.validate import cpu, cuts, isolation, memory, network, scheduling, stored
 from emulator.validate.common import need_probes
 
@@ -32,7 +32,7 @@ CHECKS = {
                 "nodes at once (one per thread) and with 30 (two per thread)"),
     "burst": (memory.burst, "resctrl's cap for a node that reads in bursts (as a node of split layers) "
               "against reading at once"),
-    "calib": (memory.calib, "bandwidth per node at the reference config's density (wan32, emulator/config.py) "
+    "calib": (memory.calib, "bandwidth per node at the reference config's density (wan32, emulator/cluster/config.py) "
               "against the profile's: the time dilation that config should use"),
     "network": (network.network, "ping between neighbours, one-way delays between all nodes at three loads "
                 "with the CPU they cost, iperf3 (the reference config without time dilation)"),

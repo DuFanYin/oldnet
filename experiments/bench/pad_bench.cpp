@@ -72,7 +72,7 @@ struct Options {
 	bool spins = false;
 	uint64_t start_at = 0;
 	uint64_t allreduce_ns = 0;
-	std::optional<int64_t> graph_cap;  // bytes
+	std::optional<uint64_t> graph_cap = compute_node.graph_cap_bytes();  // none: no cap
 	int n_ctx = 0;
 	std::optional<std::pair<int, int>> layers;  // the first and the last
 	std::string costs_path, ops_path, meter_path, graphs_path;
@@ -118,7 +118,7 @@ Options parse_options(int argc, char **argv)
 			options.allreduce_ns = strtoull(next(), nullptr, 10) * 1000;
 		else if (name == "--graph-cap") {
 			if (const double mib = atof(next()); mib >= 0)
-				options.graph_cap = (int64_t)(mib * 1048576);
+				options.graph_cap = (uint64_t)(mib * 1048576);
 		} else if (name == "--n-ctx")
 			options.n_ctx = atoi(next());
 		else if (name == "--layers") {
@@ -161,15 +161,19 @@ ShardSpec shard_of(const Options &options)
 	set_from_network(settings, network);
 	const Layout layout = make_block_layout(options.G, options.P, options.G * options.P, 1);
 	// Whether the budget fits is not asked: it only divides the layers here, and one shard runs, without a node.
-	const ModelBudget budget =
-		layout_budget(gguf, layout, network, settings, options.graph_cap.value_or(-1), Devices(options.device));
-	ShardSpec spec = shard_spec(
-		budget.stages(), options.P, options.shard / options.P, options.shard % options.P, hparams.n_vocab);
+	const ModelBudget model_budget = layout_budget(gguf,
+		{ .layout = layout,
+			.network = network,
+			.devices = Devices(options.device),
+			.settings = settings,
+			.graph_cap = options.graph_cap });
+	ShardSpec spec = shard_spec(model_budget.stages(), options.P, options.shard / options.P,
+		options.shard % options.P, hparams.n_vocab);
 	if (options.layers) {
-		std::tie(spec.first, spec.last) = *options.layers;
-		if (spec.last >= hparams.n_layer)
-			throw std::invalid_argument(
-				std::format("--layers {}-{} of {}", spec.first, spec.last, hparams.n_layer));
+		const auto [first, last] = *options.layers;
+		spec.layers = LayerSpan{ first, last };
+		if (last >= hparams.n_layer)
+			throw std::invalid_argument(std::format("--layers {}-{} of {}", first, last, hparams.n_layer));
 	}
 	return spec;
 }
@@ -251,7 +255,8 @@ public:
 			kept_.push_back(line_of(step, first_position, token_count, key, graph));
 		});
 		if (const BuiltGraph *head = runner.head_graph())  // it is built in steps of one token
-			head_ = line_of(step, first_position, 1, GraphKey{ 0, 1, 0, 0, 0, -2, 0, 0 }, *head);
+			head_ = line_of(step, first_position, 1,
+				GraphKey{ 0, GraphShape{ .token_count = 1, .place = head_rows_place } }, *head);
 	}
 	// After the run: the graphs are sized on the model's metadata alone.
 	void write(const std::string &model_path, const ShardSpec &spec, int n_ctx);
@@ -263,22 +268,19 @@ private:
 		int nodes = 0;
 		size_t metadata_bytes = 0, buffer_bytes = 0;
 	};
-	using Shape = std::tuple<int, int, int, int, int, int, int>;  // a graph's key without the model's own part
+
 	static Line line_of(int step, int first_position, int token_count, const GraphKey &key, const BuiltGraph &graph)
 	{
 		return { step, first_position, token_count, key, ggml_graph_n_nodes(graph.gf), graph.mem.size(),
 			graph.bytes - graph.mem.size() };
 	}
-	static Shape shape_of(const GraphKey &key)
-	{
-		return { key.token_count, key.n_kv, key.n_pool, key.n_new, key.place, key.expert_count, key.flags };
-	}
-	std::map<Shape, SizedGraph> size_kept(Model &model, ggml_backend_t backend, int n_ctx) const;
+
+	std::map<GraphShape, SizedGraph> size_kept(Model &model, ggml_backend_t backend, int n_ctx) const;
 	void write_line(const Line &line, const SizedGraph &sized) const
 	{
-		const GraphKey &key = line.key;
-		std::println(file_, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", line.step, key.token_count,
-			key.n_kv, key.n_pool, key.n_new, key.place, key.expert_count, key.flags, line.nodes,
+		const GraphShape &shape = line.key.shape;
+		std::println(file_, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", line.step, shape.token_count,
+			shape.n_kv, shape.n_pool, shape.n_new, shape.place, shape.expert_count, shape.flags, line.nodes,
 			line.metadata_bytes, line.buffer_bytes, sized.metadata_bytes, sized.buffer_bytes);
 	}
 
@@ -289,22 +291,21 @@ private:
 
 // Each step whose graphs are not sized yet is done again from its position by a Runner that sizes graphs, for every
 // number of the node's experts that a token may choose.
-std::map<GraphTable::Shape, SizedGraph> GraphTable::size_kept(Model &model, ggml_backend_t backend, int n_ctx) const
+std::map<GraphShape, SizedGraph> GraphTable::size_kept(Model &model, ggml_backend_t backend, int n_ctx) const
 {
-	std::map<Shape, SizedGraph> sized;
+	std::map<GraphShape, SizedGraph> sized;
 	KvCache kv_cache;
 	kv_cache.init(model, nullptr, n_ctx);
 	Runner runner(model, backend);
-	const int max_experts = std::min(model.hp.n_used, (int)model.shard.n_exp);
+	const int max_experts = std::min(model.hp.n_used, (int)model.shard().n_exp);
 	for (const Line &line : kept_) {
-		if (sized.contains(shape_of(line.key)))
+		if (sized.contains(line.key.shape))
 			continue;
 		Sizing sizing;
 		for (sizing.expert_count = 0; sizing.expert_count <= max_experts; sizing.expert_count++)
 			size_step_at(runner, kv_cache, sizing, line.first_position, line.token_count, false);
 		for (const SizedGraph &graph : sizing.graphs)
-			sized[{ graph.token_count, graph.n_kv, graph.n_pool, graph.n_new, graph.place,
-				graph.expert_count, graph.flags }] = graph;
+			sized[graph.shape] = graph;
 	}
 	return sized;
 }
@@ -316,18 +317,18 @@ void GraphTable::write(const std::string &model_path, const ShardSpec &spec, int
 	Model model;
 	model.describe(gguf, spec);
 	ggml_backend_t backend = ggml_backend_cpu_init();
-	const std::map<Shape, SizedGraph> sized = size_kept(model, backend, n_ctx);
+	const std::map<GraphShape, SizedGraph> sized = size_kept(model, backend, n_ctx);
 	for (const Line &line : kept_) {
-		const auto it = sized.find(shape_of(line.key));
+		const auto it = sized.find(line.key.shape);
 		if (it == sized.end())
 			throw std::logic_error(std::format(
 				"--graphs: a graph kept (place {}, mx {}) the steps done again did not build",
-				line.key.place, line.key.expert_count));
+				line.key.shape.place, line.key.shape.expert_count));
 		write_line(line, it->second);
 	}
 	if (head_) {  // the budget sizes the head's rows alone
 		Model head;
-		head.describe(gguf, ShardSpec{ -1, -1, spec.head_lo, spec.head_hi, 1, 0, {} });
+		head.describe(gguf, ShardSpec::of_head_rows(model.shard().head_lo, model.shard().head_hi));
 		Sizing sizing;
 		Runner(head, backend).size_head(head_->token_count, sizing);
 		write_line(*head_, sizing.graphs.at(0));
@@ -450,14 +451,14 @@ public:
 		: runner_(runner),
 		  device_(device),
 		  kv_cache_(kv_cache),
-		  others_(model.shard.P, options.allreduce_ns),
-		  has_others_(model.shard.P > 1),
-		  has_stage_before_(!model.shard.has_embd),
+		  others_(model.shard().P, options.allreduce_ns),
+		  has_others_(model.shard().P > 1),
+		  has_stage_before_(!model.shard().has_embd),
 		  prompt_tokens_(options.prompt_tokens),
 		  tokens_(stand_in_tokens(
 			  (size_t)options.prompt_tokens + (size_t)options.decode_steps, model.hp.n_vocab)),
 		  hidden_state_(stand_in_hidden_state(
-			  (size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P) * chunk_len))
+			  (size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P) * chunk_len))
 	{
 	}
 	bool is_done() const { return position_ == (int)tokens_.size(); }
@@ -541,7 +542,7 @@ void run(const Options &options)
 	malloc_trim(0);
 	const uint64_t load_began = device_ns();
 	Model model;
-	model.load(options.model, spec, true);
+	model.load(options.model, spec);
 	malloc_trim(0);
 
 	const CpuBackend backend(1);
@@ -557,8 +558,7 @@ void run(const Options &options)
 		device.check_costs(chunk_len, model.hp.n_used);
 	device.spins = options.spins;
 	RunnerOptions runner_options{ .device = &device };
-	if (options.graph_cap)
-		runner_options.graph_cap = (size_t)*options.graph_cap;
+	runner_options.graph_cap = options.graph_cap.value_or(SIZE_MAX);
 	Runner runner(model, backend.backend, runner_options);
 	std::optional<OpTable> ops;
 	if (!options.ops_path.empty())
@@ -567,12 +567,13 @@ void run(const Options &options)
 	if (!options.graphs_path.empty())
 		graphs.emplace(options.graphs_path);
 	if (!options.meter_path.empty())
-		device.meter = make_meter(options.meter_path);
+		device.read_moved_bytes = make_meter(options.meter_path);
 	std::println(stderr,
 		"shard {} (layers {}-{}, rank {} of {}, head rows {}-{}): {:.3f} GiB, and {:.3f} GiB of tables read by rows, "
 		"loaded in {:.1f} s",
-		options.shard, spec.first, spec.last, spec.rank, spec.P, spec.head_lo, spec.head_hi,
-		model.w.bytes / 1073741824.0, model.table_bytes() / 1073741824.0, (device_ns() - load_began) / 1e9);
+		options.shard, model.shard().first, model.shard().last, model.shard().rank, model.shard().P,
+		model.shard().head_lo, model.shard().head_hi, model.w.bytes / 1073741824.0,
+		model.table_bytes() / 1073741824.0, (device_ns() - load_began) / 1e9);
 
 	Bench bench(options, model, runner, device, kv_cache);
 	if (options.start_at)

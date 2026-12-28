@@ -1,10 +1,20 @@
 """What the repository's programs in Python share: where its files are (here), what they leave under runs/ (record), the
-signals that end them (signals), the devices' numbers (device), and the lines a process writes for programs (line)."""
+signals that end them (signals), the devices' numbers (device), what a plan's budget says (budget), the lines a process
+writes for programs (line), and lists of CPUs or nodes written as ranges (ranges)."""
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"          # what CMake builds
+
+
+def main_checkout(root: Path = ROOT) -> Path:
+    """The checkout that root is a worktree of, or root."""
+    git = root / ".git"
+    if not git.is_file():
+        return root
+    ours = root / git.read_text().partition("gitdir:")[2].strip()    # <the main one>/.git/worktrees/<name>
+    return ours.resolve().parents[2]
 
 
 def built(exe, src):

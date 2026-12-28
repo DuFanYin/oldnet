@@ -6,7 +6,7 @@
 // Prints one JSON line: weight bytes processed per second and passes per second.
 //
 // usage: matvec --mb <weight MB> [--cols 4096] [--start <ns>] [--dur <s>]
-#include "common.h"
+#include "emulator/measure/probes/common.h"
 #include <math.h>
 
 #define QK 32

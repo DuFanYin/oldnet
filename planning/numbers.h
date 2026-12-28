@@ -14,11 +14,12 @@
 
 #include "device/network.h"
 #include "protocol/base/allreduce_load.h"
+#include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
 
 namespace planning {
 
-// What the ranges follow from (made by planning::conditions, planning/budget.h). Times are in seconds.
+// What the ranges follow from (made by planning::conditions, planning/step_time.h). Times are in seconds.
 struct Conditions {
 	// ---- the layout
 	int N = 0, G = 0, P = 0;  // nodes, stages, shards a stage
@@ -39,6 +40,7 @@ struct Conditions {
 struct Chosen {
 	double timeout_s = 0, refresh_interval_s = 0, gossip_interval_s = 0;
 };
+Chosen chosen_in(const protocol::Settings &settings);
 
 struct Bounds {
 	double min = 0, max = 0;
@@ -96,9 +98,8 @@ inline double pull_s(double bytes, double up_mbit)
 		(up_mbit * 1e6);
 }
 
-// The failure timeout in ms where none is set: the default (chosen_ms), or the least the conditions leave if that is
-// longer, in whole ms. The least is a premise of the protocol and the most is only a cost, so the least wins.
-double failure_timeout_ms(
-	const Conditions &conditions, double chosen_ms, double refresh_interval_ms, double gossip_interval_ms);
+// The settings that a run goes by under its conditions: the given ones, but a failure timeout that no one set by hand
+// is made as long as the conditions need, in whole ms.
+protocol::Settings run_settings(protocol::Settings given, bool is_timeout_set, const Conditions &conditions);
 
 }  // namespace planning

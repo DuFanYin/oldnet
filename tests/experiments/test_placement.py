@@ -5,8 +5,8 @@
 import math
 import unittest
 
-from emulator.config import order
-from emulator.host import parse_list
+from common.ranges import parse_list
+from emulator.cluster.placement import order
 from experiments.run.placement import calibration_core, place, runner_cpus
 
 

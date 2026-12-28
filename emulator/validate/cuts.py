@@ -1,13 +1,14 @@
-"""The cuts (emulator/netns.py, cut): who hears whom before, while and after paths are cut (python -m emulator.validate
-cuts). Every node sends each other one a small datagram every PERIOD (talk(), this file run in the node); of each phase
-the pairs heard must be all but those cut, once what was on its way has come."""
+"""The cuts (emulator/kernel/netns.py, cut): who hears whom before, while and after paths are cut (python -m
+emulator.validate cuts). Every node sends each other one a small datagram every PERIOD (talk(), this module run in
+the node); of each phase the pairs heard must be all but those cut, once what was on its way has come."""
 import json
 import socket
 import sys
 import time
 
-from emulator import netns
-from emulator.config import nodes_config
+from emulator.cluster.config import nodes_config
+from emulator.host.this_host import CORES5
+from emulator.kernel import netns
 from emulator.lifecycle import collect, emulated
 from emulator.validate.common import start_at
 from emulator.validate.network import lossless
@@ -44,11 +45,12 @@ def talk(me, ips, start, seconds):
 
 def cuts(t):
     """each phase's pairs heard against those its cuts leave; RuntimeError if any is another"""
-    with emulated(t, lossless(nodes_config("cuts5", 5, "pi5", t.cpus or "1-5"))) as emu:
-        nodes = emu.cluster["nodes"]
-        ips, start = [n["ip"] for n in nodes], start_at()
-        ps = {n["id"]: emu.spawn(t, n["id"], [sys.executable, __file__, n["id"], ",".join(ips), start,
-                                              PHASE * len(PHASES)], "talk") for n in nodes}
+    with emulated(t, lossless(nodes_config("cuts5", 5, "pi5", t.cpus or CORES5))) as emu:
+        nodes = emu.cluster.nodes
+        ips, start = [n.ip for n in nodes], start_at()
+        talks = [sys.executable, "-m", "emulator.validate.cuts"]
+        ps = {n.id: emu.spawn(t, n.id, [*talks, n.id, ",".join(ips), start, PHASE * len(PHASES)], "talk")
+              for n in nodes}
         for k, (was, now) in enumerate(zip(PHASES, PHASES[1:], strict=False)):
             time.sleep(max(0.0, start / 1e9 + (k + 1) * PHASE - time.monotonic()))
             for no in was.keys() - now.keys():

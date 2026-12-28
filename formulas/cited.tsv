@@ -74,7 +74,7 @@ memory	network_1600_mib	3.29
 memory	a_node_more_tables_kib	1.3
 memory	a_node_more_whole_kib	1.4
 memory	nodes_most	26240
-memory	values_mib	9.32
+memory	values_mib	9.33
 memory	pulled_mib	5.50
 memory	serving_mib	16.19
 memory	left_1600_mib	37.41

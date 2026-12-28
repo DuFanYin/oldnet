@@ -74,7 +74,7 @@ void run_steps(const Model &model, CpuBackend &cpu, Runner &runner, Others &othe
 	for (int i = 0; i < steps; i++) {
 		StepInput in;
 		in.tokens = &token;
-		in.hidden_state = model.shard.has_embd ? nullptr : hidden.data();
+		in.hidden_state = model.shard().has_embd ? nullptr : hidden.data();
 		in.token_count = 1;
 		in.next_has_same_size = true;
 		StepOutput out;
@@ -134,9 +134,10 @@ TEST(runner_gives_nothing_before_the_device_made_it)
 		{ "a partial sum", "a partial sum", "the step's end", "the head's rows" } };
 	for (int layer = 0; layer < 3; layer++) {
 		Model model;
-		CHECK(model.load(tiny.path, ShardSpec{ layer, layer, 0, TinyModel::vocab, 2, 0, {} }, true));
+		CHECK(model.load(tiny.path,
+			ShardSpec::of_layers(layer, layer).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
 		const std::vector<float> hidden(
-			(size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
+			(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P), 0.01f);
 		Others plain, timed;
 		Runner host(model, cpu.backend);
 		run_steps(model, cpu, host, plain, hidden, 3);
@@ -202,8 +203,9 @@ TEST(runner_charges_a_step_the_same_if_it_yields_the_cpu_mid_graph)
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
-	CHECK(model.load(tiny.path, ShardSpec{ 1, 1, 0, TinyModel::vocab, 2, 0, {} }, true));
-	const std::vector<float> hidden((size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
+	CHECK(model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
+	const std::vector<float> hidden(
+		(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P), 0.01f);
 	const DeviceSpec spec = duo();
 	ChargedRunner charged(model, cpu, spec, hidden);
 	Runner &runner = charged.runner;
@@ -262,7 +264,7 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
-	CHECK(model.load(tiny.path, ShardSpec{ 0, 0, 0, TinyModel::vocab, 2, 0, {} }, true));
+	CHECK(model.load(tiny.path, ShardSpec::of_layers(0, 0).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
 	const std::vector<int32_t> tokens = { 5, 9, 33 };
 	struct Ran {
 		std::vector<std::vector<float>> given;
@@ -306,7 +308,8 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 		CHECK(t[1].storage_wait_ns < read_ns && t[2].storage_wait_ns < read_ns);
 		return t[1].storage_wait_ns > 0 && t[2].storage_wait_ns > 0;
 	};
-	const std::vector<float> hidden((size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
+	const std::vector<float> hidden(
+		(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P), 0.01f);
 	ChargedRunner charged(model, cpu, emulated, hidden);
 	CHECK(tests::is_once_undisturbed([&] { return check(charged.runner); }));
 	SmallDevice small(model.w, storage_alone, {});

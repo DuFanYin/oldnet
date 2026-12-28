@@ -4,10 +4,12 @@ import time
 from pathlib import Path
 
 from common import BUILD, built
-from emulator.config import DILATION, PROFILES
+from emulator.cluster.config import DILATION, PROFILES
+from emulator.measure.link_delay import need_latency_probe
 
 PROBES = Path(__file__).resolve().parent / "probes"     # their sources; CMake builds them into build/probes/
 PROBE = BUILD / "probes"
+LEAD_IN_S = 2.0         # from a check's start of its probes to their common start
 PI5_CAP = f"{PROFILES['pi5']['mem_bw']:g} / {DILATION} = {PROFILES['pi5']['mem_bw'] / DILATION:g} GB/s"
 
 
@@ -15,9 +17,10 @@ def need_probes():
     """Ends the process unless the probes are built from their sources as they are."""
     for src in PROBES.glob("*.c"):
         built(PROBE / src.stem, src)
+    need_latency_probe()
 
 
-def start_at(delay=2.0):
+def start_at(delay=LEAD_IN_S):
     """A common start time on CLOCK_MONOTONIC, which every node shares with us."""
     return time.monotonic_ns() + int(delay * 1e9)
 
@@ -30,8 +33,8 @@ def late(res):
 def by_cpu(cluster):
     """Node ids grouped by the CPU list they are pinned to."""
     groups = {}
-    for n in cluster["nodes"]:
-        groups.setdefault(n["cpus"], []).append(n["id"])
+    for n in cluster.nodes:
+        groups.setdefault(n.cpus, []).append(n.id)
     return list(groups.values())
 
 
@@ -39,7 +42,7 @@ def matvec(t, emu, mb, d, tag, ids=None):
     """the matvec probe on mb MB of weights in every node (or ids) at once for d s: GB/s of weights
     per node, and how late the latest started"""
     s = start_at()
-    ids = ids if ids is not None else [n["id"] for n in emu.cluster["nodes"]]
+    ids = ids if ids is not None else [n.id for n in emu.cluster.nodes]
     r = emu.run_nodes(t, {i: [PROBE / "matvec", "--mb", mb, "--start", s, "--dur", d] for i in ids}, tag)
     return [r[i]["weight_gbs"] for i in sorted(r)], late(r)
 

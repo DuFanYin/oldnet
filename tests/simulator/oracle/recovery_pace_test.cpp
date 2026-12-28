@@ -1,6 +1,6 @@
 // Tests of RecoveryPace (simulator/oracle/recovery_pace.h) on the small layout: 3 stages of 3 shards, 22 nodes, and
-// three shards in each storage. Some are whole runs (Paced). In the others no event runs and the test sets what is true
-// (ByHand), so that the times are exact.
+// three shards in each storage. Some are whole runs (TimedRun). In the others no event runs and the test sets what is
+// true (HandSetCluster), so that the times are exact.
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -24,10 +24,10 @@ namespace {
 
 bool is_near(double a, double b, double by = 1e-9) { return std::abs(a - b) < by; }
 
-std::vector<RecoveryPace::MeasuredPart> parts_of(const RecoveryPace &pace, RecoveryPart part)
+std::vector<MeasuredPart> parts_of(const RecoveryPace &pace, RecoveryPart part)
 {
-	std::vector<RecoveryPace::MeasuredPart> out;
-	for (const RecoveryPace::MeasuredPart &took : pace.measured_parts)
+	std::vector<MeasuredPart> out;
+	for (const MeasuredPart &took : pace.measured_parts())
 		if (took.part == part)
 			out.push_back(took);
 	return out;
@@ -36,26 +36,26 @@ std::vector<RecoveryPace::MeasuredPart> parts_of(const RecoveryPace &pace, Recov
 std::string str(const RecoveryPace &pace)
 {
 	std::string out;
-	for (const RecoveryPace::MeasuredPart &took : pace.measured_parts)
+	for (const MeasuredPart &took : pace.measured_parts())
 		out += std::format("{} node {} shard {}: {:.2f} s of {:.2f}; ", name_of(took.part), took.node,
 			took.shard, took.took_s, took.expected_s);
 	return out;
 }
 
 // For how long at most a run is watched, and with rates how much faster than the real ones.
-struct Watching {
+struct WatchOptions {
 	double seconds = 150;
 	double links_faster = 1;  // of the links and the storages
 	double steps_faster = 1;  // of a step
 };
 
 // A run until its requests are done or its time is up.
-struct Paced {
+struct TimedRun {
 	std::unique_ptr<SimulatedCluster> sim;
 	RecoveryRates rates;  // the real ones
 	Oracle oracle;
 
-	explicit Paced(const SimulateOptions &options, const Watching &watching = {})
+	explicit TimedRun(const SimulateOptions &options, const WatchOptions &watching = {})
 		: sim(build(options, options.seed)),
 		  rates(rates_of(options, sim->env.layout, sim->env.settings)),
 		  oracle(*sim, recovery_bound_of(options, sim->env.layout, sim->env.settings),
@@ -70,7 +70,7 @@ struct Paced {
 		});
 		oracle.pace.on_run_end();
 	}
-	static RecoveryRates taken_to_be(RecoveryRates rates, const Watching &watching)
+	static RecoveryRates taken_to_be(RecoveryRates rates, const WatchOptions &watching)
 	{
 		rates.uplink_bytes_per_s *= watching.links_faster;
 		rates.downlink_bytes_per_s *= watching.links_faster;
@@ -90,10 +90,7 @@ struct Paced {
 		return rates;
 	}
 
-	std::vector<RecoveryPace::MeasuredPart> measured(RecoveryPart part) const
-	{
-		return parts_of(oracle.pace, part);
-	}
+	std::vector<MeasuredPart> measured(RecoveryPart part) const { return parts_of(oracle.pace, part); }
 	std::string str() const { return simulator::str(oracle.pace); }
 	// One slow part is reported with all of these words.
 	bool reports_slow(const std::vector<std::string> &words) const
@@ -142,13 +139,13 @@ RecoveryRates round_rates()
 // A cluster in which no event runs. At first every node runs with its home shard loaded and its storage as the layout
 // has it, and no step is made. After that the test sets what is true and lets time pass. There are two requests, of 40
 // steps of one token each, and one of them goes on.
-struct ByHand {
+struct HandSetCluster {
 	std::unique_ptr<SimulatedCluster> sim;
 	GroundTruth truth;
 	RecoveryPace pace;
 	std::set<uint32_t> unfinished_requests{ 1 };  // that should make progress
 
-	explicit ByHand(const RecoveryRates &rates = round_rates())
+	explicit HandSetCluster(const RecoveryRates &rates = round_rates())
 		: sim(build(one_token_a_step(), 1)),
 		  truth(*sim),
 		  pace(truth, rates)
@@ -226,11 +223,11 @@ struct ByHand {
 		}
 	}
 
-	std::vector<RecoveryPace::MeasuredPart> measured(RecoveryPart part) const { return parts_of(pace, part); }
+	std::vector<MeasuredPart> measured(RecoveryPart part) const { return parts_of(pace, part); }
 	// Exactly one part of this kind was measured, with these times.
 	bool measured_once(RecoveryPart part, double took_s, double expected_s) const
 	{
-		const std::vector<RecoveryPace::MeasuredPart> said = measured(part);
+		const std::vector<MeasuredPart> said = measured(part);
 		return said.size() == 1 && is_near(said[0].took_s, took_s) && is_near(said[0].expected_s, expected_s);
 	}
 	// Exactly one part is slow, and its report has these words.
@@ -258,14 +255,14 @@ struct ByHand {
 TEST(recovery_pace_times_each_part_of_a_recovery)
 {
 	const SimulateOptions options = with({ "kill:3-5,13,21@10" });
-	const Paced run(options);
+	const TimedRun run(options);
 	for (RecoveryPart part :
 		{ RecoveryPart::replaced, RecoveryPart::pulled, RecoveryPart::loaded, RecoveryPart::caught_up,
 			RecoveryPart::resumed, RecoveryPart::core_steady, RecoveryPart::core_recovery })
-		CHECK(run.measured(part).size() == 1, std::format("{}: {}", name_of(part), run.str()));
+		CHECK_EQ(run.measured(part).size(), 1, std::format("{}: {}", name_of(part), run.str()));
 	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
-	const RecoveryPace::MeasuredPart replaced = run.measured(RecoveryPart::replaced)[0];
-	const RecoveryPace::MeasuredPart pulled = run.measured(RecoveryPart::pulled)[0];
+	const MeasuredPart replaced = run.measured(RecoveryPart::replaced)[0];
+	const MeasuredPart pulled = run.measured(RecoveryPart::pulled)[0];
 	CHECK(pulled.shard == 4 && pulled.node == replaced.node, run.str());
 	CHECK(pulled.expected_s > 6 && pulled.expected_s < 7, run.str());
 	// The failure timeout; twice the time in which news reaches 22 nodes, 3.94 gossip intervals of 0.25 s with a
@@ -274,13 +271,13 @@ TEST(recovery_pace_times_each_part_of_a_recovery)
 	CHECK(replaced.ratio_to_expected() < 1, run.str());
 
 	// It counts from when another node runs again, two seconds later, as that may be the one to move.
-	const Paced back(with({ "kill:3-5,13,21@10", "restart:0@10-12" }));
-	const std::vector<RecoveryPace::MeasuredPart> later = back.measured(RecoveryPart::replaced);
+	const TimedRun back(with({ "kill:3-5,13,21@10", "restart:0@10-12" }));
+	const std::vector<MeasuredPart> later = back.measured(RecoveryPart::replaced);
 	CHECK(later.size() == 1 && later[0].ratio_to_expected() < 1, back.str());
 	CHECK(is_near(later[0].expected_s, replaced.expected_s + 2, 0.1), back.str());
 
-	const Paced fast(options, { .links_faster = 10 });
-	CHECK(fast.oracle.pace.find_slow_parts().size() == 1, fast.str());
+	const TimedRun fast(options, { .links_faster = 10 });
+	CHECK_EQ(fast.oracle.pace.find_slow_parts().size(), 1, fast.str());
 	CHECK(fast.reports_slow({ "on shard 4, pulled its weights in" }), fast.str());
 	CHECK(!fast.oracle.verify().problems.empty());
 }
@@ -296,13 +293,13 @@ TEST(recovery_pace_allows_a_step_more_time_when_one_node_sends_for_its_shard)
 	options.shards_per_node = 3;
 	options.n_gen = 40;
 	options.faults = { "kill:1,5,9,13,17,21@10" };
-	const Paced run(options);
+	const TimedRun run(options);
 	const RecoveryRates::Step &step = run.rates.token_step;
 	const std::vector<int> nominal = { 0, 0 };
 	const double logs_s = max_unwritten_steps * step.stages[step.slowest_stage(nominal)].log_s;
 	const double expected_s = step.all_stages_s(nominal) + 4 * step.stages[0].uplink_s + logs_s;
 	CHECK(step.stages[0].uplink_s > 0.03);
-	const std::vector<RecoveryPace::MeasuredPart> resumed = run.measured(RecoveryPart::resumed);
+	const std::vector<MeasuredPart> resumed = run.measured(RecoveryPart::resumed);
 	CHECK(resumed.size() == 1 && is_near(resumed[0].expected_s, expected_s),
 		std::format("{:.4f}: {}", expected_s, run.str()));
 	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
@@ -312,15 +309,15 @@ TEST(recovery_pace_allows_a_step_more_time_when_one_node_sends_for_its_shard)
 // belongs to neither.
 TEST(recovery_pace_times_steady_steps_when_no_shard_is_lost)
 {
-	const Paced without_faults(with({}));
-	const std::vector<RecoveryPace::MeasuredPart> steady = without_faults.measured(RecoveryPart::steady);
+	const TimedRun without_faults(with({}));
+	const std::vector<MeasuredPart> steady = without_faults.measured(RecoveryPart::steady);
 	CHECK(steady.size() == 1 && steady[0].ratio_to_expected() > 0.9 && steady[0].ratio_to_expected() < 1.1,
 		without_faults.str());
-	const std::vector<RecoveryPace::MeasuredPart> core = without_faults.measured(RecoveryPart::core_steady);
+	const std::vector<MeasuredPart> core = without_faults.measured(RecoveryPart::core_steady);
 	CHECK(core.size() == 1 && core[0].ratio_to_expected() < 0.1, without_faults.str());
-	CHECK(without_faults.oracle.pace.measured_parts.size() == 2, without_faults.str());
+	CHECK_EQ(without_faults.oracle.pace.measured_parts().size(), 2, without_faults.str());
 
-	const Paced one_lost(with({ "kill:4@15" }));
+	const TimedRun one_lost(with({ "kill:4@15" }));
 	CHECK(one_lost.measured(RecoveryPart::steady).size() == 2 &&
 			one_lost.measured(RecoveryPart::steady)[1].ratio_to_expected() < 1.1,
 		one_lost.str());
@@ -336,17 +333,17 @@ TEST(recovery_pace_allows_steps_more_time_only_when_a_whole_shard_is_slow)
 		std::vector<int> nodes;
 		std::vector<int> by_stage;  // the kind that sets its pace (1: the slow kind)
 	};
-	const Paced without_faults(with({}));
-	const std::vector<RecoveryPace::MeasuredPart> before = without_faults.measured(RecoveryPart::steady);
-	CHECK(before.size() == 1, without_faults.str());
+	const TimedRun without_faults(with({}));
+	const std::vector<MeasuredPart> before = without_faults.measured(RecoveryPart::steady);
+	CHECK_EQ(before.size(), 1, without_faults.str());
 	for (const Slow &slow : { Slow{ .nodes = { 4 }, .by_stage = { 0, 0, 0 } },
 		     Slow{ .nodes = { 4, 13 }, .by_stage = { 0, 1, 0 } } }) {
 		SimulateOptions options = with({});
 		options.slow_nodes = slow.nodes;
-		const Paced run(options);
+		const TimedRun run(options);
 		const RecoveryRates::Step &step = run.rates.token_step;
 		const double longer_s = step.all_stages_s(slow.by_stage) - step.all_stages_s({ 0, 0, 0 });
-		const std::vector<RecoveryPace::MeasuredPart> steady = run.measured(RecoveryPart::steady);
+		const std::vector<MeasuredPart> steady = run.measured(RecoveryPart::steady);
 		const std::string text =
 			std::format("{:.4f} s a step: {}{}", longer_s, without_faults.str(), run.str());
 		CHECK(steady.size() == 1 && is_near(steady[0].expected_s - before[0].expected_s, 38 * longer_s, 1e-6),
@@ -359,9 +356,9 @@ TEST(recovery_pace_allows_steps_more_time_only_when_a_whole_shard_is_slow)
 // time. Of which kind the other nodes are makes no difference.
 TEST(recovery_pace_times_a_load_by_the_nodes_own_storage)
 {
-	const Paced alike(with({ "kill:4,13@10" }));
-	const std::vector<RecoveryPace::MeasuredPart> before = alike.measured(RecoveryPart::loaded);
-	CHECK(before.size() == 1, alike.str());
+	const TimedRun alike(with({ "kill:4,13@10" }));
+	const std::vector<MeasuredPart> before = alike.measured(RecoveryPart::loaded);
+	CHECK_EQ(before.size(), 1, alike.str());
 	const auto one_kind_older = [&](bool is_its_own) {  // of the old kind is that node, or every other one
 		std::string nodes;
 		for (int node = 0; node < 22; node++)
@@ -372,8 +369,8 @@ TEST(recovery_pace_times_a_load_by_the_nodes_own_storage)
 		return options;
 	};
 	for (const bool is_its_own : { true, false }) {
-		const Paced run(one_kind_older(is_its_own));
-		const std::vector<RecoveryPace::MeasuredPart> loaded = run.measured(RecoveryPart::loaded);
+		const TimedRun run(one_kind_older(is_its_own));
+		const std::vector<MeasuredPart> loaded = run.measured(RecoveryPart::loaded);
 		CHECK(loaded.size() == 1 && loaded[0].node == before[0].node, run.str());
 		CHECK(is_near(loaded[0].expected_s / before[0].expected_s, is_its_own ? 2 : 1, 0.01), run.str());
 		CHECK(loaded[0].ratio_to_expected() < 1.1, run.str());
@@ -389,13 +386,14 @@ TEST(recovery_pace_allows_a_slower_memory_only_its_longer_reads)
 	options.config.model.stage_ops_ms = { 60, 60, 60 };
 	SimulateOptions slower = options;
 	slower.kinds = { "old:0-21:mem-gbs=0.25" };
-	const Paced nominal(options);
-	const Paced run(slower);
+	const TimedRun nominal(options);
+	const TimedRun run(slower);
 	const auto is_same = [](double a, double b) { return is_near(a, b, 1e-6); };
 	const RecoveryRates &rates = run.rates;
 	const std::vector<double> &token_s = rates.token_step.stages[0].compute_s;
 	const std::vector<double> &chunk_s = rates.chunk_step.stages[0].compute_s;
-	CHECK(is_same(token_s[0], 0.26) && is_same(token_s[1], 0.46));
+	CHECK(is_same(token_s[0], 0.26));
+	CHECK(is_same(token_s[1], 0.46));
 	CHECK(is_same(rates.token_step.head_s[1], 2 * rates.token_step.head_s[0]));
 	CHECK(is_same(chunk_s[1] - chunk_s[0], 0.2));
 	const auto planned_step_s = [&](const SimulateOptions &run_options) {
@@ -403,8 +401,8 @@ TEST(recovery_pace_allows_a_slower_memory_only_its_longer_reads)
 	};
 	CHECK(is_same(planned_step_s(slower) - planned_step_s(options), 0.2));
 
-	const std::vector<RecoveryPace::MeasuredPart> before = nominal.measured(RecoveryPart::steady);
-	const std::vector<RecoveryPace::MeasuredPart> steady = run.measured(RecoveryPart::steady);
+	const std::vector<MeasuredPart> before = nominal.measured(RecoveryPart::steady);
+	const std::vector<MeasuredPart> steady = run.measured(RecoveryPart::steady);
 	CHECK(before.size() == 1 && steady.size() == 1, run.str());
 	CHECK(is_same(steady[0].expected_s - before[0].expected_s, 38 * (3 * 0.2 + 0.012)), nominal.str() + run.str());
 	CHECK(is_near(steady[0].ratio_to_expected(), before[0].ratio_to_expected(), 0.05), nominal.str() + run.str());
@@ -415,11 +413,11 @@ TEST(recovery_pace_allows_a_slower_memory_only_its_longer_reads)
 TEST(recovery_pace_times_a_refill_beside_a_request)
 {
 	const SimulateOptions options = with({ "wipe:4@10-11" });
-	const Paced run(options, { .seconds = 300 });
-	const std::vector<RecoveryPace::MeasuredPart> steady_core = run.measured(RecoveryPart::core_steady);
+	const TimedRun run(options, { .seconds = 300 });
+	const std::vector<MeasuredPart> steady_core = run.measured(RecoveryPart::core_steady);
 	CHECK(steady_core.size() == 1 && steady_core[0].node != 4 && steady_core[0].ratio_to_expected() < 0.06,
 		run.str());
-	const std::vector<RecoveryPace::MeasuredPart> recovery_core = run.measured(RecoveryPart::core_recovery);
+	const std::vector<MeasuredPart> recovery_core = run.measured(RecoveryPart::core_recovery);
 	CHECK(recovery_core.size() == 1 && recovery_core[0].node == 4 &&
 			recovery_core[0].ratio_to_expected() > steady_core[0].ratio_to_expected(),
 		run.str());
@@ -428,7 +426,7 @@ TEST(recovery_pace_times_a_refill_beside_a_request)
 	// With its downlink full all the time.
 	const double least_s = 3 * rates.shard_bytes /
 		std::min(rates.downlink_bytes_per_s, rates.storage_by_device_kind[0].bytes_per_s);
-	const std::vector<RecoveryPace::MeasuredPart> refilled = run.measured(RecoveryPart::refilled);
+	const std::vector<MeasuredPart> refilled = run.measured(RecoveryPart::refilled);
 	const std::string text = std::format("{:.2f}: {}", least_s, run.str());
 	CHECK(refilled.size() == 1 && refilled[0].node == 4 && refilled[0].expected_s > least_s, text);
 	CHECK(refilled[0].ratio_to_expected() > 0.5 &&
@@ -436,7 +434,7 @@ TEST(recovery_pace_times_a_refill_beside_a_request)
 		text);
 	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
 
-	const Paced fast(options, { .seconds = 300, .links_faster = 3 });
+	const TimedRun fast(options, { .seconds = 300, .links_faster = 3 });
 	CHECK(fast.reports_slow({ "node 4", "(refilled)" }), fast.str());
 }
 
@@ -444,20 +442,20 @@ TEST(recovery_pace_times_a_refill_beside_a_request)
 // anew when it runs again, for what it lacks then.
 TEST(recovery_pace_drops_a_refill_when_its_node_fails_or_is_stopped)
 {
-	const auto describe_run = [](const Paced &run) {
+	const auto describe_run = [](const TimedRun &run) {
 		std::string all = run.str();
 		for (const std::string &slow : run.oracle.pace.find_slow_parts())
 			all += slow + "; ";
 		return all;
 	};
-	const Paced killed(with({ "wipe:4@10-11", "kill:4@13" }), { .seconds = 300 });
+	const TimedRun killed(with({ "wipe:4@10-11", "kill:4@13" }), { .seconds = 300 });
 	CHECK(killed.measured(RecoveryPart::refilled).empty() && killed.oracle.pace.find_slow_parts().empty(),
 		describe_run(killed));
 
 	SimulateOptions options = with({ "wipe:4@10-11", "stop:4@13-43" });
 	options.n_gen = 80;
-	const Paced stopped(options, { .seconds = 300 });
-	const std::vector<RecoveryPace::MeasuredPart> refilled = stopped.measured(RecoveryPart::refilled);
+	const TimedRun stopped(options, { .seconds = 300 });
+	const std::vector<MeasuredPart> refilled = stopped.measured(RecoveryPart::refilled);
 	CHECK(refilled.size() == 1 && refilled[0].node == 4 && refilled[0].took_s < 30, describe_run(stopped));
 	CHECK(stopped.oracle.pace.find_slow_parts().empty(), describe_run(stopped));
 }
@@ -475,13 +473,13 @@ TEST(recovery_pace_allows_steps_more_time_while_a_slow_storage_is_refilled)
 	for (const Filled &filled : { one_storage, every_table_storage }) {
 		SimulateOptions options = with(filled.faults);
 		options.device.storage.rate_mbs = 0.2144;
-		const Paced run(options, { .seconds = 600 });
+		const TimedRun run(options, { .seconds = 600 });
 		const RecoveryRates::Step &step = run.rates.token_step;
 		const double step_s = step.all_stages_s({ 0, 0, 0 });
 		// Once the storage takes copies in.
 		const double expected_s = run.rates.max_storage_turn_s / filled.steps_per_turn + step.max_log_s();
 		CHECK(expected_s > step_s, std::format("{:.2f} {:.2f}: {}", expected_s, step_s, run.str()));
-		const std::vector<RecoveryPace::MeasuredPart> steady = run.measured(RecoveryPart::steady);
+		const std::vector<MeasuredPart> steady = run.measured(RecoveryPart::steady);
 		CHECK(!steady.empty() && steady.back().expected_s > 25 * expected_s, run.str());
 		CHECK(steady.back().ratio_to_expected() > 0.6 && steady.back().ratio_to_expected() < 1.15, run.str());
 	}
@@ -506,15 +504,15 @@ TEST(recovery_pace_times_a_stage_that_repeats_its_steps_as_a_catch_up)
 	options.config.bugs.dropped_step_answer_probability = 0.313759;
 	options.faults = { "cut:~11,r1@before-begin+0.001-24.088", "wipe:self/feasible@after-evict#1+0.372-0.594",
 		"killrand:0.927/feasible@after-token#34+0.555" };
-	const Paced run(options);
+	const TimedRun run(options);
 	CHECK(run.sim->process_of_request(2)->has_all_tokens(), run.str());
-	const std::vector<RecoveryPace::MeasuredPart> caught_up = run.measured(RecoveryPart::caught_up);
-	const auto second = std::ranges::find(caught_up, 2u, &RecoveryPace::MeasuredPart::request);
+	const std::vector<MeasuredPart> caught_up = run.measured(RecoveryPart::caught_up);
+	const auto second = std::ranges::find(caught_up, 2u, &MeasuredPart::request);
 	CHECK(second != caught_up.end() && second->took_s > 5, run.str());
 	CHECK(second->ratio_to_expected() > 0.5 && second->ratio_to_expected() < 1.5, run.str());
 	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
 
-	const Paced fast(options, { .steps_faster = 5 });
+	const TimedRun fast(options, { .steps_faster = 5 });
 	CHECK(fast.reports_slow({ "request 2: ", "(caught-up)" }), fast.str());
 }
 
@@ -525,21 +523,21 @@ TEST(recovery_pace_allows_a_load_more_time_beside_a_pull_that_is_not_timed)
 {
 	SimulateOptions options = with({ "kill:2,11@8", "kill:0-1,9-10,19@10", "cut:3|4@16-18", "restart:20@19-19.5" });
 	options.device.storage.rate_mbs = 1;
-	const Paced run(options);
+	const TimedRun run(options);
 	CHECK(run.measured(RecoveryPart::pulled).empty(), run.str());
-	const std::vector<RecoveryPace::MeasuredPart> loaded = run.measured(RecoveryPart::loaded);
-	const auto load_of_node_20 = std::ranges::find(loaded, 20, &RecoveryPace::MeasuredPart::node);
+	const std::vector<MeasuredPart> loaded = run.measured(RecoveryPart::loaded);
+	const auto load_of_node_20 = std::ranges::find(loaded, 20, &MeasuredPart::node);
 	CHECK(load_of_node_20 != loaded.end() && load_of_node_20->took_s > 35, run.str());
 	CHECK(load_of_node_20->ratio_to_expected() > 0.7 && load_of_node_20->ratio_to_expected() < 1.2, run.str());
 }
 
 TEST(recovery_pace_times_nothing_during_a_cut_or_after_a_stop)
 {
-	const Paced cut(with({ "kill:4,13@10", "cut:0|1@9-140" }));
+	const TimedRun cut(with({ "kill:4,13@10", "cut:0|1@9-140" }));
 	CHECK(cut.measured(RecoveryPart::replaced).empty() && cut.measured(RecoveryPart::loaded).empty() &&
 			cut.measured(RecoveryPart::resumed).empty(),
 		cut.str());
-	const Paced stopped(with({ "stop:4,13@10-13" }));
+	const TimedRun stopped(with({ "stop:4,13@10-13" }));
 	CHECK(stopped.measured(RecoveryPart::replaced).empty() && stopped.measured(RecoveryPart::loaded).empty(),
 		stopped.str());
 }
@@ -550,7 +548,7 @@ TEST(recovery_pace_times_nothing_during_a_cut_or_after_a_stop)
 // 1.25 times that. If another node fails meanwhile, the time counts from then.
 TEST(recovery_pace_reports_a_vacant_shard_that_no_node_moves_to)
 {
-	ByHand one_failure;
+	HandSetCluster one_failure;
 	one_failure.kill({ 4, 13 });
 	one_failure.pass(8);
 	CHECK(one_failure.pace.find_slow_parts().empty(), one_failure.str());
@@ -558,7 +556,7 @@ TEST(recovery_pace_reports_a_vacant_shard_that_no_node_moves_to)
 	CHECK(one_failure.only_slow_is("shard 4 has had no node for 9.0 s, one was to come in 6.5 s"),
 		one_failure.str());
 
-	ByHand later_failure;
+	HandSetCluster later_failure;
 	later_failure.kill({ 4, 13 });
 	later_failure.pass(3);
 	later_failure.kill({ 0 });
@@ -573,24 +571,24 @@ TEST(recovery_pace_reports_a_vacant_shard_that_no_node_moves_to)
 // them sooner, some were there before, and the rate until then counts for all.
 TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 {
-	const auto pulled_after = [](ByHand &cluster, int seconds) {  // node 13 pulls shard 4
+	const auto pulled_after = [](HandSetCluster &cluster, int seconds) {  // node 13 pulls shard 4
 		cluster.kill({ 3, 4, 5, 14, 21 });
 		cluster.restart_wiped(13);
 		cluster.pass(seconds);
 		cluster.stores(13, { 4 });
 	};
-	ByHand alone;
+	HandSetCluster alone;
 	pulled_after(alone, 10);
 	CHECK(alone.measured_once(RecoveryPart::pulled, 10, 10.5), alone.str());
 	alone.pass(2);  // then it loads it
 	alone.finish_loading(13);
 	CHECK(alone.measured_once(RecoveryPart::loaded, 2, 2), alone.str());
-	ByHand sooner;
+	HandSetCluster sooner;
 	pulled_after(sooner, 5);
 	CHECK(sooner.measured_once(RecoveryPart::pulled, 5, 10.5), sooner.str());
 
 	// Its provider is stopped for 5 s. The time in which nobody could give the weights does not count.
-	ByHand provided_late;
+	HandSetCluster provided_late;
 	provided_late.kill({ 3, 4, 5, 14, 21 });
 	provided_late.restart_wiped(13);
 	provided_late.pass(4);
@@ -602,7 +600,7 @@ TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 	CHECK(provided_late.measured_once(RecoveryPart::pulled, 10, 10.5), provided_late.str());
 
 	// 25 bytes that go ahead of the weights keep the provider's uplink busy for 2.5 s.
-	ByHand behind_others;
+	HandSetCluster behind_others;
 	behind_others.pace.on_sent_ahead_of_weights(12, 25);
 	pulled_after(behind_others, 13);
 	CHECK(behind_others.measured_once(RecoveryPart::pulled, 13, 13), behind_others.str());
@@ -611,7 +609,7 @@ TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 	// makes 5 bytes a second.
 	RecoveryRates lossy = round_rates();
 	lossy.range_retry_s = 3;
-	ByHand asked_again(lossy);
+	HandSetCluster asked_again(lossy);
 	pulled_after(asked_again, 20);
 	CHECK(asked_again.measured_once(RecoveryPart::pulled, 20, 20.5), asked_again.str());
 
@@ -619,16 +617,16 @@ TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 	// shard.
 	RecoveryRates slow_storage = round_rates();
 	slow_storage.storage_by_device_kind[0].bytes_per_s = 8;
-	ByHand of_storage(slow_storage);
+	HandSetCluster of_storage(slow_storage);
 	pulled_after(of_storage, 13);
 	CHECK(of_storage.measured_once(RecoveryPart::pulled, 13, 12.5 + 0.5), of_storage.str());
-	ByHand of_two(slow_storage);  // each of the two gives 8 a second, and its own storage writes 8
+	HandSetCluster of_two(slow_storage);  // each of the two gives 8 a second, and its own storage writes 8
 	of_two.kill({ 3, 4, 5, 21 });
 	of_two.restart_wiped(13);
 	of_two.pass(13);
 	of_two.stores(13, { 4 });
 	CHECK(of_two.measured_once(RecoveryPart::pulled, 13, 12.5 + 0.5), of_two.str());
-	ByHand beside_load(slow_storage);
+	HandSetCluster beside_load(slow_storage);
 	beside_load.sim->nodes[12].compute.is_loading = true;
 	pulled_after(beside_load, 17);
 	CHECK(beside_load.measured_once(RecoveryPart::pulled, 17, 100.0 / 6 + 0.5), beside_load.str());
@@ -638,7 +636,7 @@ TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 // for the first. That one gets the whole uplink, and the other pull is not measured.
 TEST(recovery_pace_times_two_pulls_from_one_provider)
 {
-	ByHand two_shards;
+	HandSetCluster two_shards;
 	two_shards.kill({ 3, 4, 5, 21 });
 	two_shards.restart_wiped(13);
 	two_shards.restart_wiped(14);
@@ -646,10 +644,10 @@ TEST(recovery_pace_times_two_pulls_from_one_provider)
 	two_shards.stores(13, { 4 });
 	CHECK(two_shards.measured_once(RecoveryPart::pulled, 20, 20.5), two_shards.str());
 	two_shards.stores(14, { 5 });
-	const std::vector<RecoveryPace::MeasuredPart> pulled = two_shards.measured(RecoveryPart::pulled);
+	const std::vector<MeasuredPart> pulled = two_shards.measured(RecoveryPart::pulled);
 	CHECK(pulled.size() == 2 && is_near(pulled[1].expected_s, 20.5), two_shards.str());
 
-	ByHand one_shard;
+	HandSetCluster one_shard;
 	one_shard.kill({ 3, 5, 14, 21 });
 	one_shard.restart_wiped(4);
 	one_shard.restart_wiped(13);
@@ -673,7 +671,7 @@ TEST(recovery_pace_allows_a_load_more_time_for_what_the_others_take_in)
 		RecoveryRates slow_storage = round_rates();
 		slow_storage.storage_by_device_kind[0].bytes_per_s = 8;
 		slow_storage.downlink_bytes_per_s = downlink;
-		ByHand cluster(slow_storage);
+		HandSetCluster cluster(slow_storage);
 		if (!has_more_providers)
 			cluster.kill({ 3, 5, 14, 21 });
 		cluster.restart(4);
@@ -694,7 +692,7 @@ TEST(recovery_pace_allows_a_load_more_time_for_what_the_others_take_in)
 // so the limit is the puller's downlink, 25 bytes a second.
 TEST(recovery_pace_reports_a_slow_pull_under_way)
 {
-	ByHand cluster;
+	HandSetCluster cluster;
 	cluster.kill({ 13 });
 	cluster.restart_wiped(4);
 	cluster.pass(15);
@@ -710,7 +708,7 @@ TEST(recovery_pace_reports_a_slow_pull_under_way)
 TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 {
 	const std::set<int> all{ 3, 4, 5 };
-	ByHand cluster;
+	HandSetCluster cluster;
 	cluster.stores(4, {});
 	cluster.pass(15);
 	cluster.stores(4, all);
@@ -718,7 +716,7 @@ TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 
 	RecoveryRates with_tables = round_rates();
 	with_tables.table_bytes = 60;
-	ByHand tables(with_tables);
+	HandSetCluster tables(with_tables);
 	tables.sim->nodes[1].storage.tables.clear();
 	tables.look();
 	tables.pass(3);
@@ -726,7 +724,7 @@ TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 	tables.look();
 	CHECK(tables.measured_once(RecoveryPart::refilled, 3, 3.5), tables.str());
 
-	ByHand behind;
+	HandSetCluster behind;
 	behind.reach_step(behind.truth.connected_nodes(), 10);
 	behind.reach_step({ 4 }, 5);
 	behind.stores(4, {});
@@ -734,7 +732,7 @@ TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 	behind.stores(4, all);
 	CHECK(behind.measured(RecoveryPart::refilled).empty(), behind.str());
 
-	ByHand again;
+	HandSetCluster again;
 	again.stores(4, {});
 	again.pass(5);
 	again.restart(4);
@@ -742,7 +740,7 @@ TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 	again.stores(4, all);
 	CHECK(again.measured_once(RecoveryPart::refilled, 15, 15.5), again.str());
 
-	ByHand late;
+	HandSetCluster late;
 	late.stores(4, {});
 	late.pass(42);
 	CHECK(late.pace.find_slow_parts().empty(), late.str());
@@ -759,7 +757,7 @@ TEST(recovery_pace_times_a_refill_after_the_first_copy)
 {
 	const std::set<int> stage{ 3, 4, 5 };
 	for (const std::set<int> &assigned : { stage, { 3, 5 } }) {
-		ByHand cluster;
+		HandSetCluster cluster;
 		cluster.sim->env.layout.assigned_shards_by_node[4] = assigned;
 		cluster.kill({ 13 });
 		for (int node : { 3, 5, 14, 21 })
@@ -788,7 +786,7 @@ TEST(recovery_pace_counts_a_copy_as_the_first_only_while_it_is)
 {
 	const std::set<int> stage{ 3, 4, 5 };
 	for (const int first_for_s : { 4, 12 }) {
-		ByHand superseded;
+		HandSetCluster superseded;
 		superseded.kill({ 13 });
 		for (int node : { 3, 5, 14, 21 })
 			superseded.is_assigned(node, { 3, 5 });
@@ -799,7 +797,7 @@ TEST(recovery_pace_counts_a_copy_as_the_first_only_while_it_is)
 		superseded.look();
 		superseded.pass(15);
 		superseded.stores(4, stage);
-		const std::vector<RecoveryPace::MeasuredPart> refilled = superseded.measured(RecoveryPart::refilled);
+		const std::vector<MeasuredPart> refilled = superseded.measured(RecoveryPart::refilled);
 		CHECK(!refilled.empty() && refilled.back().node == 4 && is_near(refilled.back().took_s, 15) &&
 				is_near(refilled.back().expected_s, 15.5),
 			superseded.str());
@@ -809,7 +807,7 @@ TEST(recovery_pace_counts_a_copy_as_the_first_only_while_it_is)
 			CHECK(superseded.measured_once(RecoveryPart::pulled, 12, 10.5), superseded.str());
 	}
 
-	ByHand left_alone;
+	HandSetCluster left_alone;
 	for (int node : { 3, 5, 14, 21 })
 		left_alone.is_assigned(node, { 3, 5 });
 	left_alone.restart_wiped(4);
@@ -821,7 +819,7 @@ TEST(recovery_pace_counts_a_copy_as_the_first_only_while_it_is)
 	CHECK(left_alone.measured_once(RecoveryPart::pulled, 10, 10.5), left_alone.str());
 	left_alone.pass(10);
 	left_alone.stores(4, stage);
-	const std::vector<RecoveryPace::MeasuredPart> refilled = left_alone.measured(RecoveryPart::refilled);
+	const std::vector<MeasuredPart> refilled = left_alone.measured(RecoveryPart::refilled);
 	CHECK(!refilled.empty() && refilled.back().node == 4 && is_near(refilled.back().took_s, 10) &&
 			is_near(refilled.back().expected_s, 10.5),
 		left_alone.str());
@@ -831,7 +829,7 @@ TEST(recovery_pace_counts_a_copy_as_the_first_only_while_it_is)
 // s. The time does not count in which nobody has the shard it is pulling.
 TEST(recovery_pace_times_a_refill_one_object_after_another)
 {
-	ByHand cluster;
+	HandSetCluster cluster;
 	cluster.kill({ 12, 13 });
 	cluster.pass(1);
 	cluster.is_assigned(3, { 3 });
@@ -849,7 +847,7 @@ TEST(recovery_pace_times_a_refill_one_object_after_another)
 	cluster.stores(4, { 3, 4 });
 	cluster.pass(5);
 	cluster.stores(4, { 3, 4, 5 });
-	const std::vector<RecoveryPace::MeasuredPart> refilled = cluster.measured(RecoveryPart::refilled);
+	const std::vector<MeasuredPart> refilled = cluster.measured(RecoveryPart::refilled);
 	CHECK(refilled.size() == 1 && refilled[0].node == 4 && is_near(refilled[0].took_s, 15) &&
 			is_near(refilled[0].expected_s, 15.5),
 		cluster.str());
@@ -861,7 +859,7 @@ TEST(recovery_pace_times_a_refill_one_object_after_another)
 // makes no further one.
 TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 {
-	const auto one_starts_again = [](ByHand &cluster, int32_t last_step) {
+	const auto one_starts_again = [](HandSetCluster &cluster, int32_t last_step) {
 		cluster.kill({ 13 });
 		cluster.pass(1);
 		cluster.reach_step(cluster.truth.connected_nodes(), last_step);
@@ -871,7 +869,7 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 	};
 	RecoveryRates asked_in_rounds = round_rates();
 	asked_in_rounds.lone_value_delay_s = 1;
-	ByHand cluster(asked_in_rounds);
+	HandSetCluster cluster(asked_in_rounds);
 	one_starts_again(cluster, 10);
 	CHECK(cluster.measured_once(RecoveryPart::loaded, 2, 2), cluster.str());
 	cluster.pass(13);
@@ -885,7 +883,7 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 	cluster.reach_step(cluster.truth.connected_nodes(), 11);
 	CHECK(cluster.measured_once(RecoveryPart::resumed, 13, 3 + 3 * 1), cluster.str());
 
-	ByHand late;
+	HandSetCluster late;
 	one_starts_again(late, 10);
 	late.pass(32);
 	CHECK(late.pace.find_slow_parts().empty(), late.str());
@@ -896,7 +894,7 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 	// A storage takes in copies, a turn in 6 s. A log's write waits for a turn, and two steps go by for each.
 	RecoveryRates slow_turns = round_rates();
 	slow_turns.max_storage_turn_s = 6;
-	ByHand beside_copies(slow_turns);
+	HandSetCluster beside_copies(slow_turns);
 	beside_copies.stores(3, { 3 });
 	one_starts_again(beside_copies, 10);
 	beside_copies.pass(39);
@@ -908,7 +906,7 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 	RecoveryRates slow_links = round_rates();
 	for (RecoveryRates::Step::Stage &stage : slow_links.token_step.stages)
 		stage.uplink_s = 1;
-	ByHand provides_alone(slow_links);
+	HandSetCluster provides_alone(slow_links);
 	one_starts_again(provides_alone, 10);
 	provides_alone.pass(20);
 	provides_alone.reach_step({ 4 }, 10);
@@ -917,7 +915,7 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 	provides_alone.reach_step(provides_alone.truth.connected_nodes(), 11);
 	CHECK(provides_alone.measured_once(RecoveryPart::resumed, 4, 3 + 1.2), provides_alone.str());
 
-	ByHand at_its_end;
+	HandSetCluster at_its_end;
 	one_starts_again(at_its_end, 39);
 	at_its_end.pass(42);
 	at_its_end.reach_step({ 4 }, 39);
@@ -925,19 +923,19 @@ TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
 	CHECK(at_its_end.measured_once(RecoveryPart::caught_up, 42, 42) && at_its_end.pace.find_slow_parts().empty(),
 		at_its_end.str());
 	// A shard that is behind the last step holds nothing up.
-	ByHand not_waited_for;
+	HandSetCluster not_waited_for;
 	not_waited_for.reach_step(not_waited_for.truth.connected_nodes(), 39);
 	not_waited_for.reach_step({ 4, 13 }, 30);
 	not_waited_for.pass(1);
 	not_waited_for.reach_step({ 4, 13 }, 39);
-	CHECK(not_waited_for.pace.measured_parts.empty(), not_waited_for.str());
+	CHECK(not_waited_for.pace.measured_parts().empty(), not_waited_for.str());
 }
 
 // Each step is due in a second on each of three stages. If two requests should make progress, each has half the nodes'
 // time. Fewer steps are not measured, nor is a core in less than 5 s.
 TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 {
-	const auto walk = [](ByHand &cluster, int steps) {
+	const auto walk = [](HandSetCluster &cluster, int steps) {
 		cluster.reach_step(cluster.truth.connected_nodes(), 0);
 		for (int32_t step = 1; step <= steps; step++) {
 			cluster.sim->nodes[7].device.core_charged_ns += s_to_ns(0.1);
@@ -946,16 +944,16 @@ TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 		}
 		cluster.pace.on_run_end();
 	};
-	ByHand five;
+	HandSetCluster five;
 	walk(five, 5);
 	CHECK(five.measured_once(RecoveryPart::steady, 5, 5 * 3), five.str());
 	CHECK(five.measured_once(RecoveryPart::core_steady, 0.5, 5) &&
 			five.measured(RecoveryPart::core_steady)[0].node == 7,
 		five.str());
-	ByHand four;
+	HandSetCluster four;
 	walk(four, 4);
-	CHECK(four.pace.measured_parts.empty(), four.str());
-	ByHand started_again;  // node 7: the second in which it restarts does not count
+	CHECK(four.pace.measured_parts().empty(), four.str());
+	HandSetCluster started_again;  // node 7: the second in which it restarts does not count
 	started_again.pass(1);
 	started_again.restart(7);
 	started_again.finish_loading(7);
@@ -965,13 +963,13 @@ TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 	// Every storage with the first stage's tables takes in a copy, a turn in 6 s, so each step's rows wait for one.
 	RecoveryRates slow_turns = round_rates();
 	slow_turns.max_storage_turn_s = 6;
-	ByHand rows_wait(slow_turns);
+	HandSetCluster rows_wait(slow_turns);
 	for (int node : { 0, 1, 2, 9, 10, 11, 18, 19, 20 })
 		rows_wait.stores(node, { 1, 2 });
 	walk(rows_wait, 5);
 	CHECK(rows_wait.measured_once(RecoveryPart::steady, 5, 5 * 6), rows_wait.str());
 
-	ByHand two;
+	HandSetCluster two;
 	two.unfinished_requests = { 1, 2 };
 	two.look();
 	walk(two, 5);
@@ -982,26 +980,26 @@ TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 // shard whose nodes were stopped and run again waits for no other node.
 TEST(recovery_pace_times_nothing_while_no_request_can_be_computed)
 {
-	ByHand cut;
+	HandSetCluster cut;
 	cut.kill({ 4, 13 });
 	cut.pass(5);
 	cut.sim->add_cut({ 0 }, {});
 	cut.pass(10);
 	CHECK(cut.truth.connected_nodes().size() == 19 && cut.pace.find_slow_parts().empty(), cut.str());
 
-	ByHand infeasible;
+	HandSetCluster infeasible;
 	infeasible.kill({ 4, 13 });
 	infeasible.pass(5);
 	infeasible.pass(10, false);
 	CHECK(infeasible.pace.find_slow_parts().empty(), infeasible.str());
 
-	ByHand loads;
+	HandSetCluster loads;
 	loads.restart(4);
 	loads.pass(1, false);
 	loads.finish_loading(4);
-	CHECK(loads.pace.measured_parts.empty(), loads.str());
+	CHECK(loads.pace.measured_parts().empty(), loads.str());
 
-	ByHand stopped;
+	HandSetCluster stopped;
 	stopped.unfinished_requests.clear();
 	stopped.sim->stop(4);
 	stopped.sim->stop(13);
@@ -1009,7 +1007,7 @@ TEST(recovery_pace_times_nothing_while_no_request_can_be_computed)
 	stopped.sim->resume(4);
 	stopped.sim->resume(13);
 	stopped.pass(20);
-	CHECK(stopped.pace.measured_parts.empty() && stopped.pace.find_slow_parts().empty(), stopped.str());
+	CHECK(stopped.pace.measured_parts().empty() && stopped.pace.find_slow_parts().empty(), stopped.str());
 }
 
 }  // namespace simulator

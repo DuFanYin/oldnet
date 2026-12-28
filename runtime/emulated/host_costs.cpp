@@ -1,6 +1,7 @@
 #include "runtime/emulated/host_costs.h"
 
 #include <algorithm>
+#include <expected>
 #include <format>
 #include <sstream>
 #include <stdexcept>
@@ -118,9 +119,9 @@ std::vector<std::string> MatmulCosts::plan_lines() const
 	return lines;
 }
 
-bool MatmulCosts::parse(const std::vector<std::string> &lines, std::string &why)
+std::expected<MatmulCosts, std::string> MatmulCosts::parse(const std::vector<std::string> &lines)
 {
-	*this = {};
+	MatmulCosts costs;
 	for (size_t i = 0; i < lines.size(); i++) {
 		std::istringstream words(lines[i]);
 		std::string word;
@@ -128,55 +129,48 @@ bool MatmulCosts::parse(const std::vector<std::string> &lines, std::string &why)
 		if (word == "products") {
 			unsigned long long ns = 0;
 			std::string more;
-			if (i != 0 || !(words >> max_columns >> max_experts >> ns) || words >> more ||
-				max_columns < 1 || max_experts < 1) {
-				why = "products <columns> <experts a token> <ns of an op alone>, first: " + lines[i];
-				return false;
-			}
-			single_op_ns = ns;
+			if (i != 0 || !(words >> costs.max_columns >> costs.max_experts >> ns) || words >> more ||
+				costs.max_columns < 1 || costs.max_experts < 1)
+				return std::unexpected(
+					"products <columns> <experts a token> <ns of an op alone>, first: " + lines[i]);
+			costs.single_op_ns = ns;
 			continue;
 		}
 		Kind kind;
 		std::string type, form, more;
 		if (i == 0 || word != "product" || !(words >> type >> kind.buffer_type >> kind.row_length >> form) ||
-			(form != "dense" && form != "experts")) {
-			why = "after products, product <type> <buffer type> <row length> dense|experts <numbers>: " +
-				lines[i];
-			return false;
-		}
+			(form != "dense" && form != "experts"))
+			return std::unexpected(
+				"after products, product <type> <buffer type> <row length> dense|experts <numbers>: " +
+				lines[i]);
 		kind.type = -1;
 		for (int type_number = 0; type_number < GGML_TYPE_COUNT; type_number++)
 			if (ggml_get_type_traits((ggml_type)type_number)->type_name &&
 				type == ggml_type_name((ggml_type)type_number))
 				kind.type = type_number;
 		kind.is_experts = form == "experts";
-		const size_t fixed_count =
-			kind.is_experts ? (size_t)(2 * max_experts * max_columns) : (size_t)max_columns;
-		kind.byte_ns.resize(max_columns);
+		const size_t fixed_count = kind.is_experts ? (size_t)(2 * costs.max_experts * costs.max_columns)
+							   : (size_t)costs.max_columns;
+		kind.byte_ns.resize(costs.max_columns);
 		kind.fixed_ns.resize(fixed_count);
 		bool is_whole = kind.type >= 0 && kind.row_length > 0;
 		for (auto *numbers : { &kind.byte_ns, &kind.fixed_ns })
 			for (double &number : *numbers)
 				is_whole = is_whole && (words >> number) && number >= 0;
-		if (!is_whole || words >> more) {
-			why = "a product line with no type of that name, or not " + std::to_string(max_columns) +
-				" + " + std::to_string(fixed_count) + " numbers of 0 or more: " + lines[i];
-			return false;
-		}
-		if (std::any_of(kinds.begin(), kinds.end(), [&](const Kind &other) {
+		if (!is_whole || words >> more)
+			return std::unexpected("a product line with no type of that name, or not " +
+				std::to_string(costs.max_columns) + " + " + std::to_string(fixed_count) +
+				" numbers of 0 or more: " + lines[i]);
+		if (std::any_of(costs.kinds.begin(), costs.kinds.end(), [&](const Kind &other) {
 			return kind.type == other.type && kind.buffer_type == other.buffer_type &&
 				kind.row_length == other.row_length && kind.is_experts == other.is_experts;
-		})) {
-			why = "a kind given twice: " + lines[i];
-			return false;
-		}
-		kinds.push_back(std::move(kind));
+		}))
+			return std::unexpected("a kind given twice: " + lines[i]);
+		costs.kinds.push_back(std::move(kind));
 	}
-	if (max_columns < 1) {
-		why = "no products line";
-		return false;
-	}
-	return true;
+	if (costs.max_columns < 1)
+		return std::unexpected("no products line");
+	return costs;
 }
 
 std::string OpCosts::kind_of(const ggml_tensor *op)
@@ -235,47 +229,39 @@ std::vector<std::string> OpCosts::plan_lines() const
 	return lines;
 }
 
-bool OpCosts::parse(const std::vector<std::string> &lines, std::string &why)
+std::expected<OpCosts, std::string> OpCosts::parse(const std::vector<std::string> &lines)
 {
-	*this = {};
+	OpCosts costs;
 	for (size_t i = 0; i < lines.size(); i++) {
 		std::istringstream words(lines[i]);
 		std::string word, more;
 		words >> word;
 		if (word == "ops") {
 			unsigned long long instructions = 0;
-			if (i != 0 || !(words >> max_tokens >> instructions >> outside_ns) || words >> more ||
-				max_tokens < 1 || outside_ns < 0) {
-				why = "ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>, first: " +
-					lines[i];
-				return false;
-			}
-			single_op_instructions = instructions;
+			if (i != 0 || !(words >> costs.max_tokens >> instructions >> costs.outside_ns) ||
+				words >> more || costs.max_tokens < 1 || costs.outside_ns < 0)
+				return std::unexpected(
+					"ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>, first: " +
+					lines[i]);
+			costs.single_op_instructions = instructions;
 			continue;
 		}
 		std::string kind;
-		if (i == 0 || word != "op" || !(words >> kind)) {
-			why = "after ops, op <kind> <numbers>: " + lines[i];
-			return false;
-		}
-		std::vector<double> by_tokens(max_tokens);
+		if (i == 0 || word != "op" || !(words >> kind))
+			return std::unexpected("after ops, op <kind> <numbers>: " + lines[i]);
+		std::vector<double> by_tokens(costs.max_tokens);
 		bool is_whole = true;
 		for (double &ns : by_tokens)
 			is_whole = is_whole && (words >> ns) && ns >= 0;
-		if (!is_whole || words >> more) {
-			why = "an op line without " + std::to_string(max_tokens) + " numbers of 0 or more: " + lines[i];
-			return false;
-		}
-		if (!kinds.emplace(kind, std::move(by_tokens)).second) {
-			why = "a kind given twice: " + lines[i];
-			return false;
-		}
+		if (!is_whole || words >> more)
+			return std::unexpected("an op line without " + std::to_string(costs.max_tokens) +
+				" numbers of 0 or more: " + lines[i]);
+		if (!costs.kinds.emplace(kind, std::move(by_tokens)).second)
+			return std::unexpected("a kind given twice: " + lines[i]);
 	}
-	if (max_tokens < 1) {
-		why = "no ops line";
-		return false;
-	}
-	return true;
+	if (costs.max_tokens < 1)
+		return std::unexpected("no ops line");
+	return costs;
 }
 
 static std::string first_word(const std::string &line) { return line.substr(0, line.find(' ')); }
@@ -292,13 +278,13 @@ HostCosts HostCosts::parse(const std::vector<std::string> &lines)
 	for (const std::string &line : lines)
 		if (is_line(line))
 			(first_word(line).starts_with("product") ? matmul_lines : other_lines).push_back(line);
-	HostCosts costs;
-	std::string why;
-	if (!costs.matmuls.parse(matmul_lines, why))
-		throw std::runtime_error(std::format("the products' costs: {}", why));
-	if (!costs.others.parse(other_lines, why))
-		throw std::runtime_error(std::format("the other ops' costs: {}", why));
-	return costs;
+	std::expected<MatmulCosts, std::string> matmuls = MatmulCosts::parse(matmul_lines);
+	if (!matmuls)
+		throw std::runtime_error(std::format("the products' costs: {}", matmuls.error()));
+	std::expected<OpCosts, std::string> others = OpCosts::parse(other_lines);
+	if (!others)
+		throw std::runtime_error(std::format("the other ops' costs: {}", others.error()));
+	return { .matmuls = std::move(*matmuls), .others = std::move(*others) };
 }
 
 }  // namespace runtime

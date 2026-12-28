@@ -17,7 +17,8 @@ struct TinyModel {
 	std::string path;
 	static constexpr int E = 64, hc = 2, lr = 16, S = 32, Hk = 2, Hv = 4, experts = 4, vocab = 64;
 
-	TinyModel()
+	// one_more: a tensor besides the model's, if a name is given
+	explicit TinyModel(const std::string &one_more = "")
 	{
 		char name[] = "/tmp/tiny-model-XXXXXX";
 		const int fd = mkstemp(name);
@@ -86,6 +87,8 @@ struct TinyModel {
 		}
 		// No layer here reads the n-gram table, but a node looks for it in every model file.
 		add("per_layer_token_embd.weight", { 32, vocab });
+		if (!one_more.empty())
+			add(one_more, { E });
 		const bool written = gguf_write_to_file(g, path.c_str(), false);
 		ggml_free(ctx);
 		gguf_free(g);

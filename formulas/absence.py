@@ -122,9 +122,7 @@ def main():
     N = S * 5
     min_timeout_ms, max_timeout_ms = timeout_range(N)
     assert min_timeout_ms == round(1e3 * min_failure_timeout_s(N))
-    facts.say(
-        "silence_s", f"{isolated_after_s():.2f}", "nothing heard for so long: a node judges anew once it hears"
-    )
+    facts.say("silence_s", f"{isolated_after_s():.2f}", "nothing heard for so long: a node judges anew once it hears")
     facts.say(
         f"timeout_least_{N}_ms", f"{min_timeout_ms:.0f}", "the least: the oldest word of one there, and a silence"
     )

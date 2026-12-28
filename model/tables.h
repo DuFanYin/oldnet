@@ -1,9 +1,7 @@
 // The tables a step reads a few rows of: the token embeddings (a row a token, on the node with layer 0) and the PLE
-// n-gram table (ple_heads rows a token, on the node with the PLE layer; 11 GiB). They are not weights a node holds:
-// the rows a step reads are known before it computes (step_rows, model/step/inputs.h), are read as they are stored
-// (FileRows: by a Runner's reader, model/run/row_reader.h, on a node that holds them; for one that does not, by one
-// that does: read_step_rows), and made the floats get_rows would make of them (row_to_float: the type's to_float, the
-// function ggml's get_rows uses: the same bits).
+// n-gram table (ple_heads rows a token, on the node with the PLE layer). They stay in the storage. Which rows a step
+// reads is known before it computes (step_rows, model/step/inputs.h): they are read as they are stored, by this node or
+// by one that holds the tables for it, and made into the same floats as ggml's get_rows makes (row_to_float).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -14,7 +12,7 @@
 
 namespace model {
 
-struct GgufModel;
+struct TensorIndex;
 
 enum TableId { tab_embd, tab_ple, tab_n };
 extern const char *const table_names[tab_n];  // their tensors in the model's files
@@ -30,13 +28,12 @@ struct TableInfo {
 };
 
 // table t of the model, if this node reads it (there false otherwise)
-TableInfo table_info(const GgufModel &g, TableId t, bool there);
+TableInfo table_info(const TensorIndex &index, TableId t, bool there);
 
 // a row's bytes as floats (row_len of them), as get_rows makes them
 void row_to_float(const TableInfo &t, const void *row, float *dst);
 
-// Rows read from the model's files (pread, a read a row): a node whose storage holds the tables (the model's files
-// stand for it)
+// Rows read from the model's files, a read a row, on a node whose storage holds the tables.
 struct FileRows {
 	FileRows(const std::vector<std::string> &paths, const TableInfo tables[tab_n]);
 	~FileRows();
@@ -51,5 +48,18 @@ private:
 	std::vector<int> fds;
 	TableInfo tab[tab_n];
 };
+
+// The rows that a step reads of each table (of one that is not there: none).
+struct StepRows {
+	std::vector<int32_t> ids[tab_n];
+};
+// A step's rows as they are stored, in one buffer: of each table there, in the tables' order, its rows at
+// StepRows::ids one after another (row_bytes each). What a node that holds the tables gives one that does not.
+struct StoredRows {
+	std::vector<char> bytes;
+	uint64_t row_count = 0;
+};
+// Read from the model's files (FileRows::read: a bad row throws).
+StoredRows read_step_rows(FileRows &files, const TableInfo tables[tab_n], const StepRows &rows);
 
 }  // namespace model

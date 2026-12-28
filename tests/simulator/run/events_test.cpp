@@ -16,14 +16,13 @@ namespace simulator {
 namespace {
 
 // A run of the small layout, and its events as the file has them.
-struct Ran {
+struct RecordedRun {
 	RunResult result;
 	std::vector<std::string> lines;
-	explicit Ran(const std::vector<std::string> &args)
+	explicit RecordedRun(const std::vector<std::string> &args)
 	{
-		SimulateOptions options = small_layout(20);
+		SimulateOptions options = with_arguments(small_layout(20), args);
 		options.events = (std::filesystem::temp_directory_path() / std::format("events-{}", getpid())).string();
-		CHECK(parse(options, args));
 		result = run_and_print(options, 1);
 		std::ifstream in(options.events);
 		for (std::string line; std::getline(in, line);)
@@ -40,12 +39,13 @@ struct Ran {
 				(who.empty() || line.find(" " + who + ": ") == 10);
 		return matches;
 	}
-	// On the node's `counts steps` line.
-	uint64_t counted(int node, const std::string &name) const
+	// By the node's `counts steps` line.
+	uint64_t computed_step_count(int node) const
 	{
+		const std::string name = " steps=";
 		for (const std::string &line : lines)
 			if (line.find(std::format(" node {}: counts steps ", node)) == 10)
-				return std::stoull(line.substr(line.find(" " + name + "=") + name.size() + 2));
+				return std::stoull(line.substr(line.find(name) + name.size()));
 		CHECK(false, std::format("node {} said no counts", node));
 		return 0;
 	}
@@ -56,18 +56,26 @@ struct Ran {
 // Shard 4's two nodes are killed, and a node moves there.
 TEST(events_match_the_counts_when_a_shard_is_lost)
 {
-	const Ran ran({ "--fault", "kill:4,13@10" });
-	CHECK(ran.result.is_done && ran.result.move_count == 1);
-	CHECK(ran.lines.front().find(
-		      " run: run version=2 source=\"simulator\" stages=3 shards_per_stage=3 nodes=22 shards_per_node=3 requests=1 tokens=20 prompt=20 chunk=8 seed=1 "
-		      "command=\"--fault kill:4,13@10\"") == 10,
-		ran.lines.front());
-	CHECK(ran.count("start") == 22 && ran.count("off", "run") == 2 && ran.count("request", "requester 22") == 1 &&
-		ran.count("token") == 20 && ran.count("done") == 1 && ran.count("end", "run") == 1 &&
-		ran.count("wrong") == 0 && ran.lines.back().find(" run: end ") == 10);
-	CHECK(ran.count("end", "run", " ok=\"1\"") == 1);
+	const RecordedRun ran({ "--fault", "kill:4,13@10" });
+	CHECK(ran.result.is_done);
+	CHECK_EQ(ran.result.move_count, 1);
+	CHECK_EQ(
+		ran.lines.front().find(
+			" run: run version=2 source=\"simulator\" stages=3 shards_per_stage=3 nodes=22 shards_per_node=3 requests=1 tokens=20 prompt=20 chunk=8 seed=1 "
+			"command=\"--fault kill:4,13@10\""),
+		10, ran.lines.front());
+	CHECK_EQ(ran.count("start"), 22);
+	CHECK_EQ(ran.count("off", "run"), 2);
+	CHECK_EQ(ran.count("request", "requester 22"), 1);
+	CHECK_EQ(ran.count("token"), 20);
+	CHECK_EQ(ran.count("done"), 1);
+	CHECK_EQ(ran.count("end", "run"), 1);
+	CHECK_EQ(ran.count("wrong"), 0);
+	CHECK_EQ(ran.lines.back().find(" run: end "), 10);
+	CHECK_EQ(ran.count("end", "run", " ok=\"1\""), 1);
 	// Each process says where it starts, and the node that moved says where it goes.
-	CHECK(ran.count("assigned", "", " was=-1") == 22 && ran.count("assigned") == 22 + ran.result.move_count);
+	CHECK_EQ(ran.count("assigned", "", " was=-1"), 22);
+	CHECK_EQ(ran.count("assigned"), 22 + ran.result.move_count);
 	// Every node on a shard loads it at the start, and the one that moved loads another.
 	CHECK(ran.count("ready") >= 18 + ran.result.move_count);
 	// A step that was done was computed, and one that was computed was begun. A step that was begun and not done
@@ -75,7 +83,7 @@ TEST(events_match_the_counts_when_a_shard_is_lost)
 	// (protocol/node/state.h).
 	for (int node = 0; node < 22; node++) {
 		const std::string name = std::format("node {}", node);
-		const uint64_t done = ran.count("step_done", name), computed = ran.counted(node, "steps"),
+		const uint64_t done = ran.count("step_done", name), computed = ran.computed_step_count(node),
 			       begun = ran.count("step_started", name);
 		CHECK(done <= computed && computed <= begun,
 			std::format("node {}: through {}, computed {}, begun {}", node, done, computed, begun));
@@ -91,27 +99,30 @@ TEST(events_match_the_counts_when_a_shard_is_lost)
 namespace {
 
 // From when to when the node was at the step, how long its core computed for it, and the longest time in one go in
-// which it did not. In seconds.
+// which it did not.
 struct StepActivity {
-	int step = -1;
-	double from = 0, to = 0, computed = 0, idle = 0;
+	int step = protocol::no_step;
+	double from_s = 0;
+	double to_s = 0;
+	double computed_s = 0;
+	double max_idle_s = 0;
 };
-std::vector<StepActivity> step_activities(const Ran &ran, int node)
+std::vector<StepActivity> step_activities(const RecordedRun &ran, int node)
 {
 	std::vector<StepActivity> activities;
 	StepActivity current;
-	int core_step = -1;
-	double core_since = 0;  // since when it is at that
+	int core_step = protocol::no_step;
+	double core_since_s = 0;  // since when it is at that
 	const std::string prefix = std::format(" node {}: ", node);
 	// Counts the time since the core last changed for the step the node is at.
 	const auto count_until = [&](double time_s) {
-		if (current.step < 0)
+		if (current.step == protocol::no_step)
 			return;
-		const double elapsed_s = time_s - std::max(core_since, current.from);
+		const double elapsed_s = time_s - std::max(core_since_s, current.from_s);
 		if (core_step == current.step)
-			current.computed += elapsed_s;
+			current.computed_s += elapsed_s;
 		else
-			current.idle = std::max(current.idle, elapsed_s);
+			current.max_idle_s = std::max(current.max_idle_s, elapsed_s);
 	};
 	for (const std::string &line : ran.lines) {
 		if (line.find(prefix) != 10)
@@ -124,15 +135,16 @@ std::vector<StepActivity> step_activities(const Ran &ran, int node)
 		const int step = std::stoi(line.substr(line.find(" step=") + 6));
 		if (kind == "core") {
 			count_until(time_s);
-			core_step = step, core_since = time_s;
+			core_step = step;
+			core_since_s = time_s;
 		} else if (kind == "step_done") {
 			count_until(time_s);
-			current.to = time_s;
+			current.to_s = time_s;
 			activities.push_back(current);
 			current = StepActivity{};
 		} else {
-			current = StepActivity{ step, time_s };
-			core_since = std::max(core_since, time_s);
+			current = { .step = step, .from_s = time_s };
+			core_since_s = std::max(core_since_s, time_s);
 		}
 	}
 	return activities;
@@ -145,7 +157,7 @@ std::vector<StepActivity> step_activities(const Ran &ran, int node)
 // an idle core until another node has come.
 TEST(events_show_when_a_core_computes_and_when_it_waits)
 {
-	const Ran without_faults({});
+	const RecordedRun without_faults({});
 	const SimulateOptions options;
 	for (int node = 0; node < 18; node++) {
 		const std::vector<StepActivity> steps = step_activities(without_faults, node);
@@ -153,21 +165,22 @@ TEST(events_show_when_a_core_computes_and_when_it_waits)
 		for (const StepActivity &activity : steps) {
 			const double min_computed_s =
 				options.config.model.step_ms / 1e3 - 0.002;  // the times are in whole ms
-			CHECK(activity.computed >= min_computed_s && activity.computed < activity.to - activity.from,
+			CHECK(activity.computed_s >= min_computed_s &&
+					activity.computed_s < activity.to_s - activity.from_s,
 				std::format(
 					"node {} step {}: its core computed {:.3f} s of {:.3f}, no less than {:.3f}",
-					node, activity.step, activity.computed, activity.to - activity.from,
+					node, activity.step, activity.computed_s, activity.to_s - activity.from_s,
 					min_computed_s));
 		}
 	}
-	const Ran lost({ "--fault", "kill:4,13@10" });
+	const RecordedRun lost({ "--fault", "kill:4,13@10" });
 	for (int node : { 3, 5 }) {
-		double idle = 0;
+		double max_idle_s = 0;
 		for (const StepActivity &activity : step_activities(lost, node))
-			idle = std::max(idle, activity.idle);
-		CHECK(idle > 0.9 * lost.result.max_pause_s - 1 && idle < lost.result.max_pause_s,
+			max_idle_s = std::max(max_idle_s, activity.max_idle_s);
+		CHECK(max_idle_s > 0.9 * lost.result.max_pause_s - 1 && max_idle_s < lost.result.max_pause_s,
 			std::format("node {}: idle {:.2f} s at once in a step, the request's pause {:.2f} s", node,
-				idle, lost.result.max_pause_s));
+				max_idle_s, lost.result.max_pause_s));
 	}
 }
 
@@ -175,12 +188,14 @@ TEST(events_show_when_a_core_computes_and_when_it_waits)
 // step when the request ends, because another node on its shard produced the last token first.
 TEST(events_match_the_counts_when_nothing_happens)
 {
-	const Ran ran({});
-	CHECK(ran.result.is_done && ran.count("off") == 0 && ran.count("dropped") == 0);
+	const RecordedRun ran({});
+	CHECK(ran.result.is_done);
+	CHECK_EQ(ran.count("off"), 0);
+	CHECK_EQ(ran.count("dropped"), 0);
 	size_t steps = 0, unfinished_steps = 0;
 	for (int node = 0; node < 22; node++) {
 		const std::string name = std::format("node {}", node);
-		const uint64_t done = ran.count("step_done", name), computed = ran.counted(node, "steps"),
+		const uint64_t done = ran.count("step_done", name), computed = ran.computed_step_count(node),
 			       begun = ran.count("step_started", name);
 		CHECK(done == computed && begun - done <= 1,
 			std::format("node {}: through {}, computed {}, begun {}", node, done, computed, begun));
@@ -196,14 +211,14 @@ TEST(events_match_the_counts_when_nothing_happens)
 // ended. That is found only after the run, while it runs on.
 TEST(events_end_with_the_verdict_of_the_checks_made_after_the_run)
 {
-	const Ran ran({ "--fault", "cut:5,6|0-4,7-21,r0@after-token#2" });
+	const RecordedRun ran({ "--fault", "cut:5,6|0-4,7-21,r0@after-token#2" });
 	CHECK(ran.result.is_done);
 	CHECK(!ran.result.is_ok);
 	CHECK(!ran.result.problems.empty());
-	CHECK(ran.result.problems[0] == "node 5 does not know that request 1 ended", ran.result.problems[0]);
+	CHECK_EQ(ran.result.problems[0], "node 5 does not know that request 1 ended");
 	CHECK(ran.lines.back().starts_with(std::format("{:10.3f} run: end ok=\"0\" ", ran.result.end_s)),
 		ran.lines.back());
-	CHECK(ran.count("end", "run") == 1);
+	CHECK_EQ(ran.count("end", "run"), 1);
 }
 
 }  // namespace simulator

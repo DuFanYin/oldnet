@@ -69,7 +69,7 @@ private:
 	const uint32_t group_id_;
 	Loop &loop_;
 	InputGate &gate_;
-	int socket_ = -1;
+	common::FileDescriptor socket_;
 	Counts counts_;
 	std::function<void(int, std::vector<char> &&)> deliver_;
 	// By node, from the plan. Nothing: what the plan says is no IPv4 address.

@@ -2,8 +2,8 @@
 (python -m emulator.validate bandwidth, cache, resctrl, burst, calib)."""
 import statistics
 
-from emulator.config import DILATION, nodes_config, wan32
-from emulator.host import CCD0
+from emulator.cluster.config import DILATION, nodes_config, wan32
+from emulator.host.this_host import CCD0
 from emulator.lifecycle import emulated
 from emulator.validate.common import (
     PI5_CAP,
@@ -28,8 +28,8 @@ def bandwidth(t):
         with emulated(t, nodes_config(name, count, {"cpu": share, "memory": "512M"}, CCD0, "spread")) as emu:
             for mode, mb in (("triad", 32), ("read", 256)):
                 s = start_at()
-                r = emu.run_nodes(t, {n["id"]: [PROBE / "stream", "--mode", mode, "--mb", mb,
-                                                "--start", s, "--dur", d] for n in emu.cluster["nodes"]},
+                r = emu.run_nodes(t, {n.id: [PROBE / "stream", "--mode", mode, "--mb", mb,
+                                                "--start", s, "--dur", d] for n in emu.cluster.nodes},
                               f"{name}-{mode}")
                 g = [r[i]["gbs"] for i in sorted(r)]
                 rows.append({"nodes": count, "share": share, "mode": mode, "per_node": spread_stats(g),
@@ -72,7 +72,7 @@ def resctrl(t):
     with emulated(t, cfg) as emu:
         pairs = by_cpu(emu.cluster)
         sets = {"1 node": [0], "15 nodes, one per thread": [p[0] for p in pairs], "30 nodes, two per thread":
-                [n["id"] for n in emu.cluster["nodes"]]}
+                [n.id for n in emu.cluster.nodes]}
         for what, cmd in (("read 256 MB", ["stream", "--mode", "read", "--mb", 256]),
                           ("matvec 64 MB", ["matvec", "--mb", 64]),
                           ("matvec 1 MB", ["matvec", "--mb", 1]),
@@ -91,9 +91,8 @@ def resctrl(t):
 
 
 def burst(t):
-    """Does resctrl's cap hold for a node that reads in bursts? A node of split layers computes a
-    little, then waits for the others' partial results, 80 times per token; a pipeline node computes
-    its layers at once. The bandwidth while reading, per pattern (wall-clock on/off)."""
+    """Does resctrl's cap hold for a node that reads in bursts, as one of split layers does between its all-reduces? The
+    bandwidth while reading, per pattern (wall-clock on/off)."""
     d = t.dur(8, 2)
     cfg = nodes_config("burst", 1, "pi5", dilation=DILATION, rdt=True)
     t.log(f"== 1 pi5 node, resctrl caps it at {PI5_CAP} with 2 MB of L3; reading 256 MB in bursts, {d} s each; "
@@ -113,26 +112,26 @@ def burst(t):
 
 
 def calib(t):
-    """Per-node memory bandwidth at the reference config's density (emulator/config.py, wan32()) -> the time
+    """Per-node memory bandwidth at the reference config's density (emulator/cluster/config.py, wan32()) -> the time
     dilation for it."""
     d = t.dur(5, 1)
     with emulated(t, wan32()) as emu:
         cluster = emu.cluster
-        ids = [n["id"] for n in cluster["nodes"]]
-        p = cluster["profile"]
-        t.log(f"== {cluster['name']}: {len(ids)} nodes of {p['name']} ({p['cpu']:g} CPU) on {cluster['cpu']['cpus']}, "
+        ids = [n.id for n in cluster.nodes]
+        [p] = cluster.profiles
+        t.log(f"== {cluster.name}: {len(ids)} nodes of {p.name} ({p.cpu:g} CPU) on {cluster.cpu.cpus}, "
               f"all at once, {d} s")
         s = start_at()
         r = emu.run_nodes(t, {i: [PROBE / "stream", "--mode", "read", "--mb", 256, "--start", s, "--dur", d]
                               for i in ids}, "read")
         bw = [r[i]["gbs"] for i in ids]
         g, _ = matvec(t, emu, 64, d, "matvec")
-    target = p["mem_bw"]
+    target = p.mem_bw
     f = target / statistics.mean(bw)
     t.log(f"streaming read per node: mean {statistics.mean(bw):.2f} GB/s (min {min(bw):.2f}, max {max(bw):.2f})")
     t.log(f"Q4 matvec, 64 MB per node: mean {statistics.mean(g):.2f} GB/s of weights (min {min(g):.2f}, "
           f"max {max(g):.2f})")
-    t.log(f"profile {p['name']} stands for a machine with ~{target} GB/s: dilation = {target} / "
+    t.log(f"profile {p.name} stands for a machine with ~{target} GB/s: dilation = {target} / "
           f"{statistics.mean(bw):.2f} = {f:.2f}")
     t.data = {"config": "wan32", "read_gbs": spread_stats(bw),
               "matvec_gbs": spread_stats(g), "target_gbs": target, "dilation": round(f, 2)}

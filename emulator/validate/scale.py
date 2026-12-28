@@ -13,36 +13,40 @@ import sys
 import time
 
 from common import ROOT
+from common.ranges import parse_list
 from common.record import ExperimentTest
 from common.signals import end_on
-from emulator import cgroup, host, lifecycle
-from emulator import config as configmod
+from emulator import lifecycle
+from emulator.cluster.config import nodes_config
+from emulator.host import facts
+from emulator.host.this_host import CCD0
+from emulator.kernel import cgroup
 
 
 def kernel_bytes():
     """the container's kernel memory (slab, sockets, page tables, ...): what namespaces and links take"""
-    return host.keyed(cgroup.CG / "memory.stat")["kernel"]
+    return facts.keyed(cgroup.CG / "memory.stat")["kernel"]
 
 
 def busy_for(cpus, seconds):
     """the share of the CPUs busy over the next seconds"""
-    before = host.proc_stat()
+    before = facts.proc_stat()
     time.sleep(seconds)
-    moved = host.busy_between(before, host.proc_stat())
+    moved = facts.busy_between(before, facts.proc_stat())
     return sum(moved[c][0] for c in cpus) / max(1, sum(moved[c][1] for c in cpus))
 
 
 def config(n, a):
     """n idle nodes on the system's network: CPUs shared 1/k so that they fit (a power of two), a.memory each"""
-    cpus = host.parse_list(a.cpus)
+    cpus = parse_list(a.cpus)
     k = 2 ** max(0, math.ceil(math.log2(n / len(cpus))))
-    return configmod.nodes_config(f"idle{n}", n, {"cpu": f"1/{k}" if k > 1 else 1, "memory": a.memory}, a.cpus,
-                                  "spread")
+    return nodes_config(f"idle{n}", n, {"cpu": f"1/{k}" if k > 1 else 1, "memory": a.memory}, a.cpus,
+                        "spread")
 
 
 def one(t, n, a):
     cfg = config(n, a)
-    cpus = set(host.parse_list(a.cpus))
+    cpus = set(parse_list(a.cpus))
     before = busy_for(cpus, a.idle)             # the shared host's own load, nothing up
     k0 = kernel_bytes()
     t0 = time.monotonic()
@@ -71,7 +75,7 @@ def one(t, n, a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--nodes", type=int, nargs="+", default=[128, 256, 512])
-    ap.add_argument("--cpus", default=host.CCD0, help=f"the nodes' CPUs (default {host.CCD0}, CCD 0)")
+    ap.add_argument("--cpus", default=CCD0, help=f"the nodes' CPUs (default {CCD0}, CCD 0)")
     ap.add_argument("--memory", default="48M", help="memory.max per node (default 48M: idle, ping, python)")
     ap.add_argument("--idle", type=float, default=30,
                     help="seconds the CPUs are measured, before bring-up and with the network up (default 30)")

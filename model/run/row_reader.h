@@ -7,13 +7,9 @@
 #include <vector>
 
 #include "model/run/compute_device.h"
-#include "model/step/inputs.h"
 #include "model/tables.h"
 
 namespace model {
-
-// Of the tables that are there.
-uint64_t count_rows(const TableInfo tables[tab_n], const StepRows &rows);
 
 // What it took: reads of the storage, how many of them were for the next step, and the device's wait for a read ahead.
 struct RowReads {
@@ -52,12 +48,11 @@ private:
 	const TableInfo *tables_;
 	const bool are_rows_given_;
 	std::unique_ptr<FileRows> files_;
-	std::vector<char> stored_;  // as they are stored; kept for its capacity
 	struct ReadAhead {
 		bool is_there = false;
 		uint64_t kv_cache = 0;  // whose next step it is for
 		StepRows ids;
-		std::vector<char> stored;
+		StoredRows stored;
 	} read_ahead_;
 };
 

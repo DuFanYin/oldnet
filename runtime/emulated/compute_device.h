@@ -62,7 +62,7 @@ struct OpTrace {
 	uint64_t single_op_ns = 0;  // of cpu_ns, what running an op alone takes
 	uint64_t compute_ns = 0;    // the device's
 	uint64_t device_ns = 0;     // the device's time charged, its slowest resource's
-	uint64_t moved_bytes = 0;   // by the meter; 0 without one
+	uint64_t moved_bytes = 0;   // as read_moved_bytes says; 0 without one
 	uint64_t instructions = 0;  // retired on the host
 };
 
@@ -91,8 +91,8 @@ public:
 	const PadCounts &counts() const { return counts_; }
 	std::vector<OpTrace> *trace = nullptr;  // if set, each op computed is appended
 	std::function<uint64_t()>
-		meter;       // if set, it is read around each op: the bytes moved to and from memory so far
-	bool spins = false;  // waits by spinning, to tell apart what comes from the thread being idle
+		read_moved_bytes;  // if set, it is read around each op: the bytes moved to and from memory so far
+	bool spins = false;        // waits by spinning, to tell apart what comes from the thread being idle
 
 private:
 	bool is_cpu_emulated() const { return spec_.is_cpu_emulated(); }
@@ -105,7 +105,7 @@ private:
 		uint64_t compute_ns = 0, single_op_ns = 0;
 	};
 	OpCharge charge_op(const ggml_tensor *op, const SingleOp::Cost &host, int token_count);
-	uint64_t moved_bytes() const { return trace && meter ? meter() : 0; }
+	uint64_t moved_bytes() const { return trace && read_moved_bytes ? read_moved_bytes() : 0; }
 	// Charges work that took host_ns of CPU here and takes compute_ns there, single_op_ns on top (running an op
 	// alone), and cold_bytes from the device's memory. Returns the device's compute beyond the host's.
 	uint64_t charge(uint64_t host_ns, uint64_t compute_ns, uint64_t single_op_ns, uint64_t cold_bytes);
@@ -126,7 +126,6 @@ private:
 	SharedCore &core_;
 	StorageThread &storage_thread_;
 	const std::unordered_set<const ggml_tensor *> weights_;
-	const bool has_mapped_weights_;  // some of the weights are in a file mapping
 	DeviceCache cache_;
 	HostMeter meter_;
 	SingleOp single_op_;

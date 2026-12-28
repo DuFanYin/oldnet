@@ -32,19 +32,16 @@ TEST(matmul_costs_come_back_from_their_lines)
 	CHECK(costs.kinds.size() == 2 && costs.max_columns == 3 && costs.max_experts == 2);
 	const std::vector<std::string> lines = costs.plan_lines();
 	CHECK(lines.size() == 3 && lines[0].rfind("products 3 2 ", 0) == 0);
-	MatmulCosts back;
-	std::string why;
-	CHECK(back.parse(lines, why) && back.plan_lines() == lines && back.single_op_ns == costs.single_op_ns &&
-		back.kinds.size() == 2);
+	const MatmulCosts back = costs_of<MatmulCosts>(lines);
+	CHECK(back.plan_lines() == lines && back.single_op_ns == costs.single_op_ns && back.kinds.size() == 2);
 	for (size_t i = 0; i < 2; i++)
 		CHECK(back.kinds[i].byte_ns == costs.kinds[i].byte_ns &&
 			back.kinds[i].fixed_ns == costs.kinds[i].fixed_ns && back.kinds[i].buffer_type == "plain" &&
 			back.kinds[i].type == GGML_TYPE_F32);
 	CHECK(back.find(a) == &back.kinds[0] && back.find(experts) == &back.kinds[1]);
 	auto refused = [&](std::vector<std::string> given) {
-		MatmulCosts parsed;
-		std::string reason;
-		return !parsed.parse(given, reason) && !reason.empty();
+		const auto costs = MatmulCosts::parse(given);
+		return !costs && !costs.error().empty();
 	};
 	CHECK(refused({ lines[1], lines[0] }));                                  // a kind before the extent
 	CHECK(refused({ lines[0], lines[1] + " 1" }));                           // a number too many
@@ -61,19 +58,17 @@ TEST(matmul_costs_come_back_from_their_lines)
 // guessed at.
 TEST(op_costs_come_back_from_their_lines)
 {
-	OpCosts costs;
-	std::string why;
-	CHECK(costs.parse({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25", "op UNARY.SILU:f32:f32 0.125 0.0625" }, why));
+	const OpCosts costs = costs_of<OpCosts>(
+		{ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25", "op UNARY.SILU:f32:f32 0.125 0.0625" });
 	CHECK(costs.max_tokens == 2 && costs.single_op_instructions == 120 && costs.outside_ns == 0.75 &&
 		costs.kinds.size() == 2);
 	CHECK(costs.instruction_ns("ADD:f32:f32", 2) == 0.25 && costs.instruction_ns("UNARY.SILU:f32:f32", 1) == 0.125);
-	OpCosts back;
-	CHECK(back.parse(costs.plan_lines(), why) && back.plan_lines() == costs.plan_lines() &&
-		back.kinds == costs.kinds && back.outside_ns == costs.outside_ns);
+	const OpCosts back = costs_of<OpCosts>(costs.plan_lines());
+	CHECK(back.plan_lines() == costs.plan_lines() && back.kinds == costs.kinds &&
+		back.outside_ns == costs.outside_ns);
 	auto refused = [&](std::vector<std::string> given) {
-		OpCosts parsed;
-		std::string reason;
-		return !parsed.parse(given, reason) && !reason.empty();
+		const auto costs = OpCosts::parse(given);
+		return !costs && !costs.error().empty();
 	};
 	CHECK(refused({ "op ADD:f32:f32 0.5 0.25", "ops 2 120 0.75" }));    // a kind before the extent
 	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25 1" }));  // a number too many

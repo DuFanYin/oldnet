@@ -11,7 +11,7 @@
 
 namespace simulator {
 
-struct Seen {
+struct SeenMoment {
 	uint64_t at;
 	Moment moment;
 };
@@ -20,22 +20,20 @@ struct Seen {
 // 3 stages of 3 shards and 22 nodes. Node 21 is the third node of shard 3. Shard 4 has nodes 4 and 13.
 struct Run {
 	std::unique_ptr<SimulatedCluster> sim;
-	std::vector<Seen> seen;
+	std::vector<SeenMoment> seen;
 	explicit Run(const std::vector<std::string> &args)
 	{
-		SimulateOptions options = small_layout(20);
-		CHECK(parse(options, args));
-		sim = build(options, 1);
+		sim = build(with_arguments(small_layout(20), args), 1);
 		sim->moments.on_every_moment = [this](const Moment &moment) {
 			seen.push_back({ sim->env.queue.now, moment });
 		};
 	}
-	void until(double until_s) { sim->run_until(protocol::s_to_ns(until_s)); }
-	std::vector<Seen> of(const std::string &name) const
+	void run_until(double until_s) { sim->run_until(protocol::s_to_ns(until_s)); }
+	std::vector<SeenMoment> of(const std::string &name) const
 	{
-		std::vector<Seen> found;
+		std::vector<SeenMoment> found;
 		const DecisionPoint point = *Moment::parse_moment_name(name);
-		for (const Seen &one : seen)
+		for (const SeenMoment &one : seen)
 			if (DecisionPoint{ .decision = one.moment.decision, .is_made = one.moment.is_made } == point)
 				found.push_back(one);
 		return found;

@@ -19,7 +19,8 @@ namespace {
 std::unique_ptr<SimulatedCluster> cluster_of_two_requesters()
 {
 	SimulateOptions options = small_layout(16);
-	options.requests = 2, options.gap_after_start_s = 1;
+	options.requests = 2;
+	options.gap_after_start_s = 1;
 	return build(options, 1);
 }
 
@@ -36,11 +37,23 @@ std::set<int> off_after(const std::string &fault)
 	return off;
 }
 
-void are_refused(const std::vector<std::string> &faults)
+void check_refused(const std::vector<std::string> &faults)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 	for (const std::string &fault : faults)
 		CHECK(!schedule_fault(cluster.get(), fault), fault);
+}
+
+size_t count_off(const Run &run)
+{
+	return std::ranges::count_if(
+		run.sim->nodes, [](const SimulatedNode &node) { return node.device.power == Power::off; });
+}
+
+size_t count_empty_storages(const Run &run)
+{
+	return std::ranges::count_if(
+		run.sim->nodes, [](const SimulatedNode &node) { return node.storage.shards.empty(); });
 }
 
 }  // namespace
@@ -58,7 +71,7 @@ TEST(faults_strike_whom_their_spec_names)
 		{ "kill:r", { 22, 23 } },
 	};
 	for (const auto &[fault, whom] : named)
-		CHECK(off_after(fault) == whom, fault);
+		CHECK_EQ(off_after(fault), whom, fault);
 	const std::vector<std::pair<std::string, size_t>> drawn = {
 		{ "kill:~3", 3 },
 		{ "kill:20,~3", 4 },
@@ -70,7 +83,7 @@ TEST(faults_strike_whom_their_spec_names)
 	};
 	for (const auto &[fault, nodes] : drawn) {
 		const std::set<int> off = off_after(fault);
-		CHECK(off.size() == nodes, std::format("{}: {} off", fault, off.size()));
+		CHECK_EQ(off.size(), nodes, fault);
 		// No requester is drawn.
 		CHECK(off.empty() || *off.rbegin() < 22, fault);
 	}
@@ -82,7 +95,7 @@ TEST(faults_of_a_node_last_from_their_begin_to_their_end)
 	for (const std::string kind : { "restart", "wipe", "stop", "freeze" }) {
 		const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 		CHECK(schedule_fault(cluster.get(), kind + ":4@2.25-2.5"), kind);
-		CHECK(cluster->last_fault_at == s_to_ns(2.5), kind);
+		CHECK_EQ(cluster->last_fault_at, s_to_ns(2.5), kind);
 		const SimulatedNode &node = cluster->nodes[4];
 		const std::set<int> stored = node.storage.shards;
 		const bool is_wiped = kind == "wipe";
@@ -92,14 +105,14 @@ TEST(faults_of_a_node_last_from_their_begin_to_their_end)
 		CHECK(cluster->is_running(4), kind);
 		cluster->run_until(s_to_ns(2.3));
 		CHECK(!cluster->is_running(4), kind);
-		CHECK(cluster->has_process(4) == !goes_off, kind);
-		CHECK(node.device.is_frozen == (kind == "freeze"), kind);
-		CHECK(node.storage.shards == (is_wiped ? std::set<int>{} : stored), kind);
-		CHECK((goes_off ? cluster->died_at : cluster->stopped_at)[4] == s_to_ns(2.25), kind);
+		CHECK_EQ(cluster->has_process(4), !goes_off, kind);
+		CHECK_EQ(node.device.is_frozen, (kind == "freeze"), kind);
+		CHECK_EQ(node.storage.shards, (is_wiped ? std::set<int>{} : stored), kind);
+		CHECK_EQ((goes_off ? cluster->died_at : cluster->stopped_at)[4], s_to_ns(2.25), kind);
 		cluster->run_until(s_to_ns(2.6));
 		CHECK(cluster->is_running(4), kind);
 		// Going off adds one, and so does starting.
-		CHECK(node.device.power_epoch == (goes_off ? 3u : 1u), kind);
+		CHECK_EQ(node.device.power_epoch, (goes_off ? 3u : 1u), kind);
 	}
 }
 
@@ -143,11 +156,11 @@ TEST(faults_cut_separates_only_the_endpoints_it_names)
 TEST(faults_fall_at_the_nth_moment_their_spec_counts)
 {
 	Run run({ "--fault", "kill:20@after-token", "--fault", "kill:19@after-token#3+0.5" });
-	run.until(30);
-	const std::vector<Seen> tokens = run.of("after-token");
+	run.run_until(30);
+	const std::vector<SeenMoment> tokens = run.of("after-token");
 	CHECK(tokens.size() > 3);
-	CHECK(run.sim->died_at[20] == tokens[0].at);
-	CHECK(run.sim->died_at[19] == tokens[2].at + s_to_ns(0.5));
+	CHECK_EQ(run.sim->died_at[20], tokens[0].at);
+	CHECK_EQ(run.sim->died_at[19], tokens[2].at + s_to_ns(0.5));
 }
 
 // Each fault stops the deciding node 10 ms after the moment.
@@ -164,15 +177,13 @@ TEST(faults_fall_right_after_the_moment_they_are_aimed_at)
 		args.insert(args.end(), { "--fault", std::format("stop:self@{}#1+0.01-0.02", name) });
 		Run run(args);
 		for (double until_s = 1; run.of(name).empty() && until_s < 90; until_s++)
-			run.until(until_s);
+			run.run_until(until_s);
 		CHECK(!run.of(name).empty(), name);
-		const Seen seen = run.of(name)[0];
-		run.until((double)seen.at / 1e9 + 0.05);
+		const SeenMoment seen = run.of(name)[0];
+		run.run_until((double)seen.at / 1e9 + 0.05);
 		const int self = seen.moment.node;
 		const uint64_t stopped_at = run.sim->stopped_at[(size_t)self];
-		CHECK(stopped_at == seen.at + ms_to_ns(10),
-			std::format("{}: node {} stopped at {} ns, not 10 ms after {} ns", name, self, stopped_at,
-				seen.at));
+		CHECK_EQ(stopped_at, seen.at + ms_to_ns(10), name);
 		CHECK(run.sim->is_running(self), name);
 		CHECK(run.sim->last_fault_at >= seen.at + ms_to_ns(20), name);
 	}
@@ -185,41 +196,41 @@ TEST(faults_tell_whom_they_name_and_whom_they_strike)
 		"stop:s4@5-6" });
 	std::vector<FallenFault> fallen;
 	run.sim->on_fault = [&](const FallenFault &fault) { fallen.push_back(fault); };
-	run.until(7);
-	CHECK(fallen.size() == 4);
-	CHECK(fallen[0].spec == "kill:4@2");
-	CHECK(fallen[0].str() == "fault kill:4@2: strikes 4", fallen[0].str());
-	CHECK(fallen[1].named == (std::set<int>{ 13, 22 }), fallen[1].str());
-	CHECK(fallen[1].struck == fallen[1].named, fallen[1].str());
+	run.run_until(7);
+	CHECK_EQ(fallen.size(), 4);
+	CHECK_EQ(fallen[0].spec, "kill:4@2");
+	CHECK_EQ(fallen[0].str(), "fault kill:4@2: strikes 4");
+	CHECK_EQ(fallen[1].named, (std::set<int>{ 13, 22 }), fallen[1].str());
+	CHECK_EQ(fallen[1].struck, fallen[1].named, fallen[1].str());
 	// The 20 nodes left are all tried, and the fewest that can compute are spared.
-	CHECK(fallen[2].named.size() == 20, fallen[2].str());
-	CHECK(fallen[2].struck.size() == 11, fallen[2].str());
-	CHECK(fallen[3].str() == "fault stop:s4@5-6: names nobody", fallen[3].str());
+	CHECK_EQ(fallen[2].named.size(), 20, fallen[2].str());
+	CHECK_EQ(fallen[2].struck.size(), 11, fallen[2].str());
+	CHECK_EQ(fallen[3].str(), "fault stop:s4@5-6: names nobody");
 }
 
 TEST(faults_aimed_at_a_leave_strike_its_shard_peers_or_a_holder)
 {
 	Run run({ "--fault", "kill:4,13@10", "--fault", "kill:mates@after-leave+0.2", "--fault",
 		"restart:holder@after-leave+0.3-0.5" });
-	run.until(30);
-	const std::vector<Seen> left = run.of("after-leave");
+	run.run_until(30);
+	const std::vector<SeenMoment> left = run.of("after-leave");
 	CHECK(!left.empty());
 	const int leaver = left[0].moment.node;
 	const int shard = left[0].moment.shard;  // 3 (nodes 3, 12, 21), 4 or 5: their nodes store shard 4
 	for (int node = shard; node < 22; node += 9) {
 		const bool is_shard_peer = node != leaver && node != 21;
-		CHECK(run.is_off_node(node) == is_shard_peer,
+		CHECK_EQ(run.is_off_node(node), is_shard_peer,
 			std::format("node {} of shard {}, left by {}", node, shard, leaver));
 	}
 	int restarted = 0;
 	for (const SimulatedNode &node : run.sim->nodes) {
 		if (node.device.incarnation == 1)
 			continue;
-		CHECK(node.device.incarnation == 2, node.device.name());
+		CHECK_EQ(node.device.incarnation, 2, node.device.name());
 		CHECK(node.storage.shards.contains(4), node.device.name());
 		restarted++;
 	}
-	CHECK(restarted == 1);
+	CHECK_EQ(restarted, 1);
 }
 
 // Two stages of one shard, with three nodes each (0, 2, 4 and 1, 3, 5). Each storage holds the shard of its own node. A
@@ -231,48 +242,43 @@ TEST(faults_marked_feasible_leave_enough_nodes_to_compute)
 			{ "--stages", "2", "--shards-per-stage", "1", "--replication", "3", "--extra-nodes", "0",
 				"--shards-per-node", "1" });
 		auto run = std::make_unique<Run>(args);
-		run->until(10.5);
+		run->run_until(10.5);
 		return run;
 	};
-	const auto is_off = [](const SimulatedNode &node) { return node.device.power == Power::off; };
-	const auto is_empty = [](const SimulatedNode &node) { return node.storage.shards.empty(); };
-	const auto count = [](const Run &run, auto matches) {
-		return std::count_if(run.sim->nodes.begin(), run.sim->nodes.end(), matches);
-	};
-	const auto off_after = [&](const std::string &fault) { return count(*after({ "--fault", fault }), is_off); };
+	const auto count_off_after = [&](const std::string &fault) { return count_off(*after({ "--fault", fault })); };
 	using Loss = SimulatedCluster::LossKind;
 
 	// The fewest nodes that can compute a request are left.
 	for (const std::string fault : { "kill:~6/feasible@10", "killrand:1/feasible@10", "kill:0-5/feasible@10" }) {
 		const auto run = after({ "--fault", fault });
-		CHECK(count(*run, is_off) == 4, fault);
+		CHECK_EQ(count_off(*run), 4, fault);
 		CHECK(run->sim->can_lose({}, Loss::node), fault);
 	}
 	// Without /feasible as many nodes are killed as the fault says.
-	CHECK(off_after("killrand:0.5@10") == 3);
-	CHECK(off_after("kill:~2@10") == 2);
-	CHECK(off_after("kill:~6@10") == 6);
+	CHECK_EQ(count_off_after("killrand:0.5@10"), 3);
+	CHECK_EQ(count_off_after("kill:~2@10"), 2);
+	CHECK_EQ(count_off_after("kill:~6@10"), 6);
 
 	// After the wipe all nodes are back, and one storage of each shard was spared. A restart loses nothing here, so
 	// it spares no node.
 	const auto wiped = after({ "--fault", "wipe:~6/feasible@10-10.2" });
-	CHECK(count(*wiped, is_off) == 0);
-	CHECK(count(*wiped, is_empty) == 4);
+	CHECK_EQ(count_off(*wiped), 0);
+	CHECK_EQ(count_empty_storages(*wiped), 4);
 	CHECK(wiped->sim->can_lose({}, Loss::node));
-	CHECK(off_after("restart:~6/feasible@10-11") == 6);
+	CHECK_EQ(count_off_after("restart:~6/feasible@10-11"), 6);
 
 	// A node that will come back still counts, and so does one that is cut off for a while. A node that is cut off
 	// for good does not count, so killing it costs nothing.
 	const auto back_later =
 		after({ "--fault", "restart:0,2@9-20", "--fault", "cut:4@9-20", "--fault", "kill:~6/feasible@10" });
-	CHECK(count(*back_later, is_off) >= 3);
+	CHECK(count_off(*back_later) >= 3);
 	const auto cut = after(
 		{ "--fault", "cut:0@8", "--fault", "cut:1@8", "--fault", "cut:2@8", "--fault", "kill:~6/feasible@10" });
-	CHECK(count(*cut, is_off) == 4);
+	CHECK_EQ(count_off(*cut), 4);
 	CHECK(cut->is_off_node(0) && cut->is_off_node(1) && cut->is_off_node(2), "those cut off for good are no loss");
 
-	CHECK(off_after("kill:s1/feasible@10") == 2);
-	CHECK(off_after("kill:s0@10") == 3);
+	CHECK_EQ(count_off_after("kill:s1/feasible@10"), 2);
+	CHECK_EQ(count_off_after("kill:s0@10"), 3);
 }
 
 // There are two stages of one shard with two nodes each, and every storage holds both shards. `kill` leaves as many
@@ -282,29 +288,24 @@ TEST(faults_marked_feasible_spare_nodes_by_what_the_fault_takes)
 	const auto after = [](const std::string &fault) {
 		auto run = std::make_unique<Run>(std::vector<std::string>{ "--stages", "2", "--shards-per-stage", "1",
 			"--replication", "2", "--extra-nodes", "0", "--shards-per-node", "2", "--fault", fault });
-		run->until(10.1);
+		run->run_until(10.1);
 		return run;
 	};
-	const auto count = [](const Run &run, auto matches) {
-		return std::count_if(run.sim->nodes.begin(), run.sim->nodes.end(), matches);
-	};
-	const auto is_off = [](const SimulatedNode &node) { return node.device.power == Power::off; };
-	const auto is_empty = [](const SimulatedNode &node) { return node.storage.shards.empty(); };
-	CHECK(count(*after("kill:~4/feasible@10"), is_off) == 2);
-	CHECK(count(*after("wipe:~4/feasible@10-10.2"), is_empty) == 3);
-	CHECK(count(*after("restart:~4/feasible@10-10.2"), is_off) == 4);
+	CHECK_EQ(count_off(*after("kill:~4/feasible@10")), 2);
+	CHECK_EQ(count_empty_storages(*after("wipe:~4/feasible@10-10.2")), 3);
+	CHECK_EQ(count_off(*after("restart:~4/feasible@10-10.2")), 4);
 }
 
 TEST(faults_freeze_loses_what_arrives_and_stop_keeps_it)
 {
 	Run stopped({ "--fault", "stop:4@10-14" });
 	Run frozen({ "--fault", "freeze:4@10-14" });
-	stopped.until(13.9);
-	frozen.until(13.9);
+	stopped.run_until(13.9);
+	frozen.run_until(13.9);
 	CHECK(!stopped.sim->nodes[4].device.waiting_datagrams.empty());
 	CHECK(frozen.sim->nodes[4].device.waiting_datagrams.empty());
 	CHECK(!frozen.sim->is_running(4));
-	frozen.until(80);
+	frozen.run_until(80);
 	CHECK(frozen.sim->is_running(4));
 	CHECK(frozen.sim->process_of_request(1)->has_all_tokens());
 }
@@ -327,25 +328,25 @@ TEST(faults_unread_empties_the_storage_and_the_request_is_still_done)
 				count += name.kind == ValueKind::stage_output && name.stage_or_shard == stage;
 		return count;
 	};
-	run.until(12);
-	CHECK(cluster.wiped_storage_count == 0);
-	CHECK(node.device.power_epoch == 1);
+	run.run_until(12);
+	CHECK_EQ(cluster.wiped_storage_count, 0);
+	CHECK_EQ(node.device.power_epoch, 1);
 	CHECK(logged(0) > 5);
 	CHECK(logged(1) > 5);
 
-	run.until(14);
-	CHECK(cluster.wiped_storage_count == 1);
-	CHECK(cluster.self_emptied_storage_count == 1);
-	CHECK(node.device.power_epoch == 3);
-	CHECK(node.device.power == Power::running);
+	run.run_until(14);
+	CHECK_EQ(cluster.wiped_storage_count, 1);
+	CHECK_EQ(cluster.self_emptied_storage_count, 1);
+	CHECK_EQ(node.device.power_epoch, 3);
+	CHECK_EQ(node.device.power, Power::running);
 	CHECK(node.storage.shards.empty());
 	CHECK(logged(0) > 5);
-	CHECK(logged(1) == 0);
+	CHECK_EQ(logged(1), 0);
 
-	run.until(60);
-	CHECK(node.storage.shards == std::set<int>{ 1 });
+	run.run_until(60);
+	CHECK_EQ(node.storage.shards, std::set<int>{ 1 });
 	CHECK(cluster.process_of_request(1)->has_all_tokens());
-	CHECK(cluster.wiped_storage_count == 1);
+	CHECK_EQ(cluster.wiped_storage_count, 1);
 }
 
 TEST(faults_refuse_a_spec_with_any_invalid_part)
@@ -434,25 +435,25 @@ TEST(faults_refuse_a_spec_with_any_invalid_part)
 
 TEST(faults_refuse_an_end_not_after_the_begin)
 {
-	are_refused({ "cut:3@5-2", "cut:3@5-5", "oneway:3|4@5-2", "cut:3@after-leave+5-2", "stop:3@5-2" });
+	check_refused({ "cut:3@5-2", "cut:3@5-5", "oneway:3|4@5-2", "cut:3@after-leave+5-2", "stop:3@5-2" });
 }
 
 TEST(faults_refuse_text_after_a_time)
 {
-	are_refused(
+	check_refused(
 		{ "kill:3@2junk", "kill:3@2-", "kill:3@after-leave+1x", "stop:3@2-3junk", "stop:3@2-3-4", "cut:3@2-" });
 }
 
-TEST(faults_refuse_a_negative_requester) { are_refused({ "kill:r-1@2", "stop:r-1@2-3", "cut:r-2@2-3" }); }
+TEST(faults_refuse_a_negative_requester) { check_refused({ "kill:r-1@2", "stop:r-1@2-3", "cut:r-2@2-3" }); }
 
 TEST(faults_refuse_a_share_that_is_not_a_number)
 {
-	are_refused({ "killrand:abc@2", "killrand:@2", "killrand@2", "killrand:0.5x@2", "killrand:x/feasible@2" });
+	check_refused({ "killrand:abc@2", "killrand:@2", "killrand@2", "killrand:0.5x@2", "killrand:x/feasible@2" });
 }
 
 TEST(faults_refuse_a_share_outside_0_to_1)
 {
-	are_refused({ "killrand:1.5@2", "killrand:-0.5@2", "killrand:22@2", "killrand:2/feasible@2" });
+	check_refused({ "killrand:1.5@2", "killrand:-0.5@2", "killrand:22@2", "killrand:2/feasible@2" });
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 	CHECK(schedule_fault(cluster.get(), "killrand:0@2"));
 	CHECK(schedule_fault(cluster.get(), "killrand:1@2"));
@@ -460,24 +461,25 @@ TEST(faults_refuse_a_share_outside_0_to_1)
 
 TEST(faults_refuse_a_number_after_a_space_or_a_sign)
 {
-	are_refused({ "kill: 3@2", "kill:+3@2", "kill:0- 3@2", "kill:~ 3@2", "kill:s+4@2", "kill:3@ 2", "kill:3@+2",
+	check_refused({ "kill: 3@2", "kill:+3@2", "kill:0- 3@2", "kill:~ 3@2", "kill:s+4@2", "kill:3@ 2", "kill:3@+2",
 		"stop:3@2- 3", "kill:3@after-leave#+1", "kill:3@nan", "kill:3@inf", "stop:3@2-inf" });
 }
 
 TEST(faults_refuse_an_empty_item_in_a_set)
 {
-	are_refused({ "kill:3,@10", "kill:3,,4@10", "kill:self,@after-leave", "cut:3,|4@2-3", "cut:3|4,@2-3" });
+	check_refused({ "kill:3,@10", "kill:3,,4@10", "kill:self,@after-leave", "cut:3,|4@2-3", "cut:3|4,@2-3" });
 }
 
 TEST(faults_refuse_a_negative_time)
 {
-	are_refused({ "kill:3@-1", "stop:3@-1-2", "cut:3@-2--1", "kill:3@after-leave+-1", "stop:3@after-leave+-1-2" });
+	check_refused(
+		{ "kill:3@-1", "stop:3@-1-2", "cut:3@-2--1", "kill:3@after-leave+-1", "stop:3@after-leave+-1-2" });
 }
 
 // Each side of a cut may have one.
 TEST(faults_refuse_two_drawn_items_in_one_set)
 {
-	are_refused({ "kill:~2,~3@2", "cut:~2,~3@2-3", "cut:4|~2,5,~3@2-3" });
+	check_refused({ "kill:~2,~3@2", "cut:~2,~3@2-3", "cut:4|~2,5,~3@2-3" });
 	CHECK(schedule_fault(cluster_of_two_requesters().get(), "cut:~2,r0|~3@2-3"));
 }
 
@@ -486,15 +488,15 @@ TEST(faults_accept_a_time_with_an_exponent)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 	CHECK(schedule_fault(cluster.get(), "stop:4@5e-1-2.5e0"));
-	CHECK(cluster->last_fault_at == s_to_ns(2.5));
+	CHECK_EQ(cluster->last_fault_at, s_to_ns(2.5));
 	cluster->run_until(s_to_ns(1));
-	CHECK(cluster->stopped_at[4] == s_to_ns(0.5));
+	CHECK_EQ(cluster->stopped_at[4], s_to_ns(0.5));
 }
 
 TEST(faults_refuse_an_end_for_a_kind_that_has_none)
 {
 	for (const std::string kind : { "kill:3", "killrand:0.5", "corrupt:3", "hang:3", "forget:3", "unread:3" }) {
-		are_refused({ kind + "@2-5", kind + "@after-leave+2-5" });
+		check_refused({ kind + "@2-5", kind + "@after-leave+2-5" });
 		CHECK(schedule_fault(cluster_of_two_requesters().get(), kind + "@2"), kind);
 	}
 }
@@ -507,7 +509,7 @@ TEST(faults_that_power_off_a_node_before_its_start_keep_it_off)
 	killed->run_until(s_to_ns(0.2));
 	for (const SimulatedNode &node : killed->nodes) {
 		CHECK(!killed->has_process(node.device.id), node.device.name());
-		CHECK(node.device.incarnation == 0, node.device.name());
+		CHECK_EQ(node.device.incarnation, 0, node.device.name());
 	}
 
 	for (const std::string fault : { "restart:0-21@0-0.05", "wipe:0-21@0-0.05" }) {
@@ -516,9 +518,9 @@ TEST(faults_that_power_off_a_node_before_its_start_keep_it_off)
 		cluster->run_until(s_to_ns(0.2));
 		for (const SimulatedNode &node : cluster->nodes) {
 			CHECK(cluster->is_running(node.device.id), fault + " " + node.device.name());
-			CHECK(node.device.booted_at == s_to_ns(0.05), fault + " " + node.device.name());
+			CHECK_EQ(node.device.booted_at, s_to_ns(0.05), fault + " " + node.device.name());
 			// Going off adds one, and so does starting.
-			CHECK(node.device.power_epoch == 2, fault + " " + node.device.name());
+			CHECK_EQ(node.device.power_epoch, 2, fault + " " + node.device.name());
 		}
 	}
 }
@@ -530,12 +532,12 @@ TEST(faults_that_stop_a_node_before_its_start_delay_it_to_the_resume)
 		CHECK(schedule_fault(cluster.get(), fault), fault);
 		cluster->run_until(s_to_ns(0.14));
 		for (const SimulatedNode &node : cluster->nodes)
-			CHECK(node.device.incarnation == 0, fault + " " + node.device.name());
+			CHECK_EQ(node.device.incarnation, 0, fault + " " + node.device.name());
 		cluster->run_until(s_to_ns(0.2));
 		for (const SimulatedNode &node : cluster->nodes) {
 			CHECK(cluster->is_running(node.device.id), fault + " " + node.device.name());
-			CHECK(node.device.booted_at == s_to_ns(0.15), fault + " " + node.device.name());
-			CHECK(node.device.power_epoch == 1, fault + " " + node.device.name());
+			CHECK_EQ(node.device.booted_at, s_to_ns(0.15), fault + " " + node.device.name());
+			CHECK_EQ(node.device.power_epoch, 1, fault + " " + node.device.name());
 		}
 	}
 }
@@ -549,7 +551,7 @@ TEST(faults_of_a_shard_do_not_strike_nodes_not_yet_started)
 	for (int node = 0; node < 22; node++) {
 		const int shard = cluster->env.layout.home_shard(node);
 		const bool is_killed = shard == 0 || shard == 8;
-		CHECK(cluster->has_process(node) == !is_killed, std::format("node {} of shard {}", node, shard));
+		CHECK_EQ(cluster->has_process(node), !is_killed, std::format("node {} of shard {}", node, shard));
 	}
 }
 

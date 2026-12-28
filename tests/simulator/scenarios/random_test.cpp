@@ -1,7 +1,6 @@
 // Tests of what a seed draws (simulator/scenarios/random.h).
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
 #include <format>
 #include <map>
 #include <memory>
@@ -28,7 +27,8 @@ TEST(random_faults_cover_the_run_and_every_decision)
 	int with_two_requests = 0, with_a_waiting_request = 0;
 	for (int seed = 1; seed <= 400; seed++) {
 		const SimulateOptions options = random_options({}, seed);
-		CHECK(options.faults == random_options({}, seed).faults && !options.faults.empty());
+		CHECK_EQ(options.faults, random_options({}, seed).faults);
+		CHECK(!options.faults.empty());
 		with_two_requests += options.requests == 2;
 		with_a_waiting_request += options.requests == 2 && options.gap_after_start_s >= 0;
 		const std::unique_ptr<SimulatedCluster> sim = build(options, options.seed);
@@ -36,10 +36,12 @@ TEST(random_faults_cover_the_run_and_every_decision)
 			CHECK(schedule_fault(sim.get(), fault), fault);
 			kinds[fault.substr(0, fault.find(':'))]++;
 			const std::string time = fault.substr(fault.find('@') + 1);
-			if (int token = 0; sscanf(time.c_str(), "after-token#%d", &token) == 1)
+			const std::string moment = time.substr(0, time.find_first_of("#+"));
+			if (moment == "after-token") {
+				const int token = std::stoi(time.substr(moment.size() + 1));
 				shares.push_back((double)token / (options.requests * options.n_gen));
-			else
-				aimed[time.substr(0, time.find_first_of("#+"))]++;
+			} else
+				aimed[moment]++;
 		}
 	}
 	// Each quarter has the mean number, give or take half. (Causes of aimed faults count too, and fall before the
@@ -52,7 +54,7 @@ TEST(random_faults_cover_the_run_and_every_decision)
 		CHECK(std::abs(quarter[index] - mean) < mean / 2,
 			std::format("{} of {} in quarter {}", quarter[index], shares.size(), index));
 	// Every moment occurs except a token's, which is the run's clock.
-	CHECK(aimed.size() == 7, std::format("{} moments", aimed.size()));
+	CHECK_EQ(aimed.size(), 7);
 	for (const auto &[moment, count] : aimed)
 		CHECK(count >= 10, std::format("{}: {} times", moment, count));
 	for (const char *kind : { "kill", "restart", "wipe", "stop", "freeze", "cut", "oneway", "killrand" })
@@ -111,11 +113,6 @@ TEST(random_faults_strike_somebody)
 // Some faults need a second request that waits and has a requester of its own.
 TEST(random_faults_need_no_request_that_the_options_rule_out)
 {
-	const auto options_with = [](const std::vector<std::string> &args) {
-		SimulateOptions options;
-		CHECK(parse(options, args));
-		return options;
-	};
 	const auto count_cuts_in_halves = [](const SimulateOptions &options) {
 		return std::ranges::count_if(options.faults,
 			[](const std::string &fault) { return fault.starts_with("cut:~11,r1@before-begin+0.001-"); });
@@ -124,13 +121,13 @@ TEST(random_faults_need_no_request_that_the_options_rule_out)
 	for (int seed = 1; seed <= 60; seed++) {
 		for (const std::vector<std::string> &args : { std::vector<std::string>{ "--requests", "1" },
 			     { "--one-requester" }, { "--requests", "3" } }) {
-			const SimulateOptions options = random_options(options_with(args), seed);
-			CHECK(count_cuts_in_halves(options) == 0, args[0]);
+			const SimulateOptions options = random_options(with_arguments({}, args), seed);
+			CHECK_EQ(count_cuts_in_halves(options), 0, args[0]);
 			build(options, options.seed);  // throws if a fault is not valid, and says which
 		}
 		with_a_second_requester += count_cuts_in_halves(random_options({}, seed)) > 0;
 		const SimulateOptions waiting =
-			random_options(options_with({ "--requests", "2", "--every", "5" }), seed);
+			random_options(with_arguments({}, { "--requests", "2", "--every", "5" }), seed);
 		with_a_second_requester += count_cuts_in_halves(waiting) > 0;
 	}
 	CHECK(with_a_second_requester > 6, std::format("{} runs", with_a_second_requester));
@@ -140,14 +137,15 @@ TEST(random_runs_lose_as_much_as_the_options_say)
 {
 	const auto loss = [](bool is_hard, bool has_chunks, int seed) {
 		SimulateOptions base;
-		base.has_harsh_conditions = is_hard, base.has_long_chunks = has_chunks;
+		base.has_harsh_conditions = is_hard;
+		base.has_long_chunks = has_chunks;
 		return random_options(base, seed).network.loss;
 	};
 	int losing = 0;
 	for (int seed = 1; seed <= 40; seed++) {
-		CHECK(loss(true, false, seed) == 0.05);
-		CHECK(loss(true, true, seed) == 0.05);
-		CHECK(loss(false, false, seed) == 0);
+		CHECK_EQ(loss(true, false, seed), 0.05);
+		CHECK_EQ(loss(true, true, seed), 0.05);
+		CHECK_EQ(loss(false, false, seed), 0);
 		const double in_chunks = loss(false, true, seed);
 		CHECK(in_chunks == 0 || (in_chunks >= 0.005 && in_chunks <= 0.03), std::format("{}", in_chunks));
 		losing += in_chunks > 0;
@@ -160,7 +158,11 @@ TEST(random_faults_leave_enough_nodes_for_a_request)
 	int fewest = 0;
 	for (int seed = 1; seed <= 12; seed++) {
 		SimulateOptions base;
-		base.G = 2, base.P = 1, base.replication = 5, base.extra_nodes = 1, base.shards_per_node = 1,
+		base.G = 2;
+		base.P = 1;
+		base.replication = 5;
+		base.extra_nodes = 1;
+		base.shards_per_node = 1;
 		base.n_gen = 12;
 		base.given = { "stages", "shards-per-stage", "replication", "extra-nodes", "shards-per-node", "n-gen",
 			"mem-mb" };

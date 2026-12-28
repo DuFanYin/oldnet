@@ -13,6 +13,17 @@
 
 namespace simulator {
 
+// `size` bytes hold the first bytes of a hash, at most 8. A hash read from fewer has zeros for the rest.
+inline void write_hash(void *out, size_t size, uint64_t hash) { memcpy(out, &hash, size < 8 ? size : 8); }
+inline uint64_t read_hash(const void *bytes, size_t size)
+{
+	uint64_t hash = 0;
+	memcpy(&hash, bytes, size < 8 ? size : 8);
+	return hash;
+}
+// What a value of `size` bytes can hold of a hash.
+inline uint64_t truncated_hash(uint64_t hash, size_t size) { return read_hash(&hash, size); }
+
 // A digest of a value of `size` bytes: its length, the words of its first 64 bytes, one word every 256 bytes after
 // that, and its last word. word(offset): the 8 bytes at that offset.
 template <class Word> inline uint64_t digest_words(size_t size, Word word)
@@ -27,11 +38,7 @@ template <class Word> inline uint64_t digest_words(size_t size, Word word)
 }
 inline uint64_t digest(const char *bytes, size_t size)
 {
-	return digest_words(size, [bytes](size_t offset) {
-		uint64_t word;
-		memcpy(&word, bytes + offset, 8);
-		return word;
-	});
+	return digest_words(size, [bytes](size_t offset) { return read_hash(bytes + offset, 8); });
 }
 inline uint64_t digest(const std::vector<char> &bytes) { return digest(bytes.data(), bytes.size()); }
 
@@ -39,19 +46,16 @@ inline uint64_t digest(const std::vector<char> &bytes) { return digest(bytes.dat
 inline std::vector<char> make_value(uint64_t hash, size_t size)
 {
 	std::vector<char> bytes(size < 8 ? 8 : size, 0);
-	memcpy(bytes.data(), &hash, 8);
+	write_hash(bytes.data(), 8, hash);
 	return bytes;
 }
 // The 8 bytes at `offset` of a value that is the first `hash_bytes` bytes of the hash (at most 8), then zeros. `offset`
 // may lie inside the hash: the last word of a value of 9 to 15 bytes does.
 inline uint64_t word_at(uint64_t hash, size_t hash_bytes, size_t offset)
 {
-	unsigned char bytes[16] = {};
-	memcpy(bytes, &hash, hash_bytes < 8 ? hash_bytes : 8);
-	uint64_t word = 0;
-	if (offset < 8)
-		memcpy(&word, bytes + offset, 8);
-	return word;
+	char bytes[16] = {};
+	write_hash(bytes, hash_bytes, hash);
+	return offset < 8 ? read_hash(bytes + offset, 8) : 0;
 }
 // digest(make_value(hash, size)), without producing the value.
 inline uint64_t digest_of_value(uint64_t hash, size_t size)
@@ -77,17 +81,6 @@ inline uint64_t partial_sum_hash(uint64_t kv_cache, uint64_t running_hash, int a
 	return mix64(mix64(kv_cache, running_hash), (uint64_t)allreduce);
 }
 
-// What a value of `size` bytes can hold of a hash: its first `size` bytes, at most 8, then zeros.
-inline uint64_t truncated_hash(uint64_t hash, size_t size)
-{
-	uint64_t leading = 0;
-	memcpy(&leading, &hash, size < 8 ? size : 8);
-	return leading;
-}
-inline void write_hash(std::vector<char> &bytes, size_t offset, size_t size, uint64_t hash)
-{
-	memcpy(bytes.data() + offset, &hash, size < 8 ? size : 8);
-}
 // Mixed into the hash that the own bytes of a partial sum carry.
 constexpr uint64_t own_salt = 0x6f776e;
 // A partial sum of `size` bytes, the first `own` of which are its own. The own bytes carry the hash mixed with
@@ -96,10 +89,10 @@ inline std::vector<char> make_partial_sum(uint64_t hash, size_t size, size_t own
 {
 	std::vector<char> bytes(size < 8 ? 8 : size, 0);
 	if (own)
-		write_hash(bytes, 0, own, mix64(hash, own_salt));
+		write_hash(bytes.data(), own, mix64(hash, own_salt));
 	for (int slice = 0; slice < P; slice++) {
 		const protocol::ByteRange slice_range = protocol::slice_range(size - own, slice, P);
-		write_hash(bytes, own + slice_range.offset, slice_range.size, mix64(hash, (uint64_t)slice));
+		write_hash(bytes.data() + own + slice_range.offset, slice_range.size, mix64(hash, (uint64_t)slice));
 	}
 	return bytes;
 }
@@ -127,8 +120,7 @@ inline void sum_range(char *out, const std::vector<const char *> &partial_sums, 
 	std::vector<const char *> slices;
 	for (const char *partial_sum : partial_sums)
 		slices.push_back(partial_sum + offset);
-	const uint64_t hash = hash_of_slice_sum(slices, size);
-	memcpy(out + offset, &hash, size < 8 ? size : 8);
+	write_hash(out + offset, size, hash_of_slice_sum(slices, size));
 }
 inline void sum_by_slices(char *out, const std::vector<const char *> &partial_sums, size_t added, int P)
 {
@@ -142,17 +134,12 @@ inline void sum_by_slices(char *out, const std::vector<const char *> &partial_su
 inline uint64_t digest_of_sum(const std::vector<char> &sum, size_t own, int P)
 {
 	uint64_t hash = 0;
-	auto mix_leading_bytes = [&](size_t offset, size_t size) {
-		uint64_t leading = 0;
-		memcpy(&leading, sum.data() + offset, size < 8 ? size : 8);
-		hash = mix64(hash, leading);
-	};
 	for (int rank = 0; rank < P && own; rank++)
-		mix_leading_bytes((size_t)rank * own, own);
+		hash = mix64(hash, read_hash(sum.data() + (size_t)rank * own, own));
 	const size_t rest = sum.size() - (size_t)P * own;
 	for (int slice = 0; slice < P; slice++) {
 		const protocol::ByteRange slice_range = protocol::slice_range(rest, slice, P);
-		mix_leading_bytes((size_t)P * own + slice_range.offset, slice_range.size);
+		hash = mix64(hash, read_hash(sum.data() + (size_t)P * own + slice_range.offset, slice_range.size));
 	}
 	return hash;
 }

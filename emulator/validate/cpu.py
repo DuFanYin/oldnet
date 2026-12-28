@@ -1,12 +1,10 @@
 """CPU: how exactly a node gets its share, and where its threads go (python -m emulator.validate cpu)."""
 import statistics
 
-from emulator.config import nodes_config
-from emulator.host import CCD0
+from emulator.cluster.config import nodes_config
+from emulator.host.this_host import CCD0, CORES4
 from emulator.lifecycle import emulated
 from emulator.validate.common import matvec, spread_stats
-
-CORES4 = "0-3"          # one thread of each of 4 cores
 
 
 def cpu(t):
@@ -41,7 +39,7 @@ def cpu(t):
     for placement, count in (("spread", 8), ("ccd", 8), ("ccd", 16)):
         name = f"cpu-{placement}-{count}"
         with emulated(t, nodes_config(name, count, {"cpu": 1, "memory": "512M"}, CCD0, placement)) as emu:
-            cores = len({n["cpus"] for n in emu.cluster["nodes"]})
+            cores = len({n.cpus for n in emu.cluster.nodes})
             for mb in (0.5, 48):
                 g, _ = matvec(t, emu, mb, d, f"{name}-{mb}")
                 rows.append({"placement": placement, "nodes": count, "mb": mb, "gbs": spread_stats(g),

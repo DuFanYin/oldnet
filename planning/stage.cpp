@@ -7,7 +7,7 @@
 
 namespace planning {
 
-StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, uint64_t graph_cap)
+StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, std::optional<uint64_t> graph_cap)
 {
 	StageCost cost;
 	cost.layers = end_layer - first_layer;
@@ -33,7 +33,7 @@ StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, uint
 		}
 	cost.scratch = scratch_bytes(data, first_layer, end_layer);
 	cost.graphs_needed = graphs_kept(data, first_layer, end_layer);
-	cost.graphs = std::min(cost.graphs_needed, graph_cap);
+	cost.graphs = graph_cap ? std::min(cost.graphs_needed, *graph_cap) : cost.graphs_needed;
 	return cost;
 }
 
@@ -134,7 +134,7 @@ double allreduces_ms(const ModelData &data, int layer, const Speeds &speeds)
 }
 
 std::vector<int> divide_layers(const ModelData &data, int G, const MemoryOverhead &overhead, const Speeds &speeds,
-	uint64_t graph_cap, uint64_t memory)
+	std::optional<uint64_t> graph_cap, uint64_t memory)
 {
 	const int layer_count = data.n_layer();
 	if (G < 1 || G > layer_count)

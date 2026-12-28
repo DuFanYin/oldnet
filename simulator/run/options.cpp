@@ -1,9 +1,9 @@
 // The protocol's settings are given by --set name=value. No option here repeats one of them.
 #include <cmath>
 #include <cstdio>
+#include <expected>
 #include <format>
 #include <optional>
-#include <print>
 #include <stdexcept>
 #include <string_view>
 
@@ -220,8 +220,8 @@ void take_device_option(SimulateOptions &options, const DeviceOption &device, co
 		throw Refused{ std::format(
 			"{}: of some of the nodes, by --kind NAME:NODES:mem-gbs=X: of every node alike it changes nothing",
 			option) };
-	if (const std::string why = value_refusal(device, value); !why.empty())
-		throw Refused{ std::format("{}: {}", option, why) };
+	if (const std::expected<void, std::string> checked = check_value(device, value); !checked)
+		throw Refused{ std::format("{}: {}", option, checked.error()) };
 	device.set(options.device, value);
 }
 
@@ -276,7 +276,7 @@ bool take(SimulateOptions &options, const std::string &option, Arguments &argume
 
 }  // namespace
 
-bool parse(SimulateOptions &options, const std::vector<std::string> &args)
+std::expected<void, std::string> parse(SimulateOptions &options, const std::vector<std::string> &args)
 {
 	options.args.insert(options.args.end(), args.begin(), args.end());
 	try {
@@ -291,10 +291,9 @@ bool parse(SimulateOptions &options, const std::vector<std::string> &args)
 		if (!options.events.empty() && (options.suite || options.random > 1))
 			throw Refused{ "--events is of one run: not of --suite or --random with more than one" };
 	} catch (const Refused &refused) {
-		std::println(stderr, "{}", refused.reason);
-		return false;
+		return std::unexpected(refused.reason);
 	}
-	return true;
+	return {};
 }
 
 // ---- the options as text: most of them only if they differ from the defaults

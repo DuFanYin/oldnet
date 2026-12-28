@@ -3,33 +3,23 @@ alone (no datagram): who takes a shard with no node, what is pulled of how many,
 form beside it.
 """
 
+import functools
 import heapq
 import math
 import random
 
-from . import facts, link, replay, snapshot, survival
+from . import link, recovery, replay, snapshot
 
 HOUR = 3600
 TOKENS = 2048
-SNAPSHOT_S = link.value_s(snapshot.max_bytes(TOKENS))  # a snapshot got of another node, as much for one more taken
 WARM_S = 1800  # the nodes come and go for this long before the request drawn begins
 GIVEN_UP = 6  # a request not done in so many times what it takes with nobody gone is given up
 
 
-class World:
-    """a layout and its times, seconds: `token` with no shard behind, R a shard's weights read, step one replayed,
-    pull(m, j) a shard pulled of m nodes by j at once; F, T and C as in link"""
-
-    def __init__(s, G, P, N, token, R, step, pull, F=4.0, T=1.0, C=0.25, c=facts.SHARDS_PER_NODE):
-        s.G, s.P, s.S, s.N, s.token, s.R, s.step, s.pull, s.F, s.T, s.C = G, P, G * P, N, token, R, step, pull, F, T, C
-        cut = survival.block_starts(s.S, c)
-        s.block = [b for b in range(len(cut) - 1) for _ in range(cut[b], cut[b + 1])]
-
-
-def target(k, token):
-    s, (G, P, S) = link.settings(), facts.layout()
-    F, T = s["failure_timeout_ms"] / 1e3, s["refresh_interval_ms"] / 1e3
-    return World(G, P, S * k, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.gossip_interval_s())
+@functools.cache
+def snapshot_s():
+    """a snapshot got of another node, as much for one more taken"""
+    return link.value_s(snapshot.max_bytes(TOKENS))
 
 
 def schedule(nodes, A, B, horizon, rng, start=0.0, steady=False):
@@ -58,218 +48,219 @@ def mixed(x, q):
 
 
 class Run:
-    """one request of `tokens` steps, `made` of them made by `begin`, over the nodes there; .end (None: not by the
-    horizon). A shard is behind while no node on it has replayed as far as the request is: the request goes as far as
-    that shard's stage, and, past it, to the step's end: its token waits for the shard's rows of the head, which want
-    its weights alone.
+    """one request of `tokens` steps, `made` of them made by `begin`, over the nodes of a cluster (recovery.Cluster)
+    that are there, a token `token` s with no shard behind; .end (None: not by the horizon). A shard is behind while no
+    node on it has replayed as far as the request is: the request goes as far as that shard's stage, and, past it, to
+    the step's end: its token waits for the shard's rows of the head, which want its weights alone.
     snapshot: a node that comes replays from the last multiple of so many steps"""
 
-    def __init__(s, w, nodes, leavings, tokens, rng, horizon, begin=0.0, made=0, snapshot=0):
-        s.w, s.rng, s.tokens, s.horizon, s.snapshot = w, rng, tokens, horizon, snapshot
-        s.up = set(nodes)
-        s.on = [set() for _ in range(w.S)]
+    def __init__(self, cluster, token, nodes, leavings, tokens, rng, horizon, begin=0.0, made=0, snapshot=0):
+        self.cluster, self.token, self.replayed_step = cluster, token, replay.mean_step_s()
+        self.rng, self.tokens, self.horizon, self.snapshot = rng, tokens, horizon, snapshot
+        self.up = set(nodes)
+        self.on = [set() for _ in range(cluster.S)]
         # a node's shard; whether its KV cache is where the request is; when its weights are in; the step replayed from
-        s.at, s.live, s.weights, s.of = {}, {}, {}, {}
-        s.version = dict.fromkeys(nodes, 0)
-        s.extra = {n: set() for n in nodes}  # shards pulled: in the storage from then on
-        s.waits = {}  # a node on a shard no node there stores
-        s.vacant = set()  # shards known to have no node
-        s.pulling = []  # (block, until)
-        s.q, s.seq, s.now, s.step, s.end = [], 0, 0.0, float(made), None
-        s.begin_at = begin
-        s.emptied = s.stops = s.pulls = 0
-        s.stopped = s.longest = s.pull_s = 0.0
-        s.since = None  # it stands still since
-        s.behind = set()  # the shards that are
+        self.at, self.live, self.weights, self.of = {}, {}, {}, {}
+        self.version = dict.fromkeys(nodes, 0)
+        self.extra = {n: set() for n in nodes}  # shards pulled: in the storage from then on
+        self.waits = {}  # a node on a shard no node there stores
+        self.vacant = set()  # shards known to have no node
+        self.pulling = []  # (block, until)
+        self.q, self.seq, self.now, self.step, self.end = [], 0, 0.0, float(made), None
+        self.begin_at = begin
+        self.emptied = self.stops = self.pulls = 0
+        self.stopped = self.longest = self.pull_s = 0.0
+        self.since = None  # it stands still since
+        self.behind = set()  # the shards that are
         for n in nodes:
-            s.place(n, n % w.S, True)
-        for x in range(w.S):  # what the destruction vacated, filled before the request
-            if not s.on[x]:
-                n = s.matched({x}).get(x)
+            self.place(n, n % cluster.S, True)
+        for x in range(cluster.S):  # what the destruction vacated, filled before the request
+            if not self.on[x]:
+                n = self.matched({x}).get(x)
                 if n is None:
                     raise ValueError("no node to spare")
-                s.leave(n)
-                s.extra[n].add(x)
-                s.place(n, x, True)
-        s.behind.clear()
+                self.leave(n)
+                self.extra[n].add(x)
+                self.place(n, x, True)
+        self.behind.clear()
         for t, n, back in leavings:
-            s.push(t, s.off, n)
-            s.push(back, s.back, n)
-        s.push(horizon, None)
-        while s.q and s.end is None:
-            t, _, f, a = heapq.heappop(s.q)
-            s.advance(min(t, horizon))
-            if s.end is None and f is None:
+            self.push(t, self.off, n)
+            self.push(back, self.back, n)
+        self.push(horizon, None)
+        while self.q and self.end is None:
+            t, _, f, a = heapq.heappop(self.q)
+            self.advance(min(t, horizon))
+            if self.end is None and f is None:
                 break
-            if s.end is None:
+            if self.end is None:
                 f(*a)
-        if s.since is not None:
-            s.goes_on()
+        if self.since is not None:
+            self.goes_on()
 
-    def push(s, t, f, *a):
-        s.seq += 1
-        heapq.heappush(s.q, (t, s.seq, f, a))
+    def push(self, t, f, *a):
+        self.seq += 1
+        heapq.heappush(self.q, (t, self.seq, f, a))
 
-    def as_far_as(s):
+    def as_far_as(self):
         """how far the request goes with the shards there are behind, in steps"""
-        whole = math.floor(s.step + 1e-9)
-        to = s.tokens
-        for x in s.behind:
-            stage = whole + x // s.w.P / s.w.G
-            if s.step > stage + 1e-9:
-                stage = whole + 1 if any(s.weights[n] <= s.now for n in s.on[x]) else whole + 1 - 1e-6
+        whole = math.floor(self.step + 1e-9)
+        to = self.tokens
+        for x in self.behind:
+            stage = whole + x // self.cluster.P / self.cluster.G
+            if self.step > stage + 1e-9:
+                stage = whole + 1 if any(self.weights[n] <= self.now for n in self.on[x]) else whole + 1 - 1e-6
             to = min(to, stage)
         return to
 
-    def advance(s, t):
-        if t <= s.begin_at:
-            s.now = t
+    def advance(self, t):
+        if t <= self.begin_at:
+            self.now = t
             return
-        s.now = max(s.now, s.begin_at)
-        while s.now < t:
-            to = s.as_far_as()
-            if to <= s.step + 1e-9:
-                if s.since is None:
-                    s.since = s.now
-                    s.stops += 1
-                s.now = t
+        self.now = max(self.now, self.begin_at)
+        while self.now < t:
+            to = self.as_far_as()
+            if to <= self.step + 1e-9:
+                if self.since is None:
+                    self.since = self.now
+                    self.stops += 1
+                self.now = t
                 return
-            if s.since is not None:
-                s.goes_on()
-            there = s.now + (to - s.step) * s.w.token
+            if self.since is not None:
+                self.goes_on()
+            there = self.now + (to - self.step) * self.token
             if there > t:
-                s.step += (t - s.now) / s.w.token
-                s.now = t
+                self.step += (t - self.now) / self.token
+                self.now = t
                 return
-            s.step, s.now = to, there
-            if to >= s.tokens:
-                s.end = there
+            self.step, self.now = to, there
+            if to >= self.tokens:
+                self.end = there
                 return
 
-    def goes_on(s):
-        s.stopped += s.now - s.since
-        s.longest = max(s.longest, s.now - s.since)
-        s.since = None
+    def goes_on(self):
+        self.stopped += self.now - self.since
+        self.longest = max(self.longest, self.now - self.since)
+        self.since = None
 
-    def look(s, x):
-        if any(s.live[n] for n in s.on[x]):
-            s.behind.discard(x)
+    def look(self, x):
+        if any(self.live[n] for n in self.on[x]):
+            self.behind.discard(x)
         else:
-            s.behind.add(x)
+            self.behind.add(x)
 
-    def stores(s, n, x):
-        return s.w.block[n % s.w.S] == s.w.block[x] or x in s.extra[n]
+    def stores(self, n, x):
+        return self.cluster.block[n % self.cluster.S] == self.cluster.block[x] or x in self.extra[n]
 
-    def place(s, n, x, live=False):
-        s.on[x].add(n)
-        s.at[n] = x
-        s.live[n] = live
-        s.weights[n] = 0.0 if live else math.inf
-        s.vacant.discard(x)
+    def place(self, n, x, live=False):
+        self.on[x].add(n)
+        self.at[n] = x
+        self.live[n] = live
+        self.weights[n] = 0.0 if live else math.inf
+        self.vacant.discard(x)
 
-    def leave(s, n):
-        s.version[n] += 1
-        s.waits.pop(n, None)
-        x = s.at.pop(n, None)
+    def leave(self, n):
+        self.version[n] += 1
+        self.waits.pop(n, None)
+        x = self.at.pop(n, None)
         if x is not None:
-            s.on[x].discard(n)
-            s.live[n] = False
-            s.look(x)
+            self.on[x].discard(n)
+            self.live[n] = False
+            self.look(x)
         return x
 
-    def spare(s):
+    def spare(self):
         """the nodes that can be spared: of a shard with another there, of a lower id"""
-        return [n for y in s.on if len(y) > 1 for n in sorted(y)[1:]]
+        return [n for y in self.on if len(y) > 1 for n in sorted(y)[1:]]
 
-    def matched(s, vacant):
+    def matched(self, vacant):
         """by vacant shard, the node that goes: first those that store it, then those that leave a node on their shard
         that stores that one, then by the hash"""
 
         def order(n, x):
-            leaves = any(s.stores(m, s.at[n]) for m in s.on[s.at[n]] if m != n)
-            return (not s.stores(n, x), not leaves, mixed(n, x), n, x)
+            leaves = any(self.stores(m, self.at[n]) for m in self.on[self.at[n]] if m != n)
+            return (not self.stores(n, x), not leaves, mixed(n, x), n, x)
 
         goes, gone = {}, set()
-        for *_, n, x in sorted(order(n, x) for n in s.spare() for x in vacant):
+        for *_, n, x in sorted(order(n, x) for n in self.spare() for x in vacant):
             if n not in gone and x not in goes:
                 goes[x] = n
                 gone.add(n)
         return goes
 
-    def computes(s, n, at):
+    def computes(self, n, at):
         """n's weights in at `at`: it replays from there, the request going on or not"""
-        if s.snapshot and s.step >= s.snapshot:
-            at += SNAPSHOT_S
-        s.weights[n] = at
-        s.push(max(at, s.now), s.replays, n, s.version[n])
+        if self.snapshot and self.step >= self.snapshot:
+            at += snapshot_s()
+        self.weights[n] = at
+        self.push(max(at, self.now), self.replays, n, self.version[n])
 
-    def replays(s, n, version):
-        if version != s.version[n] or n not in s.up:
+    def replays(self, n, version):
+        if version != self.version[n] or n not in self.up:
             return
-        if s.weights[n] >= s.now - 1e-9:
-            s.of[n] = s.step // s.snapshot * s.snapshot if s.snapshot else 0
-        rest = math.floor(s.step + 1e-9) - s.of[n] - (s.now - s.weights[n]) / s.w.step
+        if self.weights[n] >= self.now - 1e-9:
+            self.of[n] = self.step // self.snapshot * self.snapshot if self.snapshot else 0
+        rest = math.floor(self.step + 1e-9) - self.of[n] - (self.now - self.weights[n]) / self.replayed_step
         if rest <= 1e-6:
-            s.live[n] = True
-            s.look(s.at[n])
+            self.live[n] = True
+            self.look(self.at[n])
         else:
-            s.push(s.now + rest * s.w.step, s.replays, n, version)
+            self.push(self.now + rest * self.replayed_step, self.replays, n, version)
 
-    def begin(s, n, x):
-        s.place(n, x)
-        if s.stores(n, x):
-            s.computes(n, s.now + s.w.R)
+    def begin(self, n, x):
+        self.place(n, x)
+        if self.stores(n, x):
+            self.computes(n, self.now + self.cluster.R)
             return
-        m = sum(1 for y in s.up if s.stores(y, x))
+        m = sum(1 for y in self.up if self.stores(y, x))
         if not m:
-            s.waits[n] = x
+            self.waits[n] = x
             return
-        s.pulling = [p for p in s.pulling if p[1] > s.now]
-        j = 1 + sum(p[0] == s.w.block[x] for p in s.pulling)
-        done = s.now + s.w.pull(m, j)
-        s.pulling.append((s.w.block[x], done))
-        s.pulls += s.now >= s.begin_at
-        s.pull_s += (done - s.now) * (s.now >= s.begin_at)
-        s.push(done, s.pulled, n, s.version[n], x)
-        s.computes(n, done + s.w.R)
+        self.pulling = [p for p in self.pulling if p[1] > self.now]
+        j = 1 + sum(p[0] == self.cluster.block[x] for p in self.pulling)
+        done = self.now + link.pull_s(m, j)
+        self.pulling.append((self.cluster.block[x], done))
+        self.pulls += self.now >= self.begin_at
+        self.pull_s += (done - self.now) * (self.now >= self.begin_at)
+        self.push(done, self.pulled, n, self.version[n], x)
+        self.computes(n, done + self.cluster.R)
 
-    def pulled(s, n, version, x):
-        if version == s.version[n]:
-            s.extra[n].add(x)
+    def pulled(self, n, version, x):
+        if version == self.version[n]:
+            self.extra[n].add(x)
 
-    def off(s, n):
-        if n not in s.up:
+    def off(self, n):
+        if n not in self.up:
             return
-        s.up.discard(n)
-        x = s.leave(n)
-        if x is not None and not s.on[x]:
-            s.emptied += s.now >= s.begin_at
-            s.push(s.now + s.w.F - link.last_word_s(), s.known, x)
+        self.up.discard(n)
+        x = self.leave(n)
+        if x is not None and not self.on[x]:
+            self.emptied += self.now >= self.begin_at
+            self.push(self.now + self.cluster.F - link.last_word_s(), self.known, x)
 
-    def known(s, x):
+    def known(self, x):
         """x is known by all to have no node, F after the last word of its last"""
-        if not s.on[x]:
-            s.vacant.add(x)
-            s.push(s.now + s.rng.random() * s.w.C, s.fill)
+        if not self.on[x]:
+            self.vacant.add(x)
+            self.push(self.now + self.rng.random() * self.cluster.C, self.fill)
 
-    def fill(s):
+    def fill(self):
         """a gossip interval's: whoever is matched goes"""
-        for x, n in s.matched(s.vacant).items():
-            s.leave(n)
-            s.begin(n, x)
-            s.look(x)
+        for x, n in self.matched(self.vacant).items():
+            self.leave(n)
+            self.begin(n, x)
+            self.look(x)
 
-    def back(s, n):
-        s.up.add(n)
-        s.place(n, n % s.w.S)
-        s.computes(n, s.now + s.w.R)
-        s.look(n % s.w.S)
-        for y, z in list(s.waits.items()):
-            if s.stores(n, z):
-                s.leave(y)
-                s.begin(y, z)
-        if s.vacant:
-            s.push(s.now + s.rng.random() * s.w.C, s.fill)
+    def back(self, n):
+        self.up.add(n)
+        self.place(n, n % self.cluster.S)
+        self.computes(n, self.now + self.cluster.R)
+        self.look(n % self.cluster.S)
+        for y, z in list(self.waits.items()):
+            if self.stores(n, z):
+                self.leave(y)
+                self.begin(y, z)
+        if self.vacant:
+            self.push(self.now + self.rng.random() * self.cluster.C, self.fill)
 
 
 def drawn(k, X, A, B, token, among, seed, tokens=TOKENS, snapshot=0):
@@ -277,14 +268,24 @@ def drawn(k, X, A, B, token, among, seed, tokens=TOKENS, snapshot=0):
     but for the stops; its pace against `token`, with nobody gone, its longest stop, shards vacated an hour, whether
     done"""
     rng = random.Random(seed)
-    w = target(k, among)
+    cluster = recovery.Cluster(k)
     horizon = WARM_S + GIVEN_UP * tokens * token
     while True:
-        nodes = sorted(rng.sample(range(w.N), w.N - X))
-        homes = {w.block[n % w.S] for n in nodes}
-        if len(nodes) > w.S and len(homes) == len(set(w.block)):
+        nodes = sorted(rng.sample(range(cluster.N), cluster.N - X))
+        homes = {cluster.block[n % cluster.S] for n in nodes}
+        if len(nodes) > cluster.S and len(homes) == len(set(cluster.block)):
             break
-    r = Run(w, nodes, schedule(nodes, A, B, horizon, rng, steady=True), tokens, rng, horizon, WARM_S, snapshot=snapshot)
+    r = Run(
+        cluster,
+        among,
+        nodes,
+        schedule(nodes, A, B, horizon, rng, steady=True),
+        tokens,
+        rng,
+        horizon,
+        WARM_S,
+        snapshot=snapshot,
+    )
     took = (r.end if r.end is not None else horizon) - WARM_S
     longest = max(r.longest, horizon - r.since if r.since is not None and r.end is None else 0)
     return r.step * token / took, longest, r.emptied / took * HOUR, r.end is not None, r.pull_s, r.emptied

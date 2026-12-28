@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,12 +51,12 @@ public:
 		std::function<bool()> may_begin);
 
 	// The rows of a stage's tables for the last token_count of `tokens` (those before are their history), as a node
-	// that holds the tables gives them (model::read_step_rows): read from the model's files into `rows`, and how
-	// many. False: the files could not be read. A stage or a row that there is not throws std::logic_error: no
+	// that holds the tables gives them (model::read_step_rows), read from the model's files. Nothing: the
+	// files could not be read. A stage or a row that there is not throws std::logic_error: no
 	// requester asks for a token that the model does not have (RunPlan::has_tokens). Called on the storage's thread
 	// (protocol::NodeStorage::read_table_rows), one at a time.
-	bool read_rows(int stage, int token_count, const std::vector<int32_t> &tokens, std::vector<char> &rows,
-		uint64_t &row_count) const;
+	std::optional<model::StoredRows> read_rows(
+		int stage, int token_count, const std::vector<int32_t> &tokens) const;
 
 	// What the holder of the node's CPU has of the shard: the model and its Runner (none while a load is under way,
 	// or after one failed), and the load epoch they are of.
@@ -63,7 +64,6 @@ public:
 	public:
 		model::Model *model() const { return slot_.model_.get(); }
 		model::Runner *runner() const { return slot_.runner_.get(); }
-		const model::ShardSpec &spec() const { return slot_.spec_; }
 		uint32_t load_epoch() const { return slot_.load_epoch_; }
 
 		// Runs f without the CPU (a wait at an all-reduce), and takes the CPU again. f may have it for a while:
@@ -130,7 +130,7 @@ private:
 	const Hooks hooks_;
 
 	// of the model and the plan's layout
-	ModelBudget budget_;
+	ModelBudget model_budget_;
 	model::Hparams hparams_;
 	int64_t vocab_ = 0;
 	std::vector<std::string> paths_;  // the model's files
@@ -141,7 +141,6 @@ private:
 	std::unique_ptr<model::Model> model_;
 	std::unique_ptr<model::ComputeDevice> compute_device_;
 	std::unique_ptr<model::Runner> runner_;
-	model::ShardSpec spec_;
 	uint32_t load_epoch_ = 0;
 
 	mutable std::mutex rows_mutex_;

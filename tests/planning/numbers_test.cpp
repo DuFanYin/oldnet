@@ -35,6 +35,15 @@ bool is_listed(const std::vector<Numbers::Out> &listed, const char *setting)
 		listed.begin(), listed.end(), [&](const Numbers::Out &out) { return out.setting == setting; });
 }
 
+// What a run's failure timeout is, by default 4000 ms, with these intervals and no timeout set by hand.
+double timeout_ms_with(const Conditions &conditions, double refresh_interval_ms, double gossip_interval_ms)
+{
+	protocol::Settings settings;
+	settings.refresh_interval_ms = refresh_interval_ms;
+	settings.gossip_interval_ms = gossip_interval_ms;
+	return run_settings(settings, false, conditions).failure_timeout_ms;
+}
+
 }  // namespace
 
 TEST(numbers_bound_the_failure_timeout_and_the_refresh_interval)
@@ -54,7 +63,7 @@ TEST(numbers_bound_the_failure_timeout_and_the_refresh_interval)
 	conditions.loss = 0.02;
 	conditions.load_s = 200;
 	CHECK(is_near(numbers(conditions, chosen).timeout_s.min, result.timeout_s.min) &&
-		is_near(failure_timeout_ms(conditions, 4000, 1000, 250), 4000));
+		is_near(timeout_ms_with(conditions, 1000, 250), 4000));
 	// If a shard loads in no time, the most is the least in whole ms, so a timeout set to the least costs nothing.
 	// A timeout of one ms more costs, and the message gives what a replacement takes: 149 ms.
 	conditions = study_conditions();
@@ -63,7 +72,10 @@ TEST(numbers_bound_the_failure_timeout_and_the_refresh_interval)
 	CHECK(result.timeout_s.max >= result.timeout_s.min &&
 		is_near(result.timeout_s.max, std::ceil(result.timeout_s.min * 1e3) / 1e3));
 	Chosen least_timeout = chosen;
-	least_timeout.timeout_s = failure_timeout_ms(conditions, 0, 1000, 250) / 1e3;
+	protocol::Settings no_timeout;
+	no_timeout.failure_timeout_ms = 0;
+	least_timeout = chosen_in(run_settings(no_timeout, false, conditions));
+	CHECK(run_settings(no_timeout, true, conditions).failure_timeout_ms == 0);
 	CHECK(least_timeout.timeout_s > result.timeout_s.min && numbers(conditions, least_timeout).costs.empty() &&
 		numbers(conditions, least_timeout).broken_premises.empty());
 	least_timeout.timeout_s += 0.001;
@@ -120,12 +132,12 @@ TEST(numbers_leave_a_margin_above_the_age_of_the_oldest_news)
 	result = numbers(conditions, other);
 	CHECK(result.broken_premises.size() == 2 && is_listed(result.broken_premises, "failure_timeout_ms") &&
 		is_listed(result.broken_premises, "refresh_interval_ms") &&
-		is_near(failure_timeout_ms(conditions, 4000, 1000, 500), std::ceil(1.5e3 * result.gossip_spread_s)));
+		is_near(timeout_ms_with(conditions, 1000, 500), std::ceil(1.5e3 * result.gossip_spread_s)));
 	// Refresh half as often: the refresh interval and the four retry intervals are the longer margin, and the least
 	// is 4.68 s.
-	CHECK(is_near(failure_timeout_ms(conditions, 4000, 2000, 250),
-		std::ceil(1e3 * (gossip_spread_s(1600, 0.25, 0.024) + 2.292))));
-	CHECK(failure_timeout_ms(conditions, 4000, 1000, 250) == 4000 &&
+	CHECK(is_near(
+		timeout_ms_with(conditions, 2000, 250), std::ceil(1e3 * (gossip_spread_s(1600, 0.25, 0.024) + 2.292))));
+	CHECK(timeout_ms_with(conditions, 1000, 250) == 4000 &&
 		gossip_spread_s(1, 0.25, 0) == gossip_spread_s(3, 0.25, 0));
 }
 

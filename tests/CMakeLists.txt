@@ -18,14 +18,15 @@ add_test(NAME protocol-tests COMMAND protocol-tests)
 
 # model-tests: the model's parts that need no model file
 add_executable(model-tests main.cpp model/run/graph_cache_test.cpp model/step/inputs_test.cpp model/step/stage_plan_test.cpp
-               model/shard_test.cpp model/weights_test.cpp model/run/runner_test.cpp
+               model/shard_test.cpp model/tensor_table_test.cpp model/weights_test.cpp model/run/runner_test.cpp
+               model/costs/costs_test.cpp
                model/step/graph_test.cpp)	# last: its threads (OpenMP's) stay, spinning, after it
 target_link_libraries(model-tests PRIVATE model)
 add_test(NAME model-tests COMMAND model-tests)
 
 # planning-tests: the planning on made-up data, no model: the data as a file, what a layout's layers cost a node, their
-# division, a layout's budget, the ranges of the numbers chosen
-add_executable(planning-tests main.cpp planning/model_data_test.cpp planning/stage_test.cpp planning/budget_test.cpp planning/numbers_test.cpp)
+# division, a layout's budget, the ranges of the numbers chosen, how long a step takes
+add_executable(planning-tests main.cpp planning/model_data_test.cpp planning/stage_test.cpp planning/budget_test.cpp planning/numbers_test.cpp planning/step_time_test.cpp)
 target_link_libraries(planning-tests PRIVATE planning)
 add_test(NAME planning-tests COMMAND planning-tests)
 
@@ -35,15 +36,15 @@ add_executable(runtime-tests main.cpp runtime/node/allreduce_wait_test.cpp runti
                runtime/emulated/core_test.cpp runtime/emulated/network_test.cpp runtime/emulated/device_cache_test.cpp runtime/emulated/host_costs_test.cpp
                runtime/emulated/host_meter_test.cpp runtime/emulated/measure_costs_test.cpp runtime/emulated/compute_device_test.cpp runtime/emulated/charged_steps_test.cpp
                runtime/emulated/device_test.cpp
-               runtime/run_plan_test.cpp runtime/loop_test.cpp runtime/udp_socket_test.cpp runtime/udp_network_test.cpp runtime/requester/number_test.cpp common/line_test.cpp device/core_test.cpp
-               device/clock_test.cpp device/storage_test.cpp device/kinds_test.cpp)
+               runtime/run_plan_test.cpp runtime/options_test.cpp runtime/loop_test.cpp runtime/udp_socket_test.cpp runtime/udp_network_test.cpp runtime/requester/number_test.cpp runtime/requester/token_files_test.cpp common/line_test.cpp device/core_test.cpp
+               device/clock_test.cpp device/storage_test.cpp device/kinds_test.cpp device/device_lines_test.cpp)
 target_link_libraries(runtime-tests PRIVATE emulated)
 add_test(NAME runtime-tests COMMAND runtime-tests)
 
 # simulator-tests: the simulator's parts on runs built by hand: the simulated network, the made-up model, the moments a
 # fault is aimed at, what the oracle takes for true and what it says, a run's settings by its plan, the faults a seed
 # draws, a run's events
-add_executable(simulator-tests main.cpp simulator/model/fake_model_test.cpp simulator/model/model_on_layout_test.cpp simulator/model/reference_test.cpp
+add_executable(simulator-tests main.cpp simulator/model/fake_values_test.cpp simulator/model/model_on_layout_test.cpp simulator/model/reference_test.cpp
                simulator/network/network_test.cpp simulator/node/device_test.cpp simulator/node/compute_test.cpp simulator/node/storage_test.cpp simulator/cluster/moments_test.cpp
                simulator/cluster/faults_test.cpp simulator/cluster/simulated_cluster_test.cpp simulator/oracle/ground_truth_test.cpp
                simulator/oracle/recovery_pace_test.cpp simulator/oracle/oracle_test.cpp simulator/run/options_test.cpp simulator/run/build_test.cpp simulator/run/events_test.cpp simulator/scenarios/random_test.cpp simulator/scenarios/batch_settings_test.cpp)

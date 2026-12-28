@@ -4,10 +4,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
-#include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "model/kv_cache.h"
 #include "model/model.h"
@@ -86,16 +86,15 @@ struct Communicator {
 	// share by rank, then the rest added in the order of the ranks. The step may yield the CPU meanwhile. False:
 	// the step is to be left.
 	virtual bool exchange_sum(uint32_t number, std::vector<float> &values, size_t own_floats) = 0;
-	// After each sum and handoff, with the CPU held again: work on what came.
-	virtual bool finish_sum(uint32_t, std::vector<float> &) { return true; }
-	// handed: stage_output_floats a token (model/step/stage_plan.h).
+	// After each sum and handoff, with the CPU held again: work on what came, the sum's values. False: the step is
+	// to be left.
+	virtual bool finish_sum(std::vector<float> & /*values*/) { return true; }
+	// stage_output: stage_output_floats a token (model/step/stage_plan.h).
 	virtual void give_stage_output(const std::vector<float> &stage_output) = 0;
 	virtual void give_handoff(std::vector<float> &&partial_sum) = 0;
 	// The stage before's sum, in values of its size. False: the step is to be left.
 	virtual bool wait_for_handoff(std::vector<float> &values) = 0;
 };
-// The handoff's number among a step's all-reduces, as the protocol numbers it (protocol/base/names.h).
-constexpr uint32_t handoff_number = 254;
 
 // The bytes of a graph's metadata while it is built.
 size_t graph_meta_bytes();
@@ -114,15 +113,15 @@ protected:
 
 struct CarryBuffer;
 
-// A graph that was sized and not computed: its shape and place (GraphKey, model/run/graph_cache.h), and what it takes.
-// One that is not kept has no metadata of its own, and its buffer is the Runner's.
+// A graph that was sized and not computed: which it is (GraphShape, model/run/graph_cache.h), and what it takes. One
+// that is not kept has no metadata of its own, and its buffer is the Runner's.
 struct SizedGraph {
-	int token_count = 0, n_kv = 0, n_pool = 0, n_new = 0, place = 0, expert_count = 0, flags = 0;
+	GraphShape shape;
 	bool is_kept = false;
 	uint64_t metadata_bytes = 0, buffer_bytes = 0;
 };
 
-// What the steps sized so far would build (Runner::size_step). A graph with the same key is sized once.
+// What the steps sized so far would build (Runner::size_step). A graph of the same shape is sized once.
 struct Sizing {
 	bool keeps_graphs = true;  // sized as graphs that are kept
 	int expert_count = 0;      // of this node a token, in every layer
@@ -139,6 +138,12 @@ struct RunnerOptions {
 	bool are_rows_given = false;
 	// It outlives the Runner.
 	StepWatch *watch = nullptr;
+	// Those of the shard's layers alone, the hidden state whole in and out (no handoff) and no head's input made:
+	// for a check that runs a model layer by layer. None: the shard's layers, as a node runs them.
+	struct LayersAlone {
+		int first = 0, last = -1;
+	};
+	std::optional<LayersAlone> layers_alone = std::nullopt;
 };
 
 // Several requests may have a step under way at a time, each with a KV cache of its own. The caller sees to it that one
@@ -158,9 +163,8 @@ public:
 	// cache keeps to one Runner, which may keep graphs on it until it goes away.
 	void run_step(
 		KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator = nullptr);
-	// The plan of the shard's layers. It is made again if they changed since: a check may narrow a model to one of
-	// its layers.
-	std::shared_ptr<const StagePlan> plan();
+	// The plan of the layers that it runs, made once. A node without layers has none: it throws.
+	const StagePlan &plan() const;
 	bool are_rows_given() const { return row_reader_.are_rows_given(); }
 
 	// The logits [rows, token_count] of this shard's rows of the head, on their input (StepOutput::head_input). It
@@ -178,45 +182,27 @@ public:
 	const BuiltGraph *head_graph() const { return head_graph_.get(); }
 
 private:
-	Model &model_;
-	ggml_backend_t backend_;
-	StepWatch *const watch_;
-	RowReader row_reader_;
-
 	// Where graphs are built, and those that are not kept are placed (runner.cpp).
 	struct Scratch;
-	std::unique_ptr<Scratch> scratch_;
-	std::unique_ptr<GraphCache> graph_cache_;
-	std::shared_ptr<const StagePlan> plan_;
-	bool plan_has_handoff_ = true;  // what plan_ was made with
-	ComputeDevice host_;            // if the caller gives none
-	ComputeDevice &device_;
 	struct StepTimer;
-	std::unique_ptr<StepTimer> step_timer_;
-	std::unique_ptr<BuiltGraph> head_graph_;  // for head_token_count_ tokens
-	int head_token_count_ = 0;
-	bool head_has_watched_tensors_ = false;
-
 	// A step's vectors. They go from one step to the next, so that they grow only once.
 	struct StepVectors {
 		std::vector<int32_t> positions;
 		std::vector<float> rows[tab_n];  // of the tables that the step reads
 		std::vector<int64_t> cells;      // of the KV cache, where this step's keys and values go
 		std::vector<ggml_fp16_t> mask;   // causal: for attention without an indexer
-		// partial_sum: an all-reduce's, then its value. added: what a partial sum has after this node's own
-		// share. shares: the value's shares while they are put in order. Then the experts that the router
-		// chose, and those of them on this node.
+		// partial_sum: an all-reduce's, then its value (SumFormat). added: what a partial sum has after this
+		// node's own share. shares: the value's shares while they are put in order. Then the experts that the
+		// router chose, and those of them on this node.
 		std::vector<float> partial_sum, added, shares, expert_weights, own_expert_weights;
 		std::vector<int32_t> experts, own_experts;
 		void clear();
 	};
-	std::vector<StepVectors> free_vectors_;  // of steps that ended
-	std::vector<std::unique_ptr<CarryBuffer>> free_carries_;
-
 	struct StepRun;       // a step under way
-	struct StepExecutor;  // what is done with each piece of a step: it is computed, or it is sized
+	struct StepExecutor;  // what is done with each subgraph of a step: it is computed, or it is sized
 	struct ComputingExecutor;
 	struct SizingExecutor;
+
 	void check_step(const KvCache &kv_cache, const StepInput &input, const Communicator *communicator) const;
 	void execute_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator,
 		StepExecutor &executor);
@@ -227,7 +213,7 @@ private:
 	BuiltGraph &take_graph(StepExecutor &executor, StepRun &step, const GraphKey &key,
 		const std::function<void(GraphBuilder &)> &build, std::unique_ptr<BuiltGraph> &once);
 	void build_graph(BuiltGraph &graph, void *metadata, size_t metadata_bytes, size_t node_count, int token_count,
-		const Hparams &hparams, const std::function<void(GraphBuilder &)> &build);
+		const ShardHparams &hparams, const std::function<void(GraphBuilder &)> &build);
 	std::unique_ptr<BuiltGraph> make_head_graph(int token_count);  // its tensors have no buffer yet
 	Scratch &own_scratch();                                        // made again if a step took it along
 	void set_inputs(const StepRun &step, BuiltGraph &graph);
@@ -235,6 +221,24 @@ private:
 	bool wants_tensors() const { return watch_ && watch_->wants_tensors(); }
 	void give_watched_tensors(const BuiltGraph &graph);
 	void give_scratch_back(StepRun &step);
+
+	// In the order they are made in, and unmade in backwards.
+	Model &model_;
+	ggml_backend_t backend_;
+	StepWatch *const watch_;
+	RowReader row_reader_;
+	std::unique_ptr<Scratch> scratch_;
+	std::unique_ptr<GraphCache> graph_cache_;
+	const std::optional<StagePlan> plan_;  // of the layers that it runs; none without layers
+	const bool makes_head_input_;  // it holds the head's mix (ModelShard::has_head_mix) and runs the shard's layers
+	ComputeDevice host_;           // if the caller gives none
+	ComputeDevice &device_;
+	std::unique_ptr<StepTimer> step_timer_;
+	std::unique_ptr<BuiltGraph> head_graph_;  // for head_token_count_ tokens
+	int head_token_count_ = 0;
+	bool head_has_watched_tensors_ = false;
+	std::vector<StepVectors> free_vectors_;  // of steps that ended
+	std::vector<std::unique_ptr<CarryBuffer>> free_carries_;
 };
 
 // The token with the largest logit, the first of equal ones, as llama.cpp chooses it.

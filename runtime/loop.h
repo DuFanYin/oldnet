@@ -12,6 +12,8 @@
 #include <mutex>
 #include <vector>
 
+#include "common/file_descriptor.h"
+
 namespace runtime {
 
 class Loop {
@@ -21,7 +23,6 @@ public:
 	static constexpr uint64_t slow_event_ns = 300000000;
 
 	Loop();
-	~Loop();
 	Loop(const Loop &) = delete;
 	Loop &operator=(const Loop &) = delete;
 
@@ -59,7 +60,7 @@ private:
 	std::vector<int> wait_for_events(uint64_t until);
 	void run_pass(uint64_t until);
 
-	int epoll_ = -1, wakeup_fd_ = -1, signal_fd_ = -1;
+	common::FileDescriptor epoll_, wakeup_fd_, signal_fd_;
 	std::map<int, Watched> sockets_;
 	std::multimap<uint64_t, std::function<void()>> calls_;  // by when
 	std::function<void(int)> on_signal_;

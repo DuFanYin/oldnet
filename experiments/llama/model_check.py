@@ -5,11 +5,9 @@
 Builds the C++, makes llama.cpp's reference outputs once per model, llama.cpp commit and prompt
 (runs/ref/<model>-<commit>[-p<k>]/, with dump-ref), then runs model-check on them; exits 0 only if every saved
 tensor and every greedy token matches. experiments.run takes its prompts from these references. Then the tokens a
-run's nodes must give (model-check --gen, layers split over two nodes, the mixes whole and the PLE layer's products
-split, as the network's spec splits them) must not change when every state is saved and taken on anew after each
-step, no graph is kept and each step yields its node's CPU mid-graph. --split: also split layers in one process, with
-nothing split besides the heads and experts and with everything that may be, which round apart from llama.cpp (each
-layer alone within 1e-2, the median of each kind within 1e-6).
+run's nodes must give must not change when no graph is kept and each step yields its node's CPU mid-graph (unchanged()).
+--split: also split layers in one process, with nothing split besides the heads and experts and with everything that may
+be, which round apart from llama.cpp (each layer alone within 1e-2, the median of each kind within 1e-6).
 """
 import argparse
 import subprocess
@@ -84,9 +82,8 @@ def make_long_refs(model):
 
 
 def unchanged(model, ref):
-    """(ok, detail): the tokens a run's nodes must give, two nodes a layer (a thread each; the mixes whole, the PLE
-    layer's products split), against the same with no
-    graph kept and a node's CPU yielded mid-graph every 64 ops (model-check --gen)"""
+    """(ok, detail): the tokens a run's nodes must give (model-check --gen; two nodes a layer, a thread each, the PLE
+    layer's products split) against the same with no graph kept and a node's CPU yielded mid-graph every 64 ops"""
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / "prompt.txt").write_text((ref / "tokens.txt").read_text().splitlines()[0].split(maxsplit=1)[1] + "\n")
@@ -132,9 +129,8 @@ def main():
 
     ok = True
     ref = refs[0]
-    checks = [("weights mapped", ["--ref", ref]), ("weights as a node loads them", ["--ref", ref, "--private"]),
-              ("each layer alone", ["--layerwise", ref])]
-    checks += [(f"prompt {k}, weights mapped", ["--ref", refs[k]]) for k in range(1, len(refs))]
+    checks = [("the reference prompt", ["--ref", ref]), ("each layer alone", ["--layerwise", ref])]
+    checks += [(f"prompt {k}", ["--ref", refs[k]]) for k in range(1, len(refs))]
     checks += [(f"long prompt {k}, one thread", ["--ref", r, "-t", 1]) for k, r in enumerate(long_refs)]
     if a.split:
         checks += [("split over 1 node", ["--ref", ref, "--split", 1])]

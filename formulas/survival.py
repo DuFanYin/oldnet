@@ -17,9 +17,6 @@ from math import comb
 
 from . import facts
 
-G, P, S = facts.layout()
-N_LARGE, N_640 = S * 5, S * 2
-
 
 def block_starts(S, c):
     """The blocks of homes: each block's first home, then S."""
@@ -52,9 +49,9 @@ def keeps_at_least(sizes, X, j):
 
 
 def worst_block(N, c, X, max_left=5):
-    """Of the kill sets the request survives, the share whose worst block is left with 1, 2, ... most - 1, most or
-    more."""
-    sizes = block_sizes(N, S, c)
+    """Of the kill sets the request survives, the share whose worst block is left with 1, 2, ... max_left - 1 nodes, and
+    with max_left or more."""
+    sizes = block_sizes(N, facts.layout()[2], c)
     at = [keeps_at_least(sizes, X, j) for j in range(1, max_left + 1)] + [0]
     return [float((at[j] - at[j + 1]) / at[0]) for j in range(max_left)]
 
@@ -78,11 +75,12 @@ def max_killed(odds_of, N, want):
     return lo
 
 
-def compared():
-    """1600 nodes: what other ways leave"""
-    N, k = N_LARGE, N_LARGE // S
-    majorities = lambda X: keeps_at_least(home_counts(N, S), X, k // 2 + 1)  # noqa: E731
-    five = lambda X: most_of(N, X, 5)  # noqa: E731
+def compared(k):
+    """k nodes a shard: what other ways leave"""
+    G, P, S = facts.layout()
+    N = S * k
+    majorities = lambda X: keeps_at_least(home_counts(N, S), X, k // 2 + 1)
+    five = lambda X: most_of(N, X, 5)
     blocks = block_sizes(N, S, facts.SHARDS_PER_NODE)
     half, three = N // 2, N * 3 // 4
     facts.say("fails_1600_kill_800", f"{float(1 - keeps_at_least(blocks, half, 1)):.1e}", "half killed: not finished")
@@ -101,7 +99,8 @@ def compared():
 
 
 def main():
-    C = facts.SHARDS_PER_NODE
+    C, S = facts.SHARDS_PER_NODE, facts.layout()[2]
+    N_LARGE, N_640 = S * 5, S * 2
     facts.print_heading(f"{S} shards, each node storing {C}; nodes drawn at random and killed at once")
     X = N_LARGE * 3 // 4  # three quarters
     facts.say(
@@ -126,7 +125,7 @@ def main():
             f"{w[j - 1] * 100:.0f}%",
             f"of those that finish, the worst block left with {j}",
         )
-    compared()
+    compared(5)
 
 
 if __name__ == "__main__":

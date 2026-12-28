@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "device/core.h"
@@ -56,13 +57,17 @@ struct DeviceFacts {
 	// The frequency at which a host core would do as much as the device's, for the ops of graphs and for the rest
 	// of a node's work. 0: the CPU is not emulated.
 	double ops_ghz = 0, other_ghz = 0;
-	double memory_gbs = 0;      // the memory's bandwidth
-	size_t cache_kib = 0;       // a core's cache
-	double memory_mib = 0;      // how much of its memory a node may use
-	double graph_cap_mib = -1;  // how much a node keeps of its steps' graphs (below 0: no cap)
+	double memory_gbs = 0;                     // the memory's bandwidth
+	size_t cache_kib = 0;                      // a core's cache
+	double memory_mib = 0;                     // how much of its memory a node may use
+	std::optional<double> graph_cap_mib = {};  // how much a node keeps of its steps' graphs (none: no cap)
 	StorageSpec storage;
 	SocketLimits socket_limits;  // of the OS image (0: those of the machine that it runs on)
 	bool is_cpu_emulated() const { return ops_ghz > 0 && other_ghz > 0; }
+	constexpr std::optional<uint64_t> graph_cap_bytes() const
+	{
+		return graph_cap_mib ? std::optional((uint64_t)(*graph_cap_mib * 1048576)) : std::nullopt;
+	}
 };
 
 // duo256m is the compute node that the system is sized for: one Cortex-A53 at 1 GHz with 256 MB of memory, as a Milk-V

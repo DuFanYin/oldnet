@@ -34,9 +34,11 @@ std::optional<DecisionPoint> Moment::parse_moment_name(const std::string &name)
 	const std::string decision = name.substr(dash + 1);
 	const bool is_after = when == "after";
 	const bool is_before = when == "before";
-	for (size_t i = 0; i < decisions.size(); i++)
-		if (decision == decisions[i].name && (is_after || (is_before && decisions[i].has_before)))
+	for (size_t i = 0; i < decisions.size(); i++) {
+		const bool can_be_seen = is_after || (is_before && decisions[i].has_before);
+		if (can_be_seen && decision == decisions[i].name)
 			return DecisionPoint{ .decision = (Decision)i, .is_made = is_after };
+	}
 	return std::nullopt;
 }
 

@@ -8,9 +8,11 @@ import unittest
 from pathlib import Path
 
 from common import line
-from emulator.noise import noise_lines
+from common.budget import stage_bytes_of
+from emulator.measure.noise import noise_lines
 from experiments.run import MIB
-from experiments.run.measure import budget_of, counts_of, counts_time, memory_lines, shards_loaded
+from experiments.run.logs import counts_of, counts_time, shards_loaded
+from experiments.run.memory import memory_lines
 from experiments.run.report import step_times, summary_of
 
 NET = ("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 out_udp=9831 out_bytes=15074956 lost=0 "
@@ -84,19 +86,16 @@ class Memory(unittest.TestCase):
                       "130.0 MiB, anonymous 120.0, socket 1.0", lines)
 
     def test_budget(self):
-        b = budget_of("# stage layers  weights kv_cache kept flight graphs network nodes scratch fixed "
-                      "pages  running  loading(+buffers +fixed)  coordinator(+itself)  peak  (MiB); read a token "
-                      "(MiB); tables stored (GiB)\n"
-                      "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 0.20 1.80 2.50 0.30  150.00  "
-                      "140.00 (10.00 3.00)  145.00 (0.80)  150.00  read 50.00  tables 1.00\n"
-                      "heaviest stage 0: 150.00 MiB of 200.00: fits by 50.00 MiB\n")
-        self.assertEqual(b, {0: (150.0, 140.0, 150.0)})
-        # an older budget's columns, by their names the same
-        old = budget_of("# stage layers  weights state kept flight graphs network checkpoints fixed  running  "
-                        "loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)\n"
-                        "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 1.00 2.50  120.00  "
-                        "130.00 (10.00 3.00)  130.00  read 50.00  tables 1.00\n")
-        self.assertEqual(old, {0: (120.0, 130.0, 130.0)})
+        """what programs read of a budget's text, a line a stage; the table is for people, and a budget that has it
+        alone (an older run's) says nothing"""
+        table = ("# stage layers  weights  running  loading(+buffers +fixed)  peak  (MiB)\n"
+                 "stage 0 0-39  100.00  150.00  140.00 (10.00 3.00)  150.00\n"
+                 "heaviest stage 0: 150.00 MiB of 200.00: fits by 50.00 MiB\n")
+        b = stage_bytes_of(table + f"stage_bytes: stage 0 first 0 last 39 running {150 * MIB} loading {140 * MIB} "
+                                   f"peak {150 * MIB}\nfigures: F_ms 4000\n")
+        self.assertEqual(b, [{"stage": 0, "first": 0, "last": 39, "running": 150 * MIB, "loading": 140 * MIB,
+                              "peak": 150 * MIB}])
+        self.assertEqual(stage_bytes_of(table), [])
         lines = memory_lines(self.STATE, 1, 2, b)
         self.assertIn("  memory against the budget (budget.txt), the least margin: anonymous + socket + kernel at one "
                       "look against running, 7.0 MiB (node 0, stage 0: 143.0 of 150.0)", lines)
@@ -127,22 +126,21 @@ class Requesters(unittest.TestCase):
                            line.write(10.6, "requester 4", "done", requester=4, request=1, tokens=4),
                            "    11.000 requester 4: the nodes know of a later request of requester 4"]) + "\n")
             s = summary_of(d, 0, [5, 6, 9, 8])
-            self.assertEqual((s["same"], s["first_diff"], s["n"]), (False, 2, 4))
-            self.assertEqual((s["start"], s["came"]), (10.0, [10.1, 10.2, 10.5, 10.6]))
-            self.assertEqual((round(s["first_ms"], 6), round(s["pause_ms"], 6), s["pause_at"]), (100.0, 300.0, 2))
-            self.assertAlmostEqual(s["rate"], 3 / 0.5)
+            self.assertEqual((s.same, s.first_diff, s.count), (False, 2, 4))
+            self.assertEqual((s.start, s.came), (10.0, [10.1, 10.2, 10.5, 10.6]))
+            self.assertEqual((round(s.first_ms, 6), round(s.pause_ms, 6), s.pause_at), (100.0, 300.0, 2))
+            self.assertAlmostEqual(s.rate, 3 / 0.5)
             none = summary_of(d, 1, [])         # a requester that never started
-            self.assertEqual((none["same"], none["start"], none["came"], none["first_ms"]), (True, None, [], None))
+            self.assertEqual((none.same, none.start, none.came, none.first_ms), (True, None, [], None))
 
 
 class StepTimes(unittest.TestCase):
     def test_per_token(self):
         late = counts(STEPS.replace("decode_late_ns=0", "decode_late_ns=500000000"))
-        lines = step_times({0: late, 1: counts(STEPS)}, 1, 2, slept=True)
+        lines = step_times({0: late, 1: counts(STEPS)}, 1, 2)
         self.assertIn("computing 0.17 s, at all-reduces 0.05 s", lines[0])        # 10.448 / 63, 3.157 / 63
         self.assertIn("computing 0.04 s, at all-reduces 0.05 s", lines[1])        # 0.277 / 7, 0.338 / 7
         self.assertIn("0.50 s of 21.4 s computing (2.33%)", lines[2])
-        self.assertEqual(len(step_times({0: late}, 1, 2, slept=False)), 2)
 
 
 class Siblings(unittest.TestCase):

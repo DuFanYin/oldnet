@@ -14,9 +14,6 @@ using namespace protocol;
 
 namespace runtime {
 
-// The model's handoff has the number that the protocol gives it.
-static_assert(model::handoff_number == protocol::handoff_allreduce);
-
 static std::vector<char> bytes_of(const std::vector<float> &values)
 {
 	const char *begin = reinterpret_cast<const char *>(values.data());
@@ -68,7 +65,7 @@ public:
 		return wait(handoff_allreduce, {}, sum.size());
 	}
 	// The CPU is held: the sum's bytes become its values.
-	bool finish_sum(uint32_t, std::vector<float> &values) override
+	bool finish_sum(std::vector<float> &values) override
 	{
 		const std::vector<char> sum = std::move(sum_);
 		// every node's own part, then what is added
@@ -291,7 +288,7 @@ void RealCompute::compute_heads()
 		}
 		std::vector<char> best;
 		slot_.with_cpu(cpu_turn_order(1), [&](ShardSlot::ShardOnCpu &shard) {
-			if (!shard.runner() || shard.load_epoch() != job.load_epoch || !shard.model()->shard.has_head)
+			if (!shard.runner() || shard.load_epoch() != job.load_epoch || !shard.model()->shard().has_head)
 				return;
 			const CoreEvents events(job.step);
 			best = best_of_head(shard, (const float *)job.input.data(), job.input.size() / sizeof(float),
@@ -318,7 +315,7 @@ std::vector<char> RealCompute::best_of_head(
 	}
 	std::vector<float> logits;
 	shard.runner()->compute_head(input, 1, logits);
-	const ModelShard &rows = shard.model()->shard;
+	const ModelShard &rows = shard.model()->shard();
 	const int row_count = (int)(rows.head_hi - rows.head_lo);
 	if ((int)logits.size() != row_count) {
 		log_wrong("request {} step {}: {} logits for {} rows", request.str(), step, logits.size(), row_count);
@@ -400,7 +397,7 @@ void RealCompute::do_step(Step &&step)
 	const CoreEvents events(step.job.step);
 	StepExchange exchange(*this, step);
 	MidGraphYield yield(step, events);
-	const bool is_last_stage = step.shard.model()->shard.has_head_mix;
+	const bool is_last_stage = step.shard.model()->shard().has_head_mix;
 	const bool yields_token = is_last_stage && step.job.yields_token;
 	input->skips_head = !yields_token;
 	input->cpu_turn = step.request.backend ? &yield : nullptr;
@@ -435,7 +432,7 @@ std::optional<StepInput> RealCompute::take_input(const Step &step)
 	const StepJob &job = step.job;
 	const Hparams &hparams = step.shard.model()->hp;
 	const model::KvCache &kv_cache = *step.request.kv_cache;
-	const bool has_stage_before = step.shard.spec().first > 0;
+	const bool has_stage_before = step.shard.model()->shard().first > 0;
 	if (kv_cache.n_past != job.first_position) {
 		log_wrong("request {} step {} given at {}, the KV cache is at {}", step.request.run.request.str(),
 			job.step, job.first_position, kv_cache.n_past);

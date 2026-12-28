@@ -233,20 +233,17 @@ TEST(loop_reads_a_socket_again_when_something_comes_after_it_was_empty)
 
 // Two connected sockets: what is written to one comes to the other, a message at a time.
 struct SocketPair {
-	int near = -1, far = -1;
+	common::FileDescriptor near_end, far_end;
+	int near = -1;  // near_end's number
 	SocketPair()
 	{
-		int sockets[2];
+		int sockets[2] = { -1, -1 };
 		CHECK(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, sockets) == 0);
-		near = sockets[0];
-		far = sockets[1];
+		near_end = common::FileDescriptor(sockets[0]);
+		far_end = common::FileDescriptor(sockets[1]);
+		near = near_end.number();
 	}
-	~SocketPair()
-	{
-		close(near);
-		close(far);
-	}
-	void write_one() const { CHECK(write(far, "x", 1) == 1); }
+	void write_one() const { CHECK(write(far_end.number(), "x", 1) == 1); }
 	bool read_one() const
 	{
 		char byte;

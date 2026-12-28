@@ -15,12 +15,12 @@ namespace model {
 
 const char *const table_names[tab_n] = { "token_embd.weight", "per_layer_token_embd.weight" };
 
-TableInfo table_info(const GgufModel &g, TableId t, bool there)
+TableInfo table_info(const TensorIndex &index, TableId t, bool there)
 {
 	TableInfo ti;
 	if (!there)
 		return ti;
-	const TensorInfo &x = g.get(table_names[t]);
+	const TensorInfo &x = index.get(table_names[t]);
 	if (ggml_n_dims(x.meta) != 2)
 		throw std::runtime_error(std::format(
 			"{}: a table of rows has 2 dimensions, not {}", table_names[t], ggml_n_dims(x.meta)));
@@ -86,6 +86,25 @@ void FileRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 			done += (size_t)r;
 		}
 	}
+}
+
+StoredRows read_step_rows(FileRows &files, const TableInfo tables[tab_n], const StepRows &rows)
+{
+	StoredRows stored;
+	size_t bytes = 0;
+	for (int t = 0; t < tab_n; t++)
+		if (tables[t].there) {
+			bytes += rows.ids[t].size() * tables[t].row_bytes;
+			stored.row_count += rows.ids[t].size();
+		}
+	stored.bytes.resize(bytes);
+	char *at = stored.bytes.data();
+	for (int t = 0; t < tab_n; t++)
+		if (tables[t].there) {
+			files.read((TableId)t, rows.ids[t].data(), rows.ids[t].size(), at);
+			at += rows.ids[t].size() * tables[t].row_bytes;
+		}
+	return stored;
 }
 
 }  // namespace model

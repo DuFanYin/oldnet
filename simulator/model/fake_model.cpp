@@ -87,7 +87,8 @@ bool add_allreduce(FakeModel &model, const std::vector<std::string> &values)
 	const std::optional<size_t> stage = protocol::parse_number<size_t>(values[0]);
 	const std::optional<size_t> own = protocol::parse_number<size_t>(values[1]);
 	const std::optional<size_t> added = protocol::parse_number<size_t>(values[2]);
-	if (!stage || !own || !added || *stage >= model.stage_allreduces.size())
+	const bool are_numbers = stage && own && added;
+	if (!are_numbers || *stage >= model.stage_allreduces.size())
 		return false;
 	model.stage_allreduces[*stage].push_back({ .own = *own, .added = *added });
 	return true;

@@ -16,17 +16,17 @@
 namespace model {
 
 // Builds the model's ops into ctx for T tokens. hp: the hyper-parameters with this node's share of
-// the heads. probes: where watch() keeps named tensors for checking (null: off).
+// the heads. watched_tensors: where watch() keeps named tensors for checking (null: off).
 struct ModelOps {
 	ggml_context *ctx;
-	const Hparams &hp;
+	const ShardHparams &hp;
 	int T;
 	std::vector<std::pair<std::string, ggml_tensor *>> *watched_tensors;
 
 	// keep t for checking under llama.cpp's name for it ("<name>-<il>" inside a layer); free when off.
 	// A view gets a copy of its own: its memory is its source's, which the allocator may reuse once
 	// the source's last reader is done, whatever flags the view carries. The copies are added to
-	// the graph at the end (Runner::run_step), so the computation itself does not change.
+	// the graph at the end (Runner::build_graph), so the computation itself does not change.
 	ggml_tensor *watch(ggml_tensor *t, const char *name, int il = -1);
 
 	ggml_tensor *norm(ggml_tensor *x, ggml_tensor *w);
@@ -41,7 +41,7 @@ struct ModelOps {
 	// hyper-connection pre-mix: [n_embd, hc, T] -> mixed [n_embd, T] and scatter weights [hc, T], in three steps
 	// (hc_norm, hc_down, hc_up), which a split layer runs with an all-reduce between the last two.
 	// fused: the sigmoid gate and the stream mean as one op, as llama.cpp does inside the layers.
-	// watched_il: probe hc_norm/hc_gate/hc_mixed of layer watched_il. Only the FFN mix is probed:
+	// watched_il: watch hc_norm/hc_gate/hc_mixed of layer watched_il. Only the FFN mix is watched:
 	// llama.cpp gives both mixes of a layer the same names and dump-ref keeps the second one.
 	Mix hc_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_tensor *w_up, bool has_inject,
 		bool fused, int watched_il = -1);
@@ -126,7 +126,7 @@ struct ModelOps {
 		std::vector<ggml_tensor *> &stores);
 	// its convolution, depthwise and dilated (ple_ngram), of padded [hist + T, hc_dim] (each channel's history,
 	// then its T new values) by the kernel w [ple_conv_k, hc_dim] (BF16): [hc_dim, T], one op of its own with the
-	// bits of llama.cpp's im2col and BF16 product (graph.cpp, ple_conv_rows)
+	// bits of llama.cpp's im2col and BF16 product (unfused_kernels.h, ple_conv_rows)
 	ggml_tensor *ple_conv(ggml_tensor *padded, ggml_tensor *w);
 };
 // The output head in two: its input, the head's mix of the hidden state res [n_embd, hc, T] (the last

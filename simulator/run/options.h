@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <set>
 #include <string>
@@ -99,8 +100,8 @@ struct SimulateOptions {
 void use_small_layout(SimulateOptions &options, int n_gen = 40);
 SimulateOptions small_layout(int n_gen = 40);
 
-// False: they are not valid options. The reason is printed on stderr.
-bool parse(SimulateOptions &options, const std::vector<std::string> &args);
+// Adds these arguments to the options. The error says which one is not valid, and why.
+std::expected<void, std::string> parse(SimulateOptions &options, const std::vector<std::string> &args);
 std::string describe(const SimulateOptions &options);
 
 }  // namespace simulator

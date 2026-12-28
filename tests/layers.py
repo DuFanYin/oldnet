@@ -1,15 +1,18 @@
 """Each part of the C++ includes only the parts under it, so that the folders are the system's layers (MAY, below,
-is the list of them; protocol/README.md tells the protocol's).
+is the list of them; protocol/README.md tells the protocol's). So does each part of the Python (PYTHON_MAY).
 
-  tests/layers.py    exit 0 if every unit test is under tests/ and every #include "a/b.h" of the repository's C++ is
-                     an edge MAY allows; else each one that does not hold, and exit 1
+  tests/layers.py    exit 0 if every unit test is under tests/ and every #include "a/b.h" of the repository's C++ and
+                     every import of its Python is an edge that MAY or PYTHON_MAY allows; else each one that does not
+                     hold, and exit 1
 
 A file is in the deepest layer of MAY it is under (a folder, or a file's path without its extension), and a layer
 includes its own files. A folder whose files are in ORDER is a layer of layers too: a file includes its own header and
 those of the files before it. An include that is not a file of the repository (ggml.h) is not looked at. The unit
 tests are under tests/ (TEST), in the source's tree; one may include any file of the C++, and no other file includes
-one. A file named as a test (TEST_NAME) anywhere else is a test out of place.
+one. A file named as a test (TEST_NAME) anywhere else is a test out of place. The same holds of the Python: a package is
+a layer, an import inside a function counts like any other, and tests/ may import anything.
 """
+import ast
 import re
 import subprocess
 import sys
@@ -30,15 +33,15 @@ TEST_NAME = re.compile(r"(^|/)(test_\w+|\w+_tests?)\.(h|cpp|c|py)$")
 # a layer (a folder, or a file without its extension) -> the layers it may include besides its own (a folder, or a
 # file of one)
 MAY = {
-    # the lines a process writes for programs to read (common/line.h)
+    # the lines a process writes for programs to read (common/line.h), and the owner of a file descriptor
     "common": (),
-    "device": (),
+    "device": ("common/file_descriptor",),
     "model": (),
     "model/step": ("model",),
     # (it knows no small device: a step is computed on what it is given, model/run/compute_device.h)
     "model/run": ("device/clock", "device/spec", "model", "model/step"),
-    # the model's costs are the planning's data of it (planning/model_data.h), its times by the planning's speeds
-    "model/costs": MODEL + ("planning/model_data", "planning/speeds"),
+    # the model's costs are the planning's data of it, in bytes: how long they take is the planning's to say
+    "model/costs": MODEL + ("planning/model_data",),
     # the protocol, a directory a part: the world's facts (base); what it asks of the network, the compute side and the
     # storage, and what they answer (io); the datagram and a node's uplink (transport); what a node heard (membership);
     # where a node serves, the logs it keeps and the run it computes (serving); the values it takes and gives
@@ -56,9 +59,6 @@ MAY = {
     "protocol/node": PROTOCOL[:7],
     # a deployment's plan, of data alone: no model, no process
     "planning": ("device",) + PROTOCOL,
-    # ... but for the one program that reads the model: what it holds, and a real node's budget of it
-    "planning/model_info": ("device",) + MODEL + ("model/costs", "planning", "protocol/base", "runtime/run_plan",
-                                                  "runtime/node/budget"),
     # the mathematical model's one program in C++, of a layout alone
     "formulas": ("protocol/base",),
     # the simulator, a directory a part, each on those below it: virtual time and the run's record, whose events are
@@ -92,9 +92,10 @@ MAY = {
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
-    "device": ("clock", "core", "network", "spec", "devices", "kinds", "storage"),
-    "model": ("gguf_model", "hparams", "weights", "shard", "tables", "model", "kv_cache"),
-    "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
+    "device": ("clock", "core", "network", "spec", "devices", "kinds", "storage", "device_lines", "device_info"),
+    "model": ("gguf_model", "tables", "tensor_table", "hparams", "shard", "tensor_part", "placing", "direct_read",
+              "ggml_log", "weights", "model", "kv_cache"),
+    "model/step": ("stage_plan", "inputs", "unfused_kernels", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "compute_device", "row_reader", "graph_cache", "runner"),
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic and what it puts on a
@@ -118,25 +119,63 @@ ORDER = {
     "runtime/emulated": ("shared_core", "core", "network", "device_cache", "host_costs", "host_meter", "measure_costs",
                          "compute_device", "device"),
     # the planning, and its program that prints a plan (main)
-    "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget", "main"),
+    "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "step_time", "budget", "main"),
     "simulator/base": ("rng", "number", "event_queue", "record"),
     "simulator/model": ("fake_model", "fake_values", "model_on_layout", "reference"),
     "simulator/network": ("network",),
     "simulator/node": ("environment", "work_meter", "device", "storage", "compute", "node"),
     "simulator/cluster": ("moments", "simulated_cluster", "faults"),
-    "simulator/oracle": ("ground_truth", "recovery_rates", "recovery_pace", "oracle"),
+    "simulator/oracle": ("ground_truth", "recovery_rates", "recovery_facts", "recovery_part", "expected_step_time",
+                         "copy_pace", "step_pace", "core_pace", "recovery_pace", "oracle"),
     "simulator/run": ("options", "build", "report", "account", "protocol_cost", "roster_convergence", "liveness_ages",
                       "run"),
     "simulator/scenarios": ("suite", "random"),
 }
 
 
-def layer(path):
-    """The deepest layer of MAY that a path from the repository's root is in (None: none)."""
+# the emulator's parts, the lowest first
+EMULATOR = ("emulator", "emulator/host", "emulator/cluster", "emulator/state", "emulator/kernel", "emulator/guard",
+            "emulator/measure", "emulator/lifecycle")
+
+# the Python: a package, or a file of one without its extension -> what it may import besides its own
+PYTHON_MAY = {
+    # what every program shares: the files' places, the records, the signals, a process's lines, the devices' numbers,
+    # a budget's text, lists written as ranges
+    "common": (),
+    # processes made to run as small devices. Its folders, each on those before it: the host as it is read (host); the
+    # cluster, worked out with nothing touched (cluster); what is up, as files (state); its parts put into the kernel
+    # and taken out (kernel); what guards the host (guard) and what a run is judged by (measure); the order of it all
+    # (lifecycle); its command line; its checks (validate)
+    "emulator": (),
+    "emulator/host": ("common",),
+    "emulator/cluster": ("common", "emulator/host"),
+    "emulator/state": ("common", "emulator/cluster"),
+    "emulator/kernel": ("common", "emulator/host", "emulator/cluster"),
+    "emulator/guard": ("common", *EMULATOR[:5]),
+    "emulator/measure": ("common", *EMULATOR[:5]),
+    "emulator/lifecycle": ("common", *EMULATOR[:7]),
+    "emulator/__main__": ("common", *EMULATOR),
+    "emulator/validate": ("common", *EMULATOR),
+    # the experiments: where their files are; then what is run, and what is made of it
+    "experiments": ("common",),
+    "experiments/llama": ("common", *EMULATOR, "experiments"),
+    "experiments/run": ("common", *EMULATOR, "experiments", "experiments/llama"),
+    "experiments/playback": ("common", "experiments"),
+    # (of the emulator, whose network and host one draws, and whose checks' outputs others do; of the mathematical
+    # model, whose survival odds one draws)
+    "experiments/figures": ("common", "emulator/host", "emulator/cluster", "emulator/validate", "experiments",
+                            "formulas"),
+    # the mathematical model: it takes the facts from what the programs print
+    "formulas": (),
+}
+
+
+def layer(path, may=MAY):
+    """The deepest layer of `may` that a path from the repository's root is in (None: none)."""
     stem = path.rsplit(".", 1)[0]
-    if stem in MAY:
+    if stem in may:
         return stem
-    under = [f for f in MAY if path.startswith(f + "/")]
+    under = [f for f in may if path.startswith(f + "/")]
     return max(under, key=len) if under else None
 
 
@@ -150,6 +189,41 @@ def misplaced(src, mine, inc):
     if order.index(b) > order.index(a):
         return f"{inc} is above {src} in {mine}/"
     return ""
+
+
+def module(parts):
+    """the repository's file that is the module of these names (None: none is)"""
+    stem = "/".join(parts)
+    return next((f for f in (f"{stem}.py", f"{stem}/__init__.py") if (ROOT / f).is_file()), None)
+
+
+def imported(path):
+    """[(line, the file of the repository)] that a file of the Python imports, wherever in it, one for each name"""
+    found = []
+    for node in ast.walk(ast.parse((ROOT / path).read_text())):
+        if isinstance(node, ast.Import):
+            found += [(node.lineno, module(a.name.split("."))) for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            at = [*(Path(path).parts[:-node.level] if node.level else ()), *(node.module or "").split(".")]
+            at = [x for x in at if x]
+            # (a name taken of a package may be a module of it)
+            found += [(node.lineno, module([*at, a.name]) or module(at)) for a in node.names]
+    return [(line, name) for line, name in found if name]
+
+
+def python_across(files):
+    """(what is wrong of the imports of these files of Python, how many imports there are)"""
+    bad, n = [], 0
+    for src in files:
+        mine = layer(src, PYTHON_MAY)
+        if mine is None and not TEST.search(src):
+            bad.append(f"{src}: in no package of PYTHON_MAY")
+        for k, name in imported(src):
+            n += 1
+            to = layer(name, PYTHON_MAY)
+            if not TEST.search(src) and to != mine and to not in PYTHON_MAY.get(mine, ()):
+                bad.append(f"{src}:{k}: {mine} imports {name} ({to or 'a unit test'})")
+    return bad, n
 
 
 def main():
@@ -181,12 +255,17 @@ def main():
                     bad.append(f"{src}:{k}: {mine} includes {inc} ({to})")
                 elif to == mine and mine in ORDER and (why := misplaced(src, mine, inc)):
                     bad.append(f"{src}:{k}: {why}")
-    for src in subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split():
+    files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+    files = [src for src in files if (ROOT / src).is_file()]
+    for src in files:
         if TEST_NAME.search(src) and not TEST.search(src):
             bad.append(f"{src}: a unit test outside tests/")
+    across, imports = python_across([src for src in files if src.endswith(".py")])
+    bad += across
     for b in bad:
         print(b)
-    print(f"layers: {n} includes, " + (f"{len(bad)} across the layers" if bad else "each along the layers"))
+    print(f"layers: {n} includes and {imports} imports, " +
+          (f"{len(bad)} across the layers" if bad else "each along the layers"))
     return 1 if bad else 0
 
 

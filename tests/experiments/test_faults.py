@@ -1,5 +1,5 @@
 """A run's faults (experiments/run/faults.py): what --fault says, the events the run says as they happen
-(experiments/run/procs.py, Run.happen), and the router's lines for a cut (emulator/network.py).
+(experiments/run/run.py, Run.happen), and the router's lines for a cut (emulator/cluster/network.py).
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -9,11 +9,12 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from emulator import network
-from experiments.run import cli, faults
-from experiments.run.measure import logged_of, release_timeout_s
-from experiments.run.procs import Run
+from common.record import ExperimentRecord
+from emulator.cluster import network
+from experiments.run import faults, options
+from experiments.run.budget import logged_of, release_timeout_s
 from experiments.run.report import describe_release
+from experiments.run.run import Run
 
 
 class Parse(unittest.TestCase):
@@ -48,9 +49,9 @@ class Parse(unittest.TestCase):
         """cuts are the emulator's: a run on the host refuses them"""
         args = ["--stages", "2", "--shards-per-stage", "2", "--fault", "cut:1@2-3"]
         with self.assertRaises(SystemExit):
-            cli.options(args, checking=False)
-        a = cli.options([*args, "--emulate", "host"], checking=False)
-        self.assertEqual((len(a.faults), a.cuts[0].b), (2, (0, 2, 3, 4)))      # four nodes and a requester
+            options.parse(args)
+        o = options.parse([*args, "--emulate", "host"])
+        self.assertEqual((len(o.faults), o.cuts[0].b), (2, (0, 2, 3, 4)))      # four nodes and a requester
 
     def test_describe_events(self):
         cuts = faults.parse(["cut:1,5@2-12"], 6)[1]
@@ -78,28 +79,29 @@ class Happen(unittest.TestCase):
             self.waited = True
 
     def test_events(self):
-        a = SimpleNamespace(N=6)
-        a.faults, a.cuts = faults.parse(["cut:1,5@2-12", "oneway:0|3@3"], a.N)
-        cut = []
+        o = options.parse(["--emulate", "host", "--stages", "6", "--fault", "cut:1,5@2-12", "--fault", "oneway:0|3@3"])
+        cut, pids = [], iter([*range(100, 106), 203, 202])      # node 3's, then node 2's
+        launcher = SimpleNamespace(cut=lambda no, c, begins: cut.append((no, begins)),
+                                   popen=lambda *_: self.Process(next(pids)))
         with tempfile.TemporaryDirectory() as d:
-            r = Run.__new__(Run)
-            r.a, r.dir, r.killed, r.started = a, Path(d), set(), {}
-            r.nodes = {i: self.Process(100 + i) for i in range(a.N)}
+            rec = ExperimentRecord(d, "run.log")
+            r = Run(o, Path(d), launcher, Path(d) / "plan.txt", 0, rec)
+            for i in range(o.N):
+                r.start_node(i)
             first = dict(r.nodes)
-            r.launcher = SimpleNamespace(cut=lambda no, c, begins: cut.append((no, begins)))
-            r.start_node = lambda i: r.nodes.__setitem__(i, self.Process(200 + i))
-            said = []
             for what, which in (("kill", 2), ("restart", 3), ("wipe", 2), ("stop", 4), ("cont", 4), ("cut", 0),
                                 ("oneway", 1), ("heal", 0)):
-                r.happen(what, which, lambda kind, **values: said.append((kind, values)))
+                r.happen(what, which)
             self.assertTrue((Path(d) / "n2" / "emptied").exists() and not (Path(d) / "n3").exists())
+        rec.close()
+        said = [(x.pop("e"), {k: v for k, v in x.items() if k != "t"}) for x in r.events]
         self.assertEqual(said, [
             ("off", {"node": 2}),
-            ("off", {"node": 3}), ("on", {"node": 3, "wiped": False}),      # it ran: it ends first
-            ("on", {"node": 2, "wiped": True}),                             # it was gone
-            ("stop", {"node": 4, "frozen": False}), ("cont", {"node": 4}),
-            ("cut", {"id": 0, "a": (1, 5), "b": (0, 2, 3, 4, 6), "oneway": False, "for_good": False}),
-            ("cut", {"id": 1, "a": (0,), "b": (3,), "oneway": True, "for_good": True}),
+            ("off", {"node": 3}), ("on", {"node": 3, "wiped": 0}),          # it ran: it ends first
+            ("on", {"node": 2, "wiped": 1}),                                # it was gone
+            ("stop", {"node": 4, "frozen": 0}), ("cont", {"node": 4}),
+            ("cut", {"id": 0, "a": [1, 5], "b": [0, 2, 3, 4, 6], "oneway": 0, "for_good": 0}),
+            ("cut", {"id": 1, "a": [0], "b": [3], "oneway": 1, "for_good": 1}),
             ("heal", {"id": 0})])
         self.assertEqual(cut, [(0, True), (1, True), (0, False)])
         self.assertEqual(r.nodes[4].got, [signal.SIGSTOP, signal.SIGCONT])
@@ -129,19 +131,17 @@ class Release(unittest.TestCase):
 
 class Router(unittest.TestCase):
     """the router's lines: a table a way, with a black hole for each node sent to and a rule for each that sends"""
-    NODES = [{"id": i, "ns": f"n{i}"} for i in range(4)]
-
     def test_lines(self):
-        net = {"nodes": self.NODES, **network.build(self.NODES)}
+        net = SimpleNamespace(nodes=[link.node for link in network.build(4)])
         begin, end = network.cut_lines(net, 3, (0, 1), (2,), oneway=True)
-        self.assertEqual(begin, [f"route add blackhole {self.NODES[2]['ip']}/32 table 1006",
+        self.assertEqual(begin, [f"route add blackhole {net.nodes[2].ip}/32 table 1006",
                                  "rule add pref 1006 iif n0 lookup 1006", "rule add pref 1006 iif n1 lookup 1006"])
         self.assertEqual(end, ["rule del pref 1006 iif n0 lookup 1006", "rule del pref 1006 iif n1 lookup 1006",
                                "route flush table 1006"])
         both, _ = network.cut_lines(net, 3, (0, 1), (2,), oneway=False)
         self.assertEqual(both[:3], begin)
-        self.assertEqual(both[3:], [f"route add blackhole {self.NODES[0]['ip']}/32 table 1007",
-                                    f"route add blackhole {self.NODES[1]['ip']}/32 table 1007",
+        self.assertEqual(both[3:], [f"route add blackhole {net.nodes[0].ip}/32 table 1007",
+                                    f"route add blackhole {net.nodes[1].ip}/32 table 1007",
                                     "rule add pref 1007 iif n2 lookup 1007"])
 
 

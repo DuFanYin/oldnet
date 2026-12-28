@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from experiments.run.procs import LogWriter
+from experiments.run.logs import LogWriter
 
 # a line on stderr, one on stdout, as many as asked; a file made once they are written (argv[4], if given); then
 # it waits to be killed, or ends

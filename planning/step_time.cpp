@@ -1,0 +1,125 @@
+#include "planning/step_time.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+#include "planning/stage.h"
+
+using namespace protocol;
+
+namespace planning {
+
+Demands demands_of(const ModelData &data, const Layout &layout, const std::vector<int> &first, double memory_gbs)
+{
+	const Speeds speeds{ {}, memory_gbs };
+	Demands demands;
+	demands.shape = ModelShape(layout.G);
+	for (int stage = 0; stage < layout.G; stage++) {
+		const int first_layer = first[(size_t)stage], end_layer = first[(size_t)stage + 1];
+		const StageCost cost = stage_cost(data, first_layer, end_layer);
+		ModelShape::StageShape &stage_shape = demands.shape.stages[(size_t)stage];
+		for (int layer = first_layer; layer < end_layer; layer++)
+			stage_shape.allreduces.append_range(data.layer[(size_t)layer].allreduces);
+		// The last all-reduce of such a stage is the handoff. The stage does not wait for its sum.
+		if (layout.P > 1 && stage + 1 < layout.G) {
+			stage_shape.allreduces.pop_back();
+			stage_shape.handoff.added = data.handoff_bytes_per_token;
+		}
+		stage_shape.output_bytes_per_token =
+			stage + 1 < layout.G ? data.stage_output_bytes_per_token : data.embd_bytes_per_token;
+		stage_shape.weights_bytes = cost.weights;
+		stage_shape.tables_bytes = cost.tables;
+		demands.reads_s.push_back(read_ms(speeds,
+						  cost.read - data.head_rows.read -
+							  (end_layer == data.n_layer() ? data.head_mix.read : 0)) /
+			1e3);
+	}
+	return demands;
+}
+
+StageStep stage_step(const ModelShape &shape, int stage, double compute_s, int token_count, int P,
+	const device::NetworkSpec &network, const Settings &settings)
+{
+	GroupConfig group_config = make_group_config(settings, shape);
+	group_config.link.up_mbit = network.up_mbit;
+	group_config.link.one_way_delay_ns = (uint64_t)std::llround(network.one_way_delay_ms() * 1e6);
+	StageStep step{ compute_s + (network.one_way_delay_ms() / 1e3 + settings.tick_ms / 1e3),
+		protocol::step_uplink_bytes(P, group_config, stage, token_count) };
+	const ModelShape::StageShape &stage_shape = shape.stages[(size_t)stage];
+	AllreduceWay way{ .may_be_sliced = group_config.allreduce_slices };
+	for (const AllreduceBytes &allreduce : stage_shape.allreduces)
+		step.duration_s += allreduce_ms(network, P, allreduce, token_count, way) / 1e3;
+	way.is_handoff = true;
+	if (stage_shape.handoff != AllreduceBytes{})
+		step.duration_s += allreduce_ms(network, P, stage_shape.handoff, token_count, way) / 1e3;
+	return step;
+}
+
+Conditions conditions(const Demands &demands, const Layout &layout, const device::NetworkSpec &network,
+	const Settings &settings, const device::Devices &devices)
+{
+	Conditions result;
+	result.N = layout.N;
+	result.G = layout.G;
+	result.P = layout.P;
+	result.one_way_delay_s = network.one_way_delay_ms() / 1e3;
+	result.tick_s = settings.tick_ms / 1e3;
+	result.up_mbit = network.up_mbit;
+	result.loss = settings.loss;
+	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
+	for (int stage = 0; stage < layout.G; stage++) {
+		const ModelShape::StageShape &stage_shape = demands.shape.stages[(size_t)stage];
+		for (const auto &[kind, nodes] : kinds) {
+			const device::DeviceSpec &device = devices.kinds[(size_t)kind].spec;
+			device::NetworkSpec own_network = network;
+			own_network.core = device.core;
+			const device::DeviceSlowdown device_slowdown = devices.slowdown_of(kind);
+			const double compute_s = device_slowdown.read_ratio * demands.reads_s[(size_t)stage] +
+				(demands.ops_s.empty() ? 0 : device_slowdown.op_ratio * demands.ops_s[(size_t)stage]);
+			result.step_s = std::max(result.step_s,
+				stage_step(demands.shape, stage, compute_s, 1, layout.P, own_network, settings)
+					.duration_s);
+			result.load_s = std::max(
+				result.load_s, (double)device.storage.duration_ns(1, stage_shape.weights_bytes) / 1e9);
+		}
+		result.pull_s = std::max(result.pull_s, pull_s((double)stage_shape.weights_bytes, network.up_mbit));
+	}
+	return result;
+}
+
+double decode_step_ms(const ModelShape &shape, int P, const std::vector<uint64_t> &read_bytes, const Speeds &speeds)
+{
+	const device::NetworkSpec &network = speeds.network;
+	const double one_way_ms = network.delay_ms;
+	double ms = 3 * one_way_ms;
+	for (size_t stage = 0; stage < shape.stages.size(); stage++) {
+		const ModelShape::StageShape &stage_shape = shape.stages[stage];
+		ms += read_ms(speeds, read_bytes.at(stage));
+		if (stage + 1 < shape.stages.size()) {
+			const double output_ms =
+				(double)stage_shape.output_bytes_per_token * 8 / (network.up_mbit * 1e3);
+			const bool has_handoff = stage_shape.handoff != AllreduceBytes{};
+			ms += output_ms +
+				(has_handoff ? allreduce_ms(network, P, stage_shape.handoff, 1, { .is_handoff = true })
+					     : one_way_ms);
+		}
+		for (const AllreduceBytes &allreduce : stage_shape.allreduces)
+			ms += allreduce_ms(network, P, allreduce, 1);
+	}
+	return ms;
+}
+
+bool is_split_faster(const SplitEffect &effect, int P, const Speeds &speeds)
+{
+	const auto wait_ms = [&](const std::vector<AllreduceBytes> &allreduces) {
+		double ms = 0;
+		for (const AllreduceBytes &allreduce : allreduces)
+			ms += allreduce_ms(speeds.network, P, allreduce, 1);
+		return ms;
+	};
+	return read_ms(speeds, effect.saved_bytes) >
+		wait_ms(effect.allreduces_split) - wait_ms(effect.allreduces_whole);
+}
+
+}  // namespace planning

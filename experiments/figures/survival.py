@@ -1,32 +1,22 @@
 """The odds of completing when nodes are killed at once, as survival-odds computes them exactly (survival_odds.svg)."""
-import subprocess
-
 import matplotlib.pyplot as plt
 
 from common import ROOT
 from common.record import git_version
-from experiments import BUILD
 from experiments.figures.style import INK2, MARK, S, end_labels, footer, save
+from formulas import facts
 
-STAGES, P = 20, 16      # the target layout (protocol/base/layout.h, TargetLayout): 320 shards
 COPIES = (2, 3, 4, 5)   # nodes: S k, k copies of the model
 SHARDS_PER_NODE = (3, 5, 8)      # shards a node stores
 
 
-def numbers(mode, N, c, args):
-    """survival-odds --odds or --most for N nodes each storing c shards: {argument: the number it gives}"""
-    out = subprocess.run([str(BUILD / "survival-odds"), "--stages", str(STAGES), "--shards-per-stage", str(P), mode,
-                          str(N), str(c), *map(str, args)], capture_output=True, text=True, check=True).stdout
-    return {float(a): float(v) for a, v in (line.split() for line in out.splitlines())}
-
-
 def fig_survival_odds():
-    S_ = STAGES * P
+    S_ = facts.layout()[2]
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.2))
     ax = axes[0]
     for i, (color, N) in enumerate(zip(S, [S_ * k for k in COPIES], strict=True)):
         ks = sorted({round(N * i / 100) for i in range(0, 100)})
-        odds = numbers("--odds", N, 5, ks)
+        odds = facts.odds_of_each(N, 5, ks)
         ax.plot([100 * k / N for k in ks], [odds[k] for k in ks], color=color)
         ax.annotate(f"{N}", (100 * (1 - S_ / N), 0), xytext=(2, 6 + 12 * i), textcoords="offset points", fontsize=9,
                     color=color)
@@ -40,7 +30,7 @@ def fig_survival_odds():
     ax.plot(Ns, [100 * (1 - S_ / N) for N in Ns], color=INK2, lw=1.2, ls="--")
     items = [(Ns[-1], 100 * (1 - S_ / Ns[-1]), "every node left is needed")]
     for color, c in zip(S, SHARDS_PER_NODE, strict=False):
-        ys = [100 * numbers("--most", N, c, [0.99])[0.99] / N for N in Ns]
+        ys = [100 * facts.max_killed(N, c, 0.99) / N for N in Ns]
         ax.plot(Ns, ys, color=color, **MARK)
         items.append((Ns[-1], ys[-1], f"{c} shards a node"))
     ax.set_xscale("log", base=2)

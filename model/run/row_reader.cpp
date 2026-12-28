@@ -9,13 +9,6 @@ template <class F> static void for_each_table(const TableInfo tables[tab_n], F &
 			visit(id, tables[id]);
 }
 
-uint64_t count_rows(const TableInfo tables[tab_n], const StepRows &rows)
-{
-	uint64_t count = 0;
-	for_each_table(tables, [&](int id, const TableInfo &) { count += rows.ids[id].size(); });
-	return count;
-}
-
 FileRows &RowReader::files()
 {
 	if (!files_)
@@ -39,6 +32,7 @@ std::optional<RowReads> RowReader::rows_for_step(uint64_t kv_cache, const StepRo
 	const std::vector<char> *given, std::vector<float> floats[tab_n])
 {
 	RowReads reads;
+	StoredRows read;  // now, of this node's storage
 	const char *stored = nullptr;
 	if (are_rows_given_) {
 		size_t bytes = 0;
@@ -49,14 +43,14 @@ std::optional<RowReads> RowReader::rows_for_step(uint64_t kv_cache, const StepRo
 		stored = given->data();
 	} else if (take_read_ahead(kv_cache, ids)) {
 		reads.wait_ns = device.wait_for_read_ahead();
-		stored = read_ahead_.stored.data();
+		stored = read_ahead_.stored.bytes.data();
 	} else {
 		device.read_storage([&] {
-			read_step_rows(files(), tables_, ids, stored_);
-			reads.count = count_rows(tables_, ids);
-			return StorageReads{ reads.count, stored_.size() };
+			read = read_step_rows(files(), tables_, ids);
+			reads.count = read.row_count;
+			return StorageReads{ reads.count, read.bytes.size() };
 		});
-		stored = stored_.data();
+		stored = read.bytes.data();
 	}
 	for_each_table(tables_, [&](int id, const TableInfo &table) {
 		const size_t count = ids.ids[id].size();
@@ -78,15 +72,13 @@ bool RowReader::can_read_ahead() const
 RowReads RowReader::read_ahead(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device)
 {
 	read_ahead_.ids = ids;
-	uint64_t count = 0;
 	device.read_storage_ahead([&] {
-		read_step_rows(files(), tables_, read_ahead_.ids, read_ahead_.stored);
-		count = count_rows(tables_, ids);
-		return StorageReads{ count, read_ahead_.stored.size() };
+		read_ahead_.stored = read_step_rows(files(), tables_, read_ahead_.ids);
+		return StorageReads{ read_ahead_.stored.row_count, read_ahead_.stored.bytes.size() };
 	});
 	read_ahead_.kv_cache = kv_cache;
 	read_ahead_.is_there = true;
-	return { .count = count, .ahead = count };
+	return { .count = read_ahead_.stored.row_count, .ahead = read_ahead_.stored.row_count };
 }
 
 }  // namespace model

@@ -77,9 +77,9 @@ struct Shards {
 	int P = 1;
 	int count() const { return stages.G() * P; }
 	ShardSpec spec_of(int shard) const { return shard_spec(stages, P, shard / P, shard % P, hparams.n_vocab); }
-	WeightSpec weights_of(int shard) const
+	HeldTensors tensors_of(int shard, const TensorIndex &index) const
 	{
-		return shard_weight_spec(hparams, model_shard(hparams, spec_of(shard)), true);
+		return shard_tensors(hparams, model_shard(hparams, spec_of(shard)), index);
 	}
 };
 
@@ -95,7 +95,14 @@ Shards shards_of(const GgufModel &gguf, const RunPlan &plan)
 	settings.n_ctx = 49;
 	DeviceSpec device = plan.devices.kinds[0].spec;
 	device.memory_bytes = 0;
-	shards.stages = layout_budget(gguf, plan.layout, plan.network, settings, -1, Devices(device)).stages();
+	shards.stages = layout_budget(gguf,
+		{ .layout = plan.layout,
+			.network = plan.network,
+			.devices = Devices(device),
+			.settings = settings,
+			.is_timeout_set = plan.is_timeout_set,
+			.graph_cap = compute_node.graph_cap_bytes() })
+				.stages();
 	return shards;
 }
 
@@ -108,7 +115,7 @@ struct WeightsToMeasure {
 	size_t kind_count = 0;
 };
 
-WeightsToMeasure choose_weights(const GgufModel &gguf, const Shards &shards)
+WeightsToMeasure choose_weights(const TensorIndex &index, const Shards &shards)
 {
 	struct Largest {
 		int shard = -1;
@@ -118,7 +125,8 @@ WeightsToMeasure choose_weights(const GgufModel &gguf, const Shards &shards)
 	using Kind = std::tuple<int, std::string, int64_t, bool>;  // type, buffer type, row length, of experts
 	std::map<Kind, Largest> kinds;
 	for (int shard = 0; shard < shards.count(); shard++)
-		for (const PlacedTensor &w : Weights::placed(gguf, shards.weights_of(shard))) {
+		for (const PlacedTensor &w :
+			Weights::placed(index, shards.tensors_of(shard, index), shards.hparams.n_used)) {
 			Largest &largest = kinds[{ (int)w.type, w.buft, w.ne[0], w.ne[2] > 1 }];
 			const size_t bytes = ggml_row_size(w.type, w.ne[0]) * w.ne[1];
 			if (largest.shard < 0 || bytes > largest.matrix_bytes ||
@@ -133,19 +141,19 @@ WeightsToMeasure choose_weights(const GgufModel &gguf, const Shards &shards)
 }
 
 // Only the weights that are measured are read.
-MatmulCosts measure_products(GgufModel &gguf, const Shards &shards, int max_columns, CoreFrequency &core_frequency)
+MatmulCosts measure_products(
+	const TensorIndex &index, const Shards &shards, int max_columns, CoreFrequency &core_frequency)
 {
 	const uint64_t began_at = device_ns();
-	const WeightsToMeasure chosen = choose_weights(gguf, shards);
-	gguf.drop_metadata();
+	const WeightsToMeasure chosen = choose_weights(index, shards);
 	std::vector<std::unique_ptr<Weights>> loaded;
 	std::vector<const ggml_tensor *> tensors;
 	size_t bytes = 0;
 	for (const auto &[shard, names] : chosen.names_by_shard) {
-		WeightSpec spec = shards.weights_of(shard);
-		spec.want = [&names](const std::string &name) { return names.contains(name); };
+		HeldTensors chosen_tensors = shards.tensors_of(shard, index);
+		std::erase_if(chosen_tensors, [&names](const auto &tensor) { return !names.contains(tensor.first); });
 		loaded.push_back(std::make_unique<Weights>());
-		loaded.back()->load(gguf, spec);
+		loaded.back()->load(index, chosen_tensors, shards.hparams.n_used);
 		for (const auto &[name, tensor] : loaded.back()->index)
 			tensors.push_back(tensor);
 		bytes += loaded.back()->bytes;
@@ -185,12 +193,12 @@ void sample_ops(Model &model, ggml_backend_t backend, int max_token_count, std::
 	}
 	const std::vector<int32_t> tokens = stand_in_tokens((size_t)token_count, model.hp.n_vocab);
 	const std::vector<float> hidden_state = stand_in_hidden_state(
-		(size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P) * (size_t)max_token_count);
+		(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P) * (size_t)max_token_count);
 	KvCache kv_cache;
 	kv_cache.init(model, backend, token_count);
 	OpSampler sampler(model.w);
 	Runner runner(model, backend, { .device = &sampler });
-	StandInCommunicator others(model.shard.P);
+	StandInCommunicator others(model.shard().P);
 	StepOutput output;
 	std::vector<float> logits;
 	for (OpSamples &run : runs) {
@@ -200,10 +208,10 @@ void sample_ops(Model &model, ggml_backend_t backend, int max_token_count, std::
 		for (const int count : step_token_counts) {
 			StepInput input;
 			input.tokens = next;
-			input.hidden_state = model.shard.has_embd ? nullptr : hidden_state.data();
+			input.hidden_state = model.shard().has_embd ? nullptr : hidden_state.data();
 			input.token_count = count;
 			input.next_has_same_size = true;  // the next run has a step of the same size
-			runner.run_step(kv_cache, input, output, model.shard.P > 1 ? &others : nullptr);
+			runner.run_step(kv_cache, input, output, model.shard().P > 1 ? &others : nullptr);
 			if (count == 1)
 				runner.compute_head(
 					output.head_input.empty() ? hidden_state.data() : output.head_input.data(), 1,
@@ -226,7 +234,7 @@ OpCosts measure_ops(const std::string &model_path, const Shards &shards, int max
 	std::vector<OpSamples> runs(run_count);
 	for (int stage = 0; stage < shards.stages.G(); stage++) {
 		Model model;
-		if (!model.load(model_path, shards.spec_of(stage * shards.P), true))
+		if (!model.load(model_path, shards.spec_of(stage * shards.P)))
 			throw std::runtime_error(std::format("stage {}'s first shard not loaded", stage));
 		core_frequency.measure([&] { sample_ops(model, backend.backend, max_token_count, runs); });
 	}
@@ -251,11 +259,15 @@ void calibrate(const RunPlan &plan)
 	CoreFrequency core_frequency;
 	Shards shards;
 	uint64_t single_op_ns = 0;
-	{  // the model's metadata goes before the shards load
-		GgufModel gguf;
-		gguf.open(plan.model);
-		shards = shards_of(gguf, plan);
-		const MatmulCosts products = measure_products(gguf, shards, max_token_count, core_frequency);
+	{  // the files' keys go before a weight is read, and the index of their tensors before the shards load
+		TensorIndex index;
+		{
+			GgufModel gguf;
+			gguf.open(plan.model);
+			shards = shards_of(gguf, plan);
+			index = std::move(gguf.index);
+		}
+		const MatmulCosts products = measure_products(index, shards, max_token_count, core_frequency);
 		print_lines(products.plan_lines());
 		single_op_ns = products.single_op_ns;
 	}

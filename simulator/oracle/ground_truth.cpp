@@ -95,6 +95,29 @@ int GroundTruth::loaded_shard(int node) const
 	return computes ? compute.shard : no_shard;
 }
 
+std::vector<GroundTruth::LoadedNode> GroundTruth::nodes_with_loaded_shard() const
+{
+	std::vector<LoadedNode> loaded;
+	for (const SimulatedNode &simulated_node : cluster.nodes)
+		if (const int shard = loaded_shard(simulated_node.device.id); shard != no_shard)
+			loaded.push_back({ .node = simulated_node.device.id, .shard = shard });
+	return loaded;
+}
+
+StoredObjects GroundTruth::missing_objects(int node) const
+{
+	const Layout &layout = cluster.env.layout;
+	const FakeStorage &storage = cluster.nodes[(size_t)node].storage;
+	StoredObjects missing;
+	for (int shard : layout.assigned_shards_by_node[(size_t)node])
+		if (!storage.shards.contains(shard))
+			missing.shards.insert(shard);
+	for (int stage : layout.assigned_tables(node))
+		if (!storage.tables.contains(stage))
+			missing.tables.insert(stage);
+	return missing;
+}
+
 // The last step in a KV cache of this many positions.
 static int32_t step_ending_at(const RequestSteps &steps, int32_t positions)
 {
@@ -112,6 +135,14 @@ int32_t GroundTruth::kv_cache_step(int node, uint32_t request) const
 		if (kv_cache.position_count > 0 && cluster.env.number_in_run(kv_cache.request) == request)
 			return step_ending_at(cluster.env.references.at(request).steps, kv_cache.position_count);
 	return before_first_step;
+}
+
+std::vector<int32_t> GroundTruth::farthest_step_by_shard(uint32_t request) const
+{
+	std::vector<int32_t> farthest((size_t)cluster.env.layout.S, no_step);
+	for (const auto &[node, shard] : nodes_with_loaded_shard())
+		farthest[(size_t)shard] = std::max(farthest[(size_t)shard], kv_cache_step(node, request));
+	return farthest;
 }
 
 static std::optional<RequestMark> find_latest_mark(const SimulatedCluster &cluster, int node, int32_t requester)

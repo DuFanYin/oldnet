@@ -110,7 +110,7 @@ void append_pace_lines(
 	for (const std::string &fault : options.faults)
 		run += " " + fault;
 	std::ofstream out(options.pace, std::ios::app);
-	for (const RecoveryPace::MeasuredPart &part : pace.measured_parts)
+	for (const MeasuredPart &part : pace.measured_parts())
 		std::println(out, "{} {:.4f} {:.3f} {:.3f} {:.3f} {} {} {} {}", name_of(part.part),
 			part.ratio_to_expected(), part.took_s, part.expected_s, part.ended_at_s, part.node, part.shard,
 			part.request, run);

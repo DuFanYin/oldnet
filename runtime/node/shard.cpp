@@ -29,11 +29,11 @@ ShardSlot::ShardSlot(const RunPlan &plan, int id, ggml_backend_t backend, CpuTur
 	GgufModel gguf;
 	gguf.open(plan_.model);
 	for (int table = 0; table < tab_n; table++)
-		tables_[table] = table_info(gguf, (TableId)table, true);
-	paths_ = gguf.paths;
-	budget_ = plan_budget(gguf, plan_);
+		tables_[table] = table_info(gguf.index, (TableId)table, true);
+	paths_ = gguf.index.paths;
+	model_budget_ = plan_budget(gguf, plan_);
 	hparams_.load(gguf);
-	const Stages stages = budget_.stages();
+	const Stages stages = model_budget_.stages();
 	for (int stage = 0; stage < stages.G(); stage++) {
 		const int first = stages.begin(stage), end = stages.end(stage);
 		std::array<bool, tab_n> &reads = stage_tables_.emplace_back();
@@ -41,7 +41,7 @@ ShardSlot::ShardSlot(const RunPlan &plan, int id, ggml_backend_t backend, CpuTur
 		reads[tab_ple] = std::any_of(hparams_.ple_layers.begin(), hparams_.ple_layers.end(),
 			[&](int64_t layer) { return layer >= first && layer < end; });
 	}
-	vocab_ = gguf.get("output.weight").meta->ne[1];
+	vocab_ = hparams_.n_vocab;
 	thread_ = std::thread([this] { run(); });
 }
 
@@ -74,8 +74,7 @@ void check_rows(const TableInfo tables[tab_n], const StepRows &rows)
 	}
 }
 
-bool ShardSlot::read_rows(int stage, int token_count, const std::vector<int32_t> &tokens, std::vector<char> &rows,
-	uint64_t &row_count) const
+std::optional<StoredRows> ShardSlot::read_rows(int stage, int token_count, const std::vector<int32_t> &tokens) const
 {
 	if (stage < 0 || stage >= (int)stage_tables_.size() || token_count < 1 || (int)tokens.size() < token_count)
 		throw std::logic_error(std::format("a step's rows: stage {} of {}, the last {} of {} tokens", stage,
@@ -88,17 +87,15 @@ bool ShardSlot::read_rows(int stage, int token_count, const std::vector<int32_t>
 	StepRows step;
 	step_rows(hparams_, tables, tokens, token_count, step);
 	check_rows(tables, step);
-	row_count = count_rows(tables, step);
 	const std::lock_guard<std::mutex> lock(rows_mutex_);
 	if (!file_rows_)
 		file_rows_ = std::make_unique<FileRows>(paths_, tables_);
 	try {
-		read_step_rows(*file_rows_, tables, step, rows);
+		return read_step_rows(*file_rows_, tables, step);
 	} catch (const std::runtime_error &error) {  // a file not opened, not read, or shorter than its rows
 		hooks_.log(error.what());
-		return false;
+		return std::nullopt;
 	}
-	return true;
 }
 
 // ---------------------------------------------------------------- a load
@@ -182,9 +179,10 @@ void ShardSlot::read(const LoadJob &job)
 bool ShardSlot::load_model(const LoadJob &job)
 {
 	const int stage = plan_.layout.stage(job.shard), rank = plan_.layout.rank(job.shard);
-	spec_ = shard_spec(budget_.stages(), plan_.layout.P, stage, rank, vocab_);
 	model_ = std::make_unique<Model>();
-	if (model_->load(plan_.model, spec_, true, [&] { return !is_wanted(job.number); }))
+	model_->open(plan_.model, shard_spec(model_budget_.stages(), plan_.layout.P, stage, rank, vocab_));
+	trim_memory();  // the files' keys, read and freed: back to the system before the weights take their place
+	if (model_->load_weights([&] { return !is_wanted(job.number); }))
 		return true;
 	model_.reset();
 	return false;
@@ -196,12 +194,11 @@ void ShardSlot::make_runner(const LoadJob &job)
 		compute_device_ = make_device_(*model_);
 	RunnerOptions options{ .device = compute_device_.get() };
 	options.are_rows_given = rows_source(job) == RowsSource::remote;
-	if (plan_.graph_cap >= 0)
-		options.graph_cap = (size_t)plan_.graph_cap;
+	options.graph_cap = plan_.graph_cap.value_or(SIZE_MAX);
 	runner_ = std::make_unique<Runner>(*model_, backend_, options);
 	// A value's name has a byte for the number of its all-reduce in the step, and the head's is the last of them
 	// (protocol/base/names.h).
-	const size_t allreduce_count = runner_->plan()->allreduces.size();
+	const size_t allreduce_count = runner_->plan().allreduces.size();
 	if (plan_.layout.P > 1 && allreduce_count >= protocol::head_allreduce)
 		throw std::runtime_error(std::format(
 			"node: shard {}: {} all-reduces a step: a value's name numbers them 0 to {}, the head's {}",
@@ -230,10 +227,10 @@ void ShardSlot::log_loaded(const LoadJob &job, uint64_t began_at)
 	static constexpr const char *source_names[] = { "nowhere", "here", "remote" };
 	hooks_.log(common::Line("loaded")
 			.put("shard", job.shard)
-			.put("first", spec_.first)
-			.put("last", spec_.last)
-			.put("head_lo", spec_.head_lo)
-			.put("head_hi", spec_.head_hi)
+			.put("first", model_->shard().first)
+			.put("last", model_->shard().last)
+			.put("head_lo", model_->shard().head_lo)
+			.put("head_hi", model_->shard().head_hi)
 			.put("bytes", (uint64_t)model_->w.bytes)
 			.put("rows", source_names[(int)rows_source(job)])
 			.put("s", (double)(device_ns() - began_at) / 1e9)

@@ -32,13 +32,12 @@ import sys
 from multiprocessing import Pool
 
 from . import after_loss, facts, link, recovery, replay, shard_lost, token_time
-from .churn_drawn import HOUR, SNAPSHOT_S, TOKENS, drawn
+from .churn_drawn import HOUR, TOKENS, drawn, snapshot_s
 
 MINUTE = 60
 PULL_S = 8.0  # what the pulls add to a stop on average where nodes to spare are few: of the runs drawn
-# the request later for a node that goes, and for one that is in again on a shard (its weights loaded), another there on
-# its shard all along: measured as what each adds to a token's time, 20 x 16 of 640 nodes, two a shard, each up 1240 s
-# and off 60 s on average (129 tokens of two runs, fitted with the shards left with one node)
+# s later that the request is for a node that goes, and for one that is in again on a shard, another being there all
+# along: fitted to runs of 20 x 16 on 640 nodes, each up 1240 s and off 60 s on average
 GO_S, READY_S = 0.055, 0.084
 
 
@@ -59,9 +58,9 @@ def binom_least(n, p, m):
 @functools.cache
 def more_s(k, there):
     """what a token takes more, `there` of the S k nodes there and every shard filled"""
-    w, rng, got = recovery.World(k), random.Random(3), []
+    cluster, rng, got = recovery.Cluster(k), random.Random(3), []
     for _ in range(20):
-        r = recovery.draw(w, 1 - there / w.N, rng)
+        r = recovery.draw(cluster, 1 - there / cluster.N, rng)
         if r["feasible"] and min(r["on"]):
             got.append(after_loss.share(r["on"], k) * sum(after_loss.more_s(r["on"])))
     return st.mean(got) if got else 0.0
@@ -82,7 +81,7 @@ def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
     enough = binom_least(M, 1 - u, S)
     left = [math.comb(k, j) * math.comb(N - k, M - j) / math.comb(N, M) for j in range(k + 1)]
     # of a shard of j nodes, each there v of the time: how many of its last ones go, in A
-    last = lambda j, v: j * v * (1 - v) ** (j - 1)  # noqa: E731
+    last = lambda j, v: j * v * (1 - v) ** (j - 1)
     emptied = S * (left[0] + sum(left[j] * last(j, 1 - u) for j in range(1, k + 1))) / A
     spare = max(0.0, M * (1 - u) - 1 - S)
     to_spare = [0.0, 0.0] + [left[j] * (j * (1 - u) - 1 + u**j) for j in range(2, k + 1)]
@@ -97,13 +96,13 @@ def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
     slow, parts = 0.0, 64
     for i in range(parts):
         p = (i + 0.5) / parts * n
-        again_s = (snapshot / 2 + SNAPSHOT_S / t_r if snapshot and p > snapshot else p) * t_r
+        again_s = (snapshot / 2 + snapshot_s() / t_r if snapshot and p > snapshot else p) * t_r
         T = (R + again_s) / (1 - t_r / t)
         v = (1 - u) * math.exp(-T / A)
         replaying = S * sum(left[j] * max(0.0, last(j, v) - last(j, 1 - u)) for j in range(1, k + 1)) / A
         slow += math.exp(min(50, rate * (D0 + again_s) + replaying * T / 2)) / parts
     if snapshot:
-        t += SNAPSHOT_S / snapshot
+        t += snapshot_s() / snapshot
     return u, enough, rate, D0, enough * token_s / t / slow
 
 
@@ -142,6 +141,8 @@ VOLUNTEERS = [
 
 
 def cell(a):
+    """One draw of a cell of the tables, as a process of the pool takes it: (what, the cell, drawn()'s); None in place
+    of the draw where too few nodes are there"""
     what, (k, X, up, off), token, seed = a
     M, u = facts.layout()[2] * k - X, off / (up + off)
     if binom_least(M, 1 - u, facts.layout()[2] + 1) < 0.5:
@@ -151,6 +152,7 @@ def cell(a):
 
 
 def tables(draws=16, jobs=8):
+    """Prints each cell of the write-up's tables: the medians of so many draws"""
     t, core = token_time.MEASURED_DEFAULT_S, token_time.MEASURED_CORE_S
     work = [("default", c, t) for c in WHOLE + HALF + MOST + VOLUNTEERS] + [("core", c, core) for c in CORE]
     got = {}

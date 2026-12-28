@@ -1,6 +1,5 @@
 """The emulator's checks (uv run -m emulator.validate): each figure from the newest full run of its check,
-runs/emulator/<check>-*/ (or, for the older runs, runs/stage0/ under the old names), its summary.json and the nodes' raw
-output."""
+runs/emulator/<check>-*/ or runs/stage0/<its name there>-*/, its summary.json and the nodes' raw output."""
 import json
 import sys
 
@@ -8,6 +7,10 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 
 from common import ROOT
+from common.ranges import parse_list
+from emulator.host.this_host import CCD0
+from emulator.validate.common import hist_merge
+from emulator.validate.network import LOADS, mesh_tag, mesh_wall_s
 from experiments.figures.style import INK2, MARK, S, end_label, end_labels, footer, log2_axis, save
 
 RUNS, OLD_RUNS = ROOT / "runs" / "emulator", ROOT / "runs" / "stage0"
@@ -16,8 +19,7 @@ OLD_NAMES = {"isolation": "cgroup", "cpu": "v1", "scheduling": "v2", "bandwidth"
 
 
 def latest(check):
-    """the newest full run of an emulator check: runs/emulator/<check>-*, or before 12-08
-    runs/stage0/<its old name>-* (the run names end in the time, so they sort)"""
+    """the directory of the newest full run of an emulator check (the run names end in the time, so they sort)"""
     dirs = [d for base, name in ((RUNS, check), (OLD_RUNS, OLD_NAMES.get(check, check)))
             for d in base.glob(f"{name}-*")]
     full = sorted((d for d in dirs if "(quick)" not in (d / "summary.txt").read_text().splitlines()[0]),
@@ -140,25 +142,18 @@ def fig_cache():
     save(fig, "memory_l3")
 
 
-LOADS = (5, 25, 65)     # the all-to-all runs' loads, % of a node's uplink (emulator/validate/network.py)
-
-
 def mesh_hist(run_dir, load, key):
-    b, n = {}, 0
-    for p in sorted(run_dir.glob(f"mesh-{load}.*.out")):
-        h = json.loads(p.read_text().strip().splitlines()[-1])[key]
-        for us, c in h["b"]:
-            b[us] = b.get(us, 0) + c
-        n += h["count"]
-    return b, n
+    """the nodes' histograms of the run at that load (emulator/validate/network.py), as one"""
+    return hist_merge(json.loads(p.read_text().strip().splitlines()[-1])[key]
+                      for p in run_dir.glob(f"{mesh_tag(load)}.*.out"))
 
 
-def cdf(ax, b, n, f, color, label):
+def cdf(ax, hist, f, color, label):
     xs, ys, acc = [], [], 0
-    for us in sorted(b):
-        acc += b[us]
+    for us, count in sorted(hist["b"].items()):
+        acc += count
         xs.append((us + 0.5) / f)
-        ys.append(acc / n)
+        ys.append(acc / hist["count"])
     ax.plot(xs, ys, color=color, label=label)
 
 
@@ -167,8 +162,7 @@ def fig_network():
     e = summary("network")["mesh"]["expected_us"][1]
     fig, ax = plt.subplots(1, 1, figsize=(6, 4.2))
     for c, load in zip(S, LOADS, strict=False):
-        b, n = mesh_hist(d, load, "kernel")
-        cdf(ax, b, n, 1, c, f"{load}% of a link up")
+        cdf(ax, mesh_hist(d, load, "kernel"), 1, c, f"{load:.0%} of a link up")
     ax.axvline(e, color=INK2, lw=1)
     ax.text(e * 0.985, 0.5, "expected", fontsize=9, color=INK2, ha="right", va="center")
     ax.set_xlim(e * 0.8, e * 1.6)
@@ -182,11 +176,10 @@ def fig_network():
     save(fig, "network_latency")
 
 
-def network_cpu(row, f, cpus=16):
-    """Our nodes' kernel time plus softirq, as a share of CCD 0 per wall second. The wall window
-    of a run is its traffic (sent / msgs_per_s emulated seconds, x f) plus the 2 s lead-in and the
-    0.3 s drain; /proc/stat's system column is left out because it includes other users."""
-    wall = row["sent"] / row["msgs_per_s"] * f + 2.3
+def network_cpu(row, oneway_us, f):
+    """Our nodes' kernel time plus softirq, as a share of CCD 0 per wall second. /proc/stat's system column is left out
+    because it includes other users."""
+    wall, cpus = mesh_wall_s(row, oneway_us, f), len(parse_list(CCD0))
     return (row["node_cpu_s"]["system_usec"] / wall / cpus + row["host_cpu"]["softirq"]) * 100
 
 
@@ -197,19 +190,18 @@ def fig_dilation():
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 4.2))
     e = s6["mesh"]["expected_us"][1]
     for c, (dd, ff, name) in zip(S, ((d1, 1, "f = 1"), (d6, f, f"f = {f:g}")), strict=False):
-        bb, n = mesh_hist(dd, LOADS[-1], "kernel")
-        cdf(a, bb, n, ff, c, name)
+        cdf(a, mesh_hist(dd, LOADS[-1], "kernel"), ff, c, name)
     a.axvline(e, color=INK2, lw=1)
     a.text(e * 0.985, 0.5, "expected", fontsize=9, color=INK2, ha="right", va="center")
     a.set_xlim(e * 0.8, e * 1.6)
     a.set_ylim(0, 1.01)
     a.set_xlabel("one-way delay (µs, emulated)")
     a.set_ylabel("CDF")
-    a.set_title(f"delay at {LOADS[-1]}% of a link up")
+    a.set_title(f"delay at {LOADS[-1]:.0%} of a link up")
     a.legend(loc="lower right", fontsize=9)
 
     for c, (s, ff, name) in zip(S, ((s1, 1, "f = 1"), (s6, f, f"f = {f:g}")), strict=False):
-        pts = [(r["msgs_per_s"], network_cpu(r, ff)) for r in s["mesh"]["runs"]]
+        pts = [(r["msgs_per_s"], network_cpu(r, s["mesh"]["expected_us"][1], ff)) for r in s["mesh"]["runs"]]
         xs, ys = zip(*pts, strict=False)
         b.plot(xs, ys, color=c, label=name, **MARK)
         end_label(b, xs[-1], ys[-1], f"{ys[-1]:.1f}%")

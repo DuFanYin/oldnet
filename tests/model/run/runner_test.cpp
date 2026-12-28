@@ -91,8 +91,9 @@ TEST(runner_waits_for_its_device_before_anything_leaves)
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
-	CHECK(model.load(tiny.path, ShardSpec{ 1, 1, 0, TinyModel::vocab, 2, 0, {} }, true));
-	const std::vector<float> hidden((size_t)stage_output_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
+	CHECK(model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
+	const std::vector<float> hidden(
+		(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P), 0.01f);
 	Noted noted;
 	NotedDevice device(noted);
 	NotedCommunicator others(noted);

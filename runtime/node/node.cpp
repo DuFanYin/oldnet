@@ -25,7 +25,6 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <memory>
@@ -36,6 +35,7 @@
 #include <string>
 #include <utility>
 
+#include "common/file_descriptor.h"
 #include "common/line.h"
 #include "device/clock.h"
 #include "protocol/node/node.h"
@@ -48,6 +48,7 @@
 #include "runtime/node/disk_storage.h"
 #include "runtime/node/storage_thread.h"
 #include "runtime/node/trim_memory.h"
+#include "runtime/options.h"
 #include "runtime/process.h"
 #include "runtime/run_plan.h"
 #include "runtime/udp_network.h"
@@ -96,7 +97,7 @@ public:
 	void check(const Node &node, const RealCompute &compute, size_t waiting_datagram_bytes)
 	{
 		char text[128];
-		const ssize_t size = statm_ >= 0 ? pread(statm_, text, sizeof(text) - 1, 0) : -1;
+		const ssize_t size = statm_.is_open() ? pread(statm_.number(), text, sizeof(text) - 1, 0) : -1;
 		if (size <= 0)
 			return;
 		text[size] = 0;
@@ -121,7 +122,7 @@ public:
 	}
 
 private:
-	const int statm_ = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+	const common::FileDescriptor statm_{ open("/proc/self/statm", O_RDONLY | O_CLOEXEC) };
 	uint64_t logged_ = 0;  // resident bytes, in the last line
 };
 
@@ -142,17 +143,18 @@ std::string budget_line(const planning::NodeBudget &node, uint64_t memory)
 
 // Logs the node's budget. Throws if the node cannot run by it: if a node of the plan does not fit its device, if the
 // plan says other than its budget settles, or if this host does not give the node's socket its buffers.
-void check_budget(const RunPlan &plan, int id, const ModelBudget &budget)
+void check_budget(const RunPlan &plan, int id, const ModelBudget &model_budget)
 {
+	const planning::Budget &budget = model_budget.budget;
 	const planning::KindBudget &kind = budget.kind_of(id);
 	const int stage = plan.layout.stage(plan.layout.home_shard(id));
 	log_own(budget_line(budget.node.at((size_t)stage), kind.memory));
 	if (const std::string why = budget.refusal(); !why.empty())
 		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
-	if (const std::optional<std::string> why = difference_from_plan(plan, budget))
+	if (const std::optional<std::string> why = difference_from_plan(plan, model_budget))
 		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, *why));
-	if (const std::string why = host_buffers_refusal(kind.udp); !why.empty())
-		throw std::runtime_error(std::format("node {}: {}", id, why));
+	if (const auto has_buffers = check_host_buffers(kind.udp); !has_buffers)
+		throw std::runtime_error(std::format("node {}: {}", id, has_buffers.error()));
 }
 
 // The process again from its first line: the same program, given the same, in this process's place. Its threads end
@@ -244,9 +246,8 @@ void NodeProcess::start()
 			[this, answer = std::move(answer)]() mutable { node_.input(device_ns(), std::move(answer)); });
 	},
 		.read_rows =
-			[this](int stage, int token_count, const std::vector<int32_t> &tokens, std::vector<char> &out,
-				uint64_t &rows) {
-		return compute_.shard_slot().read_rows(stage, token_count, tokens, out, rows);
+			[this](int stage, int token_count, const std::vector<int32_t> &tokens) {
+		return compute_.shard_slot().read_rows(stage, token_count, tokens);
 	},
 		.restart = [this] { restart_process(argv_); },
 	});
@@ -362,41 +363,37 @@ void NodeProcess::log_counts()
 	log_own(compute_.counts_line());
 }
 
-}  // namespace
-
-}  // namespace runtime
-
-using namespace runtime;
-
-int main(int argc, char **argv)
-try {
-	std::string plan_path;
-	int id = -1;
-	for (int i = 1; i + 1 < argc; i += 2) {
-		const std::string option = argv[i];
-		if (option == "--plan")
-			plan_path = argv[i + 1];
-		else if (option == "--id")
-			id = atoi(argv[i + 1]);
-		else
-			throw std::invalid_argument("usage: compute-node --plan <file> --id <n>");
-	}
+// The program. Returns its exit status.
+int run_node(int argc, char **argv)
+{
+	const Options options(argc, argv, { "--plan", "--id" });
+	const std::string plan_path = options.text("--plan");
+	const int id = options.number("--id", -1);
 	if (plan_path.empty() || id < 0)
 		throw std::invalid_argument("usage: compute-node --plan <file> --id <n>");
 	set_up_signals();
 	tight_malloc();
 	set_log_owner(std::format("node {}: ", id));
 	const RunPlan plan = read_plan(plan_path);
-	const ModelBudget budget = plan_budget(plan);
+	const ModelBudget model_budget = plan_budget(plan);
 	if (!plan.layout.is_node(id))
 		throw std::invalid_argument(std::format("node {}: the plan has {} nodes", id, plan.layout.N));
 	device::dilate(plan.log_t0, plan.dilation);  // before any thread, and before the clock is read for the run
 	if (plan.log_t0)
 		set_log_origin(plan.log_t0);
-	check_budget(plan, id, budget);
-	NodeProcess process(plan, id, budget.kind_of(id).udp, argv);
+	check_budget(plan, id, model_budget);
+	NodeProcess process(plan, id, model_budget.budget.kind_of(id).udp, argv);
 	process.run();
 	return 0;
+}
+
+}  // namespace
+
+}  // namespace runtime
+
+int main(int argc, char **argv)
+try {
+	return runtime::run_node(argc, argv);
 } catch (const std::exception &e) {
 	std::println(stderr, "{}", e.what());
 	return 1;

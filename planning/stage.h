@@ -3,6 +3,7 @@
 // while it loads, the loader's buffers. The tables are in its storage.
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "planning/model_data.h"
@@ -36,9 +37,9 @@ uint64_t scratch_bytes(const ModelData &data, int first_layer, int end_layer);
 
 // The page tables of a process that maps `mapped` bytes: 8 bytes for each page of 4 KiB, and 72 KiB besides.
 inline uint64_t page_tables(uint64_t mapped) { return mapped / 512 + (72u << 10); }
-// graph_cap: the most bytes that the graphs kept for a KV cache may take (UINT64_MAX: no cap). It is the plan's, not
-// the model's.
-StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, uint64_t graph_cap = UINT64_MAX);
+// graph_cap: the most bytes that the graphs kept for a KV cache may take (none: no cap). It is the plan's, not the
+// model's.
+StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, std::optional<uint64_t> graph_cap = {});
 
 // What a node takes besides the items of StageCost, in bytes (planning/budget.h). per_layer: the values it keeps for
 // each layer while it runs. ple: the values of the PLE layer's own all-reduce. running, loading: everything else in
@@ -64,6 +65,6 @@ double allreduces_ms(const ModelData &data, int layer, const Speeds &speeds);
 // - the most even reads;
 // - the last stage that begins earliest, then the stage before it, and so on.
 std::vector<int> divide_layers(const ModelData &data, int G, const MemoryOverhead &overhead, const Speeds &speeds,
-	uint64_t graph_cap = UINT64_MAX, uint64_t memory = 0);
+	std::optional<uint64_t> graph_cap = {}, uint64_t memory = 0);
 
 }  // namespace planning

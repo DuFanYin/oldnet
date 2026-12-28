@@ -11,6 +11,8 @@
 #include <cstring>
 #include <ctime>
 
+#include "common/file_descriptor.h"
+
 namespace device {
 
 // The calling thread's CPU time (user and system), ns.
@@ -29,53 +31,34 @@ public:
 	struct Reading {
 		uint64_t instructions = 0, cycles = 0;
 	};
-	ThreadCounters()
-	{
-		instructions_.open(PERF_COUNT_HW_INSTRUCTIONS);
-		cycles_.open(PERF_COUNT_HW_CPU_CYCLES);
-	}
-	~ThreadCounters()
-	{
-		instructions_.close();
-		cycles_.close();
-	}
-	ThreadCounters(const ThreadCounters &) = delete;
-	ThreadCounters &operator=(const ThreadCounters &) = delete;
-	bool can_count_instructions_and_cycles() const { return instructions_.fd >= 0 && cycles_.fd >= 0; }
-	bool can_count_instructions() const { return instructions_.fd >= 0; }
-	Reading read() const { return { instructions_.read(), cycles_.read() }; }
-	uint64_t instructions() const { return instructions_.read(); }
+	bool can_count_instructions_and_cycles() const { return instructions_.is_open() && cycles_.is_open(); }
+	bool can_count_instructions() const { return instructions_.is_open(); }
+	Reading read() const { return { count_of(instructions_), count_of(cycles_) }; }
+	uint64_t instructions() const { return count_of(instructions_); }
 
 private:
-	struct Counter {
-		int fd = -1;
-		void open(uint64_t config)
-		{
-			perf_event_attr attributes;
-			memset(&attributes, 0, sizeof(attributes));
-			attributes.size = sizeof(attributes);
-			attributes.type = PERF_TYPE_HARDWARE;
-			attributes.config = config;
-			attributes.exclude_kernel = 1;
-			attributes.exclude_hv = 1;
-			fd = (int)syscall(SYS_perf_event_open, &attributes, 0, -1, -1, 0);
-		}
-		void close()
-		{
-			if (fd >= 0)
-				::close(fd);
-			fd = -1;
-		}
-		// By a system call: a read in user mode (rdpmc) counts some instructions more when the host is busy.
-		uint64_t read() const
-		{
-			uint64_t count = 0;
-			if (fd < 0 || ::read(fd, &count, sizeof(count)) != (ssize_t)sizeof(count))
-				return 0;
-			return count;
-		}
-	};
-	Counter instructions_, cycles_;
+	// A counter of the calling thread's. Not open: the host does not give it.
+	static common::FileDescriptor open_counter(uint64_t config)
+	{
+		perf_event_attr attributes;
+		memset(&attributes, 0, sizeof(attributes));
+		attributes.size = sizeof(attributes);
+		attributes.type = PERF_TYPE_HARDWARE;
+		attributes.config = config;
+		attributes.exclude_kernel = 1;
+		attributes.exclude_hv = 1;
+		return common::FileDescriptor((int)syscall(SYS_perf_event_open, &attributes, 0, -1, -1, 0));
+	}
+	// By a system call: a read in user mode (rdpmc) counts some instructions more when the host is busy.
+	static uint64_t count_of(const common::FileDescriptor &counter)
+	{
+		uint64_t count = 0;
+		if (!counter.is_open() || ::read(counter.number(), &count, sizeof(count)) != (ssize_t)sizeof(count))
+			return 0;
+		return count;
+	}
+	const common::FileDescriptor instructions_ = open_counter(PERF_COUNT_HW_INSTRUCTIONS);
+	const common::FileDescriptor cycles_ = open_counter(PERF_COUNT_HW_CPU_CYCLES);
 };
 
 // The calling thread's, opened at its first use and closed when it ends.

@@ -35,8 +35,8 @@ def main():
     n = int(facts.plan().settings["n_ctx"])
     facts.print_heading(f"{G} stages; {n} positions at the most")
     for g, stage in enumerate(facts.plan().stages):
-        cache = (bytes_at(g, n) - FILE_HEADER - TOKEN * n) / 2**20
-        assert abs(cache - stage["kv_cache"]) < 0.02, f"stage {g}: {cache:.2f} MiB, the plan says {stage['kv_cache']}"
+        cache = bytes_at(g, n) - FILE_HEADER - TOKEN * n
+        assert abs(cache - stage["kv_cache"]) < 0.02 * 2**20, f"stage {g}: {cache}, the plan says {stage['kv_cache']}"
     for name, g in (("stage0", 0), ("odd", 1), ("even", 2)):
         whole, each = of_stage(g)
         facts.say(f"{name}_bytes", f"{whole}+{each}n")

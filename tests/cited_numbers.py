@@ -9,8 +9,8 @@ where it is kept beside this repository, the same as cited.tsv.
 
 The write-up is any Markdown under the main checkout that marks a number as cited: 6.51<!--token_time.default_k1_s-->,
 the mark, which does not show, right behind the number; where a value has several, which of them:
-<!--churn.pace_half_tenth_hundredth_800_h#2-->. The number is the cited one to the digits it is written with. It is no part of this repository:
-where there is none, none is looked at. An archive's numbers are as they were.
+<!--churn.pace_half_tenth_hundredth_800_h#2-->. The number is the cited one to the digits it is written with. It is no
+part of this repository: where there is none, none is looked at. An archive's numbers are as they were.
 
 Run from anywhere inside the container, the build made (build/ at the root, or $OLDNET_BUILD).
 """
@@ -113,11 +113,15 @@ def cited_value(cited, module, key, which):
     return (float(numbers[i - 1]), "") if 1 <= i <= len(numbers) else (None, f"{module}.{key} is {value}")
 
 
+def place(path, text, m):
+    """where in a file a match is"""
+    return f"{path.name}:{text.count(chr(10), 0, m.start()) + 1}"
+
+
 def written(cited, fix=False):
     """what the write-up says other than cited, and how many numbers it marks"""
     wrong, n = [], 0
     for path, text in write_up():
-        at = lambda m, text=text, path=path: f"{path.name}:{text.count(chr(10), 0, m.start()) + 1}"  # noqa: E731
         numbered, out, end = set(), [], 0
         for m in MARKED.finditer(text):
             n += 1
@@ -125,17 +129,17 @@ def written(cited, fix=False):
             number, power, _, module, key, which = m.groups()
             v, why = cited_value(cited, module, key, which)
             if v is None:
-                wrong.append(f"{at(m)}: {why}")
+                wrong.append(f"{place(path, text, m)}: {why}")
                 continue
             v /= 10 ** int(power.translate(SUPERSCRIPT)) if power else 1
             digits = len(number.partition(".")[2])
             if abs(v - float(number.replace(",", ""))) > 0.5 * 10**-digits * (1 + 1e-9):
-                wrong.append(f"{at(m)}: {number}, {module}.{key} is {cited[module][key]}")
+                wrong.append(f"{place(path, text, m)}: {number}, {module}.{key} is {cited[module][key]}")
                 out += [text[end : m.start()], f"{v:,.{digits}f}" if "," in number else f"{v:.{digits}f}"]
                 end = m.start() + len(number)
         for m in MARK.finditer(text):
             if m.end() not in numbered:
-                wrong.append(f"{at(m)}: {m[0]} with no number before it")
+                wrong.append(f"{place(path, text, m)}: {m[0]} with no number before it")
         if fix and out:
             path.write_text("".join(out) + text[end:])
     return wrong, n

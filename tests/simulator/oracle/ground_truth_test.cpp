@@ -28,7 +28,7 @@ TEST(ground_truth_follows_a_request_as_it_is_computed)
 	const GroundTruth truth(*sim);
 	CHECK(truth.connected_nodes().empty());  // no node has started
 	sim->run_until(500000000ULL);
-	CHECK(truth.connected_nodes().size() == 22, std::format("{} nodes", truth.connected_nodes().size()));
+	CHECK_EQ(truth.connected_nodes().size(), 22);
 	CHECK(!truth.is_known_to(1, truth.connected_nodes()) &&
 			truth.last_step_replayable(1, truth.connected_nodes()) == no_step,
 		std::format("step {}", truth.last_step_replayable(1, truth.connected_nodes())));
@@ -41,23 +41,29 @@ TEST(ground_truth_follows_a_request_as_it_is_computed)
 	sim->run_until(12000000000ULL);
 	const std::vector<int> all = truth.connected_nodes();
 	// Node 21 is the third on shard 3, with nodes 3 and 12.
-	CHECK(truth.loaded_shard(21) == 3 && truth.current_shard(21) == 3 && truth.loaded_shard(3) == 3 &&
-		truth.loaded_shard(12) == 3 && truth.loaded_shard(13) == 4 && truth.current_shard(13) == 4);
+	CHECK_EQ(truth.loaded_shard(21), 3);
+	CHECK_EQ(truth.current_shard(21), 3);
+	CHECK_EQ(truth.loaded_shard(3), 3);
+	CHECK_EQ(truth.loaded_shard(12), 3);
+	CHECK_EQ(truth.loaded_shard(13), 4);
+	CHECK_EQ(truth.current_shard(13), 4);
 	const int32_t token_count = (int32_t)sim->process_of_request(1)->tokens().tokens.size(),
 		      last_step = truth.last_produced_step(1, all);
 	CHECK(all.size() == 22 && truth.is_known_to(1, all) && token_count > 3 && last_step >= token_count + 1 &&
 			last_step <= token_count + 3,
 		std::format("step {}, {} tokens", last_step, token_count));
-	CHECK(truth.kv_cache_step(4, 1) >= last_step - 1 && truth.kv_cache_step(4, 2) == before_first_step);
+	CHECK(truth.kv_cache_step(4, 1) >= last_step - 1);
+	CHECK_EQ(truth.kv_cache_step(4, 2), before_first_step);
 	// Without the last stage's nodes, the others' tokens show the steps made. The last stage's nodes alone show
 	// them too. No nodes show nothing.
 	std::vector<int> others;
 	for (int node : all)
 		if (node % 9 < 6)
 			others.push_back(node);
-	CHECK(truth.is_known_to(1, others) && truth.last_step_replayable(1, others) <= last_step &&
-		truth.last_step_replayable(1, { 6, 7, 8 }) >= last_step - 1);
-	CHECK(truth.last_step_replayable(1, {}) == no_step);
+	CHECK(truth.is_known_to(1, others));
+	CHECK(truth.last_step_replayable(1, others) <= last_step);
+	CHECK(truth.last_step_replayable(1, { 6, 7, 8 }) >= last_step - 1);
+	CHECK_EQ(truth.last_step_replayable(1, {}), no_step);
 }
 
 // Only one node counts here, on the last stage.
@@ -73,15 +79,16 @@ TEST(ground_truth_finds_the_last_step_from_each_source_alone)
 	auto stage_log = storage.logs.extract(LogId{ request_1, 2 });
 	std::erase_if(storage.logs.at(header_log_id(request_1)),
 		[](const auto &value) { return value.first.kind != ValueKind::request; });
-	CHECK(step > 5 && truth.last_produced_step(1, { 6 }) == step);
+	CHECK(step > 5);
+	CHECK_EQ(truth.last_produced_step(1, { 6 }), step);
 	node.compute.kv_caches.clear();
-	CHECK(truth.last_produced_step(1, { 6 }) == before_first_step);
-	CHECK(truth.last_step_replayable(1, { 6 }) == before_first_step);
+	CHECK_EQ(truth.last_produced_step(1, { 6 }), before_first_step);
+	CHECK_EQ(truth.last_step_replayable(1, { 6 }), before_first_step);
 	storage.logs.insert(std::move(stage_log));
-	CHECK(truth.last_produced_step(1, { 6 }) == before_first_step);
+	CHECK_EQ(truth.last_produced_step(1, { 6 }), before_first_step);
 	CHECK(truth.last_step_replayable(1, { 6 }) >= step - 1);
 	storage.unwritten_logs[header_log_id(request_1)][token_name(request_1, 5)] = {};
-	CHECK(truth.last_produced_step(1, { 6 }) == 5);
+	CHECK_EQ(truth.last_produced_step(1, { 6 }), 5);
 }
 
 TEST(ground_truth_connects_nodes_by_cuts_and_stops)
@@ -89,24 +96,27 @@ TEST(ground_truth_connects_nodes_by_cuts_and_stops)
 	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
 	const GroundTruth truth(*sim);
 	sim->run_until(1000000000ULL);
-	CHECK(truth.connected_nodes().size() == 22 && truth.is_connected_to(22, truth.connected_nodes()));
+	CHECK_EQ(truth.connected_nodes().size(), 22);
+	CHECK(truth.is_connected_to(22, truth.connected_nodes()));
 	const int half_cut = sim->add_cut({ 0, 1, 2, 3, 22 }, {});
-	CHECK(truth.connected_nodes().size() == 18 && truth.connected_nodes().front() == 4 &&
-		!truth.is_connected_to(22, truth.connected_nodes()) && truth.is_connected_to(22, { 0, 1 }));
+	CHECK_EQ(truth.connected_nodes().size(), 18);
+	CHECK_EQ(truth.connected_nodes().front(), 4);
+	CHECK(!truth.is_connected_to(22, truth.connected_nodes()));
+	CHECK(truth.is_connected_to(22, { 0, 1 }));
 	sim->remove_cut(half_cut);
 	sim->stop(5);
-	CHECK(truth.connected_nodes().size() == 21);
+	CHECK_EQ(truth.connected_nodes().size(), 21);
 	sim->resume(5);
 	const int pair_cut = sim->add_cut({ 0 }, { 1 });
 	CHECK(truth.connected_nodes().empty());
 	sim->stop(1);
-	CHECK(truth.connected_nodes().size() == 21);
+	CHECK_EQ(truth.connected_nodes().size(), 21);
 	sim->resume(1);
 	sim->remove_cut(pair_cut);
 	const int one_way_cut = sim->add_cut({ 0 }, { 1 }, { .is_oneway = true });
 	CHECK(truth.connected_nodes().empty());
 	sim->remove_cut(one_way_cut);
-	CHECK(truth.connected_nodes().size() == 22);
+	CHECK_EQ(truth.connected_nodes().size(), 22);
 }
 
 TEST(ground_truth_connects_only_what_reaches_each_other_both_ways)
@@ -128,10 +138,12 @@ TEST(ground_truth_next_request_lasts_until_a_node_has_every_token)
 	const std::unique_ptr<SimulatedCluster> sim = cluster(4);
 	const GroundTruth truth(*sim);
 	sim->run_until(500000000ULL);
-	CHECK(truth.request_to_compute(truth.connected_nodes()) == 0 && !truth.is_open_on(0, 1) &&
-		!truth.is_ended_on(0, 1));
+	CHECK_EQ(truth.request_to_compute(truth.connected_nodes()), 0);
+	CHECK(!truth.is_open_on(0, 1));
+	CHECK(!truth.is_ended_on(0, 1));
 	sim->run_until(60000000000ULL, [&] { return truth.request_to_compute(truth.connected_nodes()) != 0; });
-	CHECK(truth.request_to_compute(truth.connected_nodes()) == 1 && truth.is_known_to(1, truth.connected_nodes()));
+	CHECK_EQ(truth.request_to_compute(truth.connected_nodes()), 1);
+	CHECK(truth.is_known_to(1, truth.connected_nodes()));
 	sim->run_until(60000000000ULL, [&] { return truth.request_to_compute(truth.connected_nodes()) == 0; });
 	for (int node : truth.connected_nodes())
 		CHECK(truth.is_open_on(node, 1) && !truth.is_ended_on(node, 1), std::format("node {}", node));
@@ -161,13 +173,13 @@ TEST(ground_truth_next_request_goes_by_the_latest_mark_in_any_storage)
 	};
 	set_mark(0, { .request = request_1, .first_token_step = 2, .n_gen = 40 });
 	set_mark(1, { .request = request_2, .first_token_step = 2, .n_gen = 40 });
-	CHECK(truth.request_to_compute({ 0 }) == 1);
-	CHECK(truth.request_to_compute({ 0, 1 }) == 2);
-	CHECK(truth.request_to_compute({ 1, 0 }) == 2);
+	CHECK_EQ(truth.request_to_compute({ 0 }), 1);
+	CHECK_EQ(truth.request_to_compute({ 0, 1 }), 2);
+	CHECK_EQ(truth.request_to_compute({ 1, 0 }), 2);
 	set_mark(0, { .request = request_2 });
-	CHECK(truth.request_to_compute({ 0 }) == 0);
-	CHECK(truth.request_to_compute({ 0, 1 }) == 2);
-	CHECK(truth.request_to_compute({ 1, 0 }) == 2);
+	CHECK_EQ(truth.request_to_compute({ 0 }), 0);
+	CHECK_EQ(truth.request_to_compute({ 0, 1 }), 2);
+	CHECK_EQ(truth.request_to_compute({ 1, 0 }), 2);
 }
 
 }  // namespace simulator

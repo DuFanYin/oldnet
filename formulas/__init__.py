@@ -6,7 +6,7 @@ build made (build/):
                                          shard_lost, recovery, ideal_time, chosen, churn, snapshot, example
 
 Each fact comes from where it is kept (facts.py): the layout's profile and the model's data (simulator/profiles/),
-the device's and the network's spec (model-info --device), the plan (plan, of planning/), the survival odds
+the device's and the network's spec (device-info --device), the plan (plan, of planning/), the survival odds
 (survival-odds); what a program computes is taken of it, and where a section reckons the same number by its formula
 it asserts the two agree. A number is reckoned in one place, and every other section takes it of there. A number
 measured, not reckoned, is a named constant of the section it belongs to (a token's time: token_time). cited.tsv

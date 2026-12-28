@@ -3,11 +3,11 @@
 #include <format>
 #include <functional>
 #include <iterator>
-#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -33,21 +33,28 @@ struct FaultTargets {
 	bool is_empty() const { return named.empty() && is_all_named(); }
 };
 
-// Times in seconds, from the start of the run or from a moment.
+struct FaultSides {
+	FaultTargets first = {};   // NODES, or the first SET of a cut
+	FaultTargets second = {};  // of a cut (none: everything else)
+};
+
+struct FaultMoment {
+	DecisionPoint point;
+	int nth = 1;  // which occurrence, from 1
+};
+
+// Times in seconds, from the start of the run or from the moment.
 struct FaultInterval {
-	std::optional<DecisionPoint> moment;
-	int nth = 1;  // which occurrence of the moment, from 1
+	std::optional<FaultMoment> moment = {};
 	double begins_s = 0;
-	double ends_s = -1;
-	bool has_end = false;
+	std::optional<double> ends_s = {};
 };
 
 struct Fault {
 	std::string spec;
 	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, hang, forget, unread, cut, oneway };
 	Kind kind = kill;
-	FaultTargets first_side = {};   // NODES, or the first SET of a cut
-	FaultTargets second_side = {};  // of a cut (none: everything else)
+	FaultSides sides = {};
 	FaultInterval when = {};
 	bool is_feasible_only = false;  // NODES/feasible
 
@@ -55,7 +62,7 @@ struct Fault {
 	// The node is off or stopped until the fault ends.
 	bool is_absence() const { return kind == restart || kind == wipe || kind == stop || kind == freeze; }
 	// An absence must have an end, a cut may have one, no other fault has one.
-	bool has_a_valid_end() const { return is_cut() || when.has_end == is_absence(); }
+	bool has_a_valid_end() const { return is_cut() || when.ends_s.has_value() == is_absence(); }
 	LossKind loss() const
 	{
 		switch (kind) {
@@ -70,7 +77,7 @@ struct Fault {
 	}
 };
 
-// ---- parsing (nullopt, false, an error: not a valid fault)
+// ---- parsing (nullopt, an error: not a valid fault)
 
 template <class Number> struct NumberPair {
 	Number first{};
@@ -88,12 +95,20 @@ template <class Number> std::optional<NumberPair<Number>> number_pair(const std:
 	return std::nullopt;
 }
 
-bool parse_item(const SimulatedCluster &cluster, const std::string &item, const std::optional<DecisionPoint> &moment,
+// Whether nodes can be named so by this moment (faults.h).
+bool is_name_at(const FaultMoment &moment, std::string_view name)
+{
+	if (name == "self")
+		return moment.point.is_of_a_node();
+	return name == "mate" || name == "mates" || name == "holder" || name == "holders";
+}
+
+// Adds one item of a SET to the targets. False: the item is not valid.
+bool add_item(const SimulatedCluster &cluster, const std::string &item, const std::optional<FaultMoment> &moment,
 	FaultTargets &targets)
 {
-	static const std::set<std::string> aimed_names{ "mate", "mates", "holder", "holders" };
 	const int first_requester = cluster.env.layout.N;
-	if (moment && (aimed_names.contains(item) || (item == "self" && moment->is_of_a_node()))) {
+	if (moment && is_name_at(*moment, item)) {
 		targets.aimed.insert(item);
 		return true;
 	}
@@ -132,13 +147,13 @@ bool parse_item(const SimulatedCluster &cluster, const std::string &item, const 
 	}
 }
 
-std::optional<FaultTargets> parse_whom(
-	const SimulatedCluster &cluster, const std::string &text, const std::optional<DecisionPoint> &moment)
+std::optional<FaultTargets> parse_set(
+	const SimulatedCluster &cluster, const std::string &text, const std::optional<FaultMoment> &moment)
 {
 	FaultTargets targets;
 	for (size_t begin = 0; begin <= text.size();) {
 		const size_t end = std::min(text.find(',', begin), text.size());
-		if (!parse_item(cluster, text.substr(begin, end - begin), moment, targets))
+		if (!add_item(cluster, text.substr(begin, end - begin), moment, targets))
 			return std::nullopt;
 		begin = end + 1;
 	}
@@ -148,88 +163,99 @@ std::optional<FaultTargets> parse_whom(
 }
 
 // "after-leave" or "after-leave#2".
-bool parse_moment(const std::string &text, FaultInterval &interval)
+std::optional<FaultMoment> parse_moment(const std::string &text)
 {
-	const size_t count = text.find('#');
-	interval.moment = Moment::parse_moment_name(text.substr(0, count));
-	if (!interval.moment)
-		return false;
-	if (count == std::string::npos)
-		return true;
-	const std::optional<int> nth = protocol::parse_number<int>(text.substr(count + 1));
-	interval.nth = nth.value_or(0);
-	return interval.nth >= 1;
+	const size_t separator = text.find('#');
+	const std::optional<DecisionPoint> point = Moment::parse_moment_name(text.substr(0, separator));
+	const std::optional<int> nth =
+		separator == std::string::npos ? 1 : protocol::parse_number<int>(text.substr(separator + 1));
+	if (!point || !nth || *nth < 1)
+		return std::nullopt;
+	return FaultMoment{ .point = *point, .nth = *nth };
 }
 
 // T or T1-T2.
-bool parse_times(const std::string &text, FaultInterval &interval)
+std::optional<FaultInterval> parse_times(const std::string &text)
 {
+	FaultInterval interval;
 	if (const std::optional<double> begins_s = protocol::parse_number<double>(text)) {
 		interval.begins_s = *begins_s;
-		return interval.begins_s >= 0;
+	} else if (const std::optional<NumberPair<double>> times = number_pair<double>(text)) {
+		interval.begins_s = times->first;
+		interval.ends_s = times->last;
+	} else {
+		return std::nullopt;
 	}
-	const std::optional<NumberPair<double>> times = number_pair<double>(text);
-	if (!times)
-		return false;
-	interval.begins_s = times->first;
-	interval.ends_s = times->last;
-	interval.has_end = true;
-	return interval.begins_s >= 0 && interval.ends_s > interval.begins_s;
+	const bool is_in_order = !interval.ends_s || *interval.ends_s > interval.begins_s;
+	return interval.begins_s >= 0 && is_in_order ? std::optional(interval) : std::nullopt;
 }
 
 std::optional<FaultInterval> parse_when(const std::string &text)
 {
-	FaultInterval interval;
-	std::string times = text;
 	const bool is_aimed = text.starts_with("before-") || text.starts_with("after-");
-	if (is_aimed) {
-		const size_t separator = text.find('+');
-		if (!parse_moment(text.substr(0, separator), interval))
-			return std::nullopt;
-		if (separator == std::string::npos)
-			return interval;
-		times = text.substr(separator + 1);
-	}
-	return parse_times(times, interval) ? std::optional(interval) : std::nullopt;
+	if (!is_aimed)
+		return parse_times(text);
+	const size_t separator = text.find('+');
+	const std::optional<FaultMoment> moment = parse_moment(text.substr(0, separator));
+	std::optional<FaultInterval> interval =
+		separator == std::string::npos ? FaultInterval{} : parse_times(text.substr(separator + 1));
+	if (!moment || !interval)
+		return std::nullopt;
+	interval->moment = moment;
+	return interval;
 }
 
 // SET or SET|SET.
-bool parse_sides(const SimulatedCluster &cluster, const std::string &text, Fault &fault)
+std::optional<FaultSides> parse_cut_sides(const SimulatedCluster &cluster, const std::string &text,
+	const std::optional<FaultMoment> &moment, bool needs_second)
 {
-	const std::optional<DecisionPoint> &moment = fault.when.moment;
 	const size_t separator = text.find('|');
-	const std::optional<FaultTargets> first_side = parse_whom(cluster, text.substr(0, separator), moment);
-	if (!first_side)
-		return false;
-	fault.first_side = *first_side;
-	if (separator == std::string::npos)
-		return fault.kind != Fault::oneway;
-	const std::optional<FaultTargets> second_side = parse_whom(cluster, text.substr(separator + 1), moment);
-	if (!second_side)
-		return false;
-	fault.second_side = *second_side;
-	return true;
+	const bool has_second = separator != std::string::npos;
+	if (needs_second && !has_second)
+		return std::nullopt;
+	const std::optional<FaultTargets> first = parse_set(cluster, text.substr(0, separator), moment);
+	const std::optional<FaultTargets> second =
+		has_second ? parse_set(cluster, text.substr(separator + 1), moment) : FaultTargets{};
+	if (!first || !second)
+		return std::nullopt;
+	return FaultSides{ .first = *first, .second = *second };
 }
 
-bool parse_nodes(const SimulatedCluster &cluster, const std::string &text, Fault &fault)
+std::optional<FaultSides> parse_nodes(const SimulatedCluster &cluster, const std::string &text,
+	const std::optional<FaultMoment> &moment, bool may_be_requesters)
 {
-	const std::optional<FaultTargets> nodes = parse_whom(cluster, text, fault.when.moment);
+	const std::optional<FaultTargets> nodes = parse_set(cluster, text, moment);
 	if (!nodes)
-		return false;
-	fault.first_side = *nodes;
+		return std::nullopt;
 	const bool names_a_requester = !nodes->named.empty() && *nodes->named.rbegin() >= cluster.env.layout.N;
-	const bool may_be_a_requesters = fault.kind == Fault::kill || fault.kind == Fault::stop;
-	return !names_a_requester || may_be_a_requesters;
+	if (names_a_requester && !may_be_requesters)
+		return std::nullopt;
+	return FaultSides{ .first = *nodes };
 }
 
 // Of killrand.
-bool parse_share(const SimulatedCluster &cluster, const std::string &text, Fault &fault)
+std::optional<FaultSides> parse_share(const SimulatedCluster &cluster, const std::string &text)
 {
 	const std::optional<double> share = protocol::parse_number<double>(text);
 	if (!share || *share < 0 || *share > 1)
-		return false;
-	fault.first_side.drawn = (int)(*share * cluster.env.layout.N + 0.5);
-	return true;
+		return std::nullopt;
+	FaultSides sides;
+	sides.first.drawn = (int)(*share * cluster.env.layout.N + 0.5);
+	return sides;
+}
+
+std::optional<FaultSides> parse_whom(const SimulatedCluster &cluster, Fault::Kind kind, const std::string &text,
+	const std::optional<FaultMoment> &moment)
+{
+	switch (kind) {
+	case Fault::killrand:
+		return parse_share(cluster, text);
+	case Fault::cut:
+	case Fault::oneway:
+		return parse_cut_sides(cluster, text, moment, kind == Fault::oneway);
+	default:
+		return parse_nodes(cluster, text, moment, kind == Fault::kill || kind == Fault::stop);
+	}
 }
 
 const char *describe_whom(Fault::Kind kind)
@@ -249,9 +275,9 @@ const char *describe_whom(Fault::Kind kind)
 	}
 }
 
-std::expected<Fault, std::string> parse_fault(const SimulatedCluster &cluster, const std::string &spec)
+std::optional<Fault::Kind> find_kind(std::string_view name)
 {
-	static const std::map<std::string, Fault::Kind> kinds = {
+	static constexpr std::pair<std::string_view, Fault::Kind> kinds[] = {
 		{ "killrand", Fault::killrand },
 		{ "kill", Fault::kill },
 		{ "restart", Fault::restart },
@@ -265,41 +291,46 @@ std::expected<Fault, std::string> parse_fault(const SimulatedCluster &cluster, c
 		{ "cut", Fault::cut },
 		{ "oneway", Fault::oneway },
 	};
+	for (const auto &[kind_name, kind] : kinds)
+		if (kind_name == name)
+			return kind;
+	return std::nullopt;
+}
+
+std::expected<Fault, std::string> parse_fault(const SimulatedCluster &cluster, const std::string &spec)
+{
 	const size_t at = spec.rfind('@');
 	if (at == std::string::npos)
 		return std::unexpected("no @WHEN");
 	const std::optional<FaultInterval> when = parse_when(spec.substr(at + 1));
 	const std::string what = spec.substr(0, at);
 	const size_t colon = what.find(':');
-	const auto kind = kinds.find(what.substr(0, colon));
-	if (kind == kinds.end())
-		return std::unexpected(std::format("\"{}\" is not a kind of fault", what.substr(0, colon)));
+	const std::string kind_name = what.substr(0, colon);
+	const std::optional<Fault::Kind> kind = find_kind(kind_name);
+	if (!kind)
+		return std::unexpected(std::format("\"{}\" is not a kind of fault", kind_name));
 	if (!when)
 		return std::unexpected(
 			std::format("\"{}\" is not T, T1-T2 with T2 later, or a moment", spec.substr(at + 1)));
 
-	Fault fault{ .spec = spec, .kind = kind->second, .when = *when };
 	std::string whom = colon != std::string::npos ? what.substr(colon + 1) : "";
-	fault.is_feasible_only = whom.ends_with("/feasible");
-	if (fault.is_feasible_only)
+	const bool is_feasible_only = whom.ends_with("/feasible");
+	if (is_feasible_only)
 		whom.erase(whom.rfind('/'));
+	const std::optional<FaultSides> sides = parse_whom(cluster, *kind, whom, when->moment);
+	if (!sides)
+		return std::unexpected(std::format("\"{}\" is not {}", whom, describe_whom(*kind)));
 
-	bool is_read = false;
-	if (fault.kind == Fault::killrand)
-		is_read = parse_share(cluster, whom, fault);
-	else if (fault.is_cut())
-		is_read = parse_sides(cluster, whom, fault);
-	else
-		is_read = parse_nodes(cluster, whom, fault);
-	if (!is_read)
-		return std::unexpected(std::format("\"{}\" is not {}", whom, describe_whom(fault.kind)));
+	const Fault fault{
+		.spec = spec, .kind = *kind, .sides = *sides, .when = *when, .is_feasible_only = is_feasible_only
+	};
 	if (!fault.has_a_valid_end())
 		return std::unexpected(
-			std::format("{} {}", kind->first, fault.is_absence() ? "needs an end (T1-T2)" : "has no end"));
+			std::format("{} {}", kind_name, fault.is_absence() ? "needs an end (T1-T2)" : "has no end"));
 	return fault;
 }
 
-// ---- choosing the targets when a fault falls
+// ---- resolving the targets when a fault falls
 
 // Only nodes that are not off.
 template <class Matches> std::vector<int> nodes_that(const SimulatedCluster &cluster, Matches &&matches)
@@ -317,7 +348,7 @@ bool is_on_shard(const SimulatedNode &node, int shard)
 }
 
 // name: self, mate, mates, holder or holders.
-std::vector<int> aimed_at(SimulatedCluster &cluster, const std::string &name, const Moment &moment)
+std::vector<int> resolve_aimed(SimulatedCluster &cluster, const std::string &name, const Moment &moment)
 {
 	if (name == "self")
 		return { moment.node };
@@ -334,19 +365,19 @@ std::vector<int> aimed_at(SimulatedCluster &cluster, const std::string &name, co
 	return nodes;
 }
 
-struct Chosen {
+struct ResolvedTargets {
 	std::set<int> named;   // for ~K, those drawn
 	std::set<int> struck;  // of these, all but those spared
 };
 
 // With spared_loss, an endpoint is struck only if the cluster can lose it along with those struck before it.
-Chosen choose(SimulatedCluster &cluster, const FaultTargets &targets, const Moment &moment,
+ResolvedTargets resolve_targets(SimulatedCluster &cluster, const FaultTargets &targets, const Moment &moment,
 	std::optional<LossKind> spared_loss)
 {
-	Chosen chosen;
-	std::set<int> &struck = chosen.struck;
+	ResolvedTargets resolved;
+	std::set<int> &struck = resolved.struck;
 	const auto add = [&](int endpoint) {
-		chosen.named.insert(endpoint);
+		resolved.named.insert(endpoint);
 		const bool is_new = struck.insert(endpoint).second;
 		if (is_new && spared_loss && !cluster.can_lose(struck, *spared_loss))
 			struck.erase(endpoint);
@@ -367,7 +398,7 @@ Chosen choose(SimulatedCluster &cluster, const FaultTargets &targets, const Mome
 				aimed_from.shard_to_read = drawn;
 		}
 		for (const std::string &name : targets.aimed)
-			for (int node : aimed_at(cluster, name, aimed_from))
+			for (int node : resolve_aimed(cluster, name, aimed_from))
 				add(node);
 	}
 
@@ -379,7 +410,7 @@ Chosen choose(SimulatedCluster &cluster, const FaultTargets &targets, const Mome
 		add(others[drawn]);
 		others.erase(others.begin() + (std::ptrdiff_t)drawn);
 	}
-	return chosen;
+	return resolved;
 }
 
 // ---- applying a fault
@@ -393,18 +424,19 @@ struct StruckEndpoints {
 
 void begin_cut(SimulatedCluster &cluster, const Fault &fault, StruckEndpoints &struck)
 {
-	const std::set<int> &first_side = struck.first_side, &second_side = struck.second_side;
+	const std::set<int> &first_side = struck.first_side;
+	const std::set<int> &second_side = struck.second_side;
 	std::set<int> on_the_second_alone;
 	std::set_difference(second_side.begin(), second_side.end(), first_side.begin(), first_side.end(),
 		std::inserter(on_the_second_alone, on_the_second_alone.end()));
-	const bool is_from_the_rest = fault.second_side.is_empty();
+	const bool is_from_the_rest = fault.sides.second.is_empty();
 	const bool strikes_nobody = first_side.empty() || (!is_from_the_rest && on_the_second_alone.empty());
 	if (strikes_nobody)
 		return;
-	// If all endpoints were named, one named on both sides stays on both. If some were chosen only now, one on both
-	// sides counts on the first side alone.
-	const bool are_all_named = fault.first_side.is_all_named() && fault.second_side.is_all_named();
-	const CutOptions options{ .is_oneway = fault.kind == Fault::oneway, .is_permanent = !fault.when.has_end };
+	// If all endpoints were named, one named on both sides stays on both. If some were resolved only now, one on
+	// both sides counts on the first side alone.
+	const bool are_all_named = fault.sides.first.is_all_named() && fault.sides.second.is_all_named();
+	const CutOptions options{ .is_oneway = fault.kind == Fault::oneway, .is_permanent = !fault.when.ends_s };
 	struck.cut = cluster.add_cut(first_side, are_all_named ? second_side : on_the_second_alone, options);
 }
 
@@ -481,16 +513,16 @@ void put_on_queue(SimulatedCluster *cluster, const Fault &fault, uint64_t from, 
 		// Both sides may draw at random. The first side must draw first, or the same seed gives another run.
 		const std::optional<LossKind> spared_loss =
 			fault.is_feasible_only ? std::optional(fault.loss()) : std::nullopt;
-		const Chosen first_side = choose(*cluster, fault.first_side, moment, spared_loss);
+		const ResolvedTargets first_side = resolve_targets(*cluster, fault.sides.first, moment, spared_loss);
 		struck->first_side = first_side.struck;
-		struck->second_side = choose(*cluster, fault.second_side, moment, std::nullopt).struck;
+		struck->second_side = resolve_targets(*cluster, fault.sides.second, moment, std::nullopt).struck;
 		if (cluster->on_fault)
 			cluster->on_fault(
 				{ .spec = fault.spec, .named = first_side.named, .struck = first_side.struck });
 		begin_fault(*cluster, fault, *struck);
 	});
-	if (fault.when.has_end)
-		at(fault.when.ends_s, [=] { end_fault(*cluster, fault, *struck); });
+	if (fault.when.ends_s)
+		at(*fault.when.ends_s, [=] { end_fault(*cluster, fault, *struck); });
 }
 
 }  // namespace
@@ -500,15 +532,15 @@ std::expected<void, std::string> schedule_fault(SimulatedCluster *cluster, const
 	const std::expected<Fault, std::string> fault = parse_fault(*cluster, spec);
 	if (!fault)
 		return std::unexpected(fault.error());
-	const FaultInterval &interval = fault->when;
-	if (!interval.moment) {
+	const std::optional<FaultMoment> &aimed_at = fault->when.moment;
+	if (!aimed_at) {
 		put_on_queue(cluster, *fault, 0, Moment{});
 		return {};
 	}
 	const auto falls = [cluster, fault = *fault](const Moment &moment) {
 		put_on_queue(cluster, fault, cluster->env.queue.now, moment);
 	};
-	cluster->moments.call_at_moment(*interval.moment, interval.nth, falls);
+	cluster->moments.call_at_moment(aimed_at->point, aimed_at->nth, falls);
 	return {};
 }
 

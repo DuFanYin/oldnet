@@ -57,46 +57,40 @@ bool are_slices_of_one_sum(const std::vector<std::vector<char>> &slices, uint32_
 void FakeCompute::compute_step(StepJob &&job)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	const uint32_t run_number = job.run.number, request = env_.number_in_run(job.run.request);
-	const char *refused = refusal(job);
-	if (refused)
+	const std::optional<std::string_view> refusal = find_refusal(job);
+	if (refusal)
 		env_.record.record_failed_check(device_.name(),
-			std::format("request {} step {} asked of the compute side {}", request, job.step, refused));
-	FakeStep step;
+			std::format("request {} step {} asked of the compute side {}",
+				env_.number_in_run(job.run.request), job.step, *refusal));
+	FakeStep &step = steps[job.run.number];
+	step = {};
 	step.job = std::move(job);
 	step.number = ++serial_;
 	step.is_ready = true;
-	step.times.started_at = step.waiting_since = env_.queue.now;
-	const int stage = env_.layout.stage(shard);
-	const bool reads_rows = env_.layout.reads_tables(stage) && are_tables_loaded;
-	const bool needs_rows = env_.layout.reads_tables(stage) && !are_tables_loaded;
-	uint64_t rows_ns = 0;
-	if (!refused) {
-		check_rows(request, step.job, needs_rows);
-		if (reads_rows)
-			rows_ns = rows_read_ns(step.job.token_count);
-		step.is_reading_rows = rows_ns > 0;
-		// If its storage has obtained the tables since, the rows came from there and not from another node.
-		if (needs_rows && !storage_.tables.count(stage))
-			counts.remote_row_count++;
-		if (env_.model.waits_for_handoff(stage))
-			wait_for_handoff(step);
-		step.is_ready = !step.is_reading_rows && !step.is_waiting;
-	}
-	const uint64_t step_number = step.number;
-	steps[run_number] = std::move(step);
-	if (rows_ns)
-		device_.add_storage_job(
-			StorageTier::step, [rows_ns] { return rows_ns; }, [this, run_number, step_number] {
-			if (FakeStep *reading = find_step(run_number, step_number)) {
-				reading->is_reading_rows = false;
-				make_ready_if_complete(*reading);
-			}
-		});
+	step.waiting_since = env_.queue.now;
+	step.times.started_at = env_.queue.now;
+	if (!refusal)
+		wait_for_inputs(step);
 	schedule();
 }
 
-const char *FakeCompute::refusal(const StepJob &job) const
+void FakeCompute::wait_for_inputs(FakeStep &step)
+{
+	const int stage = env_.layout.stage(shard);
+	const bool takes_rows = env_.layout.reads_tables(stage);
+	const bool needs_rows = takes_rows && !are_tables_loaded;
+	check_rows(step.job, needs_rows);
+	// If its storage has obtained the tables since, the rows came from there and not from another node.
+	if (needs_rows && !storage_.tables.contains(stage))
+		counts.remote_row_count++;
+	if (env_.model.waits_for_handoff(stage))
+		wait_for_handoff(step);
+	if (takes_rows && are_tables_loaded)
+		read_rows(step);
+	step.is_ready = !step.is_reading_rows && !step.is_waiting;
+}
+
+std::optional<std::string_view> FakeCompute::find_refusal(const StepJob &job) const
 {
 	if (is_loading || !is_loaded)
 		return "without its shard loaded";
@@ -105,38 +99,53 @@ const char *FakeCompute::refusal(const StepJob &job) const
 	const auto reference = env_.references.find(env_.number_in_run(job.run.request));
 	if (reference != env_.references.end() && job.step > reference->second.last_step())
 		return "beyond its last step";
-	return nullptr;
+	return std::nullopt;
 }
 
-void FakeCompute::check_rows(uint32_t request, const StepJob &job, bool needs_rows)
+std::optional<std::string_view> FakeCompute::find_head_refusal(uint32_t run_number) const
+{
+	if (is_loading || !is_loaded)
+		return "without its shard loaded";
+	if (heads.count(run_number))
+		return "while the head of it is being computed";
+	if (env_.layout.is_last_stage(shard))
+		return "on the last stage";
+	return std::nullopt;
+}
+
+void FakeCompute::check_rows(const StepJob &job, bool needs_rows)
 {
 	const uint64_t bytes = needs_rows ? env_.config.model.rows_bytes(job.token_count) : 0;
 	if (job.table_rows.size() != bytes)
 		env_.record.record_failed_check(device_.name(),
-			std::format("request {} step {}: {} bytes of table rows given, the step needs {}", request,
-				job.step, job.table_rows.size(), bytes));
+			std::format("request {} step {}: {} bytes of table rows given, the step needs {}",
+				env_.number_in_run(job.run.request), job.step, job.table_rows.size(), bytes));
 }
 
-uint64_t FakeCompute::rows_read_ns(int token_count) const
+void FakeCompute::read_rows(FakeStep &step)
 {
-	return device_.spec.storage.duration_ns(
-		env_.config.model.row_count(token_count), env_.config.model.rows_bytes(token_count));
+	const FakeModel &model = env_.config.model;
+	const uint64_t read_ns = device_.spec.storage.duration_ns(
+		model.row_count(step.job.token_count), model.rows_bytes(step.job.token_count));
+	if (read_ns == 0)
+		return;
+	step.is_reading_rows = true;
+	device_.add_storage_job(StorageTier::step, [read_ns] { return read_ns; },
+		[this, run_number = step.job.run.number, step_number = step.number] {
+		if (FakeStep *reading = find_step(run_number, step_number)) {
+			reading->is_reading_rows = false;
+			make_ready_if_complete(*reading);
+		}
+	});
 }
 
 void FakeCompute::compute_head(const RunId &run, int32_t step, std::vector<char> &&input)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	const char *refused = nullptr;
-	if (is_loading || !is_loaded)
-		refused = "without its shard loaded";
-	else if (heads.count(run.number))
-		refused = "while the head of it is being computed";
-	else if (env_.layout.is_last_stage(shard))
-		refused = "on the last stage";
-	if (refused) {
+	if (const std::optional<std::string_view> refusal = find_head_refusal(run.number)) {
 		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {}: the head's rows asked of the compute side {}",
-				env_.number_in_run(run.request), step, refused));
+				env_.number_in_run(run.request), step, *refusal));
 		return;
 	}
 	FakeStep rows;
@@ -155,7 +164,7 @@ void FakeCompute::give_allreduce_input(
 	uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&input)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	FakeStep *waiting = waiting_at(run_number, kv_cache_version, step, allreduce);
+	FakeStep *waiting = find_waiting(run_number, kv_cache_version, step, allreduce);
 	switch (input.kind) {
 	case AllreduceInput::Kind::partial_sums:
 		add(waiting, step, allreduce, input.partial_sums);
@@ -211,14 +220,14 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 		env_.config.model.is_first_load_free && device_.incarnation == 1 && env_.queue.now < s_to_ns(1);
 	const uint64_t bytes = env_.model.shape.stages[(size_t)stage].weights_bytes;
 	const uint64_t read_ns = is_stored && !is_warm ? device_.spec.storage.duration_ns(1, bytes) : 0;
-	auto done = [this, number = load_number, loaded_shard, epoch] { load_done(number, loaded_shard, epoch); };
+	auto done = [this, number = load_number, loaded_shard, epoch] { on_load_end(number, loaded_shard, epoch); };
 	if (read_ns)
 		device_.add_storage_job(StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
 	else
 		device_.call_after(0, std::move(done));
 }
 
-void FakeCompute::load_done(uint64_t number, int loaded_shard, uint32_t epoch)
+void FakeCompute::on_load_end(uint64_t number, int loaded_shard, uint32_t epoch)
 {
 	const bool has_weights = storage_.shards.count(loaded_shard) > 0;
 	if (load_number == number) {
@@ -256,11 +265,11 @@ void FakeCompute::give_cpu()
 		device_.core.end_low_work();
 	if (is_loading || is_hung)
 		return;
-	FakeStep *next = first_ready();
+	FakeStep *next = find_first_ready();
 	if (!next)
 		return;
 	if (is_busy) {
-		FakeStep *current = computing();
+		FakeStep *current = find_computing();
 		// A step that was dropped meanwhile keeps the core to the end of its stretch.
 		if (!current || !goes_before(*next, *current))
 			return;
@@ -269,7 +278,7 @@ void FakeCompute::give_cpu()
 	begin_stretch(*next);
 }
 
-FakeCompute::FakeStep *FakeCompute::first_ready()
+FakeCompute::FakeStep *FakeCompute::find_first_ready()
 {
 	FakeStep *first = nullptr;
 	for (auto *jobs : { &heads, &steps })
@@ -279,12 +288,13 @@ FakeCompute::FakeStep *FakeCompute::first_ready()
 	return first;
 }
 
-FakeCompute::FakeStep *FakeCompute::computing()
+FakeCompute::FakeStep *FakeCompute::find_computing()
 {
-	for (auto *jobs : { &heads, &steps })
-		if (const auto job = jobs->find(running_run);
-			job != jobs->end() && job->second.number == running_step_number)
+	for (auto *jobs : { &heads, &steps }) {
+		const auto job = jobs->find(running_run);
+		if (job != jobs->end() && job->second.number == running_step_number)
 			return &job->second;
+	}
 	return nullptr;
 }
 
@@ -339,21 +349,22 @@ uint64_t FakeCompute::stretch_ns(const FakeStep &step) const
 // The stretch is done then, unless the core is given high-priority work meanwhile.
 void FakeCompute::end_stretch_at(uint64_t at)
 {
-	device_.call_after(at - env_.queue.now, [this, number = stretch_number] { stretch_done(number); });
+	device_.call_after(at - env_.queue.now, [this, number = stretch_number] { on_stretch_end(number); });
 }
 
-void FakeCompute::stretch_done(uint64_t of_stretch)
+void FakeCompute::on_stretch_end(uint64_t of_stretch)
 {
 	if (!is_busy || stretch_number != of_stretch)
 		return;
-	if (const uint64_t end = device_.core.low_work_ends_at(running_since, running_ns); end > env_.queue.now) {
-		end_stretch_at(end);
+	const uint64_t ends_at = device_.core.low_work_ends_at(running_since, running_ns);
+	if (ends_at > env_.queue.now) {
+		end_stretch_at(ends_at);
 		return;
 	}
 	is_busy = false;
-	FakeStep *step = computing();
+	FakeStep *step = find_computing();
 	if (step && step->is_head_job)
-		head_done(running_run);
+		finish_head(running_run);
 	else if (step)
 		go_on(*step);
 	schedule();
@@ -546,7 +557,7 @@ void FakeCompute::keep_times(uint32_t request, const FakeStep &step)
 	kept.node = device_.id;
 }
 
-void FakeCompute::head_done(uint32_t run_number)
+void FakeCompute::finish_head(uint32_t run_number)
 {
 	const FakeStep rows = std::move(heads[run_number]);
 	heads.erase(run_number);
@@ -578,7 +589,7 @@ FakeCompute::FakeStep *FakeCompute::find_step(uint32_t run_number, uint64_t step
 
 // ---- what a step waiting at an all-reduce is given
 
-FakeCompute::FakeStep *FakeCompute::waiting_at(
+FakeCompute::FakeStep *FakeCompute::find_waiting(
 	uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce)
 {
 	const auto found = steps.find(run_number);
@@ -593,21 +604,11 @@ FakeCompute::FakeStep *FakeCompute::waiting_at(
 void FakeCompute::add(
 	FakeStep *waiting, int32_t step, uint32_t allreduce, const std::vector<std::vector<char>> &partial_sums)
 {
-	std::expected<std::vector<char>, std::string> sum;
-	if (allreduce == head_allreduce) {
-		sum = best_argmax(partial_sums);
-	} else if (!partial_sums.empty() && are_of_one_size(partial_sums)) {
-		const size_t size = partial_sums[0].size(), own = std::min(waiting ? waiting->own_bytes : 0, size);
-		const auto add_all = [this](char *out, const std::vector<const char *> &added_bytes, size_t added) {
-			sum_by_slices(out, added_bytes, added, env_.layout.P);
-		};
-		sum = sum_partial_sums_with(partial_sums, size - own, add_all);
-		if (sum && sum->size() < 8)
-			sum->resize(8);
-	}
-	if (!sum || sum->size() < 8) {
+	const std::expected<std::vector<char>, std::string> sum =
+		sum_of(partial_sums, allreduce, waiting ? waiting->own_bytes : 0);
+	if (!sum) {
 		const uint32_t request = waiting ? env_.number_in_run(waiting->job.run.request) : 0;
-		const std::string why = sum.error_or("");
+		const std::string &why = sum.error();
 		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {} all-reduce {}: the partial sums given cannot be added, their "
 				    "sizes are {}{}{}",
@@ -620,6 +621,26 @@ void FakeCompute::add(
 		give_sum(ticket, allreduce, std::move(sum));
 	});
 	take_sum(*waiting, *sum);
+}
+
+std::expected<std::vector<char>, std::string> FakeCompute::sum_of(
+	const std::vector<std::vector<char>> &partial_sums, uint32_t allreduce, size_t own_bytes) const
+{
+	if (partial_sums.empty())
+		return std::unexpected("");
+	if (allreduce == head_allreduce)
+		return best_argmax(partial_sums);
+	if (!are_of_one_size(partial_sums))
+		return std::unexpected("");
+	const size_t size = partial_sums[0].size();
+	const auto add_all = [this](char *out, const std::vector<const char *> &added_bytes, size_t added) {
+		sum_by_slices(out, added_bytes, added, env_.layout.P);
+	};
+	std::expected<std::vector<char>, std::string> sum =
+		sum_partial_sums_with(partial_sums, size - std::min(own_bytes, size), add_all);
+	if (sum && sum->size() < 8)
+		sum->resize(8);
+	return sum;
 }
 
 // The step still waits for the whole sum.

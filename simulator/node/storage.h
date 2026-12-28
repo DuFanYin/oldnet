@@ -15,9 +15,11 @@
 
 namespace simulator {
 
-// The shards whose weights, and the stages whose tables, a storage holds.
+// Objects of a storage: the weights of these shards and the tables of these stages.
 struct StoredObjects {
 	std::set<int> shards, tables;
+
+	bool empty() const { return shards.empty() && tables.empty(); }
 };
 
 struct FakeStorage : protocol::NodeStorage {

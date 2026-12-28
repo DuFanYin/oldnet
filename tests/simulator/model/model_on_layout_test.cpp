@@ -22,28 +22,33 @@ TEST(model_on_layout_takes_each_stages_times_and_values_from_the_profile)
 		<< "stages 2\nallreduce 0 0 8192\nallreduce 0 512 32\nallreduce 1 0 100 # the last stage's\n"
 		   "stage_ms 100,80\nstage_ops_ms 10,5\nstage_token_ms 8,7\nshard_mb 105.5\n";
 	SimulateOptions options;
-	options.G = 2, options.P = 2;
+	options.G = 2;
+	options.P = 2;
 	read_model_profile(options.config.model, path);
 	std::filesystem::remove(path);
 	const auto sim = build(options, 1);
 	const ModelOnLayout &model = sim->env.model;
 	const auto near = [](double a, double b) { return std::abs(a - b) < 1e-3; };
-	CHECK(model.shape.stages[0].allreduces == (std::vector<AllreduceBytes>{ { 0, 8192 }, { 512, 32 } }) &&
-		model.shape.stages[1].allreduces == (std::vector<AllreduceBytes>{ { 0, 100 } }));
-	CHECK(model.has_handoff(0) && !model.has_handoff(1) && model.shape.stages[0].weights_bytes == 105500000);
-	CHECK(near(model.compute_stretch_ns(0, 1) * 4, 110e6) && near(model.compute_stretch_ns(1, 1) * 2, 85e6) &&
-		near(model.compute_stretch_ns(0, 3) * 4, 126e6));
+	CHECK_EQ(model.shape.stages[0].allreduces, (std::vector<AllreduceBytes>{ { 0, 8192 }, { 512, 32 } }));
+	CHECK_EQ(model.shape.stages[1].allreduces, (std::vector<AllreduceBytes>{ { 0, 100 } }));
+	CHECK(model.has_handoff(0));
+	CHECK(!model.has_handoff(1));
+	CHECK_EQ(model.shape.stages[0].weights_bytes, 105500000);
+	CHECK(near(model.compute_stretch_ns(0, 1) * 4, 110e6));
+	CHECK(near(model.compute_stretch_ns(1, 1) * 2, 85e6));
+	CHECK(near(model.compute_stretch_ns(0, 3) * 4, 126e6));
 }
 
 TEST(model_on_layout_divides_the_time_of_a_step_among_its_stretches)
 {
 	for (const int P : { 1, 2, 4 }) {
 		SimulateOptions options;
-		options.G = 3, options.P = P;
+		options.G = 3;
+		options.P = P;
 		const auto sim = build(options, 1);
 		const ModelOnLayout &model = sim->env.model;
 		for (int stage = 0; stage < options.G; stage++) {
-			CHECK(model.compute_stretch_count(stage) == (P == 1 ? 1 : 3));
+			CHECK_EQ(model.compute_stretch_count(stage), (P == 1 ? 1 : 3));
 			const double step_ns = model.compute_stretch_ns(stage, 1) * model.compute_stretch_count(stage);
 			CHECK(std::abs(step_ns - 260e6) < 1, std::format("{} shards a stage: {} ns", P, step_ns));
 		}
@@ -80,11 +85,11 @@ TEST(model_on_layout_refuses_a_profile_with_an_invalid_number)
 	for (const std::string &line : refused)
 		CHECK_THROWS(read(line), std::invalid_argument);
 
-	CHECK(read("step_ms 97.009").step_ms == 97.009);
-	CHECK(read("step_ms 12").step_ms == 12);
-	CHECK(read("vocab 248320").vocab_size == 248320);
-	CHECK(read("stage_ms 16.0,15.8,0").stage_read_ms == (std::vector<double>{ 16.0, 15.8, 0 }));
-	CHECK(read("allreduce 1 512 32").stage_allreduces[1] == (std::vector<AllreduceBytes>{ { 512, 32 } }));
+	CHECK_EQ(read("step_ms 97.009").step_ms, 97.009);
+	CHECK_EQ(read("step_ms 12").step_ms, 12);
+	CHECK_EQ(read("vocab 248320").vocab_size, 248320);
+	CHECK_EQ(read("stage_ms 16.0,15.8,0").stage_read_ms, (std::vector<double>{ 16.0, 15.8, 0 }));
+	CHECK_EQ(read("allreduce 1 512 32").stage_allreduces[1], (std::vector<AllreduceBytes>{ { 512, 32 } }));
 	std::filesystem::remove(path);
 }
 

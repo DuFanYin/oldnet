@@ -29,9 +29,9 @@ are drawn out to 1 / (1 - rho).
 Each term is told apart by what the time goes to (ITEMS), so that the same token can be laid beside the simulation's
 account of it (account) and the model's list of what a value's way is made of.
 
-The world is the profile's (the stages' reads and ops, their all-reduces, a stage's output, the head, the rows of
-the tables, the protocol's work a datagram, a piece, a tick and a call) on the device's core and storage and the
-network's spec (the device's lines), its datagrams the plan's format.
+What it is reckoned from (TokenInputs) is the profile's (the stages' reads and ops, their all-reduces, a stage's output,
+the head, the rows of the tables, the protocol's work a datagram, a piece, a tick and a call) on the device's core and
+storage and the network's spec (the device's lines), its datagrams the plan's format.
 """
 
 import math
@@ -62,19 +62,21 @@ ITEMS = ("compute", "work", "know", "queue", "bytes", "way", "repair")
 class Term(dict):
     """ms, by item"""
 
-    def __add__(s, o):
-        return Term({k: s.get(k, 0.0) + o.get(k, 0.0) for k in ITEMS if k in s or k in o})
+    def __add__(self, o):
+        return Term({k: self.get(k, 0.0) + o.get(k, 0.0) for k in ITEMS if k in self or k in o})
 
-    def __rmul__(s, n):
-        return Term({k: n * v for k, v in s.items()})
+    def __rmul__(self, n):
+        return Term({k: n * v for k, v in self.items()})
 
     @property
-    def ms(s):
-        return sum(s.values())
+    def ms(self):
+        return sum(self.values())
 
 
 @dataclass
-class World:
+class TokenInputs:
+    """What a token's time is reckoned from: the layout, the network, the core's costs, and by stage what a step does"""
+
     G: int
     P: int
     k: int = 1
@@ -91,8 +93,8 @@ class World:
     cb: float = CB_MS
     allreduces: list = field(default_factory=list)  # by stage: its own all-reduces' bytes
     c: list = field(default_factory=list)  # by stage: a stretch of compute, ms
-    tail: list = field(default_factory=list)  # by stage: what of its last stretches comes after it has given its
-                                              # output, ms
+    # by stage: what of its last stretches comes after it has given its output, ms
+    tail: list = field(default_factory=list)
     stage_output: int = 0
     partial_sum: int = 0
     headin: int = 0
@@ -106,21 +108,22 @@ class World:
     ahead: int = 2  # steps whose inputs are asked for at once
 
     @property
-    def A(s):
-        return 2 * (s.d + 2 * s.j) + s.tick
+    def A(self):
+        return 2 * (self.d + 2 * self.j) + self.tick
 
     @property
-    def T(s):  # asked again as it goes: the first tick after A
-        return s.tick * math.ceil(s.A / s.tick)
+    def T(self):  # asked again as it goes: the first tick after A
+        return self.tick * math.ceil(self.A / self.tick)
 
-    def pieces(s, b):
-        return max(1, math.ceil(b / s.piece))
+    def pieces(self, b):
+        return max(1, math.ceil(b / self.piece))
 
-    def wire(s, b):
-        return b + s.pieces(b) * s.hp
+    def wire(self, b):
+        return b + self.pieces(b) * self.hp
 
-    def l(s, b):  # noqa: E743  ms of the uplink
-        return b * 8 / s.up_mbit / 1e3
+    def uplink_ms(self, b):
+        """so many bytes on the uplink"""
+        return b * 8 / self.up_mbit / 1e3
 
 
 def rows_ms():
@@ -138,7 +141,7 @@ def target(k=1, loss=0.0):
     allreduces = [[own + added for own, added in p["allreduce"][g]] for g in range(G)]
     c = [m / (len(a) + (2 if g < G - 1 else 1)) for g, (m, a) in enumerate(zip(ms, allreduces, strict=True))]
     into = dev["core"][0] / 1e6
-    return World(
+    return TokenInputs(
         G,
         facts.layout()[1],
         k,
@@ -188,141 +191,153 @@ def late(pieces, span, each, twice, once, again):
 
 
 class Token:
-    """The terms of a token of the world w, ms by item, with the optimizations `on` (of NAMES)."""
+    """The terms of a token of these inputs, ms by item, with the optimizations `on` (of NAMES)."""
 
-    def __init__(s, w, on=()):
-        s.w = w
-        s.kept, sliced, s.parity = (x in on for x in NAMES)
-        P, T, s.n = w.P, w.T, w.P - 1
-        n = s.n
-        dn = w.mtu * 8 / w.down_mbit / 1e3  # the receiver's downlink
-        s.says = Term(way=w.d + w.j, bytes=dn, work=w.msg)  # one way, a datagram that says something; a piece
-        s.gives = Term(way=w.d + w.j, bytes=dn, work=w.pc)
-        s.top = Term(way=w.d + 2 * w.j * n / P, bytes=dn, work=w.pc)  # ... of n pieces at once, the last
+    def __init__(self, inputs, on=()):
+        self.inputs = inputs
+        self.kept, sliced, self.parity = (x in on for x in NAMES)
+        P, T, self.n = inputs.P, inputs.T, inputs.P - 1
+        n = self.n
+        dn = inputs.mtu * 8 / inputs.down_mbit / 1e3  # the receiver's downlink
+        # one way: a datagram that says something; a piece; of n pieces at once, the last
+        self.says = Term(way=inputs.d + inputs.j, bytes=dn, work=inputs.msg)
+        self.gives = Term(way=inputs.d + inputs.j, bytes=dn, work=inputs.pc)
+        self.top = Term(way=inputs.d + 2 * inputs.j * n / P, bytes=dn, work=inputs.pc)
         # from a stretch's end to what it produced being there to give: the answer's way to the protocol, the last of P,
         # a call
-        s.made = Term(work=w.call + w.cb * P / (P + 1))
+        self.made = Term(work=inputs.call + inputs.cb * P / (P + 1))
         # what a node sends a period beside pieces (asks and answers), and its share of the uplink
-        s.polls = 2 * ((w.ahead - (w.ahead - 1) * w.tick / T) * P + 2 + n) * (T / 1000 if s.kept else 1)
-        s.beta = min(0.5, s.polls * w.l(w.ha + w.an) / T)
-        s.partial_sum, s.H = s.on_link(w.partial_sum), s.on_link(w.stage_output)
-        s.slice = w.l(w.partial_sum / P + w.hp) / (1 - s.beta)
-        s.full = min(1.0, n * s.partial_sum / T)  # how busy an uplink is at an all-reduce of whole partial sums
+        steps_asked = inputs.ahead - (inputs.ahead - 1) * inputs.tick / T
+        self.polls = 2 * (steps_asked * P + 2 + n) * (T / 1000 if self.kept else 1)
+        self.beta = min(0.5, self.polls * inputs.uplink_ms(inputs.ha + inputs.an) / T)
+        self.partial_sum, self.H = self.on_link(inputs.partial_sum), self.on_link(inputs.stage_output)
+        self.slice = inputs.uplink_ms(inputs.partial_sum / P + inputs.hp) / (1 - self.beta)
+        self.full = min(1.0, n * self.partial_sum / T)  # how busy an uplink is at an all-reduce of whole partial sums
         # the last of P asks that come at any time of a period. With k nodes a shard: each shard goes on with the first
         # of its k that has all, and each asks one of a partial sum's k producers a period, in turn
-        least = 1 - math.exp(math.lgamma(1 + 1 / w.k) + math.lgamma(P + 1) - math.lgamma(P + 1 + 1 / w.k))
-        s.W = T * (w.k + 1) / 2 * least
-        s.behind = s.partial_sum * math.sqrt(math.pi * n / 8) * s.full  # the others' on the producer's link, not full
+        least = 1 - math.exp(math.lgamma(1 + 1 / inputs.k) + math.lgamma(P + 1) - math.lgamma(P + 1 + 1 / inputs.k))
+        self.W = T * (inputs.k + 1) / 2 * least
+        # the others' on the producer's link, not full
+        self.behind = self.partial_sum * math.sqrt(math.pi * n / 8) * self.full
         # in slices only where asks are kept (protocol::make_group_config), and by the rule
         # (protocol::is_slicing_sooner): what they save the uplink, a datagram at its most, past a one-way delay
-        max_overhead_bytes = w.mtu - w.piece
-        whole = n * w.l(w.partial_sum + w.pieces(w.partial_sum) * max_overhead_bytes)
-        saved = whole - 2 * n * w.l(w.partial_sum / P + max_overhead_bytes)
-        s.cut = sliced and s.kept and saved > w.d + 2 * w.j
-        s.round = Term(bytes=n * s.slice) + s.top
-        s.large = sum(b > w.piece for a in w.allreduces for b in a)
+        max_overhead_bytes = inputs.mtu - inputs.piece
+        whole = n * inputs.uplink_ms(inputs.partial_sum + inputs.pieces(inputs.partial_sum) * max_overhead_bytes)
+        saved = whole - 2 * n * inputs.uplink_ms(inputs.partial_sum / P + max_overhead_bytes)
+        self.cut = sliced and self.kept and saved > inputs.d + 2 * inputs.j
+        self.round = Term(bytes=n * self.slice) + self.top
+        self.large = sum(b > inputs.piece for a in inputs.allreduces for b in a)
 
-    def on_link(s, b):
-        return s.w.l(s.w.wire(b)) / (1 - s.beta)
+    def on_link(self, b):
+        return self.inputs.uplink_ms(self.inputs.wire(b)) / (1 - self.beta)
 
-    def terms(s):
+    def terms(self):
         return dict(
-            model=Term(compute=s.compute()),
-            core=s.core(),
-            own=s.own(),
-            hop=s.hop(),
-            token=s.says if s.kept else Term(know=FOUND_PERIODS * s.w.T) + s.says,
-            head=s.head(),
-            loss=Term(repair=s.loss() if s.w.loss else 0.0),
-            parity=Term(work=s.parities() * s.w.pc if s.parity else 0.0),
+            model=Term(compute=self.compute()),
+            core=self.core(),
+            own=self.own(),
+            hop=self.hop(),
+            token=self.says if self.kept else Term(know=FOUND_PERIODS * self.inputs.T) + self.says,
+            head=self.head(),
+            loss=Term(repair=self.loss() if self.inputs.loss else 0.0),
+            parity=Term(work=self.parities() * self.inputs.pc if self.parity else 0.0),
         )
 
-    def compute(s):
-        ends = [2] * (s.w.G - 1) + [1]  # a stage's stretches beside its all-reduces
-        return sum((len(a) + e) * x for a, e, x in zip(s.w.allreduces, ends, s.w.c, strict=True))
+    def compute(self):
+        ends = [2] * (self.inputs.G - 1) + [1]  # a stage's stretches beside its all-reduces
+        return sum((len(a) + e) * x for a, e, x in zip(self.inputs.allreduces, ends, self.inputs.c, strict=True))
 
-    def core(s):
+    def core(self):
         """what comes to a node whose own values have come, while the others' are on their way"""
-        w = s.w
-        rho = min(0.8, s.polls / w.T * w.msg + w.tk / w.tick)
-        drawn_out = Term(work=s.compute() * rho / (1 - rho), compute=w.rows)
-        return drawn_out + sum(len(a) + 1 for a in w.allreduces) * s.made
+        inputs = self.inputs
+        rho = min(0.8, self.polls / inputs.T * inputs.msg + inputs.tk / inputs.tick)
+        drawn_out = Term(work=self.compute() * rho / (1 - rho), compute=inputs.rows)
+        return drawn_out + sum(len(a) + 1 for a in inputs.allreduces) * self.made
 
-    def own(s):
-        w, n = s.w, s.n
-        if s.cut:
-            one = Term(work=w.call) + 2 * s.round
-        elif s.kept:
-            one = Term(bytes=n * s.partial_sum) + s.top
+    def own(self):
+        inputs, n = self.inputs, self.n
+        if self.cut:
+            one = Term(work=inputs.call) + 2 * self.round
+        elif self.kept:
+            one = Term(bytes=n * self.partial_sum) + self.top
         else:  # the link full: the backlog, of the period the asks before it come in with one producer a partial sum
-            backlog = (n - 1) * s.partial_sum - w.T * w.P / (w.P + 1)
-            one = Term(know=s.W, queue=max(s.behind, backlog), bytes=s.partial_sum) + s.top
-        out = s.large * one
-        for b in (b for a in w.allreduces for b in a if b <= w.piece):
-            out += (Term(bytes=n * w.l(b + w.hp)) + s.top) if s.kept else (Term(know=s.W) + s.gives)
+            backlog = (n - 1) * self.partial_sum - inputs.T * inputs.P / (inputs.P + 1)
+            one = Term(know=self.W, queue=max(self.behind, backlog), bytes=self.partial_sum) + self.top
+        out = self.large * one
+        for b in (b for a in inputs.allreduces for b in a if b <= inputs.piece):
+            out += (
+                (Term(bytes=n * inputs.uplink_ms(b + inputs.hp)) + self.top)
+                if self.kept
+                else (Term(know=self.W) + self.gives)
+            )
         return out
 
-    def hop(s):
-        w = s.w
-        if not s.kept:
-            one = Term(know=w.T, queue=s.behind, bytes=s.H) + s.gives
-        elif s.cut:
-            one = Term(bytes=s.H + w.P * s.slice, work=w.call) + s.top + s.round
+    def hop(self):
+        inputs = self.inputs
+        if not self.kept:
+            one = Term(know=inputs.T, queue=self.behind, bytes=self.H) + self.gives
+        elif self.cut:
+            one = Term(bytes=self.H + inputs.P * self.slice, work=inputs.call) + self.top + self.round
         else:
-            one = Term(bytes=s.H + w.P * s.partial_sum) + s.top
-        return (w.G - 1) * one + Term(compute=-sum(min(x, s.H) for x in w.tail[:-1]))
+            one = Term(bytes=self.H + inputs.P * self.partial_sum) + self.top
+        return (inputs.G - 1) * one + Term(compute=-sum(min(x, self.H) for x in inputs.tail[:-1]))
 
-    def head(s):
-        w = s.w
-        out = Term(compute=w.head_ms) + s.made + 3 * s.says
-        if s.kept:
-            return out + Term(bytes=(w.G - 1) * s.on_link(w.headin))
-        group = max(1, math.ceil((w.G - 1) / w.P)) * w.P
-        return out + Term(know=w.T + s.W, bytes=HEAD_QUEUED * group * s.on_link(w.headin))
+    def head(self):
+        inputs = self.inputs
+        out = Term(compute=inputs.head_ms) + self.made + 3 * self.says
+        if self.kept:
+            return out + Term(bytes=(inputs.G - 1) * self.on_link(inputs.headin))
+        group = max(1, math.ceil((inputs.G - 1) / inputs.P)) * inputs.P
+        return out + Term(know=inputs.T + self.W, bytes=HEAD_QUEUED * group * self.on_link(inputs.headin))
 
-    def loss(s):
-        w, P, n, p = s.w, s.w.P, s.n, s.w.loss
-        trips = 2 * s.says.ms
-        again = w.T + trips + (0 if s.kept else w.tick * s.full)
+    def loss(self):
+        inputs, P, n, p = self.inputs, self.inputs.P, self.n, self.inputs.loss
+        trips = 2 * self.says.ms
+        again = inputs.T + trips + (0 if self.kept else inputs.tick * self.full)
         # ... of a run whose parity came with two of it missing: a max jitter, and the wakeup asked for then
-        by_parity = 2 * w.j + MAX_WAKEUP_DELAY_MS / 2 + trips
+        by_parity = 2 * inputs.j + MAX_WAKEUP_DELAY_MS / 2 + trips
         # an all-reduce: its values, the pieces of each, the time they are asked for over; in slices two rounds one
         # after the other, each of which waits for its own lost
-        if s.cut:
-            values, pieces, span, rounds = 2 * P * n, 1, n * s.slice, 2
+        if self.cut:
+            values, pieces, span, rounds = 2 * P * n, 1, n * self.slice, 2
         else:
-            values, pieces, span, rounds = P * n, w.pieces(w.partial_sum), n * s.partial_sum if s.kept else s.W, 1
-        each = (p * p if pieces == 1 else (pieces + 1) * p * p / 2) if s.parity else p
-        once = by_parity if s.parity and pieces > 1 else again
+            values, pieces, span, rounds = (
+                P * n,
+                inputs.pieces(inputs.partial_sum),
+                n * self.partial_sum if self.kept else self.W,
+                1,
+            )
+        each = (p * p if pieces == 1 else (pieces + 1) * p * p / 2) if self.parity else p
+        once = by_parity if self.parity and pieces > 1 else again
         any_late, any_ms = late(values / rounds * pieces, span, each, p, once, again)
         own_late, own_ms = late(values / rounds / P * pieces, span, each, p, once, again)
         free = (1 - own_late) / (1 - own_late + any_late)  # no node late as the round begins
         own = rounds * (free * any_late * any_ms + (1 - free) * own_late * own_ms)
         # the stage output, of any of the P
-        if s.parity and s.kept:
-            stage_output_late = 1 - (1 - two_lost(w.pieces(w.stage_output), p)) ** P
-            to_spare = P * s.slice + s.top.ms - s.gives.ms if s.cut else 0.0
+        if self.parity and self.kept:
+            stage_output_late = 1 - (1 - two_lost(inputs.pieces(inputs.stage_output), p)) ** P
+            to_spare = P * self.slice + self.top.ms - self.gives.ms if self.cut else 0.0
             stage_output_ms = by_parity - to_spare
         else:
-            asked = P * w.pieces(w.stage_output) * (1 if s.kept else 0.5)
-            stage_output_late, stage_output_ms = late(asked, 1e-3 if s.kept else w.T, p, p, again, again)
+            asked = P * inputs.pieces(inputs.stage_output) * (1 if self.kept else 0.5)
+            stage_output_late, stage_output_ms = late(asked, 1e-3 if self.kept else inputs.T, p, p, again, again)
         asked = values * pieces * P / n
-        partial_sums_late, partial_sums_ms = late(asked, span if s.kept else 2 * w.T, each, p, once, again)
+        partial_sums_late, partial_sums_ms = late(asked, span if self.kept else 2 * inputs.T, each, p, once, again)
         hop = stage_output_late * stage_output_ms + (1 - stage_output_late) * partial_sums_late * partial_sums_ms
-        had_by_copy = slices.repeated_ms(P, s.slice, w.d, 2 * w.j, p) if s.cut and s.parity else 0.0
-        return s.large * own + (w.G - 1) * hop + (s.large + w.G - 1) * had_by_copy
+        had_by_copy = slices.repeated_ms(P, self.slice, inputs.d, 2 * inputs.j, p) if self.cut and self.parity else 0.0
+        return self.large * own + (inputs.G - 1) * hop + (self.large + inputs.G - 1) * had_by_copy
 
-    def parities(s):
+    def parities(self):
         """Those a node of each stage takes in as it computes, in a token: a run of at most so many pieces to one node
         has one after it (link.max_parity_group; a value of one piece, itself again); of slices, the second round's."""
-        w, run = s.w, link.max_parity_group()
-        of = lambda b: s.n if (s.cut and b > w.piece) else s.n * math.ceil(w.pieces(b) / run)  # noqa: E731
-        handoff_parities = of(w.partial_sum) + math.ceil(w.pieces(w.stage_output) / run)
-        return sum(sum(of(b) for b in a) + (handoff_parities if g else 0) for g, a in enumerate(w.allreduces))
+        inputs, run = self.inputs, link.max_parity_group()
+        of = lambda b: self.n if (self.cut and b > inputs.piece) else self.n * math.ceil(inputs.pieces(b) / run)
+        handoff_parities = of(inputs.partial_sum) + math.ceil(inputs.pieces(inputs.stage_output) / run)
+        return sum(sum(of(b) for b in a) + (handoff_parities if g else 0) for g, a in enumerate(inputs.allreduces))
 
 
-def token(w, on=()):
-    return Token(w, on).terms()
+def token(inputs, on=()):
+    return Token(inputs, on).terms()
 
 
 def total_s(d):
@@ -337,47 +352,49 @@ def account(d):
     """the token as the simulation's account divides it: computing or waiting for the core; from a stage's end to the
     next one's step asked, and its wait for the handoff's sum; at its own all-reduces, the head's among them; what was
     lost"""
-    of = lambda *names: sum(d[x].ms for x in names) / 1e3  # noqa: E731
+    of = lambda *names: sum(d[x].ms for x in names) / 1e3
     return of("model", "core", "parity"), of("hop", "token"), of("own", "head"), of("loss")
 
 
-def uplink_ms(w, tokens=1):
+def step_uplink_ms(inputs, tokens=1):
     """what a middle stage's node has its uplink in use for in a step of so many tokens, every optimization on: its
     slices of its own all-reduces and of two handoffs, and its output, each with its parity"""
-    slices = 2 * len(w.allreduces[1]) * (w.P - 1) + w.P + w.P - 1
-    return w.l(slices * link.sent_bytes(tokens * w.partial_sum / w.P) + link.sent_bytes(tokens * w.stage_output))
+    slices = 2 * len(inputs.allreduces[1]) * (inputs.P - 1) + inputs.P + inputs.P - 1
+    return inputs.uplink_ms(
+        slices * link.sent_bytes(tokens * inputs.partial_sum / inputs.P) + link.sent_bytes(tokens * inputs.stage_output)
+    )
 
 
 def main():
     G, P, S = facts.layout()
     facts.print_heading(f"{G} x {P}, no loss; seconds")
-    w = target()
-    numbers = lambda v: ",".join(f"{x:.2f}" for x in v)  # noqa: E731
-    over = lambda a, b: f"{(a / b - 1) * 100:+.1f}%"  # noqa: E731
-    facts.say("message_ms", f"{w.msg:.3f}", "a datagram that says something: the kernel's and the protocol's work")
-    facts.say("piece_ms", f"{w.pc:.3f}", "a piece")
-    facts.say("rows_ms", f"{w.rows:.1f}", "stage 0's rows of the tables, a token's")
+    inputs = target()
+    numbers = lambda v: ",".join(f"{x:.2f}" for x in v)
+    over = lambda a, b: f"{(a / b - 1) * 100:+.1f}%"
+    facts.say("message_ms", f"{inputs.msg:.3f}", "a datagram that says something: the kernel's and the protocol's work")
+    facts.say("piece_ms", f"{inputs.pc:.3f}", "a piece")
+    facts.say("rows_ms", f"{inputs.rows:.1f}", "stage 0's rows of the tables, a token's")
     for k in (1, 2):
         facts.say(f"default_k{k}_s", f"{total_s(token(target(k), NAMES)):.2f}", "every optimization on")
-    d = token(w, NAMES)
+    d = token(inputs, NAMES)
     facts.say("default_measured_s", f"{MEASURED_DEFAULT_S:.2f}", "... measured, 320 nodes")
     facts.say("default_off", over(total_s(d), MEASURED_DEFAULT_S), "the formula against it")
     facts.say("default_account_s", numbers(account(d)[:3]), "compute and core; between stages; own and the head")
     facts.say("default_items_s", numbers(by_item(d)), " ".join(ITEMS))
     facts.say("default_parity_s", f"{d['parity'].ms / 1e3:.2f}", "a bound")
-    facts.say("default_no_parity_s", f"{total_s(token(w, [x for x in NAMES if x != 'parity'])):.2f}")
+    facts.say("default_no_parity_s", f"{total_s(token(inputs, [x for x in NAMES if x != 'parity'])):.2f}")
     for p in (0.001, 0.01):
         lost = token(target(loss=p), NAMES)["loss"].ms
         facts.say(f"default_loss_{p:g}_s", f"{lost / 1e3:.2f}", "that share of the datagrams lost: more")
-    facts.say("slice_ms", f"{w.l(w.partial_sum / P + w.hp):.2f}", "a slice on the link up")
-    facts.say("handed_ms", f"{w.l(w.wire(w.stage_output)):.1f}", "what a stage hands on")
-    facts.say("head_in_ms", f"{w.l(w.wire(w.headin)):.1f}", "the head's input")
-    up = uplink_ms(w)
+    facts.say("slice_ms", f"{inputs.uplink_ms(inputs.partial_sum / P + inputs.hp):.2f}", "a slice on the link up")
+    facts.say("handed_ms", f"{inputs.uplink_ms(inputs.wire(inputs.stage_output)):.1f}", "what a stage hands on")
+    facts.say("head_in_ms", f"{inputs.uplink_ms(inputs.wire(inputs.headin)):.1f}", "the head's input")
+    up = step_uplink_ms(inputs)
     facts.say("link_up_a_token_ms", f"{up:.0f}", "a middle stage's node has its link up in use")
     facts.say("link_up_share", f"{up / MEASURED_DEFAULT_S / 10:.1f}%", "... of a token's time")
     for k in (1, 2):
         facts.say(f"core_k{k}_s", f"{total_s(token(target(k))):.2f}", "every optimization off")
-    d = token(w)
+    d = token(inputs)
     facts.say("core_measured_s", f"{MEASURED_CORE_S:.2f}", "... measured, 320 nodes")
     facts.say("core_off", over(total_s(d), MEASURED_CORE_S), "the formula against it")
     facts.say("core_account_s", numbers(account(d)[:3]), "compute and core; between stages; own and the head")

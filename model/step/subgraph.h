@@ -16,7 +16,7 @@ struct SubgraphStep {
 	const Model &m;
 	const StagePlan &plan;
 	KvCache &kv;
-	const Hparams &hp;  // the layers' (ModelShard::shard_hparams: this node's share of the heads)
+	const ShardHparams &hp;  // the layers' (ModelShard::shard_hparams: this node's share of the heads)
 	const int T, n_past, n_end, n_kv, E, HC;
 	const bool head;  // the head's input made: the last layer's node (ModelShard::has_head_mix), unless skipped
 	const bool all_positions;  // ... of every position, else of the last one
@@ -26,8 +26,8 @@ struct SubgraphStep {
 	SubgraphStep(const Model &m, const StagePlan &plan, KvCache &kv, int T, bool head, bool all_positions);
 };
 
-// A piece's graph for step s, into bd: its ops, the inputs it reads (in_cur the value of the all-reduce before it, or
-// the router's input), its outputs and the values it carries on. mx: this node's experts a token, of the router's
+// A subgraph's graph for step s, into bd: its ops, the inputs it reads (in_cur the value of the all-reduce before it,
+// or the router's input), its outputs and the values it carries on. mx: this node's experts a token, of the router's
 // choice (experts)
 void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, int mx);
 

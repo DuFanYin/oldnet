@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "common/file_descriptor.h"
 #include "device/clock.h"
 #include "device/network.h"
 #include "planning/sockets.h"
@@ -47,17 +48,12 @@ int64_t host_limit(const char *name)
 	return limit;
 }
 
-struct Socket {
-	const int fd;
-	~Socket() { close(fd); }
-};
-
 // The next datagram of a socket, waited for.
-UdpReadResult read_next(const Socket &socket)
+UdpReadResult read_next(const common::FileDescriptor &socket)
 {
 	UdpReadResult read;
 	CHECK(wait_until([&] {
-		read = read_udp(socket.fd);
+		read = read_udp(socket.number());
 		return !read.is_empty;
 	}));
 	return read;
@@ -85,20 +81,21 @@ TEST(udp_socket_has_the_buffers_that_were_counted)
 {
 	const UdpBuffers buffers = buffers_of_a_node();
 	const int port = free_port();
-	const Socket receiver{ bind_udp(loopback, port, buffers) }, sender{ bind_udp(loopback, free_port(), buffers) };
+	const common::FileDescriptor receiver = bind_udp(loopback, port, buffers),
+				     sender = bind_udp(loopback, free_port(), buffers);
 	int in = 0, out = 0;
 	socklen_t size = sizeof(int);
-	CHECK(getsockopt(receiver.fd, SOL_SOCKET, SO_RCVBUF, &in, &size) == 0);
-	CHECK(getsockopt(receiver.fd, SOL_SOCKET, SO_SNDBUF, &out, &size) == 0);
+	CHECK(getsockopt(receiver.number(), SOL_SOCKET, SO_RCVBUF, &in, &size) == 0);
+	CHECK(getsockopt(receiver.number(), SOL_SOCKET, SO_SNDBUF, &out, &size) == 0);
 	CHECK(in <= buffers.receive_bytes && out <= buffers.send_bytes);
 	if (geteuid() == 0)
 		CHECK(in == buffers.receive_bytes && out == buffers.send_bytes);
 	const sockaddr_in to = make_socket_address(loopback, port).value();
 	for (int k = 0; k < pieces_in + messages; k++)
-		CHECK(send_udp(sender.fd, to, numbered(1, max_datagram_bytes)) == 0);
+		CHECK(send_udp(sender.number(), to, numbered(1, max_datagram_bytes)) == 0);
 	int kept = 0;
 	CHECK(wait_until([&] {
-		while (!read_udp(receiver.fd).is_empty)
+		while (!read_udp(receiver.number()).is_empty)
 			kept++;
 		return kept == pieces_in + messages;
 	}),
@@ -110,27 +107,27 @@ TEST(udp_socket_has_the_buffers_that_were_counted)
 TEST(udp_socket_refuses_a_buffer_over_the_hosts_limit_or_the_devices)
 {
 	const UdpBuffers buffers = buffers_of_a_node();
-	CHECK(host_buffers_refusal(buffers).empty());
+	CHECK(check_host_buffers(buffers).has_value());
 	const int64_t rmem = host_limit("rmem_max"), wmem = host_limit("wmem_max");
 	CHECK(rmem > 0 && wmem > 0);
-	const Socket probe{ socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+	const common::FileDescriptor probe(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
 	const int over = (int)std::min<int64_t>(2 * rmem, INT32_MAX);
-	const bool may_force = setsockopt(probe.fd, SOL_SOCKET, SO_RCVBUFFORCE, &over, sizeof(over)) == 0;
+	const bool may_force = setsockopt(probe.number(), SOL_SOCKET, SO_RCVBUFFORCE, &over, sizeof(over)) == 0;
 	const auto names = [](const std::string &why, const char *what) { return why.find(what) != std::string::npos; };
 	for (const bool is_receive : { true, false }) {
 		UdpBuffers large = buffers;
 		(is_receive ? large.receive_bytes : large.send_bytes) = 4 * (is_receive ? rmem : wmem);
-		const std::string why = host_buffers_refusal(large);
-		CHECK(may_force ? why.empty() : names(why, is_receive ? "net.core.rmem_max" : "net.core.wmem_max"));
+		const std::string limit = is_receive ? "net.core.rmem_max" : "net.core.wmem_max";
+		const std::string why = check_host_buffers(large).error_or("");
+		CHECK(may_force ? why.empty() : names(why, limit.c_str()));
 		large.limits = { 2 * rmem - 1, 2 * wmem - 1 };
-		CHECK(names(host_buffers_refusal(large),
-			is_receive ? "the device's net.core.rmem_max" : "the device's net.core.wmem_max"));
-		CHECK(buffers_refusal(large) == host_buffers_refusal(large));
+		CHECK(names(check_host_buffers(large).error_or(""), ("the device's " + limit).c_str()));
+		CHECK(buffers_refusal(large) == check_host_buffers(large).error_or(""));
 	}
 	UdpBuffers limited = buffers;
 	limited.limits = { buffers.receive_bytes / 2,
 		buffers.send_bytes / 2 };  // the bytes that are asked for, just allowed
-	CHECK(buffers_refusal(limited).empty() && host_buffers_refusal(limited).empty());
+	CHECK(buffers_refusal(limited).empty() && check_host_buffers(limited).has_value());
 	limited.limits.max_receive_bytes--;
 	CHECK(names(buffers_refusal(limited),
 		std::format("receive buffer asks {} bytes, more than the device's net.core.rmem_max, {}",
@@ -146,16 +143,17 @@ TEST(udp_socket_read_tells_an_empty_socket_from_a_datagram_that_is_lost)
 {
 	const UdpBuffers buffers = buffers_of_a_node();
 	const int port = free_port(), from_port = free_port();
-	const Socket receiver{ bind_udp(loopback, port, buffers) }, sender{ bind_udp(loopback, from_port, buffers) };
+	const common::FileDescriptor receiver = bind_udp(loopback, port, buffers),
+				     sender = bind_udp(loopback, from_port, buffers);
 	const sockaddr_in to = make_socket_address(loopback, port).value();
-	CHECK(read_udp(receiver.fd).is_empty);
-	send_udp(sender.fd, to, numbered(1, max_datagram_bytes + 1));
-	send_udp(sender.fd, to, numbered(2, max_datagram_bytes));
+	CHECK(read_udp(receiver.number()).is_empty);
+	send_udp(sender.number(), to, numbered(1, max_datagram_bytes + 1));
+	send_udp(sender.number(), to, numbered(2, max_datagram_bytes));
 	const UdpReadResult longer = read_next(receiver), longest = read_next(receiver);
 	CHECK(!longer.is_empty && !longer.datagram);
 	CHECK(!longest.is_empty && longest.datagram && intact(longest.datagram->bytes, 2, max_datagram_bytes));
 	CHECK(ntohs(longest.datagram->from.sin_port) == from_port && longest.datagram->arrived_at == 0);
-	CHECK(read_udp(receiver.fd).is_empty);
+	CHECK(read_udp(receiver.number()).is_empty);
 }
 
 // If the kernel was asked to stamp a socket's datagrams, each has the time when it reached the socket, and not the
@@ -164,12 +162,13 @@ TEST(udp_socket_tells_when_a_datagram_arrived_once_arrival_times_are_enabled)
 {
 	const UdpBuffers buffers = buffers_of_a_node();
 	const int port = free_port();
-	const Socket receiver{ bind_udp(loopback, port, buffers) }, sender{ bind_udp(loopback, free_port(), buffers) };
+	const common::FileDescriptor receiver = bind_udp(loopback, port, buffers),
+				     sender = bind_udp(loopback, free_port(), buffers);
 	const sockaddr_in to = make_socket_address(loopback, port).value();
-	enable_arrival_times(receiver.fd);
+	enable_arrival_times(receiver.number());
 	CHECK(wait_until([&] {
 		const uint64_t before = device::device_ns();
-		CHECK(send_udp(sender.fd, to, numbered(3, 10)) == 0);
+		CHECK(send_udp(sender.number(), to, numbered(3, 10)) == 0);
 		const uint64_t after = device::device_ns();
 		const UdpReadResult read = read_next(receiver);
 		CHECK(read.datagram && read.datagram->arrived_at >= before);

@@ -9,47 +9,74 @@ other node. llama-bench's wall-clock rates are multiplied by the dilation to giv
 goes to runs/baseline/<name>-<time>/.
 """
 import argparse
+import functools
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
+from dataclasses import asdict, dataclass
 
+from common.budget import stage_bytes_of
 from common.record import ExperimentTest, git_version
 from common.signals import deferred_signals, end_on
-from emulator import cgroup, host, launch, lifecycle, netns
-from emulator import config as configmod
-from emulator.noise import log_noise
-from experiments import LLAMA, MODEL, model_tag
+from emulator import lifecycle
+from emulator.cluster.config import DILATION, PROFILES, nodes_config
+from emulator.host.this_host import CCD0
+from emulator.kernel import cgroup, launch, netns
+from emulator.measure.noise import log_noise
+from experiments import BUILD, LLAMA, MODEL, model_tag
 
 PROG = "experiments.llama.baseline"
 BIN = LLAMA / "build" / "bin"
 CACHE = MODEL.parent / "rpc-cache"
 PORT = 50052
-N_LAYER = 40
-LAYER_GIB = 0.46        # weights of one layer: routed and shared experts, attention or DeltaNet
-BUFFER_GIB = 0.75       # compute buffers, KV and state per node (first guess; the 8-node run measures it)
+BUFFER_GIB = 0.75       # llama.cpp's compute buffers, KV and state per node (an 8-node run's peaks are within it)
+
+
+@dataclass(frozen=True)
+class ModelFacts:
+    """How many layers the model has; the weights of its heaviest layer, and its token embedding's, GiB"""
+    layers: int
+    max_layer_gib: float
+    embedding_gib: float
+
+
+@functools.cache
+def model_facts():
+    """Of the model's files' headers (model-info): the budget of the layout of a stage a layer, whose first stage has
+    the embedding among its tables"""
+    def said(*args):
+        return subprocess.run([BUILD / "model-info", *map(str, args)], capture_output=True, text=True,
+                              check=True).stdout
+
+    layers = int(re.search(r"^\S+\.block_count = (\d+)$", said("--info", MODEL), re.M)[1])
+    stages = stage_bytes_of(said("--layout", MODEL, layers, 1))
+    return ModelFacts(layers, max(s["weights"] for s in stages) / 2**30, stages[0]["tables"] / 2**30)
 
 
 def layout(nodes):
     """Layers kept on node 0 (k) and the most layers any node holds."""
-    k = max(1, round(N_LAYER / nodes))
-    return k, max(k, math.ceil((N_LAYER - k) / (nodes - 1)))
+    layers = model_facts().layers
+    k = max(1, round(layers / nodes))
+    return k, max(k, math.ceil((layers - k) / (nodes - 1)))
 
 
 def pi5(memory):
-    """a pi5-class node of a whole thread and that much memory (emulator/config.py's pi5 profile otherwise)"""
-    return {**configmod.PROFILES["pi5"], "cpu": 1, "memory": memory}
+    """a pi5-class node of a whole thread and that much memory (the emulator's pi5 profile otherwise)"""
+    return {**PROFILES["pi5"], "cpu": 1, "memory": memory}
 
 
 def config(nodes, delay_zero=False):
     _, max_layers = layout(nodes)
-    mem_gib = math.ceil((max_layers * LAYER_GIB + BUFFER_GIB + 0.5) * 2) / 2   # +0.5: token_embd on node 0
-    return configmod.nodes_config(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes,
-                                  pi5(f"{int(mem_gib * 1024)}M"),
-                                  dilation=configmod.DILATION, rdt=True,
-                                  network={"delay": "0ms", "jitter": "0ms"} if delay_zero else None)
+    model = model_facts()
+    # (the embedding is node 0's), up to the next half
+    mem_gib = math.ceil((max_layers * model.max_layer_gib + BUFFER_GIB + model.embedding_gib) * 2) / 2
+    return nodes_config(f"rpc{nodes}" + ("-nodelay" if delay_zero else ""), nodes, pi5(f"{int(mem_gib * 1024)}M"),
+                        dilation=DILATION, rdt=True,
+                        network={"delay": "0ms", "jitter": "0ms"} if delay_zero else None)
 
 
 def wait_port(ns, ip, port, timeout=60):
@@ -67,7 +94,7 @@ def wait_port(ns, ip, port, timeout=60):
 
 def link_bytes(node):
     """bytes to the node and from it so far (its eth0's received and sent)"""
-    st = netns.link_stats(node["ns"])["eth0"]
+    st = netns.link_stats(node.ns)["eth0"]
     return st["rx"]["bytes"], st["tx"]["bytes"]
 
 
@@ -76,38 +103,38 @@ def bench_args(a):
 
 
 def rpc_session(t, cfg, a, bench, tag):
-    """Bring up cfg, start an ggml-rpc-server in every node but node 0, run llama-bench with the
-    given test arguments on node 0. Returns (llama-bench output, wall seconds, bytes to/from node 0, dilation)."""
+    """Bring up cfg, start a ggml-rpc-server in every node but node 0, and run llama-bench with the test arguments
+    `bench` on node 0. Returns (llama-bench output, wall seconds, bytes to and from node 0, dilation)."""
     with lifecycle.emulated(t, cfg) as emu:
         cluster = emu.cluster
-        f = cluster["dilation"]
-        head, workers = cluster["nodes"][0], cluster["nodes"][1:]
-        k, max_layers = layout(len(cluster["nodes"]))
-        t.log(f"== {cluster['name']}: {len(cluster['nodes'])} nodes, {k} layers on node 0, up to {max_layers} per "
-              f"node, memory {cluster['profile']['memory'] >> 20} MiB each, "
-              f"split {a.split}, dilation {f:g}, each node's link {cluster['link']}")
+        f = cluster.dilation
+        head, workers = cluster.nodes[0], cluster.nodes[1:]
+        k, max_layers = layout(len(cluster.nodes))
+        t.log(f"== {cluster.name}: {len(cluster.nodes)} nodes, {k} layers on node 0, up to {max_layers} per "
+              f"node, memory {cluster.profiles[0].memory >> 20} MiB each, "
+              f"split {a.split}, dilation {f:g}, each node's link {asdict(cluster.link)}")
         CACHE.mkdir(exist_ok=True)
         env = dict(os.environ, LLAMA_CACHE=str(CACHE))
         servers = {}
         for w in workers:
-            out = t.out / f"{tag}.rpc-server.{w['ns']}.out"
+            out = t.out / f"{tag}.rpc-server.{w.ns}.out"
             with open(out, "w") as fh:
-                servers[w["id"]] = subprocess.Popen(
-                    launch.argv(cluster, w, [BIN / "ggml-rpc-server", "-H", w["ip"], "-p", PORT, "-c", "-t", 1]),
+                servers[w.id] = subprocess.Popen(
+                    launch.argv(cluster, w, [BIN / "ggml-rpc-server", "-H", w.ip, "-p", PORT, "-c", "-t", 1]),
                     stdout=fh, stderr=subprocess.STDOUT, env=env)
         try:
             for w in workers:
-                wait_port(head["ns"], w["ip"], PORT)
-            rpc = ",".join(f"{w['ip']}:{PORT}" for w in workers)
-            # -ngl 41-k: the first k layers stay on node 0's CPU, the rest and the output layer go to RPC
-            cmd = [BIN / "llama-bench", "-m", MODEL, *bench, "-o", "json", "-t", 1, "-ngl", N_LAYER + 1 - k,
-                   "-sm", a.split, "--rpc", rpc, "-ts", "/".join("1" for _ in workers)]
+                wait_port(head.ns, w.ip, PORT)
+            rpc = ",".join(f"{w.ip}:{PORT}" for w in workers)
+            # -ngl: the first k layers stay on node 0's CPU, the rest and the output layer go to RPC
+            cmd = [BIN / "llama-bench", "-m", MODEL, *bench, "-o", "json", "-t", 1, "-ngl",
+                   model_facts().layers + 1 - k, "-sm", a.split, "--rpc", rpc, "-ts", "/".join("1" for _ in workers)]
             tx0, rx0 = link_bytes(head)
             t0 = time.monotonic()
-            res = emu.run_nodes(t, {head["id"]: cmd}, tag, parse=False)[head["id"]]
+            res = emu.run_nodes(t, {head.id: cmd}, tag, parse=False)[head.id]
             wall = time.monotonic() - t0
             tx1, rx1 = link_bytes(head)
-            peaks = [int((cgroup.NODES / n["ns"] / "memory.peak").read_text()) for n in cluster["nodes"]]
+            peaks = [int((cgroup.NODES / n.ns / "memory.peak").read_text()) for n in cluster.nodes]
             t.log(f"{tag}: memory peak node 0 {peaks[0] / 2**30:.2f} GiB, other nodes up to "
                   f"{max(peaks[1:]) / 2**30:.2f} GiB")
             t.data.setdefault("memory_peak_gib", {})[tag] = [round(p / 2**30, 3) for p in peaks]
@@ -121,6 +148,7 @@ def rpc_session(t, cfg, a, bench, tag):
 
 
 def run_rpc(t, a):
+    """llama-bench over the nodes that a.nodes says, after a load over undilated links if a.warm"""
     cfg = config(a.nodes, a.delay_zero)
     if a.warm:
         # Fill the rpc-servers' tensor cache over undilated links: loading is not what is measured.
@@ -133,20 +161,20 @@ def run_rpc(t, a):
 
 
 def run_single_pi(t, a):
-    """One pi5-class node (one thread, 10 GB/s / dilation, 2 MB L3) with memory for the whole model:
-    what a single big-enough Pi would do, with no network."""
-    cfg = configmod.nodes_config("rpc-single-pi", 1, pi5("40G"), dilation=configmod.DILATION, rdt=True)
+    """llama-bench on one pi5-class node with memory for the whole model: what a single big-enough Pi would do"""
+    cfg = nodes_config("rpc-single-pi", 1, pi5("40G"), dilation=DILATION, rdt=True)
     with lifecycle.emulated(t, cfg) as emu:
-        t.log(f"== single pi5-class node with the whole model, dilation {configmod.DILATION}, no network")
+        t.log(f"== single pi5-class node with the whole model, dilation {DILATION}, no network")
         t0 = time.monotonic()
         res = emu.run_nodes(t, {0: [BIN / "llama-bench", *bench_args(a), "-t", 1]}, "llama-bench",
                                parse=False)[0]
         wall = time.monotonic() - t0
-    report(t, res, configmod.DILATION, wall, {})
+    report(t, res, DILATION, wall, {})
 
 
 def run_single(t, a):
-    cfg = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd", "cpus": host.CCD0},
+    """llama-bench with the whole model on one node of 16 CPUs"""
+    cfg = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd", "cpus": CCD0},
            "profiles": {"big": {"cpu": 16, "memory": "48G", "mem_bw": 55}}, "cpu": {"mode": "pin"}}
     with lifecycle.emulated(t, cfg) as emu:
         t.log("== single node: whole model, 16 CPUs (CCD 0), no network")

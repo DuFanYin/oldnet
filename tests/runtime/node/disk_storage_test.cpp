@@ -342,7 +342,7 @@ TEST(disk_storage_is_wiped_as_the_process_restarts)
 // A write that fails wipes the storage and starts the process again, once, from the storage's thread. It may be of a
 // log's value, a mark, the shards or the tables held, or the incarnation: here each fails since something else is in
 // its file's place. From then on nothing is written and the node is told of nothing.
-TEST(disk_storage_is_emptied_when_a_write_fails)
+TEST(disk_storage_is_wiped_when_a_write_fails)
 {
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 };
@@ -567,17 +567,16 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 	{
 		DiskStorage storage = open_storage(run, slow);
 		DiskStorage::Hooks hooks;
-		hooks.read_rows = [&](int stage, int token_count, const std::vector<int32_t> &tokens,
-					  std::vector<char> &out, uint64_t &rows) {
+		hooks.read_rows = [&](int stage, int token_count,
+					  const std::vector<int32_t> &tokens) -> std::optional<model::StoredRows> {
 			{
 				const std::lock_guard<std::mutex> lock(mutex);
 				asked.emplace_back(stage, tokens);
 			}
 			if (stage != 0)
-				return false;
-			out.assign((size_t)token_count * 1000, (char)tokens.back());
-			rows = 17 * (uint64_t)token_count;
-			return true;
+				return std::nullopt;
+			return model::StoredRows{ std::vector<char>((size_t)token_count * 1000, (char)tokens.back()),
+				17 * (uint64_t)token_count };
 		};
 		hooks.answer = [&](StorageAnswer &&answer) {
 			const std::lock_guard<std::mutex> lock(mutex);

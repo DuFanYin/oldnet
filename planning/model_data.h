@@ -104,6 +104,14 @@ struct ModelData {
 	bool operator==(const ModelData &) const = default;
 };
 
+// What it changes in a decode step of all the layers to split one family of weights over the nodes of a stage, which
+// each hold it whole otherwise.
+struct SplitEffect {
+	uint64_t saved_bytes = 0;  // what a node reads less
+	// The all-reduces that the step waits at, as ModelData::Item has a layer's: with the family whole, and split.
+	std::vector<protocol::AllreduceBytes> allreduces_whole, allreduces_split;
+};
+
 // The data as text, an item a line: its key, its indexes if there are several of it, its numbers. "#" begins a comment.
 //
 //   NAME N                                each number that stands alone

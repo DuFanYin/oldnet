@@ -7,7 +7,7 @@
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
 #             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte; after its line, how
 #             fast the recoveries went, part by part, beside the base's), layers, scale, units, shape,
-#             numbers and pytests. No mutants, no Python's lint, no emulator's
+#             numbers, pytests and ruff. No mutants, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
 #   sims      the simulation's 14 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
@@ -21,7 +21,8 @@
 #             downlink is asked for at once, the one of what a datagram has room for, and the two of what is read for
 #             others class by class, must fail
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
-#             and the simulator's files each on those below it (tests/layers.py)
+#             and the simulator's files each on those below it; and each import along the Python's packages
+#             (tests/layers.py)
 #   scale     each use of the number of nodes in the protocol, and each walk of a table with an entry a node, listed
 #             with when it runs, none in a message's, a question's or a tick's work but those listed as owed
 #             (tests/scale_bounds.py, tests/scale_bounds.tsv, tests/scale_tables.tsv)
@@ -36,7 +37,7 @@
 #             (tests/cited_numbers.py; a few seconds, on build/'s programs)
 #   ruff      the Python's lint
 #   pytests   the Python's unit tests
-#   emucheck  the emulator's check of its reference config (emulator/config.py, wan32())
+#   emucheck  the emulator's check of its reference config (emulator/cluster/config.py, wan32())
 #   emu       the emulator's standard outputs (tests/emulator_outputs.py: its layouts, what it does to the kernel
 #             bringing configs up and down, launch's command lines, its command line's output, experiments.run's
 #             placement and plans), into runs/check/<name>/emu/: with <base dir>, each the same as the emu/ beside
@@ -287,11 +288,11 @@ else
 	say pytests FAIL "exit $rc ($O/pytests.out)"
 fi
 
-if [ $quick -eq 0 ]; then
 uv run --group lint ruff check > "$O/ruff.out" 2>&1
 rc=$?
 by_rc ruff $rc "$O/ruff.out"
 
+if [ $quick -eq 0 ]; then
 uv run -m emulator check > "$O/emucheck.out" 2>&1
 rc=$?
 by_rc emucheck $rc "$O/emucheck.out"

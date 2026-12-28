@@ -6,9 +6,12 @@
 // that sum before it computes anything.
 #pragma once
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -82,6 +85,13 @@ struct FakeComputeState {
 
 class FakeCompute : public FakeComputeState, public protocol::ComputeSide {
 public:
+	// For the report, over all its processes.
+	struct Counts {
+		uint64_t remote_row_count = 0;  // steps whose table rows came from another node
+		uint64_t dropped_step_answer_count = 0;
+		uint64_t step_count = 0;  // steps computed to the end
+	};
+
 	FakeCompute(SimulationEnvironment &env, SimulatedDevice &device, FakeStorage &storage)
 		: env_(env),
 		  device_(device),
@@ -98,41 +108,34 @@ public:
 	// The process goes or starts. This ends the `hang` fault too.
 	void reset() { static_cast<FakeComputeState &>(*this) = FakeComputeState{}; }
 	void corrupt_kv_caches();  // the `corrupt` fault, which the checks must report
-	// For the report, over all its processes.
-	struct Counts {
-		// remote_row_count: steps whose table rows came from another node.
-		uint64_t remote_row_count = 0, dropped_step_answer_count = 0;
-		uint64_t step_count = 0;  // steps computed to the end
-	};
+
 	Counts counts;
 
 private:
-	SimulationEnvironment &env_;
-	SimulatedDevice &device_;
-	FakeStorage &storage_;
-	uint64_t serial_ = 0;  // numbers its steps, stretches and loads, over all its processes
-
 	// ---- the core, which one step or head job has at a time
 
 	void schedule();
 	void give_cpu();
 	void write_core_event();
-	FakeStep *first_ready();  // of those that want the core (nullptr: none)
-	FakeStep *computing();    // whose stretch is, or was last, computed (nullptr: it is dropped)
+	FakeStep *find_first_ready();  // of those that want the core (nullptr: none)
+	FakeStep *find_computing();    // whose stretch is, or was last, computed (nullptr: it is dropped)
 	void begin_stretch(FakeStep &step);
 	void interrupt(FakeStep &step);
 	uint64_t stretch_ns(const FakeStep &step) const;  // its next stretch, with the core to itself
 	void end_stretch_at(uint64_t at);
-	void stretch_done(uint64_t of_stretch);
+	void on_stretch_end(uint64_t of_stretch);
 	// For adding a slice. Its time is not charged, but like a stretch it waits for the work of the protocol and the
 	// kernel.
 	void when_core_is_free(std::function<void()> &&callback);
 
 	// ---- a step, from its start to its end
 
-	// Why the step may not be asked for now (nullptr: it may)
-	const char *refusal(const protocol::StepJob &job) const;
-	void check_rows(uint32_t request, const protocol::StepJob &job, bool needs_rows);
+	// Why the step, or the head rows, may not be asked for now (nullopt: they may).
+	std::optional<std::string_view> find_refusal(const protocol::StepJob &job) const;
+	std::optional<std::string_view> find_head_refusal(uint32_t run_number) const;
+	void wait_for_inputs(FakeStep &step);  // its table rows and the handoff
+	void check_rows(const protocol::StepJob &job, bool needs_rows);
+	void read_rows(FakeStep &step);
 	void begin(FakeStep &step);
 	void wait_for_handoff(FakeStep &step);
 	void make_ready_if_complete(FakeStep &step);  // it has its table rows and the all-reduce's sum
@@ -143,7 +146,7 @@ private:
 	void finish(uint32_t run_number);
 	void check_kv_cache(uint32_t request, int32_t step, uint64_t hash);
 	void keep_times(uint32_t request, const FakeStep &step);
-	void head_done(uint32_t run_number);
+	void finish_head(uint32_t run_number);
 	protocol::LocalArgmax best_row(uint64_t head_input_digest) const;  // of this shard's head rows
 	uint64_t head_input_digest(const FakeStep &step) const;            // for a step of the last stage
 	FakeStep *find_step(uint32_t run_number, uint64_t step_number);    // nullptr: it is dropped
@@ -151,9 +154,12 @@ private:
 	// ---- what a step waiting at an all-reduce is given (AllreduceInput::Kind)
 
 	// nullptr: no step waits there with this KV cache.
-	FakeStep *waiting_at(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce);
+	FakeStep *find_waiting(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce);
 	void add(FakeStep *waiting, int32_t step, uint32_t allreduce,
 		const std::vector<std::vector<char>> &partial_sums);
+	// The sum, 8 bytes at least, or why they cannot be added ("": they are none, or not of one size).
+	std::expected<std::vector<char>, std::string> sum_of(
+		const std::vector<std::vector<char>> &partial_sums, uint32_t allreduce, size_t own_bytes) const;
 	void add_slice(const FakeStep &waiting, uint32_t slice, const std::vector<std::vector<char>> &slices);
 	void take_sum(FakeStep &waiting, const std::vector<char> &sum);
 
@@ -168,8 +174,12 @@ private:
 
 	// ---- its shard
 
-	void load_done(uint64_t number, int loaded_shard, uint32_t epoch);
-	uint64_t rows_read_ns(int token_count) const;
+	void on_load_end(uint64_t number, int loaded_shard, uint32_t epoch);
+
+	SimulationEnvironment &env_;
+	SimulatedDevice &device_;
+	FakeStorage &storage_;
+	uint64_t serial_ = 0;  // numbers its steps, stretches and loads, over all its processes
 };
 
 }  // namespace simulator

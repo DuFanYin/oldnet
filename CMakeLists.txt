@@ -15,7 +15,8 @@ endif()
 set(LLAMA ${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp)
 set(LLAMA_BIN ${LLAMA}/build/bin)
 
-# An error that ends the process is thrown as a standard exception where it is found and caught only in main.
+# An error that ends the process is thrown as a standard exception where it is found and caught only in main. One that
+# is thrown on another thread is caught nowhere: the process ends at once (std::terminate), as a node that is killed.
 add_compile_options(-march=native -Wall -Wextra)
 # -DSANITIZE=ON: AddressSanitizer and UndefinedBehaviorSanitizer (a build directory of its own)
 option(SANITIZE "build with ASan and UBSan" OFF)
@@ -33,15 +34,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 enable_testing()	# ctest: the unit tests (tests/CMakeLists.txt), and the simulation's scenarios (simulator/CMakeLists.txt)
 
-# device/ (the small computer a node stands for: its spec, clock, core, memory) is headers only, for every
-# part; nothing to build. So is common/line.h, the lines a process writes for programs. The parts, each after what
-# it uses:
+# common/ is headers alone, for every part. The parts, each after what it uses:
+add_subdirectory(device)	# the small computer that a node stands for
 add_subdirectory(model)		# the model on one node
 add_subdirectory(protocol)	# the distributed system's rules
 add_subdirectory(formulas)	# the mathematical model's program: survival-odds
-add_subdirectory(planning)	# a deployment's plan: how the layers are divided, what a node's memory holds; model-info
+add_subdirectory(planning)	# a deployment's plan: how the layers are divided, what a node's memory holds
 add_subdirectory(simulator)	# the protocol in one process
-add_subdirectory(runtime)	# the protocol on real nodes
+add_subdirectory(runtime)	# the protocol on real nodes; model-info
 add_subdirectory(experiments)	# the model against llama.cpp, and the instruments: model-check, dump-ref, calibrate, pad-bench
 add_subdirectory(emulator)	# the emulator's programs in C
 add_subdirectory(tests)		# the unit tests of every part, apart from the code they test

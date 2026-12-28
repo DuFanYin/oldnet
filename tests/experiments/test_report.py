@@ -13,10 +13,11 @@ from pathlib import Path
 
 from common import line
 from experiments.run import RUNS, cli
-from experiments.run.measure import counts_of
-from experiments.run.report import Still, core_lines, device_time, find_delayed_tokens, load_seen, report, stood_still
+from experiments.run.logs import counts_of
+from experiments.run.report import Still, core_lines, device_time, find_delayed_tokens, report, stood_still
+from experiments.run.seen import Seen, load, save
 
-RUNS_TRIED = ()   # none yet: the processes write events since the last run; the next run goes here
+RUNS_TRIED = ()   # none yet: a run recorded as they are now goes here
 # a node's counts lines: two as a node wrote them, the steps' made up
 NET = ("   {t:.3f} node {i}: counts net in_udp=28825 in_bytes=82097080 out_udp=50609 out_bytes=138457881 lost=0 "
        "lost_at_buffer=0 in_unknown=0")
@@ -27,10 +28,18 @@ STEPS = ("   {t:.3f} node {i}: counts steps decode_steps=3 decode_compute_ns=300
          "prompt_allreduce_ns=100000000 prompt_cpu_ns=0 prompt_late_ns=0")
 
 
+def seen_of(**values):
+    """what a run of one stage of two shards on two nodes saw, all as it should be but for the values given"""
+    return Seen(**{**dict(
+        command="experiments.run --stages 1", stages=1, shards_per_stage=2, nodes=2, prompts=["p0"], emulate="duo256m",
+        stops=False, cuts=[], events=[{"t": 0.0, "e": "run", "version": line.VERSION}], took=3.0, pending=[],
+        crashed=[], oom=[], unanswered=[], container_oom=0, tasks=0, left={"after": 1.0, "nodes": 2, "held": []},
+        started=[[0, 1], [1, 1]], network=None, noise=[], lines=[], memory={"most": [], "first": [], "reset": [],
+        "cg_peak": [], "cg_stall": [], "cgroups": False}), **values})
+
+
 class MadeUp(unittest.TestCase):
     def test_report(self):
-        a = cli.options(["--stages", "1", "--shards-per-stage", "2", "--emulate", "duo256m", "--pad-sleep",
-                         "--cpus", "1-2", "--fault", "kill:1@5"], checking=False)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             def counts(t, i):
@@ -44,15 +53,16 @@ class MadeUp(unittest.TestCase):
             (d / "node1.log").write_text('     1.000 node 1: wrong text="partial sum"\n' + counts(4.0, 1) +
                                          "     1.500 node 1: assigned shard=0 was=1\n")
             (d / "requester0.out").write_text("tokens 1 2 3\n")
+            (d / "prompt0.txt").write_text("7 8 9 10\n")
+            (d / "reference0.txt").write_text("1 2 3\n")
+            (d / "budget.txt").write_text("")
             (d / "requester0.log").write_text(
                 "\n".join([line.write(2.0, "requester 2", "request", requester=2, tokens=3, prompt=4),
                            *(line.write(t, "requester 2", "token", requester=2, request=1, n=n)
                              for n, t in enumerate((3.0, 3.5, 4.0), 1))]) + "\n")
-            seen = {"took": 3.0, "pending": [[5.0, "kill", 1]], "crashed": [1], "oom": [], "unanswered": [1],
-                    "started": [[0, 1], [1, 2]], "memory": None, "noise": [{"tag": "requests", "other_cpu": 0.01,
-                                                                           "threads": []}]}
-            seen = json.loads(json.dumps(seen))
-            ok, lines, counts = report(a, d, [[7, 8, 9, 10]], [[1, 2, 3]], seen)
+            save(seen_of(pending=[(5.0, "kill", 1)], crashed=[1], unanswered=[1], started=[(0, 1), (1, 2)],
+                         noise=[{"tag": "requests", "other_cpu": 0.01, "threads": []}]), d)
+            ok, lines, counts = report(load(d), d)
         self.assertFalse(ok)
         text = "\n".join(lines)
         self.assertIn("request 1 (4 prompt tokens, p0): same; first token after 1000 ms, then 0.50 s a token", text)
@@ -81,21 +91,22 @@ class MadeUp(unittest.TestCase):
             "  the device's core: 3.0 s charged (the kernel's: 20 datagrams in, 40 out, 0.0 s; the protocol's work "
             "3.0 s, 1.00 G instructions); the protocol's events that waited for it 6 (the longest 2.5 ms); datagrams "
             "held until it had sent them 8 (at most 2 KB a node), left later than it had 2 (0.6 ms in all)"])
-        self.assertEqual(core_lines(counts, None), [])
+        self.assertEqual(core_lines(counts, ""), [])
         self.assertEqual(core_lines({0: counts_of(line.read_all(NET.format(t=1.0, i=0)))}, "duo256m"), [])
 
-    def test_a_run_from_before_the_events(self):
-        """its seen.json has the lines it printed as `events`, or it has none: not read, and --report says so"""
+    def test_a_run_recorded_otherwise(self):
+        """it has no seen.json, or one of other fields or of other events: not read, and --report says so"""
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            self.assertIsNone(load_seen(d))
+            self.assertIsNone(load(d))
             (d / "seen.json").write_text(json.dumps({"events": ["  every node ready after 4.0 s"], "argv": []}))
-            self.assertIsNone(load_seen(d))
+            self.assertIsNone(load(d))
+            save(seen_of(events=[{"t": 0.0, "e": "run", "version": line.VERSION - 1}]), d)
+            self.assertIsNone(load(d))
             with self.assertRaisesRegex(SystemExit, "its report is the summary.txt it wrote"):
                 cli.report_dir(d)
-            now = {"events": [{"t": 0.0, "e": "run", "version": line.VERSION}], "argv": []}
-            (d / "seen.json").write_text(json.dumps(now))
-            self.assertEqual(load_seen(d), now)
+            save(seen_of(), d)
+            self.assertEqual(load(d), seen_of())
 
 
 class Regenerated(unittest.TestCase):
@@ -123,33 +134,33 @@ class Regenerated(unittest.TestCase):
 
     def test_device_time(self):
         """the device's time held only with both the padding woken late and the loops behind within 1%; nothing
-        for nodes that charge no core (runs before core_behind_ns too)"""
+        for nodes that charge no core"""
         def node(behind_s, late_s, compute_s=10.0):
             return {"core_behind_ns": behind_s * 1e9, "prompt_late_ns": late_s * 1e9,
                     "prompt_compute_ns": compute_s * 1e9}
 
-        on_time = device_time({0: node(0.2, 0.05), 1: node(0.4, 0.05)}, 50.0, True, rest=0.005)
+        on_time = device_time({0: node(0.2, 0.05), 1: node(0.4, 0.05)}, 50.0, rest=0.005)
         self.assertIn("0.60% of the 50.0 s of requests", on_time[0])
         self.assertIn("the most a node 0.80% (node 1); nodes over 1%: 0", on_time[0])
         self.assertTrue(on_time[1].startswith("  the device's time: held (padding woken late 0.50%, loops"))
-        loops = device_time({0: node(0.2, 0.05), 1: node(1.0, 0.05)}, 50.0, True)
+        loops = device_time({0: node(0.2, 0.05), 1: node(1.0, 0.05)}, 50.0)
         self.assertIn("NOT held", loops[1])
         self.assertIn("nodes over 1%: 1", loops[0])
-        woke = device_time({0: node(0.1, 0.3), 1: node(0.1, 0.0)}, 50.0, True, rest=0.015)
+        woke = device_time({0: node(0.1, 0.3), 1: node(0.1, 0.0)}, 50.0, rest=0.015)
         self.assertIn("NOT held (padding woken late 1.50%", woke[1])
-        edge = device_time({0: node(0.5, 0.2), 1: node(0.5, 0.0)}, 50.0, True, rest=0.01)    # 1.00% of each: still held
+        edge = device_time({0: node(0.5, 0.2), 1: node(0.5, 0.0)}, 50.0, rest=0.01)    # 1.00% of each: still held
         self.assertTrue(edge[1].startswith("  the device's time: held"))
         # the host stood still once: the tokens that came of it named, the others' times the device's
         came = [(1, 10.0, [20.0, 30.0, 40.0, 50.0])]
-        once = device_time({0: node(0.1, 0.6)}, 50.0, True, [Still(22.0, 29.0, 3, 0.6)], 0.001, came)
+        once = device_time({0: node(0.1, 0.6)}, 50.0, [Still(22.0, 29.0, 3, 0.6)], 0.001, came)
         self.assertIn("stood still for the nodes that computed: 0.60 s in all, 1 times: 0.60 s at stage 3 between 22 "
                       "and 29 s in the logs", once[0])
         self.assertIn("held but for tokens 2 of request 1 (padding woken late 0.10% but when the host stood still",
                       once[2])
-        most = device_time({0: node(0.1, 0.6)}, 50.0, True, [Still(12.0, 38.0, 3, 0.6)], 0.001, came)
+        most = device_time({0: node(0.1, 0.6)}, 50.0, [Still(12.0, 38.0, 3, 0.6)], 0.001, came)
         self.assertIn("NOT held", most[2])
-        self.assertEqual(device_time({0: {"prompt_compute_ns": 1e9}}, 50.0, True), [])
-        self.assertEqual(device_time({0: node(0.1, 0.0)}, None, True), [])
+        self.assertEqual(device_time({0: {"prompt_compute_ns": 1e9}}, 50.0), [])
+        self.assertEqual(device_time({0: node(0.1, 0.0)}, 0.0), [])
 
     def test_stood_still(self):
         """a stage's nodes late together are the host standing still once, however many they are, and when is what

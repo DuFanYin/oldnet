@@ -17,7 +17,7 @@ using namespace model;
 // chunk, one that no number of threads divides, and two that are more than the op takes at once.
 TEST(model_ops_ple_conv_gives_the_bits_of_llama_cpps)
 {
-	Hparams hp{};
+	ShardHparams hp{};
 	hp.ple_ngram = 3;
 	hp.ple_conv_k = 4;
 	const int kernel_size = hp.ple_conv_k, dilation = hp.ple_ngram;

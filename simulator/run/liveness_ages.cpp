@@ -89,7 +89,7 @@ void LivenessAges::sample(const SimulatedCluster &cluster)
 	if (now < next_sample_at_)
 		return;
 	next_sample_at_ = now + sample_interval_ns;
-	samples_[now / 1000000000].keep_max(ages_now(cluster));
+	samples_[now / s_to_ns(1)].keep_max(ages_now(cluster));
 }
 
 void LivenessAges::print() const

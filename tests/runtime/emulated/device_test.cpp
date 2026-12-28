@@ -37,7 +37,7 @@ TEST(device_of_a_node_is_of_its_own_kind)
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
-	CHECK(model.load(tiny.path, ShardSpec{ 1, 1, 0, TinyModel::vocab, 2, 0, {} }, true));
+	CHECK(model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
 	std::string lines = "set chunk_len 8\npad 4 4 100\ncache_kib 2048\ncore 2000000 1000000 0 0\n"
 			    "device slow pad 9 9 50\ndevice slow core 4000000 3000000 0 0\n";
 	for (const std::string &line : measured(model.w, cpu.backend, 8, model.hp.n_used).plan_lines())

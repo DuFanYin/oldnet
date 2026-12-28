@@ -42,8 +42,9 @@ public:
 	Bytes share(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes)
 	{
 		std::weak_ptr<const std::vector<char>> &shared = values_[id][name];
-		if (Bytes same = shared.lock(); same && *same == *bytes)
-			return same;
+		Bytes kept = shared.lock();
+		if (kept && *kept == *bytes)
+			return kept;
 		shared = bytes;
 		return bytes;
 	}

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <expected>
 #include <format>
 #include <optional>
 #include <print>
@@ -407,8 +408,8 @@ static std::vector<BrokenScenario> broken_scenarios()
 
 static void add_options(SimulateOptions &options, const std::vector<std::string> &args)
 {
-	if (!parse(options, args))
-		throw std::logic_error("a scenario's arguments are not options");
+	if (const std::expected<void, std::string> parsed = parse(options, args); !parsed)
+		throw std::logic_error(std::format("a scenario's arguments are not options: {}", parsed.error()));
 }
 
 // The given options, on the small layout, with the scenario's own.
@@ -461,37 +462,43 @@ static std::string describe_deadlines(const Deadlines &deadlines)
 	return text;
 }
 
-static std::vector<std::string> misses_of(
+// ---- what came of it, against the prediction
+
+static bool differs(uint64_t count, const std::optional<int> &expected)  // nullopt: not predicted
+{
+	return expected && count != (uint64_t)*expected;
+}
+
+// When the last tokens were produced, and the longest pause.
+static std::vector<std::string> time_misses(
 	const Prediction &predicted, const Deadlines &deadlines, const RunResult &result)
 {
 	std::vector<std::string> misses;
 	const auto miss = [&](std::string what) { misses.push_back(std::move(what)); };
-	const auto differs = [](uint64_t count, const std::optional<int> &expected) {
-		return expected && count != (uint64_t)*expected;
+	// came_at_s 0: it never came. due_s 0: not predicted.
+	const auto is_late = [](double came_at_s, double due_s) {
+		return due_s > 0 && (came_at_s <= 0 || came_at_s >= due_s);
 	};
-	if (result.move_count != (uint64_t)predicted.move_count)
-		miss(std::format("moves {} (predicted {})", result.move_count, predicted.move_count));
-	if ((result.remote_row_count > 0) != predicted.has_remote_rows)
-		miss(std::format("rows from another node in {} steps", result.remote_row_count));
-	if (differs(result.put_off_count, predicted.put_off_count))
-		miss(std::format("went from a request to one before it {} times (predicted {})", result.put_off_count,
-			*predicted.put_off_count));
-	if (deadlines.last_token_by_s > 0 &&
-		(result.last_request_completed_at_s <= 0 ||
-			result.last_request_completed_at_s >= deadlines.last_token_by_s))
+	if (is_late(result.last_request_completed_at_s, deadlines.last_token_by_s))
 		miss(std::format("the last token made at {:.1f} s (predicted before {:.1f})",
 			result.last_request_completed_at_s, deadlines.last_token_by_s));
 	if (deadlines.last_token_from_s > 0 && result.last_request_completed_at_s < deadlines.last_token_from_s)
 		miss(std::format("the last token made at {:.1f} s (predicted no sooner than {:.1f})",
 			result.last_request_completed_at_s, deadlines.last_token_from_s));
-	if (predicted.first_request_by_s > 0 &&
-		(result.first_request_completed_at_s <= 0 ||
-			result.first_request_completed_at_s >= predicted.first_request_by_s))
+	if (is_late(result.first_request_completed_at_s, predicted.first_request_by_s))
 		miss(std::format("the first request's last token made at {:.1f} s (predicted before {:.1f})",
 			result.first_request_completed_at_s, predicted.first_request_by_s));
 	if (result.max_pause_s < predicted.min_pause_s)
 		miss(std::format("the longest pause {:.2f} s (predicted {:.0f} s at least)", result.max_pause_s,
 			predicted.min_pause_s));
+	return misses;
+}
+
+// What was replayed from logs, and what the storages did.
+static std::vector<std::string> storage_misses(const Prediction &predicted, const RunResult &result)
+{
+	std::vector<std::string> misses;
+	const auto miss = [&](std::string what) { misses.push_back(std::move(what)); };
 	if (predicted.min_replayed_steps && result.replayed_step_count < (uint64_t)*predicted.min_replayed_steps)
 		miss(std::format("steps replayed {} (predicted {} at least)", result.replayed_step_count,
 			*predicted.min_replayed_steps));
@@ -504,14 +511,30 @@ static std::vector<std::string> misses_of(
 	if ((result.storage_blocked_count > 0) != predicted.is_blocked_by_storage)
 		miss(std::format("steps held back by a storage {} (predicted {})", result.storage_blocked_count,
 			predicted.is_blocked_by_storage ? "some" : "none"));
-	if (!result.is_done)
-		miss("not done");
-	if (!result.is_ok)
-		miss("problems");
 	return misses;
 }
 
-static std::string measured(const Prediction &predicted, const Deadlines &deadlines, const RunResult &result)
+static std::vector<std::string> misses_of(
+	const Prediction &predicted, const Deadlines &deadlines, const RunResult &result)
+{
+	std::vector<std::string> misses;
+	if (result.move_count != (uint64_t)predicted.move_count)
+		misses.push_back(std::format("moves {} (predicted {})", result.move_count, predicted.move_count));
+	if ((result.remote_row_count > 0) != predicted.has_remote_rows)
+		misses.push_back(std::format("rows from another node in {} steps", result.remote_row_count));
+	if (differs(result.put_off_count, predicted.put_off_count))
+		misses.push_back(std::format("went from a request to one before it {} times (predicted {})",
+			result.put_off_count, *predicted.put_off_count));
+	misses.append_range(time_misses(predicted, deadlines, result));
+	misses.append_range(storage_misses(predicted, result));
+	if (!result.is_done)
+		misses.push_back("not done");
+	if (!result.is_ok)
+		misses.push_back("problems");
+	return misses;
+}
+
+static std::string describe_result(const Prediction &predicted, const Deadlines &deadlines, const RunResult &result)
 {
 	std::string text =
 		std::format("done {:d}, pause {:.2f} s, first {:.2f} s, total {:.2f} s, moves {}", result.is_done,
@@ -538,7 +561,7 @@ static void print_one_seed(const Scenario &scenario, const Deadlines &deadlines,
 {
 	std::println("{:<62} {}", scenario.name,
 		run.missed_predictions.empty() ? "as predicted" : "MISSED:" + run.describe_missed());
-	std::println("      measured: {}", measured(scenario.prediction, deadlines, run.result));
+	std::println("      measured: {}", describe_result(scenario.prediction, deadlines, run.result));
 }
 
 static void print_seeds(const Scenario &scenario, const Deadlines &deadlines, const std::vector<SeedRun> &runs)
@@ -556,9 +579,12 @@ static void print_seeds(const Scenario &scenario, const Deadlines &deadlines, co
 		: std::format("as predicted, in each of {} seeds", runs.size());
 	std::println("{:<62} {}", scenario.name, verdict);
 	for (const SeedRun &run : runs)
-		std::println("      seed {}: {}{}", run.seed, measured(scenario.prediction, deadlines, run.result),
+		std::println("      seed {}: {}{}", run.seed,
+			describe_result(scenario.prediction, deadlines, run.result),
 			run.missed_predictions.empty() ? "" : "; missed:" + run.describe_missed());
 }
+
+// ---- running them
 
 // Returns whether it came out as predicted.
 static bool run_scenario(const SimulateOptions &base, const Scenario &scenario, UnsuitableSettingPrinter &settings)
@@ -609,7 +635,7 @@ static bool run_broken_scenario(
 	return is_reported;
 }
 
-int suite(const SimulateOptions &base)
+int run_suite(const SimulateOptions &base)
 {
 	for (const char *option : { "stages", "shards-per-stage", "replication", "extra-nodes", "shards-per-node",
 		     "n-gen", "seconds", "fault", "requests", "start", "stagger", "every", "prompt", "random" })

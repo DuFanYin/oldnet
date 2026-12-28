@@ -7,10 +7,10 @@ namespace model {
 
 namespace {
 
-// a layer of the node's layers attends without an indexer
-bool unindexed(const ModelShard &h, const Hparams &hp)
+// a layer of the plan's attends without an indexer
+bool unindexed(const StagePlan &plan, const UnsplitHparams &hp)
 {
-	for (int il = h.first; il <= h.last; il++)
+	for (int il = plan.first; il <= plan.last; il++)
 		if (!hp.is_recurrent(il) && !hp.is_qsa(il))
 			return true;
 	return false;
@@ -63,15 +63,16 @@ ggml_tensor *opening(GraphBuilder &bd, const SubgraphStep &s, int il)
 {
 	if (il != s.plan.first)
 		return combined(bd, s, il - 1, bd.carried(c_res), bd.carried(c_finj));
-	if (s.m.shard.has_embd)
+	if (s.plan.reads_embeddings())
 		return embed(bd, s);
 	if (!s.plan.incoming_handoff)
 		return bd.in(in_hidden, GGML_TYPE_F32, s.E, s.HC, s.T);
 	ggml_context *ctx = bd.b.ctx;
 	const size_t f = sizeof(float);
-	ggml_tensor *in = bd.in(in_hidden, GGML_TYPE_F32, stage_output_floats(s.hp, s.plan.P) * s.T);
+	const StageOutputFormat format = stage_output_format(s.hp, s.plan.P);
+	ggml_tensor *in = bd.in(in_hidden, GGML_TYPE_F32, format.floats() * s.T);
 	ggml_tensor *res = ggml_view_3d(ctx, in, s.E, s.HC, s.T, (size_t)s.E * f, (size_t)s.E * s.HC * f, 0);
-	ggml_tensor *finj = ggml_view_2d(ctx, in, s.HC, s.T, (size_t)s.HC * f, (size_t)s.E * s.HC * s.T * f);
+	ggml_tensor *finj = ggml_view_2d(ctx, in, s.HC, s.T, (size_t)s.HC * f, format.inject_begin(s.T) * f);
 	return combined(bd, s, il - 1, ggml_cont(ctx, res), ggml_cont(ctx, finj));
 }
 
@@ -82,7 +83,7 @@ SubgraphStep::SubgraphStep(
 	: m(m_),
 	  plan(plan_),
 	  kv(kv_),
-	  hp(m_.shard.shard_hparams),
+	  hp(m_.shard().shard_hparams),
 	  T(T_),
 	  n_past(kv_.n_past),
 	  n_end(n_past + T),
@@ -91,17 +92,16 @@ SubgraphStep::SubgraphStep(
 	  HC(hp.hc),
 	  head(head_),
 	  all_positions(all_positions_),
-	  masked(unindexed(m_.shard, hp))
+	  masked(unindexed(plan_, hp))
 {
 }
 
-// A subgraph's graph (subgraph.h)
 void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, int mx)
 {
 	ModelOps &g = bd.g;
 	const LayerWeights &l = s.m.L[p.il];
 	const int E = s.E, HC = s.HC, T = s.T;
-	const int64_t n_expert = s.hp.n_expert, embd_lo = s.m.shard.embd_lo;  // this node's share of n_embd
+	const int64_t n_expert = s.hp.n_expert, embd_lo = s.m.shard().embd_lo;  // this node's share of n_embd
 	const int64_t mix_lo = s.plan.splits.mixes ? embd_lo : 0;  // ... of the mixes', whole if they are not split
 	// the mix's projection down made before the subgraph (Subgraph::projected), the nodes' sum if the mixes are
 	// split
@@ -114,11 +114,12 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 			ggml_tensor *r = opening(bd, s, p.il);
 			return p.ple_inline ? ple(bd, s, l, r) : r;
 		}
-		ggml_tensor *in =
-			bd.in(in_cur, GGML_TYPE_F32, s.plan.allreduces.at(p.allreduce_number - 1).sum(s.plan.P) * T);
-		ggml_tensor *value = ggml_view_2d(bd.b.ctx, in, E, T, ggml_row_size(in->type, E), 0);
-		ggml_tensor *sums = ggml_view_2d(bd.b.ctx, in, 2 * HC, T, ggml_row_size(in->type, 2 * HC),
-			ggml_row_size(in->type, (int64_t)E * T));
+		const SumFormat format{ s.plan.allreduces.at(p.allreduce_number - 1), s.plan.P, T };
+		const int64_t shares = format.shares_per_token(), added = format.per_token.added;  // n_embd, 2 hc
+		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, (int64_t)format.value_floats());
+		ggml_tensor *value = ggml_view_2d(bd.b.ctx, in, shares, T, ggml_row_size(in->type, shares), 0);
+		ggml_tensor *sums = ggml_view_2d(
+			bd.b.ctx, in, added, T, ggml_row_size(in->type, added), format.added_begin() * sizeof(float));
 		return g.ple_rest(l, s.kv, value, g.ple_score(sums), bd.carried(c_res), bd.b.stores);
 	};
 	switch (p.kind) {
@@ -158,9 +159,8 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 			g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
 		ggml_tensor *li = bd.out(g.hc_down(g.hc_norm(rb, l.hc_ffn_norm, p.il), l.hc_ffn_down_inject, mix_lo));
 		bd.carry(c_res, rb);
-		if (p.gives_stage_output) {  // the stage output but its last all-reduce's sum: the inject as
-					     // hc_up
-			// takes it of li
+		if (p.gives_stage_output) {
+			// the inject is the part of li that hc_up would take
 			bd.out(rb);
 			bd.out(ggml_view_2d(bd.b.ctx, li, HC, T, li->nb[1], ggml_row_size(li->type, s.hp.hc_lr)));
 		}
@@ -180,19 +180,23 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		bd.out(fm.cur);
 		bd.out(ggml_mul_mat(bd.b.ctx, l.gate_inp, fm.cur));
 		bd.carry(c_finj, fm.inject);
-		if (p.gives_stage_output) {  // the stage output but its last all-reduce's sum (a copy: carried,
-					     // it is
-			// not of this graph)
+		if (p.gives_stage_output) {
+			// copies: a carried value is not a tensor of this graph
 			bd.out(ggml_cont(bd.b.ctx, rb));
 			bd.out(ggml_cont(bd.b.ctx, fm.inject));
 		}
 		break;
 	}
 	case SubgraphKind::router: {  // of the summed logits, after the FFN's input in the value
-		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, (E + n_expert) * T);
+		// the value of the FFN's input's all-reduce; with the mixes whole, what the node's own ffn_in gave, as
+		// a value of one node
+		const SumFormat format = s.plan.splits.mixes
+			? SumFormat{ s.plan.allreduces.at(p.allreduce_number - 1), s.plan.P, T }
+			: SumFormat{ { E, n_expert }, 1, T };
+		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, (int64_t)format.value_floats());
 		ModelOps::MoeRoute rt =
 			g.route_logits(ggml_view_2d(bd.b.ctx, in, n_expert, T, ggml_row_size(in->type, n_expert),
-					       ggml_row_size(in->type, (int64_t)E * T)),
+					       format.added_begin() * sizeof(float)),
 				p.il);
 		bd.out(rt.sel);
 		bd.out(rt.wts);

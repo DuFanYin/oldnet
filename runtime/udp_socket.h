@@ -3,10 +3,12 @@
 #include <netinet/in.h>
 
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "common/file_descriptor.h"
 #include "planning/sockets.h"
 
 namespace runtime {
@@ -15,11 +17,11 @@ namespace runtime {
 std::optional<sockaddr_in> make_socket_address(const std::string &ip, int port);
 
 // A socket bound to ip:port, with these buffers. Throws if it cannot be had.
-int bind_udp(const std::string &ip, int port, const planning::UdpBuffers &buffers);
+common::FileDescriptor bind_udp(const std::string &ip, int port, const planning::UdpBuffers &buffers);
 
-// Why the host does not give a socket these buffers (empty: it does). The kernel cuts a buffer to its net.core.rmem_max
-// (or wmem_max), unless the process may force it (CAP_NET_ADMIN).
-std::string host_buffers_refusal(const planning::UdpBuffers &buffers);
+// Whether the host gives a socket these buffers, or why not. The kernel cuts a buffer to its net.core.rmem_max (or
+// wmem_max), unless the process may force it (CAP_NET_ADMIN).
+[[nodiscard]] std::expected<void, std::string> check_host_buffers(const planning::UdpBuffers &buffers);
 
 // The kernel stamps each datagram as it reaches the socket (ReceivedDatagram::arrived_at). It takes the kernel a moment
 // to begin: one that comes before then is stamped as it is read.

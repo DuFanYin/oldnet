@@ -190,3 +190,44 @@ TEST(stage_plan_gives_each_allreduce_its_floats)
 		alike(*middle.incoming_handoff, AllreduceSpec{ 0, 64 }));
 	CHECK(last.allreduces.size() == 18 && !last.handoff && last.incoming_handoff);
 }
+
+// Where the floats of a sum lie: a value's shares come rank by rank and are read token by token, what is added after
+// them.
+TEST(sum_format_says_where_the_floats_of_a_sum_lie)
+{
+	// a share of 2 floats and 3 added a token, 2 nodes, 3 tokens
+	const SumFormat format{ AllreduceSpec{ 2, 3 }, 2, 3 };
+	CHECK(format.own_floats() == 6 && format.added_floats() == 9 && format.partial_sum_floats() == 15);
+	CHECK(format.value_floats() == 21 && format.added_begin() == 12 && format.shares_per_token() == 4);
+	// the value as it comes; a share's float says where it is from: 100 rank + 10 token + place
+	std::vector<float> value, shares;
+	for (int rank = 0; rank < 2; rank++)
+		for (int token = 0; token < 3; token++)
+			for (int place = 0; place < 2; place++)
+				value.push_back((float)(100 * rank + 10 * token + place));
+	for (int i = 0; i < 9; i++)
+		value.push_back((float)(-1 - i));
+	format.put_token_by_token(value, shares);
+	const std::vector<float> by_token = { 0, 1, 100, 101, 10, 11, 110, 111, 20, 21, 120, 121, -1, -2, -3, -4, -5,
+		-6, -7, -8, -9 };
+	CHECK(value == by_token);
+	// one token's shares are in order as they come
+	std::vector<float> one = { 1, 2, 3, 4, 5 };
+	const std::vector<float> same = one;
+	SumFormat{ AllreduceSpec{ 2, 1 }, 2, 1 }.put_token_by_token(one, shares);
+	CHECK(one == same);
+	std::vector<float> partial_sum = { 1, 2 };
+	const std::vector<float> added = { 7, 8, 9 }, whole = { 1, 2, 7, 8, 9 };
+	SumFormat::append_added(partial_sum, added);
+	CHECK(partial_sum == whole);
+}
+
+TEST(stage_output_format_has_the_inject_after_every_tokens_streams)
+{
+	Hparams hp{};
+	hp.n_embd = 64;
+	hp.hc = 4;
+	const StageOutputFormat one_node = stage_output_format(hp, 1), split = stage_output_format(hp, 2);
+	CHECK(one_node.floats() == 256 && one_node.inject == 0 && stage_output_floats(hp, 1) == 256);
+	CHECK(split.floats() == 260 && split.inject_begin(3) == 768 && stage_output_floats(hp, 2) == 260);
+}

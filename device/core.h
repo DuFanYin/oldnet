@@ -71,10 +71,6 @@ public:
 
 private:
 	using Span = std::pair<uint64_t, uint64_t>;  // [start, end)
-	std::deque<Span> spans_;                     // the high work's, in order, touching ones merged
-	uint64_t free_at_ = 0;
-	uint64_t low_work_starts_at_ = UINT64_MAX;
-
 	void forget_until(uint64_t time)
 	{
 		while (!spans_.empty() && spans_.front().second <= time)
@@ -84,8 +80,12 @@ private:
 	std::deque<Span>::const_iterator first_span_after(uint64_t time) const
 	{
 		return std::upper_bound(spans_.begin(), spans_.end(), time,
-			[](uint64_t time, const Span &span) { return time < span.second; });
+			[](uint64_t at, const Span &span) { return at < span.second; });
 	}
+
+	std::deque<Span> spans_;  // the high work's, in order, touching ones merged
+	uint64_t free_at_ = 0;
+	uint64_t low_work_starts_at_ = UINT64_MAX;
 };
 
 }  // namespace device

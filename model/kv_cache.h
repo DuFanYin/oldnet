@@ -14,19 +14,26 @@ namespace model {
 struct Model;
 struct KvCache;
 
-// A KV cache's tensors of layer il on a node (hl: its share of the heads, ModelShard::shard_hparams) of n_cells cells,
+// A KV cache's tensors of layer il on a node (hl: with its share of the heads) of n_cells cells,
 // made in ctx (no data): KvCache::init makes them so, and model/costs/layer_costs.h counts a KV cache's bytes by them
 struct LayerCache {
 	ggml_tensor *conv = nullptr, *ssm = nullptr, *k = nullptr, *v = nullptr, *idx_raw = nullptr,
 		    *idx_pool = nullptr, *ple_hist = nullptr;
 	static constexpr int max_tensors = 7;  // tensors a layer's state has, at most
 };
-LayerCache layer_cache(ggml_context *ctx, const Hparams &hl, int il, int n_cells);
-// a KV cache's cells for a context of n positions: llama.cpp pads the cells attention reads to 256
-inline int kv_cache_cells(int n) { return (n + 255) / 256 * 256; }
+LayerCache layer_cache(ggml_context *ctx, const ShardHparams &hl, int il, int n_cells);
+// llama.cpp pads the cells that attention reads to a multiple of this many: so are a KV cache's cells, and those of
+// them that a step reads (kv_cells, model/step/inputs.h). From 512 on a decode step splits them over the threads, so
+// the count must be llama.cpp's for the numbers to be.
+constexpr int kv_cache_cell_multiple = 256;
+// a KV cache's cells for a context of n positions
+inline int kv_cache_cells(int n)
+{
+	return (n + kv_cache_cell_multiple - 1) / kv_cache_cell_multiple * kv_cache_cell_multiple;
+}
 
 // What keeps something made on a KV cache's tensors (a Runner's kept graphs, graph_cache.h): told when the
-// state goes away, so that nothing kept outlives it.
+// KV cache goes away, so that nothing kept outlives it.
 struct KvCacheWatch {
 	virtual void on_destroyed(KvCache &kv) = 0;
 
@@ -43,7 +50,7 @@ struct KvCache {
 						       // block (f16, as llama.cpp's indexer cache)
 	ggml_tensor *ple_hist = nullptr;               // PLE conv history, if this node has the PLE layer
 	std::vector<int32_t> tokens;                   // tokens so far (PLE n-grams)
-	int n_ctx = 0, n_past = 0;                     // n_ctx: a multiple of 256
+	int n_ctx = 0, n_past = 0;                     // n_ctx: as kv_cache_cells gives it
 	uint64_t id = 0;                               // unique in the process: graphs kept for this KV cache's
 						       // tensors are found by it
 	KvCacheWatch *watch = nullptr;                 // the Runner keeping graphs of its tensors, if one is:
@@ -53,8 +60,8 @@ struct KvCache {
 	KvCache(const KvCache &) = delete;
 	KvCache &operator=(const KvCache &) = delete;
 	~KvCache();
-	// n_ctx rounded up to a multiple of 256. be null: its tensors with no data, in no_data_buffer() (weights.h),
-	// for a Runner that sizes graphs (Model::describe); such a KV cache is not cleared
+	// For at least n_ctx positions (kv_cache_cells). be null: its tensors have no data, in no_data_buffer()
+	// (weights.h), for a Runner that sizes graphs (Model::describe); such a KV cache is not cleared.
 	void init(const Model &m, ggml_backend_t be, int n_ctx);
 	void clear();
 };

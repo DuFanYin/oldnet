@@ -49,9 +49,7 @@ private:
 SimulateOptions options_with(std::vector<std::string> args, const std::vector<std::string> &more)
 {
 	args.insert(args.end(), more.begin(), more.end());
-	SimulateOptions options;
-	CHECK(parse(options, args));
-	return options;
+	return with_arguments({}, args);
 }
 
 const std::vector<std::string> two_seeds{ "--random", "2", "--stages", "2", "--shards-per-stage", "1", "--replication",
@@ -65,8 +63,8 @@ const std::vector<std::string> slow_network{ "--delay-ms", "900" };
 
 TEST(batch_settings_that_do_not_suit_the_runs_are_refused)
 {
-	CHECK_THROWS(random_runs(options_with(two_seeds, slow_network)), std::invalid_argument);
-	CHECK_THROWS(suite(options_with(two_scenarios, slow_network)), std::invalid_argument);
+	CHECK_THROWS(run_random_seeds(options_with(two_seeds, slow_network)), std::invalid_argument);
+	CHECK_THROWS(run_suite(options_with(two_scenarios, slow_network)), std::invalid_argument);
 }
 
 TEST(batch_settings_given_by_hand_are_used_and_reported_once)
@@ -76,17 +74,17 @@ TEST(batch_settings_given_by_hand_are_used_and_reported_once)
 	std::string seeds_output, scenarios_output;
 	{
 		CapturedStdout out;
-		random_runs(options_with(two_seeds, given));
+		run_random_seeds(options_with(two_seeds, given));
 		seeds_output = out.text();
 	}
 	{
 		CapturedStdout out;
-		suite(options_with(two_scenarios, given));
+		run_suite(options_with(two_scenarios, given));
 		scenarios_output = out.text();
 	}
 	for (const std::string &output : { seeds_output, scenarios_output }) {
 		CHECK(output.starts_with(line), output);
-		CHECK(output.find(line, 1) == std::string::npos, output);
+		CHECK_EQ(output.find(line, 1), std::string::npos, output);
 	}
 	CHECK(seeds_output.contains("random faults, seeds 0 - 1: "), seeds_output);
 	CHECK(scenarios_output.contains("2 scenarios, "), scenarios_output);
@@ -96,7 +94,7 @@ TEST(batch_settings_given_by_hand_are_used_and_reported_once)
 TEST(batch_of_scenarios_refuses_other_times_for_the_requests)
 {
 	for (const char *option : { "--start", "--stagger", "--every" })
-		CHECK(suite(options_with(two_scenarios, { option, "3" })) == 2, option);
+		CHECK_EQ(run_suite(options_with(two_scenarios, { option, "3" })), 2, option);
 }
 
 }  // namespace simulator

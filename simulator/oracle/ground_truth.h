@@ -26,9 +26,18 @@ struct GroundTruth {
 	// ---- a node
 	int current_shard(int node) const;  // the shard it is on, its weights loaded or not (no_shard: none)
 	int loaded_shard(int node) const;   // the same, once its weights are loaded
+	struct LoadedNode {
+		int node;
+		int shard;
+	};
+	std::vector<LoadedNode> nodes_with_loaded_shard() const;
+	// What the layout assigns to its storage and the storage does not have.
+	StoredObjects missing_objects(int node) const;
 	// The last step in its KV cache of the request (before_first_step: it has none, or an empty one; no_step: it
 	// computes on no shard).
 	int32_t kv_cache_step(int node, uint32_t request) const;
+	// By shard: the same of its most advanced node (no_step: no node on it computes).
+	std::vector<int32_t> farthest_step_by_shard(uint32_t request) const;
 	// By the marks in its storage: the request ended; it is its requester's latest and has not ended.
 	bool is_ended_on(int node, uint32_t request) const;
 	bool is_open_on(int node, uint32_t request) const;

@@ -31,19 +31,20 @@ def share(on, k):
 
 
 def more_s(on):
-    """on: how many nodes compute each shard"""
+    """What a token takes more at most, s: at the stages' own all-reduces, between the stages, at the head. on: how many
+    nodes compute each shard"""
     G, P, S = facts.layout()
-    w = token_time.target()
-    link_s = lambda b: w.l(w.wire(b)) / 1e3  # noqa: E731  a value on an uplink
-    slice_, H, head = link_s(w.partial_sum / P), link_s(w.stage_output), link_s(w.headin)
+    inputs = token_time.target()
+    link_s = lambda b: inputs.uplink_ms(inputs.wire(b)) / 1e3  # a value on an uplink
+    slice_, H, head = link_s(inputs.partial_sum / P), link_s(inputs.stage_output), link_s(inputs.headin)
     # times[q][a][i]: how many of shard a's nodes have shard q's i-th for their counterpart
-    times = lambda q, a: [sum(1 for x in range(on[a]) if x % on[q] == i) for i in range(on[q])]  # noqa: E731
+    times = lambda q, a: [sum(1 for x in range(on[a]) if x % on[q] == i) for i in range(on[q])]
     own = between = 0.0
     rounds = []  # the most slices a node of each stage gives a round of its own stage's
     for g in range(G):
         qs = range(g * P, (g + 1) * P)
         rounds.append(max(max(map(sum, zip(*(times(q, a) for a in qs if a != q), strict=True))) for q in qs))
-        own += 2 * (rounds[g] - (P - 1)) * slice_ * sum(b > w.piece for b in log.allreduces(g))
+        own += 2 * (rounds[g] - (P - 1)) * slice_ * sum(b > inputs.piece for b in log.allreduces(g))
     for g in range(G - 1):
         qs = range(g * P, (g + 1) * P)
         max_s = 0.0
@@ -76,12 +77,12 @@ def main():
         f"{G} x {P}: a token's more, a bound: medians of {DRAWS} kill sets, tenth to nine tenths; seconds"
     )
     for k, killed in ((2, 160), (3, 240), (3, 481), (3, 539), (5, 400), (5, 800), (5, 1130)):
-        w, rng, got = recovery.World(k), random.Random(3), []
+        cluster, rng, got = recovery.Cluster(k), random.Random(3), []
         while len(got) < DRAWS:
-            r = recovery.draw(w, killed / w.N, rng)
+            r = recovery.draw(cluster, killed / cluster.N, rng)
             if r["feasible"] and min(r["on"]):
                 got.append(r["on"])
-        print_more_and_expected(f"{w.N}_killed_{killed}", got, k)
+        print_more_and_expected(f"{cluster.N}_killed_{killed}", got, k)
     rng = random.Random(3)
     short = [set(rng.sample(range(S), 8)) for _ in range(DRAWS)]
     print_more_and_expected("8_shards_of_2_short", [[2 - (q in xs) for q in range(S)] for xs in short], 2)

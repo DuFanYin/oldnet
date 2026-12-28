@@ -1,19 +1,20 @@
-"""A run's faults: what --fault asks for (parse()), and the sentence a person reads as some happen (said()); what a
-program reads of them is the run's events (procs.Run.happen).
+"""A run's faults: what --fault asks for (parse()), and the sentence a person reads as some happen (describe_events());
+what a program reads of them is the run's events (run.Run.happen).
 
   kill:I@T                 node I's process killed, not restarted
   restart:I@T[-U]          killed at T, restarted at U (at once with no U): its storage kept, its memory empty
   wipe:I@T[-U]             the same, its storage wiped before it restarts
   stop:I@T-U               stopped (SIGSTOP) from T to U
   cut:A@T[-U]              from T to U (for good with no U) no datagram between the endpoints A and the rest arrives
-  cut:A|B@T[-U]            ... between A and B
-  oneway:A|B@T[-U]         ... of A's to B; B's to A do
+  cut:A|B@T[-U]            the same between A and B alone
+  oneway:A|B@T[-U]         the same from A to B alone: B's to A arrive
 
 The simulation's spelling (simulator/cluster/faults.cpp), so that one fault given to both is the same. I: a node or a
 set of them, 0-3,7; A and B: sets of endpoints, the nodes and the requesters: r every one, r0 the first."""
+from collections.abc import Sequence
 from typing import NamedTuple
 
-from emulator.host import fmt_list, parse_list
+from common.ranges import fmt_list, parse_list
 
 
 class Event(NamedTuple):
@@ -23,8 +24,8 @@ class Event(NamedTuple):
 
 
 class Cut(NamedTuple):
-    a: tuple        # the endpoints of one side
-    b: tuple        # ... and of the other
+    a: tuple[int, ...]      # the endpoints of one side
+    b: tuple[int, ...]      # the endpoints of the other side
     oneway: bool    # a's datagrams to b alone
     given: str       # its two sides as --fault said them
 
@@ -33,9 +34,9 @@ NODE = ("kill", "restart", "wipe", "stop", "cont")
 CUT = ("cut", "oneway", "heal")
 
 
-def endpoints(text, N, requests):
+def endpoints(text: str, N: int, requests: int) -> tuple[int, ...]:
     """the endpoints a set names (ValueError if it names one there is not, or none)"""
-    out = set()
+    out: set[int] = set()
     for part in text.split(","):
         if part == "r":
             out |= set(range(N, N + requests))
@@ -48,18 +49,18 @@ def endpoints(text, N, requests):
     return tuple(sorted(out))
 
 
-def parse_one(spec, N, requests, no):
+def parse_one(spec: str, N: int, requests: int, no: int) -> tuple[list[Event], Cut | None]:
     """one --fault: its events, and its cut (None: of a node); no: the number a cut takes"""
     kind, _, rest = spec.partition(":")
     who, _, when = rest.rpartition("@")
-    t, _, u = when.partition("-")
-    t, u = float(t), float(u) if u else None
+    begin, _, end = when.partition("-")
+    t, u = float(begin), float(end) if end else None
     if u is not None and u <= t:
         raise ValueError("it ends before it begins")
     if kind in ("cut", "oneway"):
-        a, bar, b = who.partition("|")
-        a = endpoints(a, N, requests)
-        b = endpoints(b, N, requests) if bar else tuple(i for i in range(N + requests) if i not in a)
+        one, bar, other = who.partition("|")
+        a = endpoints(one, N, requests)
+        b = endpoints(other, N, requests) if bar else tuple(i for i in range(N + requests) if i not in a)
         if not b or set(a) & set(b) or (kind == "oneway" and not bar):
             raise ValueError("its sides")
         ends = [] if u is None else [Event(u, "heal", no)]
@@ -78,9 +79,10 @@ def parse_one(spec, N, requests, no):
     raise ValueError("no such fault")
 
 
-def parse(specs, N, requests=1):
+def parse(specs: Sequence[str], N: int, requests: int = 1) -> tuple[list[Event], list[Cut]]:
     """the events of --fault's specs in time order, and their cuts, by number (ValueError: what is wrong, with which)"""
-    events, cuts = [], []
+    events: list[Event] = []
+    cuts: list[Cut] = []
     for spec in specs:
         try:
             ev, cut = parse_one(spec, N, requests, len(cuts))
@@ -93,7 +95,7 @@ def parse(specs, N, requests=1):
     return sorted(events), cuts
 
 
-def describe_events(what, which, cuts, now, log_time):
+def describe_events(what: str, which: Sequence[int], cuts: Sequence[Cut], now: float, log_time: float) -> str:
     """the sentence for events of one kind that happen at once"""
     whom = " ".join(cuts[k].given for k in which) if what in CUT else f"node{'s' * (len(which) > 1)} {fmt_list(which)}"
     return f"  at {now:.1f} s ({log_time:.3f} s in the logs): {what} {whom}"

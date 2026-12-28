@@ -31,12 +31,12 @@ struct QsaInputs {
 	struct InputShape {
 		int n_pool, n_new, n_top;
 	};
-	static InputShape shape(const Hparams &hp, int n_past, int T);  // what the step's inputs look like
+	static InputShape shape(const UnsplitHparams &hp, int n_past, int T);  // what the step's inputs look like
 
 	// the inputs in ctx for a step's shape, and their values (fill: again, for a step of the same
 	// shape, as a graph built once is run again)
-	void build(ggml_context *ctx, const Hparams &hp, int n_past, int T, int n_kv);
-	void fill(const Hparams &hp, int n_past, int T, int n_kv);
+	void build(ggml_context *ctx, const UnsplitHparams &hp, int n_past, int T, int n_kv);
+	void fill(const UnsplitHparams &hp, int n_past, int T, int n_kv);
 
 	void set() const;
 };
@@ -45,10 +45,10 @@ struct QsaInputs {
 // itself and the ple_ngram - 1 tokens before it (cut at an EOS before it or at the start: EOS from there
 // on); for each n from 2 to ple_ngram, mixed = ctx[0] * mult[0] ^ ... ^ ctx[n - 1] * mult[n - 1], and each
 // of that n's ple_per_gram heads h reads row mixed % vocab[h] + off[h]
-void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::vector<int32_t> &rows);
+void ple_rows(const UnsplitHparams &hp, const std::vector<int32_t> &toks, int T, std::vector<int32_t> &rows);
 
-// The cells attention reads: llama.cpp pads them to 256, and from 512 on a decode step splits them
-// over the threads, so the count must be the same
+// The cells attention reads in a step that ends before position n_end: as many as llama.cpp's reads
+// (kv_cache_cell_multiple)
 int kv_cells(const KvCache &kv, int n_end);
 
 // RoPE positions of T tokens from n_past, in the 4 sections (the last one 0, as llama.cpp's text)
@@ -57,18 +57,13 @@ std::vector<int32_t> rope_positions(int n_past, int T);
 // the causal mask [n_kv, T]: an attention layer without an indexer reads it
 std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv);
 
-// The rows each table is read at in a step of T tokens, the tokens just appended to toks: the tokens
-// for the embeddings, their n-grams for the PLE table (ple_rows)
-struct StepRows {
-	std::vector<int32_t> ids[tab_n];
-};
-void step_rows(
-	const Hparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T, StepRows &out);
-// A step's rows as one buffer, as they are stored (what a node that holds the tables gives one that does not): of each
-// table there, in order, its rows at ids.ids[t] one after another. Their bytes, of T tokens (a row a token of the
-// embeddings, ple_heads of the PLE table); and read of the model's files (FileRows::read: a bad row throws)
-size_t step_rows_bytes(const Hparams &hp, const TableInfo tables[tab_n], int T);
-void read_step_rows(FileRows &f, const TableInfo tables[tab_n], const StepRows &ids, std::vector<char> &out);
+// The rows each table is read at in a step of T tokens (StepRows, model/tables.h), the tokens just appended to toks:
+// the tokens for the embeddings, their n-grams for the PLE table (ple_rows)
+void step_rows(const UnsplitHparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T,
+	StepRows &out);
+// The bytes of a step's rows as they are stored (StoredRows, model/tables.h), of T tokens: a row a token of the
+// embeddings, ple_heads of the PLE table
+size_t step_rows_bytes(const UnsplitHparams &hp, const TableInfo tables[tab_n], int T);
 
 // This node's experts (h's) of every token, of the router's choice (sel, wts: U a token), in the token's order: ids
 // among the node's [mx, T] and weights [1, mx, T], the experts' graph's inputs (in_lid, in_lw), mx the most any token

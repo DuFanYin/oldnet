@@ -74,17 +74,22 @@ inline std::string op_line(const std::string &kind, double x)
 	return l;
 }
 
+// The costs that these lines say (MatmulCosts, OpCosts). Throws what is wrong with them: the test fails (tests::run).
+template <class Costs> Costs costs_of(const std::vector<std::string> &lines)
+{
+	auto costs = Costs::parse(lines);
+	if (!costs)
+		throw std::runtime_error(costs.error());
+	return std::move(*costs);
+}
+
 // A made-up table of the other ops' costs, for steps of up to 8 tokens: 1 ns an instruction outside graphs (a million
 // instructions take 1 ms of the host's), `over` instructions of an op alone, and the op lines given.
 inline OpCosts made_up_ops(const std::vector<std::string> &ops, uint64_t over = 0)
 {
 	std::vector<std::string> ls = { "ops 8 " + std::to_string(over) + " 1" };
 	ls.insert(ls.end(), ops.begin(), ops.end());
-	OpCosts t;
-	std::string why;
-	if (!t.parse(ls, why))
-		throw std::runtime_error("made_up_ops: " + why);  // the test fails (tests::run)
-	return t;
+	return costs_of<OpCosts>(ls);
 }
 
 // A network that notes what it is given, and when.

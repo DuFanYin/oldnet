@@ -31,24 +31,27 @@ CELLS = {
 }  # nodes a shard: shares destroyed
 
 
-class World:
-    def __init__(s, k, c=facts.SHARDS_PER_NODE):
-        s.G, s.P, s.S = facts.layout()
-        s.N = s.S * k
-        starts = survival.block_starts(s.S, c)
-        s.block = [b for b in range(len(starts) - 1) for _ in range(starts[b], starts[b + 1])]
-        s.F, s.C, s.R = link.settings()["failure_timeout_ms"] / 1e3, link.gossip_interval_s(), link.load_s()
+class Cluster:
+    """The layout's nodes, k a shard, each storing the block of c shards its home is in (block: by home, which), and the
+    times of a recovery, s: a failure's timeout, a gossip interval, a shard's weights read"""
+
+    def __init__(self, k, c=facts.SHARDS_PER_NODE):
+        self.G, self.P, self.S = facts.layout()
+        self.N = self.S * k
+        starts = survival.block_starts(self.S, c)
+        self.block = [b for b in range(len(starts) - 1) for _ in range(starts[b], starts[b + 1])]
+        self.F, self.C, self.R = link.settings()["failure_timeout_ms"] / 1e3, link.gossip_interval_s(), link.load_s()
 
 
-def draw(w, f, rng):
+def draw(cluster, f, rng):
     """One kill set: feasible; when the last shard is filled (t_filled, from the fault), how many move, the weights'
     pull (the slowest block's) and the weights in (pull and read), how many nodes compute each shard then."""
-    N, S = w.N, w.S
+    N, S = cluster.N, cluster.S
     dead = set(rng.sample(range(N), int(f * N + 0.5)))
     alive = [n for n in range(N) if n not in dead]
-    left = [0] * (w.block[-1] + 1)  # by block, the nodes that store it
+    left = [0] * (cluster.block[-1] + 1)  # by block, the nodes that store it
     for n in alive:
-        left[w.block[n % S]] += 1
+        left[cluster.block[n % S]] += 1
     out = {"feasible": len(alive) >= S and min(left) >= 1}
     if not out["feasible"]:
         return out
@@ -60,9 +63,9 @@ def draw(w, f, rng):
     # shard, by a hash among them: at random here
     spare = [n for xs in on for n in xs[1:]]
     rng.shuffle(spare)
-    of_block = [[n for n in spare if w.block[n % S] == b] for b in range(len(left))] if vacant else []
+    of_block = [[n for n in spare if cluster.block[n % S] == b] for b in range(len(left))] if vacant else []
     rng.shuffle(vacant)
-    goes = {q: of_block[w.block[q]].pop() for q in vacant if of_block[w.block[q]]}
+    goes = {q: of_block[cluster.block[q]].pop() for q in vacant if of_block[cluster.block[q]]}
     gone_to = set(goes.values())
     others = [n for n in spare if n not in gone_to]
     pulls = [q for q in vacant if q not in goes]
@@ -72,15 +75,15 @@ def draw(w, f, rng):
         count[n % S] -= 1
         count[q] += 1
     slowest = (0.0, None)
-    for b in {w.block[q] for q in pulls}:
-        m, j = left[b], sum(w.block[q] == b for q in pulls)
+    for b in {cluster.block[q] for q in pulls}:
+        m, j = left[b], sum(cluster.block[q] == b for q in pulls)
         slowest = max(slowest, (link.pull_s(m, j), (m, j)))
     out.update(
-        t_filled=w.F - link.last_word_s() + w.C * max((rng.random() for _ in goes), default=0),
+        t_filled=cluster.F - link.last_word_s() + cluster.C * max((rng.random() for _ in goes), default=0),
         moves=len(goes),
         pull=slowest[0],
         worst=slowest[1],
-        weights=slowest[0] + w.R if vacant else 0.0,
+        weights=slowest[0] + cluster.R if vacant else 0.0,
         on=count,
     )
     return out
@@ -98,22 +101,20 @@ def quantile(v, p):
     return v[min(len(v) - 1, int(p * len(v)))]
 
 
-def cell(w, f, n=DRAWS, seed=7):
+def cell(cluster, f, n=DRAWS, seed=7):
     rng = random.Random(seed)
-    return [r for r in (draw(w, f, rng) for _ in range(n)) if r["feasible"]]
+    return [r for r in (draw(cluster, f, rng) for _ in range(n)) if r["feasible"]]
 
 
 def pulls_storing(k, f, c, n=DRAWS, seed=1):
     """Each node storing c shards, a share f of S k destroyed at random: of the feasible kill sets, the weights
     pulled (a block of m nodes left covers min(m, c) of its vacant shards; the rest come from outside and pull) and the
     slowest block's pull: the mean of the first, the median and nine in ten of the second."""
-    G, P, S = facts.layout()
-    N = S * k
+    cluster = Cluster(k, c)
+    N, S = cluster.N, cluster.S
     X = round(f * N)
-    starts = survival.block_starts(S, c)
-    B = len(starts) - 1
-    block_of = [b for b in range(B) for _ in range(starts[b], starts[b + 1])]
-    size = [starts[b + 1] - starts[b] for b in range(B)]
+    B = cluster.block[-1] + 1
+    size = [cluster.block.count(b) for b in range(B)]
     rng = random.Random(seed)
     pulls, times = [], []
     for _ in range(n):
@@ -121,7 +122,7 @@ def pulls_storing(k, f, c, n=DRAWS, seed=1):
         m = [0] * B
         for x in range(N):
             if x not in dead:
-                m[block_of[x % S]] += 1
+                m[cluster.block[x % S]] += 1
         if min(m) == 0 or N - X < S:
             continue
         p = [max(0, size[b] - m[b]) for b in range(B)]
@@ -132,28 +133,28 @@ def pulls_storing(k, f, c, n=DRAWS, seed=1):
 
 def main():
     G, P, S = facts.layout()
-    w = World(5)
+    cluster = Cluster(5)
     facts.print_heading(f"{G} x {P}, each node storing {facts.SHARDS_PER_NODE}; seconds from the fault")
     facts.say("filled_one_s", f"{shard_lost.found_s():.2f}", "one shard with no node: another goes to it, on average")
-    facts.say("filled_all_s", f"{w.F - link.last_word_s() + w.C:.2f}", "many: the last")
+    facts.say("filled_all_s", f"{cluster.F - link.last_word_s() + cluster.C:.2f}", "many: the last")
     assert f"{shard_lost.found_s():.2f}" == f"{facts.plan().numbers['find_s']:.2f}"
     for m in (1, 2, 3, 4):
         j = facts.SHARDS_PER_NODE - m
         facts.say(f"pull_left_{m}_s", f"{link.pull_s(m, j):.0f}", f"a block left with {m} storers, {j} pulling")
-    facts.say("read_s", f"{w.R:.2f}")
+    facts.say("read_s", f"{cluster.R:.2f}")
     for N in (S, S * 5):
         facts.say(f"filled_bound_{N}_s", f"{bound(N, 1)[0]:.1f}", "found and filled at the most")
     facts.say("weights_bound_one_s", f"{bound(S, 1)[1]:.0f}", "a shard pulled, written and read at the most")
     facts.print_heading("320 shards: k nodes a shard, a share f destroyed; medians and nine in ten of the feasible")
     for k, f in [(k, f) for k, fs in CELLS.items() for f in fs]:
-        w = World(k)
-        X = int(f * w.N + 0.5)
-        rs = cell(w, f)
-        m = lambda v: f"{st.median(v):.0f},{quantile(v, 0.9):.0f}"  # noqa: E731
+        cluster = Cluster(k)
+        X = int(f * cluster.N + 0.5)
+        rs = cell(cluster, f)
+        m = lambda v: f"{st.median(v):.0f},{quantile(v, 0.9):.0f}"
         key = f"k{k}_f{round(f * 100)}"
-        facts.say(f"{key}_finish", f"{facts.odds(w.N, facts.SHARDS_PER_NODE, X):.2f}")
+        facts.say(f"{key}_finish", f"{facts.odds(cluster.N, facts.SHARDS_PER_NODE, X):.2f}")
         facts.say(f"{key}_moved", f"{st.median(r['moves'] for r in rs):.0f}")
-        worst_block = survival.worst_block(w.N, facts.SHARDS_PER_NODE, X)
+        worst_block = survival.worst_block(cluster.N, facts.SHARDS_PER_NODE, X)
         facts.say(f"{key}_worst_block", "/".join(f"{x:.2f}" for x in worst_block))
         ready = [r["t_filled"] + r["weights"] if r["moves"] else 0 for r in rs]
         facts.say(f"{key}_ready_s", m(ready), "all ready")

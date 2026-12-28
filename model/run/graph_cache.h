@@ -1,10 +1,10 @@
 // The graphs that a Runner keeps to run again, and which ones those are, by their bytes alone.
 #pragma once
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <tuple>
 
 #include "device/spec.h"
 #include "model/kv_cache.h"
@@ -12,31 +12,29 @@
 
 namespace model {
 
-// What a step's graphs depend on: the layers and whether the first of them takes the tokens, the tokens, and, with an
-// attention layer, the cells that it reads and the index's pooled blocks (0 and 0 without one).
+// What a step's graphs depend on: its tokens, and, with an attention layer, the cells that it reads and the index's
+// pooled blocks (0 and 0 without one). The layers are the Runner's for its life.
 struct StepShape {
-	int first = 0, last = -1;
-	bool has_embeddings = false;
 	int token_count = 0, n_kv = 0, n_pool = 0;
-	bool operator==(const StepShape &o) const
-	{
-		return std::tie(first, last, has_embeddings, token_count, n_kv, n_pool) ==
-			std::tie(o.first, o.last, o.has_embeddings, o.token_count, o.n_kv, o.n_pool);
-	}
+	bool operator==(const StepShape &) const = default;
 };
 
-// Which graph it is: of which KV cache (KvCache::id), of what shape, and where in the step. n_new: the blocks that the
-// step pools. place: the subgraph's (Subgraph::place). expert_count: this node's experts a token. flags: what the graph
-// reads first or makes last. A KV cache has graphs of one shape at a time (GraphCache::begin).
+// Which graph of a Runner's it is, whatever the KV cache: the step's shape, and where in the step. n_new: the blocks
+// that the step pools. place: the subgraph's (Subgraph::place), or the head's rows' (head_rows_place). expert_count:
+// this node's experts a token. flags: what the graph reads first or makes last.
+struct GraphShape {
+	int token_count = 0, n_kv = 0, n_pool = 0, n_new = 0, place = 0, expert_count = 0, flags = 0;
+	auto operator<=>(const GraphShape &) const = default;
+};
+// The place of the graph of a node's rows of the head, which is no subgraph of a stage's plan.
+constexpr int head_rows_place = -2;
+
+// A kept graph: of which KV cache (KvCache::id), and which graph. A KV cache has graphs of one step's shape at a time
+// (GraphCache::begin).
 struct GraphKey {
-	uint64_t kv_cache;
-	int token_count, n_kv, n_pool, n_new, place, expert_count, flags;
-	bool operator<(const GraphKey &o) const
-	{
-		return std::tie(kv_cache, token_count, n_kv, n_pool, n_new, place, expert_count, flags) <
-			std::tie(
-				o.kv_cache, o.token_count, o.n_kv, o.n_pool, o.n_new, o.place, o.expert_count, o.flags);
-	}
+	uint64_t kv_cache = 0;
+	GraphShape shape;
+	auto operator<=>(const GraphKey &) const = default;
 };
 
 // What a Runner keeps, and what became of the rest since it was made. bytes: metadata and buffers. Each is a count of
@@ -65,7 +63,7 @@ struct GraphStats {
 };
 
 // The compute node's (device/spec.h): a prompt's chunk graphs, and a few requests' decode graphs beside them.
-constexpr size_t default_graph_cap = (size_t)(device::compute_node.graph_cap_mib * 1048576);
+constexpr size_t default_graph_cap = (size_t)*device::compute_node.graph_cap_bytes();
 
 // Which graphs are kept, within the cap:
 // - A step keeps its graphs if the request's next step is of as many tokens, and if they fit beside the others'. Room
@@ -77,43 +75,43 @@ struct GraphCache final : KvCacheWatch {
 	std::map<GraphKey, std::unique_ptr<BuiltGraph>> graphs;
 
 	struct KvCacheEntry {
-		KvCache *kv = nullptr;
-		StepShape shape;   // of its last step, and so of its graphs
-		size_t bytes = 0;  // of its graphs
-		size_t want = 0;   // while its step is under way: what it began to keep
-		size_t would = 0;  // of its graphs with the one that was refused, for its next step to reckon with
-		uint64_t last_step_number = 0;  // when its last step began, by the cache's clock
-		uint64_t before = 0;            // when the step before that began
-		bool stepping = false;
-		bool refused = false;  // a graph of this step was not kept: so neither are the rest
+		KvCache *kv_cache = nullptr;
+		StepShape shape;            // of its last step, and so of its graphs
+		size_t bytes = 0;           // of its graphs
+		size_t reserved_bytes = 0;  // while its step is under way: what it began to keep
+		// of its graphs with the one that was refused, for its next step to reckon with
+		size_t bytes_with_refused = 0;
+		uint64_t last_step_number = 0;      // when its last step began, by the cache's clock
+		uint64_t previous_step_number = 0;  // when the step before that began
+		bool is_stepping = false;
+		bool has_refused_graph = false;  // a graph of this step was not kept: so neither are the rest
 	};
 	std::map<uint64_t, KvCacheEntry> kv_caches;
 	uint64_t started_step_count = 0;
-	size_t alone[2] = {};  // the most that one KV cache's graphs took, of decode steps and of chunks
+	size_t max_alone_bytes[2] = {};  // the most that one KV cache's graphs took, of decode steps and of chunks
 
 	GraphCache() = default;
 	GraphCache(const GraphCache &) = delete;
 	GraphCache &operator=(const GraphCache &) = delete;
 	~GraphCache();
 
-	// A step begins, and it is under way until end. again: the next one is of as many tokens. may: the caller lets
-	// it keep its graphs. Returns whether it does.
-	bool begin(KvCache &kv, const StepShape &sh, bool may, bool again);
+	// A step begins, and it is under way until end. may_keep: the caller lets it keep its graphs.
+	// next_has_same_size: the request's next step is of as many tokens. Returns whether it keeps them.
+	bool begin(KvCache &kv_cache, const StepShape &shape, bool may_keep, bool next_has_same_size);
 	void end(uint64_t kv_cache);
-
 	// Null: none is kept.
-	BuiltGraph *find(const GraphKey &k);
+	BuiltGraph *find(const GraphKey &key);
 	// Keeps the graph, whose bytes the caller has set, and makes room for it. Null: it is not kept, and stays the
 	// caller's.
-	BuiltGraph *keep(const GraphKey &k, std::unique_ptr<BuiltGraph> &b);
-
-	// What the other KV caches keep, or began to keep.
-	size_t count_others_bytes(const KvCacheEntry &o) const;
-	void make_room(const KvCacheEntry &o, size_t need);
+	BuiltGraph *keep(const GraphKey &key, std::unique_ptr<BuiltGraph> &graph);
+	// What the KV caches other than the asker keep, or began to keep.
+	size_t count_others_bytes(const KvCacheEntry &asker) const;
+	// Drops the graphs of the KV caches that are idle longest, until `need` bytes fit beside the others' or none
+	// may go.
+	void make_room(const KvCacheEntry &asker, size_t need);
 	// is_evicted: to make room.
-	void drop(KvCacheEntry &o, bool is_evicted);
-
-	void on_destroyed(KvCache &kv) override;
+	void drop(KvCacheEntry &entry, bool is_evicted);
+	void on_destroyed(KvCache &kv_cache) override;
 };
 
 }  // namespace model

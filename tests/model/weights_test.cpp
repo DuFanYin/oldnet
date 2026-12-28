@@ -52,17 +52,57 @@ struct ExpertsFile {
 	ExpertsFile &operator=(const ExpertsFile &) = delete;
 };
 
+// A model file of matrices that a load fills each in another way.
+struct MatricesFile {
+	static constexpr int64_t columns = 1024, rows = 1536;  // 6 MiB of floats: more than a window of a load
+	std::string path;
+	std::vector<float> values;  // of each of the three matrices of floats
+
+	MatricesFile()
+		: values((size_t)(columns * rows))
+	{
+		char name[] = "/tmp/matrices-XXXXXX";
+		const int file = mkstemp(name);
+		CHECK(file >= 0);
+		close(file);
+		path = name;
+		for (size_t i = 0; i < values.size(); i++)
+			values[i] = (float)(i % 8191) - 0.25f * (float)(i % 7);
+		ggml_context *context = ggml_init({ 64 << 20, nullptr, false });
+		gguf_context *gguf = gguf_init_empty();
+		gguf_set_val_str(gguf, "general.architecture", "test");
+		for (const char *tensor_name : { "whole", "by_rows", "by_inputs" }) {
+			ggml_tensor *tensor = ggml_new_tensor_2d(context, GGML_TYPE_F32, columns, rows);
+			memcpy(tensor->data, values.data(), ggml_nbytes(tensor));
+			ggml_set_name(tensor, tensor_name);
+			gguf_add_tensor(gguf, tensor);
+		}
+		ggml_tensor *repacked = ggml_new_tensor_2d(context, GGML_TYPE_Q4_0, 2048, 2048);
+		for (size_t i = 0; i < ggml_nbytes(repacked); i++)
+			((uint8_t *)repacked->data)[i] = (uint8_t)(i * 31 + 7);
+		ggml_set_name(repacked, "repacked");
+		gguf_add_tensor(gguf, repacked);
+		const bool is_written = gguf_write_to_file(gguf, path.c_str(), false);
+		gguf_free(gguf);
+		ggml_free(context);
+		CHECK(is_written);
+	}
+	~MatricesFile() { unlink(path.c_str()); }
+	MatricesFile(const MatricesFile &) = delete;
+	MatricesFile &operator=(const MatricesFile &) = delete;
+};
+
+bool has_values(const ggml_tensor *tensor, const std::vector<float> &values)
+{
+	return ggml_nbytes(tensor) == values.size() * sizeof(float) &&
+		memcmp(tensor->data, values.data(), ggml_nbytes(tensor)) == 0;
+}
+
 // stop is asked before the stack, and before each expert but the first.
 bool load_experts(Weights &weights, const GgufModel &gguf, const std::function<bool()> &stop = {})
 {
-	WeightSpec spec;
-	spec.want = [](const std::string &) { return true; };
-	spec.repackable = [](const std::string &) { return true; };
-	spec.is_id = [](const std::string &) { return true; };
-	spec.n_used = 2;
-	spec.private_mem = true;
-	spec.stop = stop;
-	return weights.load(gguf, spec);
+	return weights.load(
+		gguf.index, { { "experts", { .ranges = {}, .is_repackable = true, .is_routed = true } } }, 2, stop);
 }
 
 // What this process writes to its standard error while this lives.
@@ -150,4 +190,45 @@ TEST(weights_loads_may_overlap)
 		CHECK(ggml_nbytes(tensor) == ggml_nbytes(want) &&
 			memcmp(tensor->data, want->data, ggml_nbytes(want)) == 0);
 	}
+}
+
+// A whole matrix is set a window at a time. A part of rows, each of its blocks larger than a window, is read a segment
+// at a time; a part of every row's inputs is gathered from as many rows as a window holds. A matrix that the CPU
+// repacks is set at once. Each has the file's own bytes, and the two buffers of the load are the largest read and the
+// largest gathering of them all.
+TEST(weights_load_fills_a_part_in_each_way_with_the_files_bytes)
+{
+	const MatricesFile file;
+	const int64_t columns = MatricesFile::columns, rows = MatricesFile::rows;
+	GgufModel gguf;
+	gguf.open(file.path);
+	const TensorRanges of_rows{ 1, { { 0, 256 }, { 512, 768 } } }, of_inputs{ 0, { { 0, 64 }, { 512, 640 } } };
+	const HeldTensors held = { { "whole", HeldTensor{} }, { "by_rows", HeldTensor{ of_rows, false, false } },
+		{ "by_inputs", HeldTensor{ of_inputs, false, false } }, { "repacked", HeldTensor{ {}, true, false } } };
+	Weights weights;
+	CHECK(weights.load(gguf.index, held, 2));
+
+	CHECK(has_values(weights.get("whole"), file.values));
+	std::vector<float> wanted;
+	for (const auto &[lo, hi] : of_rows.segs)
+		wanted.insert(wanted.end(), file.values.begin() + lo * columns, file.values.begin() + hi * columns);
+	CHECK(weights.get("by_rows")->ne[0] == columns && weights.get("by_rows")->ne[1] == 512 &&
+		has_values(weights.get("by_rows"), wanted));
+	wanted.clear();
+	for (int64_t row = 0; row < rows; row++)
+		for (const auto &[lo, hi] : of_inputs.segs)
+			wanted.insert(wanted.end(), file.values.begin() + row * columns + lo,
+				file.values.begin() + row * columns + hi);
+	CHECK(weights.get("by_inputs")->ne[0] == 192 && weights.get("by_inputs")->ne[1] == rows &&
+		has_values(weights.get("by_inputs"), wanted));
+	CHECK(weights.repacked == ggml_nbytes(weights.get("repacked")) &&
+		weights.priv == weights.bytes - weights.repacked);
+
+	LoadBuffers largest;
+	for (const auto &[name, tensor] : held)
+		largest.update_max(load_buffers(name, gguf.index.get(name), tensor.ranges, name == "repacked"));
+	CHECK(weights.buffers.read == largest.read && weights.buffers.gather == largest.gather);
+	// A window and the aligned block around it; the two segments of the inputs of the 1024 rows that a window
+	// holds.
+	CHECK(weights.buffers.read == load_window + 4096 && weights.buffers.gather == 1024 * 192 * sizeof(float));
 }

@@ -10,19 +10,25 @@ Run inside the container as root, from the repository's root:
   docker exec -u root oldnet uv run -m emulator down
 """
 import argparse
-import json
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 
+from common.ranges import fmt_list
 from common.record import give_back, runs_dir
-from emulator import ACTIVE, CG_OK, STATE, cgroup, launch, lifecycle, need_root, netns, network, verify
-from emulator import config as configmod
-from emulator.host import fmt_list
+from emulator import lifecycle, need_root
+from emulator.cluster import network
+from emulator.cluster.config import to_toml, wan32
+from emulator.cluster.names import WAN
+from emulator.kernel import cgroup, launch, netns
+from emulator.measure import verify
+from emulator.state import ACTIVE, STATE, read_state
 
 PROG = "emulator"
+CG_OK = STATE / ".cg-ok"        # cginit --test: a new docker exec creates it to show docker exec still works
 
 
 def die(msg):
@@ -32,16 +38,17 @@ def die(msg):
 def load_active():
     if not ACTIVE.exists():
         die(f"nothing is up (no {ACTIVE})")
-    return json.loads(ACTIVE.read_text())
+    return read_state()
 
 
 def load_cluster(path):
-    """the cluster of the config at path, or without one of the reference config (emulator/config.py, wan32())"""
+    """the cluster of the config at path, or without one of the reference config (emulator/cluster/config.py,
+    wan32())"""
     try:
         if path:
-            return lifecycle.layout(lifecycle.read_config(path), path)
-        cfg = configmod.wan32()
-        return lifecycle.layout(cfg, cfg["name"])
+            return lifecycle.cluster_of(lifecycle.read_config(path), path)
+        cfg = wan32()
+        return lifecycle.cluster_of(cfg, cfg["name"])
     except lifecycle.RefusedError as e:
         die(str(e))
 
@@ -50,58 +57,56 @@ def config_of(path):
     """the config at path, or the reference config, recorded under runs/emulator-up/ to bring up: (config, path)"""
     if path:
         return lifecycle.read_config(path), path
-    cfg = configmod.wan32()
+    cfg = wan32()
     out = runs_dir(STATE) / f"{cfg['name']}.toml"
-    out.write_text(configmod.to_toml(cfg))
+    out.write_text(to_toml(cfg))
     give_back(out)
     return cfg, out
 
 
 def describe(link):
     """a node's link in a few words"""
-    loss = "no loss" if float(link["loss"][:-1]) == 0 else f"loss {link['loss']}" + (
-        f" in runs of {link['burst']:g}" if link["burst"] > 1 else "")
-    return (f"{link['up']} up, {link['down']} down, {link['delay']} one way, jitter {link['jitter']} on average, "
-            f"{loss}")
+    loss = "no loss" if float(link.loss[:-1]) == 0 else f"loss {link.loss}" + (
+        f" in runs of {link.burst:g}" if link.burst > 1 else "")
+    return f"{link.up} up, {link.down} down, {link.delay} one way, jitter {link.jitter} on average, {loss}"
 
 
-def print_graph(t):
-    for ln in t["links"]:
-        a, b = ln["ends"]
-        print(f"node {a['ns']}: {a['ip']}/{t['prefixlen']} on {a['dev']}, to {b['ns']}/{b['dev']} {b['ip']}")
+def print_graph(cluster):
+    for link in cluster.links:
+        a, b = link.node, link.router
+        print(f"node {a.ns}: {a.ip}/{network.PREFIX} on {a.dev}, to {b.ns}/{b.dev} {b.ip}")
 
 
 def cpu_share(profile):
     """a node's CPU as the profile gives it: its share, or the CPUs the config gives each node"""
-    return "CPUs given each node" if profile["cpu"] is None else f"{profile['cpu']:g} CPU"
+    return "CPUs given each node" if profile.cpu is None else f"{profile.cpu:g} CPU"
 
 
-def nodes_of(t):
+def nodes_of(cluster):
     """[(a profile of the cluster's, which nodes are of it in words: nothing when all are)]"""
-    of = configmod.profiles_of(t)
+    of = cluster.nodes_by_profile()
     return [(p, f", nodes {fmt_list(ids)}" if len(of) > 1 else "") for p, ids in of]
 
 
 def cmd_check(args):
-    t = load_cluster(args.config)
-    c = t["cpu"]
-    profiles = ", ".join(f"profile {p['name']} ({cpu_share(p)}, {p['memory'] >> 20} MiB{which})"
-                         for p, which in nodes_of(t))
-    print(f"{t['name']}: ok: {len(t['nodes'])} nodes on a WAN, {profiles}, "
-          f"cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
-          f"slice {c['slice_us'] or 'default'} us, dilation {t['dilation']:g}")
-    if t.get("rdt"):
-        g = t["rdt"]["groups"]
-        caps = sorted({v["gbs"] for x in g for v in x["ccds"].values()})
-        print(f"rdt: {len(g)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per running "
-              f"node, L3 2 MB per group")
-    if t.get("burn"):
-        print(f"burn: a burner on each of the nodes' {len(t['burn'])} CPUs ({fmt_list(t['burn'])}), in nodes/burn<cpu>")
-    dil = (f"; tc shapes them as {t['shaping']} (time dilation {t['dilation']:g})"
-           if t["dilation"] != 1 else "")
-    print(f"each node's link: {describe(t['link'])}{dil}")
+    cluster = load_cluster(args.config)
+    cpu, dilation = cluster.cpu, cluster.dilation
+    profiles = ", ".join(f"profile {p.name} ({cpu_share(p)}, {p.memory >> 20} MiB{which})"
+                         for p, which in nodes_of(cluster))
+    print(f"{cluster.name}: ok: {len(cluster.nodes)} nodes on a WAN, {profiles}, "
+          f"cpu {cpu.mode}/{cpu.placement} on {cpu.cpus}, "
+          f"slice {cpu.slice_us or 'default'} us, dilation {dilation:g}")
+    if cluster.rdt:
+        caps = sorted({share.gbs for g in cluster.rdt for share in g.ccds.values()})
+        print(f"rdt: {len(cluster.rdt)} resctrl groups, memory bandwidth {', '.join(f'{c:g}' for c in caps)} GB/s per "
+              f"running node, L3 2 MB per group")
+    if cluster.burn:
+        print(f"burn: a burner on each of the nodes' {len(cluster.burn)} CPUs ({fmt_list(cluster.burn)}), in "
+              f"nodes/burn<cpu>")
+    dilated = f"; tc shapes them as {asdict(cluster.shaping)} (time dilation {dilation:g})" if dilation != 1 else ""
+    print(f"each node's link: {describe(cluster.link)}{dilated}")
     if args.graph:
-        print_graph(t)
+        print_graph(cluster)
 
 
 def cmd_cginit(args):
@@ -121,7 +126,9 @@ def cmd_up(args):
     need_root(PROG)
     try:
         cfg, path = config_of(args.config)
-        lifecycle.up(lifecycle.layout(cfg, path), path)
+        emu = lifecycle.up(lifecycle.cluster_of(cfg, path), path)
+        emu.watch.hand_over()
+        print(f"its guard stands by until it is down: {emu.watch.log}")
     except lifecycle.RefusedError as e:
         die(str(e))
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
@@ -143,25 +150,25 @@ def cmd_status(args):
         print(f"nothing recorded as up; found {len(names)} namespaces" +
               (f", burners' cgroups on CPUs {fmt_list(burners)}" if burners else ""))
         return
-    st = json.loads(ACTIVE.read_text())
-    t = st["cluster"]
-    want = [n["ns"] for n in t["nodes"]] + [network.WAN]
+    state = read_state()
+    cluster = state.cluster
+    want = [n.ns for n in cluster.nodes] + [WAN]
     have = set(names)
     missing = [x for x in want if x not in have]
-    print(f"{t['name']}: {len(t['nodes'])} nodes on a WAN, up since {st['started']}")
-    for p, which in nodes_of(t):
-        print(f"profile {p['name']}: {cpu_share(p)}, {p['memory'] >> 20} MiB{which}; ", end="")
-    print(f"cpu {t['cpu']['mode']}/{t['cpu']['placement']} on {t['cpu']['cpus']}")
-    print(f"each node's link: {describe(t['link'])}" +
-          (f"; time dilation {t['dilation']:g}" if t["dilation"] != 1 else ""))
+    print(f"{cluster.name}: {len(cluster.nodes)} nodes on a WAN, up since {state.started}")
+    for p, which in nodes_of(cluster):
+        print(f"profile {p.name}: {cpu_share(p)}, {p.memory >> 20} MiB{which}; ", end="")
+    print(f"cpu {cluster.cpu.mode}/{cluster.cpu.placement} on {cluster.cpu.cpus}")
+    print(f"each node's link: {describe(cluster.link)}" +
+          (f"; time dilation {cluster.dilation:g}" if cluster.dilation != 1 else ""))
     print(f"namespaces present {len(want) - len(missing)}/{len(want)}" +
           (f", missing {missing[:10]}" if missing else ""))
     burners = cgroup.burners()
-    if t.get("burn") or burners:
+    if cluster.burn or burners:
         idle = sorted(c for c, pids in burners.items() if not pids)
-        absent = sorted(set(t.get("burn", [])) - set(burners))
-        print(f"burners: {len(burners) - len(idle)} running of {len(t.get('burn', []))} "
-              f"({fmt_list(t.get('burn', []))})" + (f", none on {fmt_list(idle)}" if idle else "") +
+        absent = sorted(set(cluster.burn) - set(burners))
+        print(f"burners: {len(burners) - len(idle)} running of {len(cluster.burn)} "
+              f"({fmt_list(cluster.burn)})" + (f", none on {fmt_list(idle)}" if idle else "") +
               (f", no cgroup on {fmt_list(absent)}" if absent else ""))
 
 
@@ -169,7 +176,7 @@ def select(nodes, target):
     """'all', a node id, a namespace name, or a range like 0-7."""
     if target == "all":
         return nodes
-    by_id = {n["id"]: n for n in nodes}
+    by_id = {n.id: n for n in nodes}
     try:
         if "-" in target:
             a, b = (int(x) for x in target.split("-", 1))
@@ -182,39 +189,42 @@ def select(nodes, target):
 
 def cmd_exec(args):
     need_root(PROG)
-    st = load_active()
+    state = load_active()
     if not args.cmd:
         die("give a command after --")
     launch.need()
-    cluster = st["cluster"]
-    picked = select(cluster["nodes"], args.target)
+    cluster = state.cluster
+    picked = select(cluster.nodes, args.target)
     if len(picked) == 1:
         sys.exit(launch.exit_code(subprocess.run(launch.argv(cluster, picked[0], args.cmd)).returncode))
 
-    out_dir = runs_dir(Path(st["run_dir"]) / "exec" / time.strftime("%Y%m%d-%H%M%S"))
+    out_dir = runs_dir(Path(state.run_dir) / "exec" / time.strftime("%Y%m%d-%H%M%S"))
+
+    entries = launch.Entries()
 
     def one(n):
-        with open(out_dir / f"{n['ns']}.out", "w") as f:
-            return n, launch.exit_code(subprocess.run(launch.argv(cluster, n, args.cmd),
-                                                      stdout=f, stderr=subprocess.STDOUT).returncode)
+        with open(out_dir / f"{n.ns}.out", "w") as f:
+            p = entries.start(lambda: subprocess.Popen(launch.argv(cluster, n, args.cmd), stdout=f,
+                                                       stderr=subprocess.STDOUT))
+            return n, launch.exit_code(p.wait())
 
     with ThreadPoolExecutor(max_workers=min(64, len(picked))) as ex:
         results = list(ex.map(one, picked))
-    failed = [n["ns"] for n, rc in results if rc != 0]
+    failed = [n.ns for n, rc in results if rc != 0]
     print(f"{len(picked)} nodes, {len(failed)} failed{': ' + ' '.join(failed[:20]) if failed else ''}; "
           f"output in {out_dir}")
     give_back(out_dir)
     if args.print:
         for n, _ in results:
-            for line in (out_dir / f"{n['ns']}.out").read_text().splitlines():
-                print(f"{n['ns']}: {line}")
+            for line in (out_dir / f"{n.ns}.out").read_text().splitlines():
+                print(f"{n.ns}: {line}")
     sys.exit(1 if failed else 0)
 
 
 def main():
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd_name", required=True)
-    ref = "a TOML file (default: the reference config, emulator/config.py wan32())"
+    ref = "a TOML file (default: the reference config, emulator/cluster/config.py wan32())"
     p = sub.add_parser("up", help="bring up the nodes described by a config")
     p.add_argument("config", nargs="?", help=ref)
     p.set_defaults(fn=cmd_up)
@@ -229,7 +239,7 @@ def main():
     p.set_defaults(fn=cmd_cginit)
     sub.add_parser("down", help="remove every node and the router").set_defaults(fn=cmd_down)
     sub.add_parser("status", help="what is up").set_defaults(fn=cmd_status)
-    sub.add_parser("verify", help="check that the network up is its graph (emulator/verify.py)").set_defaults(
+    sub.add_parser("verify", help="check that the network up is its graph (emulator/measure/verify.py)").set_defaults(
         fn=lambda args: sys.exit(verify.main()))
     p = sub.add_parser("exec", help="run a command in one node, a range or all: exec <target> [--print] -- <command>")
     p.add_argument("target", help="all, a node id, nN, or a range like 0-7")

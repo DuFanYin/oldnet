@@ -8,6 +8,7 @@
 //
 // run/options.cpp lists the options, cluster/faults.h the faults, oracle/oracle.cpp (Oracle::verify) the checks.
 #include <cstdio>
+#include <expected>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -44,12 +45,15 @@ static bool run_and_repeat(const SimulateOptions &options)
 int main(int argc, char **argv)
 try {
 	SimulateOptions options;
-	if (!parse(options, std::vector<std::string>(argv + 1, argv + argc)))
+	const std::vector<std::string> args(argv + 1, argv + argc);
+	if (const std::expected<void, std::string> parsed = parse(options, args); !parsed) {
+		std::println(stderr, "{}", parsed.error());
 		return 2;
+	}
 	if (options.suite)
-		return suite(options);
+		return run_suite(options);
 	if (options.random)
-		return random_runs(options);
+		return run_random_seeds(options);
 	return run_and_repeat(options) ? 0 : 1;
 } catch (const std::exception &error) {
 	std::println(stderr, "{}", error.what());

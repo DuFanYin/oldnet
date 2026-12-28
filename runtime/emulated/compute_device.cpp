@@ -26,8 +26,7 @@ EmulatedComputeDevice::EmulatedComputeDevice(const Weights &weights, const Devic
 	  costs_(costs),
 	  core_(core),
 	  storage_thread_(storage_thread),
-	  weights_(tensors_of(weights)),
-	  has_mapped_weights_(weights.mapped > 0)
+	  weights_(tensors_of(weights))
 {
 	cache_.max_bytes = spec.cache_bytes;
 }
@@ -342,10 +341,6 @@ void EmulatedComputeDevice::compute(
 		ComputeDevice::compute(backend, graph, token_count, between_ops);
 		return;
 	}
-	if (has_mapped_weights_)
-		throw std::runtime_error(
-			"a graph reads weights in a file mapping: its page faults, the kernel reading the file, would be "
-			"charged as compute (the CPU is emulated: the weights in the node's own memory)");
 	// The same ops in the same order as the whole graph's: the same numbers.
 	in_graph_ = true;
 	for (int i = 0; i < ggml_graph_n_nodes(graph); i++) {

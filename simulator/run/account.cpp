@@ -305,7 +305,8 @@ static void print_prompt_average(const AccountedRequest &request)
 	}
 	const StageTimes *first = request.ended_step(0);
 	const StageTimes *last = request.ended_step(request.prompt_steps - 1);
-	if (sums.step_count == 0 || !first || !last || !request.requester)
+	const bool has_ended = sums.step_count > 0 && first && last;
+	if (!has_ended || !request.requester)
 		return;
 	std::println(
 		"account: request {}, the prompt's {} steps: the first leaves the last stage {:.3f} s after the request began, the "

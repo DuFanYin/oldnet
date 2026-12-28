@@ -90,48 +90,18 @@ public:
 	std::function<void(int, int, const std::vector<char> &)> on_send;
 
 private:
-	const protocol::Layout &layout_;
-	EventQueue &events_;
-	EndpointHost &hosts_;
-	const uint64_t seed_;
-	int requester_count_ = 0;
-
-	// One stream per sending endpoint and use, so that one more draw of one does not change the others.
-	std::vector<Rng> rng_network_, rng_loss_;
 	struct LinkState {
 		uint64_t until = 0;  // it lasts until then (0: none drawn yet)
 		bool is_bad = false;
 	};
-	std::vector<LinkState> link_state_;  // by endpoint, of its uplink (NetworkConfig::burst_ms)
-	Rng &stream(std::vector<Rng> &streams, uint64_t use, int endpoint);
-	// Whether a packet that leaves the uplink at `at` is lost. For one sender, `at` must not go back between calls.
-	bool draw_packet_loss(int from, uint64_t at);
-	// Whether one of a datagram's packets is.
-	bool draw_loss(int from, size_t bytes, uint64_t at);
-
 	struct Cut {
 		std::vector<char> first_side, second_side;  // by endpoint: it is on that side
-		bool is_oneway = false,
-		     is_from_the_rest = false;  // first_side is cut from all others; second_side is empty
+		bool is_oneway = false;
+		bool is_from_the_rest = false;  // first_side is cut from all others; second_side is empty
 		bool is_permanent = false;
 		bool blocks(int from, int to) const;
 	};
-	std::map<int, Cut> cuts_;
-	int cut_number_ = 0;
 	enum class Counted { every_cut, for_good };
-	bool is_path_open(int from, int to, Counted counted) const;
-	bool has_path(int endpoint, Counted counted) const;  // from it to another endpoint, or back
-
-	std::vector<uint64_t> uplink_free_at_, downlink_free_at_;  // by endpoint
-	// By path (from, to): when its last datagram reaches the downlink.
-	std::unordered_map<uint64_t, uint64_t> last_downlink_at_by_path_;
-	static uint64_t datagram_wire_bytes(size_t bytes);  // with the IP and UDP headers
-	static uint64_t link_ns(size_t bytes, double mbit);
-	// Puts a datagram on the link behind what it already carries. Returns when it is through.
-	uint64_t occupy_uplink(int from, size_t bytes);
-	uint64_t occupy_downlink(int to, size_t bytes);
-	uint64_t draw_jitter(Rng &random) const;
-
 	struct Flight {  // a datagram on its way
 		int sender = 0, receiver = 0;
 		uint64_t leaves_uplink_at = 0;
@@ -140,13 +110,44 @@ private:
 		std::optional<uint64_t> copy_delay_ns = {};  // how long after it a copy comes (nullopt: none does)
 		bool is_unsent = false;                      // lost with its sender's power before it was through
 	};
-	std::vector<Flight> flights_;
-	std::vector<uint32_t> free_flights_;
+
+	Rng &stream(std::vector<Rng> &streams, uint64_t use, int endpoint);
+	// Whether a packet that leaves the uplink at `at` is lost. For one sender, `at` must not go back between calls.
+	bool draw_packet_loss(int from, uint64_t at);
+	// Whether one of a datagram's packets is.
+	bool draw_loss(int from, size_t bytes, uint64_t at);
+
+	bool is_path_open(int from, int to, Counted counted) const;
+	bool has_path(int endpoint, Counted counted) const;  // from it to another endpoint, or back
+
+	static uint64_t datagram_wire_bytes(size_t bytes);  // with the IP and UDP headers
+	static uint64_t link_ns(size_t bytes, double mbit);
+	// Puts a datagram on the link behind what it already carries. Returns when it is through.
+	uint64_t occupy_uplink(int from, size_t bytes);
+	uint64_t occupy_downlink(int to, size_t bytes);
+	uint64_t draw_jitter(Rng &random) const;
+
 	void put_in_flight(Flight &&flight, uint64_t downlink_at);
 	Flight take_out(uint32_t id);  // of flights_
 	void reach_downlink(uint32_t id);
 	void leave_downlink(uint32_t id);
 	void arrive(Flight &&flight);  // takes it to the receiver, unless the path has broken or nobody is there
+
+	const protocol::Layout &layout_;
+	EventQueue &events_;
+	EndpointHost &hosts_;
+	const uint64_t seed_;
+	int requester_count_ = 0;
+	// One stream per sending endpoint and use, so that one more draw of one does not change the others.
+	std::vector<Rng> rng_network_, rng_loss_;
+	std::vector<LinkState> link_state_;  // by endpoint, of its uplink (NetworkConfig::burst_ms)
+	std::map<int, Cut> cuts_;
+	int cut_number_ = 0;
+	std::vector<uint64_t> uplink_free_at_, downlink_free_at_;  // by endpoint
+	// By path (from, to): when its last datagram reaches the downlink.
+	std::unordered_map<uint64_t, uint64_t> last_downlink_at_by_path_;
+	std::vector<Flight> flights_;
+	std::vector<uint32_t> free_flights_;
 };
 
 }  // namespace simulator

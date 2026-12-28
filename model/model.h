@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "ggml.h"
@@ -13,6 +12,7 @@
 #include "model/hparams.h"
 #include "model/shard.h"
 #include "model/tables.h"
+#include "model/tensor_table.h"
 #include "model/weights.h"
 
 namespace model {
@@ -21,21 +21,9 @@ namespace model {
 // (512), and the engine must do the same to compute the same numbers.
 constexpr int ubatch = 512;
 
-struct LayerWeights {
-	ggml_tensor *hc_attn_norm, *hc_attn_down_inject, *hc_attn_up;
-	ggml_tensor *hc_ffn_norm, *hc_ffn_down_inject, *hc_ffn_up;
-	ggml_tensor *qkvz, *ba, *ssm_a, *ssm_dt, *conv1d, *ssm_norm, *ssm_out;  // Gated DeltaNet
-	ggml_tensor *wq, *wk, *wv, *wo, *q_norm, *k_norm;                       // QSA
-	ggml_tensor *idx_q, *idx_k, *idx_q_norm, *idx_k_norm;                   // QSA indexer
-	ggml_tensor *gate_inp, *up_exps, *gate_exps, *down_exps;                // routed experts
-	ggml_tensor *up_sh, *gate_sh, *down_sh, *gate_inp_sh;                   // shared expert
-	ggml_tensor *ple_key, *ple_value, *ple_norm_key, *ple_norm_query, *ple_norm_conv, *ple_conv1d;
-};
-
 struct Model {
-	GgufModel g;
+	TensorIndex index;  // where its tensors are in the files it was opened on (none of one that was described)
 	Hparams hp;
-	ModelShard shard;  // what it holds (model_shard(), of the ShardSpec it was loaded or described with)
 	Weights w;
 	// the tables it reads rows of (tables.h): the token embeddings with layer 0, the PLE n-gram table with
 	// the PLE layer; not weights it holds
@@ -44,18 +32,26 @@ struct Model {
 	ggml_tensor *output = nullptr;                                            // its rows
 	std::vector<LayerWeights> L;
 
-	// A node holds layers, rows of the head, or both.
-	// private_mem: node mode (weights in the process's own memory), else everything mapped. stop, if set, is
-	// asked before each read of the weights: true, the load stops there and returns false (what was
-	// read is of no use: the Model is to go)
-	bool load(const std::string &path, const ShardSpec &spec, bool private_mem, std::function<bool()> stop = {});
+	// A load is two steps. First the files' facts: the hyper-parameters, where the tensors are, and what a node of
+	// `spec` holds of them. The files' keys are freed when this returns: a process short of memory gives its heap
+	// back to the system here, before the weights take their place.
+	void open(const std::string &path, const ShardSpec &spec);
+	// Then the weights. stop, if set, is asked before each read. False: it said to stop, and the Model is of no
+	// use.
+	bool load_weights(const std::function<bool()> &stop = {});
+	// Both, one after the other.
+	bool load(const std::string &path, const ShardSpec &spec, const std::function<bool()> &stop = {});
 	// The shard (spec) of model src (opened) as load() would hold it, its weights with no data (Weights::describe):
-	// a Runner on it builds graphs to size them, computing none (model/costs/graph_sizes.h). Its g stays unopened.
+	// a Runner on it builds graphs to size them, computing none (model/costs/graph_sizes.h). It keeps no index.
 	void describe(const GgufModel &src, const ShardSpec &spec);
 	uint64_t table_bytes() const { return tables[tab_embd].bytes() + tables[tab_ple].bytes(); }
+	// What it holds: model_shard() of the ShardSpec that it was opened or described with.
+	const ModelShard &shard() const { return shard_; }
 
 private:
-	void wire(const GgufModel &src);  // the tables and the head's and layers' tensors, once the weights are there
+	ModelShard shard_;
+	// the tables and the head's and layers' tensors, once the weights are there
+	void wire(const TensorIndex &src);
 };
 
 }  // namespace model

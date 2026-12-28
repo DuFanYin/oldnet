@@ -13,12 +13,18 @@ FIGURES = {     # by the file each writes
     "llama_rpc": llama_rpc.fig_llama_rpc, "survival_odds": survival.fig_survival_odds,
 }
 
-ap = argparse.ArgumentParser(prog="experiments.figures", description=package.__doc__.split("\n")[0])
-ap.add_argument("names", nargs="*", metavar="NAME", help=f"of {', '.join(FIGURES)} (default: all)")
-names = ap.parse_args().names or list(FIGURES)
-unknown = [n for n in names if n not in FIGURES]
-if unknown:
-    sys.exit(f"experiments.figures: no figure {', '.join(unknown)}: {', '.join(FIGURES)}")
-OUT.mkdir(parents=True, exist_ok=True)
-for name in names:
-    FIGURES[name]()
+
+def main():
+    ap = argparse.ArgumentParser(prog="experiments.figures", description=package.__doc__.split("\n")[0])
+    ap.add_argument("names", nargs="*", metavar="NAME", help=f"of {', '.join(FIGURES)} (default: all)")
+    names = ap.parse_args().names or list(FIGURES)
+    unknown = [n for n in names if n not in FIGURES]
+    if unknown:
+        sys.exit(f"experiments.figures: no figure {', '.join(unknown)}: {', '.join(FIGURES)}")
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        FIGURES[name]()
+
+
+if __name__ == "__main__":
+    main()

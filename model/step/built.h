@@ -7,7 +7,6 @@
 #include <utility>
 #include <vector>
 
-#include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "model/step/graph.h"
@@ -18,8 +17,8 @@ namespace model {
 // in_embd, in_ple: the tables' rows the step reads (tables.h), as floats
 enum InputKind { in_embd, in_hidden, in_cur, in_ple, in_pos, in_mask, in_kv_idx, in_lid, in_lw, in_n };
 
-// What split layers carry from one graph to the next: the residual stream [n_embd, hc, T], the
-// mixer's weights [hc, T] and the FFN's [hc, T] (the FFN's input comes summed, through the host).
+// What a layer's graphs carry from one to the next: the residual streams [n_embd, hc, T], the mixer's inject [hc, T]
+// and the FFN's [hc, T].
 enum CarriedKind { c_res, c_inj, c_finj, c_n };
 
 struct GraphInputs {
@@ -27,11 +26,8 @@ struct GraphInputs {
 	int T = 0, n_past = 0, n_kv = 0;  // for QSA's inputs
 };
 
-// A graph with what it takes and gives: built for one step (in the Runner's scratch: its metadata in
-// the scratch's memory, its tensors in the scratch's buffer), or kept with metadata and a buffer of its
-// own, so that its tensors stay where they are. A kept graph is placed by the scratch's allocator and
-// then moved to its buffer (Runner::take_graph), which is the allocator's plan for it: it keeps no allocator,
-// so what it holds is its metadata and that buffer (bytes), what the cache counts and the budget charges.
+// A graph with what it takes and gives. Built for one step, its metadata and tensors are in the Runner's scratch; kept
+// to be run again, it has its own of both, so that its tensors stay where they are.
 struct BuiltGraph {
 	std::vector<uint8_t> mem;  // a kept graph's metadata
 	ggml_context *ctx = nullptr;
@@ -42,7 +38,7 @@ struct BuiltGraph {
 	ggml_tensor *in[in_n] = {};
 	ggml_tensor *carried[c_n] = {};  // a kept graph's values for the next graphs, in its buffer
 	std::vector<ggml_tensor *> outs, stores;
-	std::vector<std::pair<std::string, ggml_tensor *>> named;  // probes (ModelOps::watch)
+	std::vector<std::pair<std::string, ggml_tensor *>> named;  // watched (ModelOps::watch)
 	QsaInputs qi;
 	bool has_qi = false;
 
@@ -63,7 +59,7 @@ struct BuiltGraph {
 struct GraphBuilder {
 	BuiltGraph &b;
 	ModelOps g;
-	const Hparams &hp;
+	const ShardHparams &hp;
 	int T;
 	// The values carried from the graphs before it (CarriedKind), where they are: from[k], a kept graph's output or
 	// a CarryBuffer's tensor (a step that keeps no graphs carries them in a buffer of its own: Runner). kept: this

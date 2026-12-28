@@ -1,5 +1,5 @@
 # model-info --model-data: the planning's data (planning/model_data.h) of Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf on 40 stages of 4 nodes, n_ctx 2048, steps of 8 tokens at most
-# of a layer, split over a stage's nodes: ple (model/costs/splits.h: by the network's spec and the compute node's memory)
+# of a layer, split over a stage's nodes: ple (planning/step_time.h: by the network's spec and the compute node's memory)
 P 4
 S 160
 n_ctx 2048

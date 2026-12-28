@@ -1,6 +1,6 @@
 """The example: the device, the network and the layout the other sections' numbers are of, each said once.
 
-the device, the network  as model-info --device gives them: rates, latencies, sizes
+the device, the network  as device-info --device gives them: rates, latencies, sizes
 what follows of them     how many nodes a downlink takes ranges of at once (what an uplink carries, so many times);
                          what a datagram has room for
 the layout               a shard's weights, the least and the most over the stages, and what the fullest storage holds
@@ -10,8 +10,6 @@ the layout               a shard's weights, the least and the most over the stag
 
 from . import facts, link
 
-MIB, GIB = 2**20, 2**30
-
 
 def stored_gb():
     """(weights, tables, logs) of the fullest storage: a node's that stores the tables, and with them its block's
@@ -19,12 +17,12 @@ def stored_gb():
     p = facts.plan()
     first = p.stages[0]
     logs = p.settings["n_ctx"] * p.numbers["logs_token_bytes"]
-    return facts.SHARDS_PER_NODE * first["weights"] * MIB / 1e9, p.tables_gib[0] * GIB / 1e9, logs / 1e9
+    return facts.SHARDS_PER_NODE * first["weights"] / 1e9, first["tables"] / 1e9, logs / 1e9
 
 
 def shards_besides():
     """the shards the fullest storage has room for besides"""
-    heaviest = max(s["weights"] for s in facts.plan().stages) * MIB / 1e9
+    heaviest = max(s["weights"] for s in facts.plan().stages) / 1e9
     return int((facts.device()["storage_gb"] - sum(stored_gb())) / heaviest)
 
 
@@ -46,7 +44,7 @@ def main():
     facts.say("providers", providers, "how many links up a link down takes")
     facts.say("range_kib", f"{s['range_kb']:.0f}", "a range of weights, and what the storage does at a time")
     facts.say("datagram_bytes", f"{f['min_mtu'] - f['ip_udp_header_bytes']:.0f}", "what a datagram has room for")
-    weights = [x["weights"] * MIB / 1e6 for x in facts.plan().stages]
+    weights = [x["weights"] / 1e6 for x in facts.plan().stages]
     facts.say("shard_mb", f"{min(weights):.0f}-{max(weights):.0f}", "a shard's weights, by stage")
     parts = stored_gb()
     facts.say("stored_gb", f"{sum(parts):.2f}", "what the fullest storage holds by the layout")

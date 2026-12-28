@@ -27,7 +27,7 @@ namespace simulator {
 
 namespace {
 
-double uniform_between(Rng &rng, double min, double max) { return min + (max - min) * rng.uniform(); }
+double draw_uniform(Rng &rng, double min, double max) { return min + (max - min) * rng.uniform(); }
 
 // ---- the faults
 
@@ -77,11 +77,11 @@ public:
 
 private:
 	int draw_below(int count) { return (int)(rng_.next() % (uint64_t)count); }
-	bool one_in(double count) { return rng_.uniform() * count < 1; }
-	double log_uniform(double min, double max) { return min * std::pow(max / min, rng_.uniform()); }
+	bool draw_one_in(double count) { return rng_.uniform() * count < 1; }
+	double draw_log_uniform(double min, double max) { return min * std::pow(max / min, rng_.uniform()); }
 	std::string draw_requester() { return std::format("r{}", draw_below(options_.requesters())); }
 	std::string draw_shard() { return std::format("s{}", draw_below(shards_)); }
-	std::string some_nodes(int max) { return std::format("~{}", 1 + draw_below(std::max(1, max))); }
+	std::string draw_nodes(int max) { return std::format("~{}", 1 + draw_below(std::max(1, max))); }
 	// Requests that surely end with all their tokens. One requester gives up a request that is not done when it
 	// asks the next.
 	int done_request_count() const
@@ -113,7 +113,7 @@ void FaultDraw::draw_all()
 	std::vector<const Aim *> drawn;  // nullptr: anywhere
 	const int faults = options_.is_longer_run ? 4 + draw_below(5) : 2 + draw_below(3);
 	for (int i = 0; i < faults; i++)
-		drawn.push_back(one_in(2) ? &aims[draw_below(std::size(aims))] : nullptr);
+		drawn.push_back(draw_one_in(2) ? &aims[draw_below(std::size(aims))] : nullptr);
 	const auto needs_a_waiting_request = [](const Aim *aim) {
 		return aim &&
 			(aim->cause == DecisionCause::requester_away || aim->cause == DecisionCause::cut_in_halves);
@@ -143,15 +143,15 @@ bool FaultDraw::can_have_a_waiting_request() const
 // request that waits and has a requester of its own.
 void FaultDraw::draw_second_request(bool second_has_to_wait)
 {
-	const bool has_two = one_in(2.5);
-	const bool overlaps = one_in(2);
-	const bool of_one_requester = one_in(3);
+	const bool has_two = draw_one_in(2.5);
+	const bool overlaps = draw_one_in(2);
+	const bool of_one_requester = draw_one_in(3);
 	if (options_.given.contains("requests") || !(has_two || second_has_to_wait))
 		return;
 	options_.requests = 2;
 	if (!options_.given.contains("n-gen"))
 		options_.n_gen = options_.n_gen * 3 / 5;
-	const double every = uniform_between(rng_, 0, 15);
+	const double every = draw_uniform(rng_, 0, 15);
 	if (!options_.given.contains("every") && (overlaps || second_has_to_wait))
 		options_.gap_after_start_s = every;
 	if (of_one_requester && !second_has_to_wait)
@@ -180,10 +180,10 @@ FaultTime FaultDraw::draw_time(double share)
 	const int tokens = done_request_count() * options_.n_gen;
 	const int token = draw_below(std::max(2, (int)(share * tokens)) + 1);
 	if (token == 0)
-		return { .moment = "before-begin", .after_s = uniform_between(rng_, 0, 1) };
+		return { .moment = "before-begin", .after_s = draw_uniform(rng_, 0, 1) };
 	if (token <= tokens)
-		return { .moment = std::format("after-token#{}", token), .after_s = uniform_between(rng_, 0, 1) };
-	return { .moment = std::format("after-done#{}", done_request_count()), .after_s = uniform_between(rng_, 0, 8) };
+		return { .moment = std::format("after-token#{}", token), .after_s = draw_uniform(rng_, 0, 1) };
+	return { .moment = std::format("after-done#{}", done_request_count()), .after_s = draw_uniform(rng_, 0, 8) };
 }
 
 void FaultDraw::draw_anywhere()
@@ -191,7 +191,7 @@ void FaultDraw::draw_anywhere()
 	const FaultTime time = draw_time();
 	const double what = rng_.uniform();
 	if (what < 0.15)  // down to the fewest that can do
-		add_fault(std::format("killrand:{:.3f}/feasible", uniform_between(rng_, 0.3, 1)), time);
+		add_fault(std::format("killrand:{:.3f}/feasible", draw_uniform(rng_, 0.3, 1)), time);
 	else if (what < 0.25)
 		strike_requester(draw_requester(), time);
 	else if (what < 0.4)
@@ -199,7 +199,7 @@ void FaultDraw::draw_anywhere()
 	else if (what < 0.6)
 		strike(draw_shard(), time);
 	else
-		strike(some_nodes(nodes_ / 3), time);
+		strike(draw_nodes(nodes_ / 3), time);
 }
 
 void FaultDraw::draw_aimed(const Aim &aim)
@@ -209,9 +209,9 @@ void FaultDraw::draw_aimed(const Aim &aim)
 	const DecisionPoint point = *Moment::parse_moment_name(name);
 	const int max_nth = std::min(aim.max_nth, max_moment_count(point.decision));
 	const FaultTime time{ .moment = std::format("{}#{}", name, 1 + draw_below(max_nth)),
-		.after_s = log_uniform(0.001, timeout_s_) };
+		.after_s = draw_log_uniform(0.001, timeout_s_) };
 	const bool is_of_a_request = name.ends_with("begin") || name.ends_with("evict") || name.ends_with("done");
-	if (is_of_a_request && one_in(4)) {
+	if (is_of_a_request && draw_one_in(4)) {
 		strike_requester(draw_requester(), time);
 		return;
 	}
@@ -227,7 +227,7 @@ void FaultDraw::draw_aimed(const Aim &aim)
 	else if (who < 0.9)
 		strike("holder", time);
 	else
-		strike(some_nodes(nodes_ / 3), time);
+		strike(draw_nodes(nodes_ / 3), time);
 }
 
 // The shard and the time are drawn for every cause, so that the later draws do not depend on it.
@@ -239,8 +239,8 @@ void FaultDraw::draw_cause(DecisionCause cause)
 	case DecisionCause::none:
 		break;
 	case DecisionCause::shard_caches_lost:
-		if (one_in(2))
-			add_fault("restart:" + shard + "/feasible", time, log_uniform(0.1, 20));
+		if (draw_one_in(2))
+			add_fault("restart:" + shard + "/feasible", time, draw_log_uniform(0.1, 20));
 		else
 			add_fault("kill:" + shard + "/feasible", time);
 		break;
@@ -251,8 +251,7 @@ void FaultDraw::draw_cause(DecisionCause cause)
 		strike_requester("r0", draw_time(0.4), timeout_s_);
 		break;
 	case DecisionCause::cut_in_halves:
-		add_fault(
-			std::format("cut:~{},r1", nodes_ / 2), { "before-begin", 0.001 }, uniform_between(rng_, 5, 25));
+		add_fault(std::format("cut:~{},r1", nodes_ / 2), { "before-begin", 0.001 }, draw_uniform(rng_, 5, 25));
 		break;
 	}
 }
@@ -263,13 +262,13 @@ void FaultDraw::strike(const std::string &whom, const FaultTime &time)
 	if (kind < 0.25)
 		add_fault("kill:" + whom + "/feasible", time);
 	else if (kind < 0.5)
-		add_fault("restart:" + whom + "/feasible", time, log_uniform(0.1, 20));
+		add_fault("restart:" + whom + "/feasible", time, draw_log_uniform(0.1, 20));
 	else if (kind < 0.65)
-		add_fault("wipe:" + whom + "/feasible", time, log_uniform(0.1, 20));
+		add_fault("wipe:" + whom + "/feasible", time, draw_log_uniform(0.1, 20));
 	else if (kind < 0.75)
-		add_fault("stop:" + whom, time, log_uniform(0.5, 20));
+		add_fault("stop:" + whom, time, draw_log_uniform(0.5, 20));
 	else if (kind < 0.8)
-		add_fault("freeze:" + whom, time, log_uniform(0.5, 20));
+		add_fault("freeze:" + whom, time, draw_log_uniform(0.5, 20));
 	else
 		cut(whom, time);
 }
@@ -278,21 +277,21 @@ void FaultDraw::strike(const std::string &whom, const FaultTime &time)
 void FaultDraw::cut(const std::string &whom, const FaultTime &time)
 {
 	const bool is_one_node = whom == "~1" || whom == "self" || whom == "mate" || whom == "holder";
-	std::string side = whom[0] == '~' && !is_one_node ? some_nodes(nodes_ / 2) : whom;
-	std::string other_side = some_nodes(6);
-	if (is_one_node && one_in(8)) {
+	std::string side = whom[0] == '~' && !is_one_node ? draw_nodes(nodes_ / 2) : whom;
+	std::string other_side = draw_nodes(6);
+	if (is_one_node && draw_one_in(8)) {
 		add_fault("cut:" + side + "/feasible", time);  // for good
 		return;
 	}
 	for (int requester = 0; requester < options_.requesters(); requester++)
-		if (one_in(2))
-			(one_in(2) ? side : other_side) += std::format(",r{}", requester);
-	const double lasts_s = log_uniform(0.5, 25);
-	if (one_in(2))
+		if (draw_one_in(2))
+			(draw_one_in(2) ? side : other_side) += std::format(",r{}", requester);
+	const double lasts_s = draw_log_uniform(0.5, 25);
+	if (draw_one_in(2))
 		add_fault("cut:" + side, time, lasts_s);
-	else if (one_in(2))
+	else if (draw_one_in(2))
 		add_fault("cut:" + side + "|" + other_side, time, lasts_s);
-	else if (one_in(2))
+	else if (draw_one_in(2))
 		add_fault("oneway:" + side + "|" + other_side, time, lasts_s);
 	else
 		add_fault("oneway:" + other_side + "|" + side, time, lasts_s);
@@ -301,8 +300,8 @@ void FaultDraw::cut(const std::string &whom, const FaultTime &time)
 // /feasible is for nodes, so it does not apply to a requester. It always comes back.
 void FaultDraw::strike_requester(const std::string &requester, const FaultTime &time, double min_s)
 {
-	const double lasts_s = min_s > 0 ? min_s + uniform_between(rng_, 1, 15) : log_uniform(0.5, 25);
-	if (one_in(2))
+	const double lasts_s = min_s > 0 ? min_s + draw_uniform(rng_, 1, 15) : draw_log_uniform(0.5, 25);
+	if (draw_one_in(2))
 		add_fault("stop:" + requester, time, lasts_s);
 	else
 		add_fault("cut:" + requester, time, lasts_s);
@@ -346,7 +345,7 @@ private:
 	static double draw_condition(Rng &rng, double chance, double min, double max)
 	{
 		const bool is_on = rng.uniform() < chance;
-		const double value = uniform_between(rng, min, max);
+		const double value = draw_uniform(rng, min, max);
 		return is_on ? value : 0;
 	}
 
@@ -390,7 +389,7 @@ void ConditionDraw::draw_conditions()
 	const double dup = draw_condition(conditions, 0.3, 0.01, 0.1);
 	const double late = draw_condition(conditions, 0.3, 0.005, 0.03);
 	const double dropped_step_answer = draw_condition(conditions, 0.5, 0.2, 1);
-	const double cb_ms = uniform_between(conditions, 0, 5);
+	const double cb_ms = draw_uniform(conditions, 0, 5);
 	const bool has_memory_bound = conditions.uniform() < 0.5;
 	// In bursts, as when a queue is full or a signal fades. Anything longer is a cut.
 	const double burst_ms = draw_condition(conditions, 0.3, 20, 300);
@@ -541,7 +540,7 @@ static void print_problems(int seed, const SimulateOptions &options, const RunRe
 		std::println("      PROBLEM: {}", result.problems[i]);
 }
 
-int random_runs(const SimulateOptions &base)
+int run_random_seeds(const SimulateOptions &base)
 {
 	if (base.given.contains("fault")) {
 		std::println(stderr, "--random draws the faults itself, seed by seed");

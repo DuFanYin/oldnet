@@ -9,7 +9,7 @@
 
 namespace model {
 
-QsaInputs::InputShape QsaInputs::shape(const Hparams &hp, int n_past, int T)
+QsaInputs::InputShape QsaInputs::shape(const UnsplitHparams &hp, int n_past, int T)
 {
 	const int kp = hp.kpool, n_blocks = (n_past + T) / kp;
 	InputShape s;
@@ -19,7 +19,7 @@ QsaInputs::InputShape QsaInputs::shape(const Hparams &hp, int n_past, int T)
 	return s;
 }
 
-void QsaInputs::build(ggml_context *ctx, const Hparams &hp, int n_past, int T, int n_kv)
+void QsaInputs::build(ggml_context *ctx, const UnsplitHparams &hp, int n_past, int T, int n_kv)
 {
 	const int kp = hp.kpool;
 	const InputShape s = shape(hp, n_past, T);
@@ -44,7 +44,7 @@ void QsaInputs::build(ggml_context *ctx, const Hparams &hp, int n_past, int T, i
 	fill(hp, n_past, T, n_kv);
 }
 
-void QsaInputs::fill(const Hparams &hp, int n_past, int T, int n_kv)
+void QsaInputs::fill(const UnsplitHparams &hp, int n_past, int T, int n_kv)
 {
 	const int kp = hp.kpool, n_end = n_past + T, n_blocks = n_end / kp, b_lo = n_past / kp;
 	const InputShape s = shape(hp, n_past, T);
@@ -102,13 +102,12 @@ void QsaInputs::set() const
 	put(tail_idxs, tail_idxs_v.data(), tail_idxs_v.size() * sizeof(int32_t));
 }
 
-// PLE n-gram rows of the T tokens just appended to kv.tokens (inputs.h)
-void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::vector<int32_t> &rows)
+void ple_rows(const UnsplitHparams &hp, const std::vector<int32_t> &toks, int T, std::vector<int32_t> &rows)
 {
 	const int n = hp.ple_ngram, n0 = (int)toks.size() - T;
 	rows.assign((size_t)hp.ple_heads * T, 0);
 	for (int i = 0; i < T; i++) {
-		int64_t c[Hparams::max_ngram];  // n <= max_ngram, checked at load
+		int64_t c[UnsplitHparams::max_ngram];  // n <= max_ngram, checked at load
 		const int p = n0 + i;
 		c[0] = toks[p];
 		bool cut = false;
@@ -130,7 +129,10 @@ void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::v
 	}
 }
 
-int kv_cells(const KvCache &kv, int n_end) { return std::min(kv.n_ctx, std::max(256, (n_end + 255) / 256 * 256)); }
+int kv_cells(const KvCache &kv, int n_end)
+{
+	return std::min(kv.n_ctx, std::max(kv_cache_cell_multiple, kv_cache_cells(n_end)));
+}
 
 std::vector<int32_t> rope_positions(int n_past, int T)
 {
@@ -152,7 +154,8 @@ std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv)
 	return mask;
 }
 
-void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T, StepRows &out)
+void step_rows(
+	const UnsplitHparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T, StepRows &out)
 {
 	for (auto &v : out.ids)
 		v.clear();
@@ -162,25 +165,11 @@ void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vect
 		ple_rows(hp, toks, T, out.ids[tab_ple]);
 }
 
-size_t step_rows_bytes(const Hparams &hp, const TableInfo tables[tab_n], int T)
+size_t step_rows_bytes(const UnsplitHparams &hp, const TableInfo tables[tab_n], int T)
 {
 	return (size_t)T *
 		((tables[tab_embd].there ? tables[tab_embd].row_bytes : 0) +
 			(tables[tab_ple].there ? (size_t)hp.ple_heads * tables[tab_ple].row_bytes : 0));
-}
-
-void read_step_rows(FileRows &f, const TableInfo tables[tab_n], const StepRows &ids, std::vector<char> &out)
-{
-	size_t bytes = 0;
-	for (int t = 0; t < tab_n; t++)
-		bytes += tables[t].there ? ids.ids[t].size() * tables[t].row_bytes : 0;
-	out.resize(bytes);
-	char *at = out.data();
-	for (int t = 0; t < tab_n; t++)
-		if (tables[t].there) {
-			f.read((TableId)t, ids.ids[t].data(), ids.ids[t].size(), at);
-			at += ids.ids[t].size() * tables[t].row_bytes;
-		}
 }
 
 int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> &sel, const std::vector<float> &wts,

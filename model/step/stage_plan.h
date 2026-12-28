@@ -3,6 +3,7 @@
 // once from the model's hyper-parameters, the nodes a layer (P), what of a layer is split and the stage's layers
 // (stage_plan).
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -12,42 +13,52 @@
 
 namespace model {
 
-// A layer's subgraphs: ple, the PLE layer's share (its products split: its value of this node's share of n_embd and
-// the key's sums over it); attn_mix, the layer's residual streams (the PLE layer's on them), every stream normed and
-// the attention mix's projection down of this node's share; attn_in, the attention's mix of that share (the mixer's
-// input, put together of the nodes' shares); mixer, this node's heads of the mixer; ffn_mix, the residual combine
-// and the FFN mix's projection down, as the attention's; ffn_in, the FFN's mix of that share (the FFN's input, put
-// together as the mixer's) and the router's logits of it; router, the router's choice of the summed logits (read
-// back: the experts of each token); experts, this node's experts and rows of the shared expert. After the layers,
-// `last`: the FFN's combine of the last layer, and the head's input. With the mixes whole (Splits::mixes not, and
-// with one node a layer) a layer has no attn_mix and ffn_mix: attn_in takes the residual streams (as attn_mix would)
-// and mixes them whole, ffn_in the residual combine, and mixes it and takes the router's logits whole; neither has an
-// all-reduce after it. But the last layer of a stage with a handoff has its ffn_mix, the projection down whole, with no
-// all-reduce after it either: the stage output is made there.
-//
-// With several nodes a layer, a stage before the last hands off its last all-reduce, the experts' of its last layer
-// (StagePlan::handoff): the stage needs not its sum (its KV cache is written by then), so its partial sums go to the
-// next stage, which adds them and makes the FFN's combine of that layer as its first layer opens (incoming_handoff).
-// The stage gives as its output the rest of what the combine takes, the residual streams and the FFN's inject of its
-// last layer, as soon as it has them (gives_stage_output): the inject is of the projection down, so from that layer's
-// ffn_mix, or with the mixes split from its ffn_in, after the projection's all-reduce. The rest of the layer is
-// computed while they go out; the stage has no `last`. The sum is the same bits wherever it is added (the same partial
-// sums, in rank order), and so is the combine.
-enum class SubgraphKind : uint8_t { ple, attn_mix, attn_in, mixer, ffn_mix, ffn_in, router, experts, last };
+// A layer's subgraphs, in the order a step runs them. With the mixes whole (Splits::mixes false) a layer has no
+// attn_mix and ffn_mix: attn_in and ffn_in take the residual streams and mix them whole, with no all-reduce after them.
+// Only the last layer of a stage with a handoff keeps its ffn_mix then, for the stage output is made there.
+enum class SubgraphKind : uint8_t {
+	ple,       // the PLE layer's products on this node's share of n_embd (Splits::ple)
+	attn_mix,  // the residual streams normed, and the attention mix's projection down of this node's share
+	attn_in,   // the attention's mix of this node's share: the mixer's input
+	mixer,     // this node's heads of the mixer
+	ffn_mix,   // the residual combine, then as attn_mix for the FFN
+	ffn_in,    // the FFN's mix of this node's share, and the router's logits of it
+	router,    // the router's choice of the summed logits, read back: the experts of each token
+	experts,   // this node's experts, and its rows of the shared expert
+	last       // after the layers, unless the stage hands off: the last layer's FFN combine, and the head's input
+};
 // A layer's kinds of subgraphs: a subgraph's graphs are kept at place layer_graphs * il + its kind (graph_cache.h), the
 // last subgraph's at layer_graphs * n_layer
 constexpr int layer_graphs = (int)SubgraphKind::last;
 
-// An all-reduce of split layers, floats a token: each node's own share of the value (which the value takes as it is,
-// in rank order) and what is added. A node's partial sum is its own share, then what is added; the value is the P
-// shares in rank order, then the sum of what is added (protocol/base/reduce.h). The PLE layer's: the value of n_embd
-// put together of the nodes' shares, then per stream the key's squares and its products with the query, added (2 hc);
-// a mix's projection down: added (hc_lr + hc); the mixer's input: put together; the mixer's and the experts' partial
-// sums: added (n_embd); the FFN's input: put together, then the router's logits, added (n_expert).
+// An all-reduce of split layers, floats a token. A node's partial sum is its own share of the value, then what is
+// added; the value is the P shares in rank order, then the sum of what is added (protocol/base/reduce.h).
 struct AllreduceSpec {
 	int64_t own = 0, added = 0;
 	int64_t partial_sum() const { return own + added; }
 	int64_t sum(int P) const { return (int64_t)P * own + added; }
+};
+
+// How the floats of an all-reduce of a step of token_count tokens over P nodes lie. A partial sum: the node's own share
+// of every token, then what is added of every token. The value: the P shares rank by rank, then the sum of what is
+// added. The graphs read the shares token by token (put_token_by_token).
+struct SumFormat {
+	AllreduceSpec per_token;
+	int P = 1, token_count = 1;
+	size_t own_floats() const { return (size_t)per_token.own * token_count; }
+	size_t added_floats() const { return (size_t)per_token.added * token_count; }
+	size_t partial_sum_floats() const { return own_floats() + added_floats(); }
+	size_t value_floats() const { return (size_t)P * own_floats() + added_floats(); }
+	size_t added_begin() const { return (size_t)P * own_floats(); }          // in the value
+	int64_t shares_per_token() const { return (int64_t)P * per_token.own; }  // the P shares of one token
+	// A node's own share becomes its partial sum: what is added goes after it.
+	static void append_added(std::vector<float> &own_share, const std::vector<float> &added)
+	{
+		own_share.insert(own_share.end(), added.begin(), added.end());
+	}
+	// The value's shares from rank by rank to token by token, in place. shares: for the copy, kept for its
+	// capacity.
+	void put_token_by_token(std::vector<float> &value, std::vector<float> &shares) const;
 };
 
 struct Subgraph {
@@ -77,19 +88,35 @@ struct StagePlan {
 	std::vector<Subgraph> subgraphs;        // in the order a step runs them
 	std::vector<AllreduceSpec> allreduces;  // by number: as many as a step waits at (but the head's, and the
 						// stage before's it waits at first: incoming_handoff)
-	// with several nodes a layer: the all-reduce a stage before the last hands off (the experts' of its last
-	// layer), and the one a stage after the first waits at first, the stage before's
+	// With several nodes a layer, a stage before the last does not wait for its last all-reduce, the experts' of
+	// its last layer: its partial sums go to the next stage, which adds them, the same bits, and makes that layer's
+	// FFN combine as its first layer opens. handoff: the one that this stage hands off. incoming_handoff: the stage
+	// before's.
 	std::optional<AllreduceSpec> handoff, incoming_handoff;
+	// its first layer is the model's: it opens on the tokens' embeddings, not on a stage before's output
+	bool reads_embeddings() const { return first == 0; }
 };
-// A stage's output but the sum of its last all-reduce, floats a token: the residual streams, then the FFN's inject
-// (Subgraph::gives_stage_output); with one node a layer, the hidden state, the combine made
-inline int64_t stage_output_floats(const Hparams &hp, int P)
+// A stage's output but the sum of its last all-reduce, floats a token: the residual streams, then with several nodes a
+// layer the FFN's inject (Subgraph::gives_stage_output); with one node a layer the hidden state alone, the combine
+// made. Of a step's tokens the streams of every token come first [n_embd, hc, T], then the injects [hc, T] (from
+// inject_begin).
+struct StageOutputFormat {
+	int64_t streams = 0, inject = 0;
+	int64_t floats() const { return streams + inject; }
+	size_t inject_begin(int token_count) const { return (size_t)streams * token_count; }
+	static void append_inject(std::vector<float> &streams, const std::vector<float> &inject)
+	{
+		streams.insert(streams.end(), inject.begin(), inject.end());
+	}
+};
+inline StageOutputFormat stage_output_format(const UnsplitHparams &hp, int P)
 {
-	return (int64_t)hp.n_embd * hp.hc + (P > 1 ? hp.hc : 0);
+	return { (int64_t)hp.n_embd * hp.hc, P > 1 ? hp.hc : 0 };
 }
+inline int64_t stage_output_floats(const UnsplitHparams &hp, int P) { return stage_output_format(hp, P).floats(); }
 // layers [first, last] split over P nodes as sp says; handoff: its ends go by the handoff (with P > 1, a stage after
 // the first waits for the stage before's, a stage before the last hands off its last all-reduce), else the hidden state
 // whole in and out
-StagePlan stage_plan(const Hparams &hp, int P, const Splits &sp, int first, int last, bool handoff);
+StagePlan stage_plan(const UnsplitHparams &hp, int P, const Splits &sp, int first, int last, bool handoff);
 
 }  // namespace model

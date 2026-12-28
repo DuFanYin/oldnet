@@ -93,10 +93,10 @@ TEST(storage_thread_does_what_may_start_now_first)
 	Ended later;
 	StorageThread storage(two_ms_a_turn);
 	const uint64_t now = device_ns(), in_an_hour = now + 3600 * 1000 * ms;
-	const uint64_t request =
+	const uint64_t job =
 		storage.add_job(StorageTier::step, in_an_hour, [] { return lasting_us(10000); }, later.done());
 	CHECK(is_at(storage.wait(StorageTier::step, now, lasting_us(5000)).value(), now + 5 * ms));
-	storage.cancel(request);
+	storage.cancel(job);
 	CHECK(later.at == 0);
 	const uint64_t soon = device_ns() + 20 * ms;
 	CHECK(is_at(storage.wait(StorageTier::step, soon, lasting_us(10000)).value(), soon + 10 * ms));

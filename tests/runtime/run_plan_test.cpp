@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "device/device_lines.h"
 #include "device/devices.h"
 #include "device/spec.h"
 #include "protocol/base/settings.h"
@@ -90,6 +91,15 @@ TEST(plan_gives_each_node_its_kind_of_device)
 	CHECK(refuses("device slow memory 100\n" + nominal, { "slow more" }));
 }
 
+// A line says what its name is for, and no word after that.
+TEST(plan_refuses_a_line_with_a_word_too_many)
+{
+	CHECK(!refuses("threads 1\nstorage_ms 1\nset chunk_len 8\nlink_loss 0\ncalibrated on a host, in words\n"));
+	CHECK(refuses("threads 1 2\n") && refuses("storage_ms 1 1\n") && refuses("set chunk_len 8 9\n"));
+	CHECK(refuses("link_loss 0 0\n") && refuses("dir /tmp /var\n") &&
+		refuses("device slow memory 100 200\n", { "slow" }));
+}
+
 // Every node has an address, which its line says. A plan that leaves a node out, or names one that the layout does not
 // have, is refused.
 TEST(plan_says_an_address_for_each_node)
@@ -101,31 +111,11 @@ TEST(plan_says_an_address_for_each_node)
 	CHECK(refuses("node 0 127.0.0.1\n") && refuses("node 0 127.0.0.1 0\n"));
 }
 
-// The device's lines slow it against the frequency that the run's host holds. What the core is charged does not depend
-// on that frequency: the kernel's work is as it was measured, and the protocol's is its cycles at the device's clock. A
-// plan of the lines has the device.
+// A plan of a device's lines has the device, and the default network.
 TEST(device_lines_in_a_plan_are_the_device)
 {
-	const device::DeviceFacts &duo = *device::find_device("duo256m");
-	const std::vector<std::string> link = { "link_up_mbit 20", "link_down_mbit 100", "link_delay_ms 20",
-		"link_jitter_ms 2", "link_loss 0.001" };
-	std::vector<std::string> lines = { "pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 0",
-		"storage_mbs 20", "storage_ms 0.5", "storage_gb 32", "socket_max 4194304 4194304", "memory 200",
-		"graph_cap 16" };
-	lines.insert(lines.end(), link.begin(), link.end());
-	CHECK(device_lines(duo, 0, true) == lines);
-	std::vector<std::string> at_4_5_ghz = lines, without_core = lines;
-	at_4_5_ghz[0] = "pad 17 17 0.5";
-	CHECK(device_lines(duo, 4.5, true) == at_4_5_ghz);
-	without_core.erase(without_core.begin() + 2);
-	CHECK(device_lines(duo, 0, false) == without_core);
-	const std::vector<std::string> host = device_lines(*device::find_device("host"), 0, true);
-	CHECK(host.size() == 6 + link.size() && host[0] == "storage_mbs 0" && host[2] == "storage_gb 0" &&
-		host[3].starts_with("socket_max ") && host[4] == "memory 4096" && host[5] == "graph_cap none");
-	CHECK(!device::find_device("pi5"));
-
 	std::string text;
-	for (const std::string &line : lines)
+	for (const std::string &line : device::device_lines(*device::find_device("duo256m"), 0, true))
 		text += line + "\n";
 	const RunPlan plan = plan_from(text);
 	const device::DeviceSpec &read = plan.devices.at(0), spec = device::make_duo256m();
@@ -137,7 +127,7 @@ TEST(device_lines_in_a_plan_are_the_device)
 		read.core.datagram_out_ns == spec.core.datagram_out_ns &&
 		read.core.instruction_ps == spec.core.instruction_ps &&
 		read.core.message_instructions == spec.core.message_instructions);
-	CHECK(plan.graph_cap == 16ll << 20 && plan.network.loss == 0.001);
+	CHECK(plan.graph_cap == 16ull << 20 && plan.network.loss == 0.001);
 }
 
 // The network's lines, and their defaults. They are no settings. The settings that follow from them do so unless a set

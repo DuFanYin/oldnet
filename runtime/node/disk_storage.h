@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "model/tables.h"
 #include "protocol/io/request_marks.h"
 #include "protocol/io/storage.h"
 #include "runtime/node/storage_thread.h"
@@ -44,11 +45,11 @@ public:
 		// kind are told of in the order they were asked. A value whose log was dropped before it was written is
 		// not told of.
 		std::function<void(protocol::StorageAnswer &&answer)> answer = [](protocol::StorageAnswer &&) {};
-		// Reads the rows of a stage's tables from the model's files (ShardSlot::read_rows). False: it could
+		// Reads the rows of a stage's tables from the model's files (ShardSlot::read_rows). Nothing: it could
 		// not. It is called on the storage's thread.
-		std::function<bool(int stage, int token_count, const std::vector<int32_t> &tokens,
-			std::vector<char> &out, uint64_t &rows)>
-			read_rows = [](auto &&...) { return false; };
+		std::function<std::optional<model::StoredRows>(
+			int stage, int token_count, const std::vector<int32_t> &tokens)>
+			read_rows = [](auto &&...) { return std::nullopt; };
 		// Starts the process again (wipe_and_restart). It does not return.
 		std::function<void()> restart = [] {};
 	};
@@ -96,7 +97,7 @@ private:
 	};
 
 	std::string log_path(const protocol::LogId &log) const;
-	bool erase_files();
+	bool wipe_files();
 	uint32_t begin_incarnation();
 	void load_log_index();
 	void load_marks();
@@ -117,7 +118,7 @@ private:
 	uint32_t incarnation_ = 0;
 	std::vector<protocol::StoredLog> found_logs_;  // as the process started
 	std::vector<protocol::RequestMark> found_marks_;
-	std::atomic<bool> is_to_be_emptied_ = false;
+	std::atomic<bool> is_to_be_wiped_ = false;
 	protocol::RequestMarks marks_;  // in the file. Once the process has started, the storage's thread's alone
 
 	mutable std::mutex stored_mutex_;  // guards what the storage holds

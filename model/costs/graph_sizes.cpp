@@ -24,13 +24,13 @@ using planning::StepGraphs;
 
 namespace {
 
-// The steps of T tokens of a state of n_cells cells whose last position is in its last 256 cells, by their shape (of
-// the same cells, all of them: kv_cells; QSA's pooled blocks, QsaInputs::shape), in rising order: a step (its n_past)
-// of each count of blocks they complete, in rising order
-std::vector<std::vector<int>> near_end(const Hparams &hl, int n_cells, int T)
+// The steps of T tokens that end in the last kv_cache_cell_multiple cells of a KV cache of n_cells cells (all of them
+// read every cell: kv_cells). By their count of pooled blocks (QsaInputs::shape), rising: one step (its n_past) of each
+// count of blocks completed, rising
+std::vector<std::vector<int>> near_end(const UnsplitHparams &hl, int n_cells, int T)
 {
 	std::map<int, std::map<int, int>> by;  // pooled blocks -> blocks completed -> a step's n_past
-	for (int n_past = std::max(0, n_cells - 256 - T + 1); n_past + T <= n_cells; n_past++) {
+	for (int n_past = std::max(0, n_cells - kv_cache_cell_multiple - T + 1); n_past + T <= n_cells; n_past++) {
 		const QsaInputs::InputShape s = QsaInputs::shape(hl, n_past, T);
 		by[s.n_pool].emplace(s.n_new, n_past);
 	}
@@ -79,7 +79,7 @@ struct GraphSizer {
 	{
 		Sizing z;
 		z.keeps_graphs = keep;
-		const int max_experts = std::min(m.hp.n_used, (int)m.shard.n_exp);
+		const int max_experts = std::min(m.hp.n_used, (int)m.shard().n_exp);
 		for (z.expert_count = 0; z.expert_count <= max_experts; z.expert_count++) {
 			size_step_at(r, kv, z, n_past, T, true);
 			if (heads)
@@ -91,17 +91,16 @@ struct GraphSizer {
 	}
 };
 
-// the ranks of P whose shares of every layer's tensor (split_ranges) are the first of their kind
-std::vector<int> rank_kinds(const GgufModel &g, const Hparams &hp, int P, const Splits &sp)
+// the ranks of P whose shares of every tensor that a layer may have (the tensor table's rows) are the first of their
+// kind
+std::vector<int> rank_kinds(const Hparams &hp, int P, const Splits &sp)
 {
 	std::vector<int> firsts;
 	std::vector<std::vector<int64_t>> seen;
 	for (int r = 0; r < P; r++) {
 		std::vector<int64_t> sig;
-		for (const auto &[name, ti] : g.tensors) {
-			if (name.rfind("blk.", 0) != 0)
-				continue;
-			const TensorRanges c = split_ranges(hp, name, P, sp, r);
+		for (const LayerTensor &row : layer_tensors()) {
+			const TensorRanges c = split_ranges(hp, row, P, sp, r);
 			sig.push_back(c.dim);
 			for (const auto &[lo, hi] : c.segs)
 				sig.push_back(hi - lo);
@@ -124,7 +123,7 @@ GraphTable split_table(
 	const int L = hp.n_layer, n_cells = kv_cache_cells(n_ctx), Ts[2] = { tokens, 1 };
 	GraphTable t;
 	Model all;
-	all.describe(g, ShardSpec{ 0, L - 1, 0, 0, P, r, sp });
+	all.describe(g, ShardSpec::of_layers(0, L - 1).without_head_rows().split_over(P, r, sp));
 	GraphSizer on_all(all, be, n_ctx);
 	// the plan's subgraphs by their graphs' place: which layer, and whether it opens it
 	std::map<int, const Subgraph *> subgraph_at;
@@ -138,7 +137,7 @@ GraphTable split_table(
 		throw std::runtime_error(std::format("graph sizes: layer {} has no opening subgraph", il));
 	};
 	for (int k = 0; k < 2; k++) {
-		const std::vector<std::vector<int>> shapes = near_end(all.shard.shard_hparams, n_cells, Ts[k]);
+		const std::vector<std::vector<int>> shapes = near_end(all.shard().shard_hparams, n_cells, Ts[k]);
 		t.split[k].resize(shapes.size());
 		for (size_t si = 0; si < shapes.size(); si++)
 			for (int n_past : shapes[si]) {
@@ -150,7 +149,8 @@ GraphTable split_table(
 				std::map<std::tuple<int, int, int>, std::pair<uint64_t, uint64_t>> got;
 				for (bool keep : { true, false })
 					for (const SizedGraph &x : on_all.steps(n_past, Ts[k], keep, true, &t.carry)) {
-						auto &[kept, scratch] = got[{ x.place, x.expert_count, x.flags }];
+						auto &[kept, scratch] =
+							got[{ x.shape.place, x.shape.expert_count, x.shape.flags }];
 						if (keep)
 							kept = x.metadata_bytes + x.buffer_bytes;
 						scratch = std::max(scratch, x.buffer_bytes);
@@ -172,7 +172,7 @@ GraphTable split_table(
 		// each layer but the first as a stage's first: its opening graph, its input the stage before's
 		for (int il = 1; il < L; il++) {
 			Model one;
-			one.describe(g, ShardSpec{ il, il, 0, 0, P, r, sp });
+			one.describe(g, ShardSpec::of_layers(il, il).without_head_rows().split_over(P, r, sp));
 			GraphSizer on_one(one, be, n_ctx);
 			for (size_t si = 0; si < shapes.size(); si++)
 				for (size_t vi = 0; vi < shapes[si].size(); vi++) {
@@ -180,7 +180,7 @@ GraphTable split_table(
 					for (bool keep : { true, false })
 						for (const SizedGraph &x :
 							on_one.steps(shapes[si][vi], Ts[k], keep, false))
-							if (x.place == opening(il)) {
+							if (x.shape.place == opening(il)) {
 								if (keep)
 									kept = x.metadata_bytes + x.buffer_bytes;
 								scratch = std::max(scratch, x.buffer_bytes);
@@ -188,8 +188,8 @@ GraphTable split_table(
 					t.split[k][si][vi].layer[il].open_first.graph(kept, scratch);
 				}
 		}
-		// a recurrent layer's graphs, and the last graph, are of no cells or blocks: the same in every shape (a
-		// stage with no attention layer is charged its steps' graphs once, model/costs/layer_costs.cpp)
+		// a recurrent layer's graphs, and the last graph, are of no cells or blocks: the same in every shape
+		// (planning/stage.cpp, kind_graphs, takes the first for a stage with no attention layer)
 		for (const std::vector<StepGraphs> &shape : t.split[k])
 			for (const StepGraphs &sg : shape) {
 				const StepGraphs &first = t.split[k][0][0];
@@ -211,7 +211,7 @@ std::mutex memo_lock;
 std::vector<GraphTable> graph_tables(const GgufModel &g, int P, const Splits &sp, int n_ctx, int tokens)
 {
 	static std::map<std::tuple<std::string, int, bool, bool, int, int>, std::vector<GraphTable>> memo;
-	const auto key = std::make_tuple(g.paths.at(0), P, sp.mixes, sp.ple, n_ctx, tokens);
+	const auto key = std::make_tuple(g.index.paths.at(0), P, sp.mixes, sp.ple, n_ctx, tokens);
 	std::lock_guard<std::mutex> l(memo_lock);
 	if (auto it = memo.find(key); it != memo.end())
 		return it->second;
@@ -219,7 +219,7 @@ std::vector<GraphTable> graph_tables(const GgufModel &g, int P, const Splits &sp
 	hp.load(g);
 	ggml_backend_t be = ggml_backend_cpu_init();
 	std::vector<GraphTable> out;
-	for (int r : rank_kinds(g, hp, P, sp))
+	for (int r : rank_kinds(hp, P, sp))
 		out.push_back(split_table(g, hp, P, sp, r, n_ctx, tokens, be));
 	ggml_backend_free(be);
 	return memo[key] = out;
@@ -228,12 +228,12 @@ std::vector<GraphTable> graph_tables(const GgufModel &g, int P, const Splits &sp
 uint64_t head_graph_bytes(const GgufModel &g, int64_t rows)
 {
 	static std::map<std::pair<std::string, int64_t>, uint64_t> memo;
-	const auto key = std::make_pair(g.paths.at(0), rows);
+	const auto key = std::make_pair(g.index.paths.at(0), rows);
 	std::lock_guard<std::mutex> l(memo_lock);
 	if (auto it = memo.find(key); it != memo.end())
 		return it->second;
 	Model m;
-	m.describe(g, ShardSpec{ -1, -1, 0, rows, 1, 0, {} });
+	m.describe(g, ShardSpec::of_head_rows(0, rows));
 	ggml_backend_t be = ggml_backend_cpu_init();
 	Sizing z;
 	Runner(m, be).size_head(1, z);

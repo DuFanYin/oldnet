@@ -20,8 +20,28 @@ constexpr uint64_t fault_stream = 0x6661756c74ULL;
 // Marks a requester's tick in the run's hash.
 constexpr uint64_t requester_tick_mark = 0xc1;
 
-const uint64_t starts_within = ms_to_ns(100);  // each node, at a random time
-const uint64_t memory_looked_at_every = ms_to_ns(100);
+const uint64_t max_start_delay = ms_to_ns(100);  // each node starts at a random time within this
+const uint64_t memory_check_interval = ms_to_ns(100);
+
+constexpr double bytes_per_mib = 1048576;
+
+struct NodeMemory {
+	double mib = 0;
+	int step_tokens = 1;  // of the largest step being computed
+};
+
+NodeMemory memory_of(const SimulatedNode &node, const FakeModel &model)
+{
+	NodeMemory memory;
+	for (const auto &[run, step] : node.compute.steps)
+		if (step.has_begun)
+			memory.step_tokens = std::max(memory.step_tokens, step.job.token_count);
+	memory.mib = model.base_memory_mib + model.memory_per_token_kib * memory.step_tokens / 1024 +
+		(double)node.device.node->memory_bytes() / bytes_per_mib;
+	for (const auto &[run, kv_cache] : node.compute.kv_caches)
+		memory.mib += model.compute_graph_mib + model.kv_cache_kib * kv_cache.position_count / 1024;
+	return memory;
+}
 
 }  // namespace
 
@@ -45,11 +65,11 @@ SimulatedCluster::SimulatedCluster(const Layout &layout, const Settings &setting
 		device.on_wipe_and_restart = [this, node] { wipe_and_restart(node); };
 	}
 	for (int node = 0; node < N; node++)
-		env.queue.call_at(rng_start.next() % starts_within, [this, node] { start_at_drawn_time(node); });
+		env.queue.call_at(rng_start.next() % max_start_delay, [this, node] { start_at_drawn_time(node); });
 	env.queue.call_at(s_to_ns(1), [this] { on_second(); });
 	const auto has_memory_bound = [](const SimulatedNode &node) { return node.device.spec.memory_bytes > 0; };
 	if (std::any_of(nodes.begin(), nodes.end(), has_memory_bound))
-		env.queue.call_at(memory_looked_at_every, [this] { check_memory(); });
+		env.queue.call_at(memory_check_interval, [this] { check_memory(); });
 }
 
 std::string FallenFault::str() const
@@ -236,27 +256,18 @@ void SimulatedCluster::on_second()
 
 void SimulatedCluster::check_memory()
 {
-	env.queue.call_at(env.queue.now + memory_looked_at_every, [this] { check_memory(); });
-	constexpr double mib = 1048576;
-	const FakeModel &model = env.config.model;
+	env.queue.call_at(env.queue.now + memory_check_interval, [this] { check_memory(); });
 	for (int node_id = 0; node_id < env.layout.N; node_id++) {
-		const SimulatedNode &node = nodes[(size_t)node_id];
 		if (!has_process(node_id))
 			continue;
-		int step_tokens = 1;  // of the largest step being computed
-		for (const auto &[run, step] : node.compute.steps)
-			if (step.has_begun)
-				step_tokens = std::max(step_tokens, step.job.token_count);
-		double memory_mib = model.base_memory_mib + model.memory_per_token_kib * step_tokens / 1024 +
-			(double)node.device.node->memory_bytes() / mib;
-		for (const auto &[run, kv_cache] : node.compute.kv_caches)
-			memory_mib += model.compute_graph_mib + model.kv_cache_kib * kv_cache.position_count / 1024;
-		max_memory_mib = std::max(max_memory_mib, memory_mib);
+		const SimulatedNode &node = nodes[(size_t)node_id];
+		const NodeMemory memory = memory_of(node, env.config.model);
+		max_memory_mib = std::max(max_memory_mib, memory.mib);
 		const uint64_t max_bytes = node.device.spec.memory_bytes;
-		if (max_bytes > 0 && memory_mib > (double)max_bytes / mib) {
+		if (max_bytes > 0 && memory.mib > (double)max_bytes / bytes_per_mib) {
 			over_memory_events.push_back(
 				std::format("at {:.3f} node {}: out of memory ({:.1f} MiB, a step of {} tokens)",
-					env.queue.now / 1e9, node_id, memory_mib, step_tokens));
+					env.queue.now / 1e9, node_id, memory.mib, memory.step_tokens));
 			env.record.write_note(over_memory_events.back());
 			power_off(node_id);
 		}
