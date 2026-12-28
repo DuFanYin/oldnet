@@ -89,12 +89,13 @@ Shards shards_of(const GgufModel &gguf, const RunPlan &plan)
 	shards.hparams.load(gguf);
 	shards.P = plan.layout.P;
 	// The division only says which shard of a stage is measured: a short context and no memory do for it, and a
-	// longer context takes long to size.
-	Settings settings = plan.set;
+	// longer context takes long to size. So whether this budget fits says nothing of the run: each node asks that
+	// of the plan's own budget as it starts.
+	Settings settings = plan.settings;
 	settings.n_ctx = 49;
 	DeviceSpec device = plan.devices.kinds[0].spec;
-	device.memory = 0;
-	shards.stages = layout_budget(gguf, plan.layout, plan.net, settings, -1, Devices(device)).stages();
+	device.memory_bytes = 0;
+	shards.stages = layout_budget(gguf, plan.layout, plan.network, settings, -1, Devices(device)).stages();
 	return shards;
 }
 
@@ -246,7 +247,7 @@ void print_lines(const std::vector<std::string> &lines)
 
 void calibrate(const RunPlan &plan)
 {
-	const int max_token_count = plan.set.chunk_len;
+	const int max_token_count = plan.settings.chunk_len;
 	CoreClock clock;
 	Shards shards;
 	uint64_t single_op_ns = 0;

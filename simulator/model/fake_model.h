@@ -73,7 +73,7 @@ struct FakeModel {
 	int row_history_tokens = 2;
 	// How long a step takes on a stage. Reading the weights takes the same time for any number of tokens; the rest
 	// is ops. slower: how much slower the device is than the nominal one.
-	double step_duration_ms(int stage, int token_count = 1, const device::Slower &slower = {}) const
+	double step_duration_ms(int stage, int token_count = 1, const device::SlowerKind &slower = {}) const
 	{
 		const auto of_stage = [stage](const std::vector<double> &by_stage, double each) {
 			return stage >= 0 && stage < (int)by_stage.size() ? by_stage[(size_t)stage] : each;

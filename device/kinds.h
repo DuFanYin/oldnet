@@ -1,7 +1,7 @@
-// The kinds of device a run's nodes are besides the nominal one, as --kind says each:
-// NAME:NODES:WHAT=VALUE[,WHAT=VALUE..], the nodes as 0-3,21. Here alone they are read and what no run could go by is
-// refused, for the simulation (simulate) and for a run of real nodes (experiments.run, by model-info --kinds). A kind
-// is as the nominal device in all it does not say.
+// The kinds of device that a run's nodes are besides the nominal one, as each --kind gives them:
+// NAME:NODES:WHAT=VALUE[,WHAT=VALUE..], the nodes as 0-3,21. They are read here alone, for the simulation (simulate)
+// and for a run of real nodes (experiments.run, by model-info --kinds), and here is refused what no run could go by. A
+// kind is as the nominal device in all that it does not say.
 #pragma once
 #include <algorithm>
 #include <charconv>
@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -19,123 +20,173 @@
 namespace device {
 
 // What an option says of a device: its memory, MiB, and its bandwidth, GB/s; its storage's MB/s, ms an access and GB,
-// each of which may be 0 (no limit, no wait, not said). And how many times slower its CPU, its memory and its core all
-// are, which only an emulated node's plan can say, of the host it runs on (set: none)
+// each of which may be 0 (no limit, no wait, not said). The last says how many times slower the CPU, the memory and the
+// core all are. Only an emulated node's plan can say that, of the host that the node runs on, so it sets nothing here.
 struct DeviceOption {
 	std::string_view name;
-	bool zero;  // it may be 0
+	bool may_be_zero;
 	void (*set)(DeviceSpec &, double);
 };
 inline constexpr DeviceOption device_options[] = {
-	{ "mem-mb", false, [](DeviceSpec &d, double x) { d.memory = (uint64_t)(x * 1048576); } },
-	{ "mem-gbs", false, [](DeviceSpec &d, double x) { d.memory_gbs = x; } },
-	{ "storage-mbs", true, [](DeviceSpec &d, double x) { d.storage.mbs = x; } },
-	{ "storage-ms", true, [](DeviceSpec &d, double x) { d.storage.ms = x; } },
-	{ "storage-gb", true, [](DeviceSpec &d, double x) { d.storage.gb = x; } },
+	{ "mem-mb", false, [](DeviceSpec &spec, double value) { spec.memory_bytes = (uint64_t)(value * 1048576); } },
+	{ "mem-gbs", false, [](DeviceSpec &spec, double value) { spec.memory_gbs = value; } },
+	{ "storage-mbs", true, [](DeviceSpec &spec, double value) { spec.storage.rate_mbs = value; } },
+	{ "storage-ms", true, [](DeviceSpec &spec, double value) { spec.storage.latency_ms = value; } },
+	{ "storage-gb", true, [](DeviceSpec &spec, double value) { spec.storage.size_gb = value; } },
 	{ "slow", false, nullptr },
 };
 
-// the option of that name, or null
-inline const DeviceOption *device_option(std::string_view name)
+// The option of that name (null: there is none).
+inline const DeviceOption *find_device_option(std::string_view name)
 {
-	const auto of = std::find_if(std::begin(device_options), std::end(device_options),
-		[&](const DeviceOption &o) { return o.name == name; });
-	return of == std::end(device_options) ? nullptr : of;
+	const auto found = std::ranges::find(device_options, name, &DeviceOption::name);
+	return found == std::end(device_options) ? nullptr : found;
 }
 
-// what is wrong with an option's value; "": nothing
-inline std::string value_refused(const DeviceOption &o, double x)
+// What is wrong with an option's value (empty: nothing).
+inline std::string value_refusal(const DeviceOption &option, double value)
 {
-	if ((x > 0 && x < 1e9) || (x == 0 && o.zero))
+	if ((value > 0 && value < 1e9) || (value == 0 && option.may_be_zero))
 		return "";
-	return std::format("{}: {}", o.name, o.zero ? "0 or more" : "more than 0");
+	return std::format("{}: {}", option.name, option.may_be_zero ? "0 or more" : "more than 0");
 }
 
-struct KindSaid {
+// A --kind.
+struct KindOption {
 	std::string given, name;
-	std::vector<int> nodes;  // which are of it, rising
-	std::vector<std::pair<const DeviceOption *, double>> has;
+	std::vector<int> nodes;                                        // which are of it, ascending
+	std::vector<std::pair<const DeviceOption *, double>> options;  // what it has other than the nominal device
 };
 
-// The kinds said, of a run of N nodes; slow: one may be said to be slow. std::invalid_argument, with what is wrong: one
-// that is not of that form, a name that is no word or not its own, a node there is not or of two kinds, a value nothing
-// has
-inline std::vector<KindSaid> kinds_said(const std::vector<std::string> &said, int N, bool slow)
-{
-	std::vector<KindSaid> kinds;
-	std::map<int, std::string> taken;  // by node: its kind's name
-	for (const std::string &given : said) {
-		const auto refuse = [&](const std::string &why) {
-			throw std::invalid_argument(std::format("{}: {}", given, why));
-		};
-		const auto form = [&] { refuse("NAME:NODES:WHAT=VALUE[,WHAT=VALUE..]"); };
-		const auto number = [&](std::string_view s, auto &x) {
-			const auto r = std::from_chars(s.data(), s.data() + s.size(), x);
-			if (r.ec != std::errc() || r.ptr != s.data() + s.size())
-				form();
-		};
-		const auto each = [](std::string_view list, auto &&item) {  // ... of a list with commas between
-			for (size_t i = 0; i <= list.size();) {
-				const size_t j = std::min(list.find(',', i), list.size());
-				item(list.substr(i, j - i));
-				i = j + 1;
-			}
-		};
-		const std::string_view text = given;
-		const size_t a = std::min(text.find(':'), text.size()),
-			     b = a == text.size() ? a : std::min(text.find(':', a + 1), text.size());
-		if (b == text.size())
-			form();
-		KindSaid k{ given, given.substr(0, a), {}, {} };
-		each(text.substr(a + 1, b - a - 1), [&](std::string_view s) {
-			const size_t dash = std::min(s.find('-'), s.size());
-			int from = 0, to = 0;
-			number(s.substr(0, dash), from);
-			to = from;
-			if (dash < s.size())
-				number(s.substr(dash + 1), to);
-			if (to < from)
-				form();
-			if (to >= N)
-				refuse(std::format("nodes 0 to {}", N - 1));
-			for (int n = from; n <= to; n++)
-				k.nodes.push_back(n);
-		});
-		std::sort(k.nodes.begin(), k.nodes.end());
-		k.nodes.erase(std::unique(k.nodes.begin(), k.nodes.end()), k.nodes.end());
-		each(text.substr(b + 1), [&](std::string_view s) {
-			const size_t eq = std::min(s.find('='), s.size());
-			if (eq == s.size())
-				form();
-			double x = 0;
-			number(s.substr(eq + 1), x);
-			const DeviceOption *o = device_option(s.substr(0, eq));
-			if (!o || (!o->set && !slow)) {
-				std::string names;
-				for (const DeviceOption &of : device_options)
-					if (of.set || slow)
-						names += std::format("{}{}", names.empty() ? "" : ", ", of.name);
-				refuse(std::format("{}: not one of {}", s.substr(0, eq), names));
-			}
-			if (std::any_of(k.has.begin(), k.has.end(), [&](const auto &has) { return has.first == o; }))
-				refuse(std::format("{}: said twice", o->name));
-			if (const std::string why = value_refused(*o, x); !why.empty())
+// Reads one --kind of a run of N nodes, a part of it in each function. may_be_slow: the kind may be said to be slow.
+// Throws a std::invalid_argument that says what is wrong, after the --kind as it was given.
+class KindOptionReader {
+public:
+	KindOptionReader(const std::string &given, int N, bool may_be_slow)
+		: given_(given),
+		  N_(N),
+		  may_be_slow_(may_be_slow)
+	{
+	}
+	KindOption read() const
+	{
+		const std::string_view text = given_;
+		const size_t name_end = text.find(':');
+		const size_t nodes_end = name_end == text.npos ? text.npos : text.find(':', name_end + 1);
+		if (nodes_end == text.npos)
+			refuse_form();
+		return { given_, given_.substr(0, name_end),
+			read_nodes(text.substr(name_end + 1, nodes_end - name_end - 1)),
+			read_options(text.substr(nodes_end + 1)) };
+	}
+	[[noreturn]] void refuse(const std::string &why) const
+	{
+		throw std::invalid_argument(std::format("{}: {}", given_, why));
+	}
+
+private:
+	[[noreturn]] void refuse_form() const { refuse("NAME:NODES:WHAT=VALUE[,WHAT=VALUE..]"); }
+
+	template <class Number> Number read_number(std::string_view text) const
+	{
+		Number number{};
+		const char *const end = text.data() + text.size();
+		if (const auto [read_to, error] = std::from_chars(text.data(), end, number);
+			error != std::errc() || read_to != end)
+			refuse_form();
+		return number;
+	}
+	// The items of a list with commas between. An empty list has one, which is empty.
+	static std::vector<std::string_view> split_list(std::string_view list)
+	{
+		std::vector<std::string_view> items;
+		for (size_t start = 0; start <= list.size();) {
+			const size_t comma = std::min(list.find(',', start), list.size());
+			items.push_back(list.substr(start, comma - start));
+			start = comma + 1;
+		}
+		return items;
+	}
+
+	std::vector<int> read_nodes(std::string_view text) const
+	{
+		std::vector<int> nodes;
+		for (const std::string_view range : split_list(text)) {
+			const size_t dash = std::min(range.find('-'), range.size());
+			const int first = read_number<int>(range.substr(0, dash));
+			const int last = dash < range.size() ? read_number<int>(range.substr(dash + 1)) : first;
+			if (last < first)
+				refuse_form();
+			if (last >= N_)
+				refuse(std::format("nodes 0 to {}", N_ - 1));
+			for (int node = first; node <= last; node++)
+				nodes.push_back(node);
+		}
+		std::ranges::sort(nodes);
+		nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+		return nodes;
+	}
+
+	std::vector<std::pair<const DeviceOption *, double>> read_options(std::string_view text) const
+	{
+		std::vector<std::pair<const DeviceOption *, double>> options;
+		for (const std::string_view item : split_list(text)) {
+			const size_t equals = item.find('=');
+			if (equals == item.npos)
+				refuse_form();
+			const std::string_view name = item.substr(0, equals);
+			const double value = read_number<double>(item.substr(equals + 1));
+			const DeviceOption *option = find_device_option(name);
+			if (!option || !may_say(*option))
+				refuse(std::format("{}: not one of {}", name, option_names()));
+			if (std::ranges::contains(options, option, &std::pair<const DeviceOption *, double>::first))
+				refuse(std::format("{}: said twice", name));
+			if (const std::string why = value_refusal(*option, value); !why.empty())
 				refuse(why);
-			k.has.push_back({ o, x });
-		});
-		const auto letter = [](char c) { return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'); };
-		const auto of_word = [&](char c) {
-			return letter(c) || ('0' <= c && c <= '9') || c == '_' || c == '-';
-		};
-		if (k.name.empty() || !letter(k.name[0]) || !std::all_of(k.name.begin(), k.name.end(), of_word) ||
-			k.name == "nominal" || std::any_of(kinds.begin(), kinds.end(), [&](const KindSaid &other) {
-			return other.name == k.name;
-		}))
-			refuse("a name of its own, one word (nominal is the device's every other node is)");
-		for (int n : k.nodes)
-			if (const auto [of, first] = taken.emplace(n, k.name); !first)
-				refuse(std::format("node {} is of {} already", n, of->second));
-		kinds.push_back(std::move(k));
+			options.push_back({ option, value });
+		}
+		return options;
+	}
+	bool may_say(const DeviceOption &option) const { return option.set || may_be_slow_; }
+	std::string option_names() const
+	{
+		std::string names;
+		for (const DeviceOption &option : device_options)
+			if (may_say(option))
+				names += std::format("{}{}", names.empty() ? "" : ", ", option.name);
+		return names;
+	}
+
+	const std::string &given_;
+	const int N_;
+	const bool may_be_slow_;
+};
+
+// Whether a kind may have the name: one word that begins with a letter, and not the nominal device's.
+inline bool is_kind_name(std::string_view name)
+{
+	const auto is_letter = [](char c) { return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'); };
+	const auto is_of_a_word = [&](char c) {
+		return is_letter(c) || ('0' <= c && c <= '9') || c == '_' || c == '-';
+	};
+	return !name.empty() && is_letter(name[0]) && std::ranges::all_of(name, is_of_a_word) && name != "nominal";
+}
+
+// The kinds that these --kind options give a run of N nodes. Each has a name of its own, and no node is of two. Throws
+// as KindOptionReader does.
+inline std::vector<KindOption> parse_kinds(const std::vector<std::string> &given, int N, bool may_be_slow)
+{
+	std::vector<KindOption> kinds;
+	std::map<int, std::string> name_by_node;
+	for (const std::string &text : given) {
+		const KindOptionReader reader(text, N, may_be_slow);
+		KindOption kind = reader.read();
+		if (!is_kind_name(kind.name) || std::ranges::contains(kinds, kind.name, &KindOption::name))
+			reader.refuse("a name of its own, one word (nominal is the device's every other node is)");
+		for (const int node : kind.nodes)
+			if (const auto [named, is_first] = name_by_node.emplace(node, kind.name); !is_first)
+				reader.refuse(std::format("node {} is of {} already", node, named->second));
+		kinds.push_back(std::move(kind));
 	}
 	return kinds;
 }

@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <set>
 #include <string>
 #include <thread>
@@ -28,6 +29,7 @@
 #include "runtime/node/storage_thread.h"
 #include "tests/check.h"
 #include "tests/runtime/harness.h"
+#include "tests/waiting.h"
 
 using namespace device;
 using namespace protocol;
@@ -37,11 +39,44 @@ namespace {
 
 StorageThread host_speed;  // it takes only what the host takes
 
+constexpr std::chrono::minutes give_up{ 1 };  // only a test that fails waits for so long
+
 // Node 0's storage in the run's directory. The layout has it store shard 1 and the tables of stage 0.
 DiskStorage open_storage(const RunDir &run, StorageThread &storage_thread = host_speed)
 {
 	return DiskStorage(run.path, 0, { 1 }, { 0 }, storage_thread);
 }
+
+// Has the storage from when it is made until it lets go: nothing else that is asked of the storage is done meanwhile.
+// Made after the DiskStorage whose requests are to wait.
+class HeldStorage {
+public:
+	explicit HeldStorage(StorageThread &storage_thread = host_speed)
+	{
+		storage_thread.ask(StorageTier::step, device_ns(), [state = state_] {
+			state->has_storage.release();
+			state->may_let_go.acquire();
+			return StorageWork{};
+		}, [](uint64_t) {});
+		CHECK(state_->has_storage.try_acquire_for(give_up));
+	}
+	~HeldStorage() { let_go(); }
+	HeldStorage(const HeldStorage &) = delete;
+	HeldStorage &operator=(const HeldStorage &) = delete;
+	void let_go()
+	{
+		if (!std::exchange(is_let_go_, true))
+			state_->may_let_go.release();
+	}
+
+private:
+	struct State {
+		std::binary_semaphore has_storage{ 0 }, may_let_go{ 0 };
+	};
+	const std::shared_ptr<State> state_ =
+		std::make_shared<State>();  // (the storage's thread may be the last to use it)
+	bool is_let_go_ = false;
+};
 
 // So many bytes that begin with this one and are not all the same.
 std::vector<char> bytes(size_t size, char first)
@@ -110,23 +145,31 @@ struct ToldAnswers {
 	void wait_for_written(size_t count)
 	{
 		std::unique_lock<std::mutex> lock(mutex);
-		changed.wait(lock, [&] { return written.size() >= count; });
+		CHECK(changed.wait_for(lock, give_up, [&] { return written.size() >= count; }));
 	}
 	size_t written_count()
 	{
 		const std::lock_guard<std::mutex> lock(mutex);
 		return written.size();
 	}
+	// The value that the read of this number gave (the first is 1), waited for.
+	std::optional<std::vector<char>> wait_for_read(int number)
+	{
+		std::unique_lock<std::mutex> lock(mutex);
+		CHECK(changed.wait_for(lock, give_up, [&] { return reads >= number; }));
+		return last_read;
+	}
 	// Reads a value, and waits for it.
 	std::optional<std::vector<char>> read(DiskStorage &storage, const LogId &log, const ValueName &name)
 	{
-		std::unique_lock<std::mutex> lock(mutex);
-		const int reads_before = reads;
-		lock.unlock();
+		const int number = read_count() + 1;
 		storage.read_log(log, name, false);
-		lock.lock();
-		changed.wait(lock, [&] { return reads > reads_before; });
-		return last_read;
+		return wait_for_read(number);
+	}
+	int read_count()
+	{
+		const std::lock_guard<std::mutex> lock(mutex);
+		return reads;
 	}
 };
 
@@ -138,24 +181,25 @@ std::shared_ptr<const std::vector<char>> shared(std::vector<char> &&bytes)
 }  // namespace
 
 // A value of a log is read from memory until it is written, and then from the log's file. A name that is appended again
-// is not written again. An access takes 200 ms, so the first value is still being written while the next ones come.
+// is not written again.
 TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 {
 	const RunDir run;
-	StorageThread slow(StorageSpec{ 0, 200 });
 	ToldAnswers told;
-	DiskStorage storage = open_storage(run, slow);
+	DiskStorage storage = open_storage(run);
 	storage.start(told.hooks());
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 0), b = slice_name(sum_name(request, 1, 3, 0), 2),
 			c = partial_sum_name(request, 4, handoff_allreduce, 1);
 	const std::vector<char> va = bytes(5000, 'a'), vb = bytes(10, 'b'), vc = bytes(70000, 'c');
+	HeldStorage held;
 	storage.append_log(log, a, shared(std::vector<char>(va)));
 	storage.append_log(log, b, shared(std::vector<char>(vb)));
 	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);  // from memory
 	storage.append_log(log, a, shared(bytes(5000, 'x')));                  // put again: not written again
 	storage.append_log(log, c, shared(std::vector<char>(vc)));
+	held.let_go();
 	told.wait_for_written(3);
 	CHECK(told.written == (std::vector<ValueName>{ a, b, c }));
 	for (const auto &[n, v] : { std::pair{ a, va }, std::pair{ b, vb }, std::pair{ c, vc } })
@@ -168,7 +212,7 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 }
 
 // Writing a value takes the storage's latency and then the value's bytes at its rate, and reading it back takes the
-// same. A value that is not written yet is read from memory at once.
+// same. A value that is not written yet is read from memory, without the storage.
 TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 {
 	const RunDir run;
@@ -180,20 +224,20 @@ TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 3);
 	const std::vector<char> want = bytes(2000000, 'r');
+	HeldStorage held(slow);
 	const uint64_t put = device_ns();
 	storage.append_log(log, a, shared(std::vector<char>(want)));
-	uint64_t t = device_ns();
-	CHECK(told.read(storage, log, a) == want);
-	CHECK(device_ns() - t < 100000000);  // from memory
+	CHECK(told.read(storage, log, a) == want && told.written_count() == 0);
+	held.let_go();
 	told.wait_for_written(1);
-	CHECK(device_ns() - put >= 300000000);  // written
-	t = device_ns();
+	CHECK(device_ns() - put >= 300000000);
+	const uint64_t t = device_ns();
 	CHECK(told.read(storage, log, a) == want);
-	CHECK(device_ns() - t >= 300000000);  // read back
+	CHECK(device_ns() - t >= 300000000);
 }
 
-// A storage that ends while a read of 2 s is under way does not wait for it, and tells of nothing. The log stays as it
-// was.
+// A storage that ends does not wait for a read, nor for the piece of it that is under way, and tells of nothing. The
+// log stays as it was. The device takes more than 100 s for the piece here.
 TEST(disk_storage_that_ends_waits_for_no_read)
 {
 	const RunDir run;
@@ -208,21 +252,17 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 		storage.append_log(log, a, shared(std::vector<char>(want)));
 		told.wait_for_written(1);
 	}
-	StorageThread slow(StorageSpec{ 1, 0 });
+	StorageThread slow(StorageSpec{ 0.005, 0 });
 	{
 		ToldAnswers told;
 		auto storage = std::make_unique<DiskStorage>(run.path, 0, std::set<int>{ 1 }, std::set<int>{ 0 }, slow);
 		CHECK(storage->stored_logs().size() == 1);
 		storage->start(told.hooks());
+		const uint64_t asked = device_ns();
 		storage->read_log(log, a, false);
-		usleep(200000);  // reading
-		const uint64_t t0 = device_ns();
+		CHECK(tests::wait_until([&] { return slow.counts().pieces > 0; }));  // the read is under way
 		storage.reset();
-		// what the end cuts short is the wait for the rate, 1.8 s more; the file's read itself is not, and
-		// takes what the host's disk takes (its cache dropped when it was written: 130 ms for 2 MB on a shared
-		// host, more at times)
-		CHECK(device_ns() - t0 < 1000000000);
-		CHECK(told.reads == 0);
+		CHECK(told.reads == 0 && device_ns() - asked < 100000000000);
 	}
 	ToldAnswers told;
 	DiskStorage storage = open_storage(run);
@@ -231,26 +271,27 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 }
 
 // What waits to be written of a log that is dropped is not written, and nobody is told of it. The file, with what was
-// written before, is deleted in its turn. An access takes 200 ms.
+// written before, is deleted in its turn.
 TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 {
 	const RunDir run;
-	StorageThread slow(StorageSpec{ 0, 200 });
 	ToldAnswers told;
-	DiskStorage storage = open_storage(run, slow);
+	DiskStorage storage = open_storage(run);
 	storage.start(told.hooks());
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 0 }, other{ RequestId{ 9, 3 }, 0 };
 	storage.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')));
 	told.wait_for_written(1);
 	CHECK(!is_gone(run.path + "/n0/logs/9_2_0"));
-	storage.append_log(other, stage_output_name(other.request, 0, 0),
-		shared(bytes(100, 'o')));  // busy with it while the next ones come
+	HeldStorage held;
+	storage.append_log(other, stage_output_name(other.request, 0, 0), shared(bytes(100, 'o')));
 	storage.append_log(log, stage_output_name(request, 0, 1), shared(bytes(100, 'b')));
 	storage.drop_log(log);
-	CHECK(!told.read(storage, log, stage_output_name(request, 0, 1)));
+	storage.read_log(log, stage_output_name(request, 0, 1), false);
 	storage.append_log(other, stage_output_name(other.request, 0, 1),
 		shared(bytes(100, 'p')));  // written once the delete is done
+	held.let_go();
+	CHECK(!told.wait_for_read(1));
 	told.wait_for_written(3);
 	CHECK(told.written ==
 		(std::vector<ValueName>{ stage_output_name(request, 0, 0), stage_output_name(other.request, 0, 0),
@@ -336,8 +377,7 @@ TEST(disk_storage_is_emptied_when_a_write_fails)
 			else  // (a directory in the file's)
 				CHECK(mkdir(path.c_str(), 0755) == 0 && mkdir((path + "/x").c_str(), 0755) == 0);
 			write(storage);
-			for (int i = 0; i < 1000 && !restarts; i++)
-				sleep_ns(1000000);
+			CHECK(tests::wait_until([&] { return restarts > 0; }), file);
 			CHECK(restarts == 1 && by.load() != std::this_thread::get_id() &&
 					!is_gone(run.path + "/n0/emptied"),
 				file);
@@ -368,10 +408,10 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 	const ValueName a = stage_output_name(request, 0, 3), b = sum_name(request, 1, 0, 3),
 			c = stage_output_name(request, 1, 3);
 	{
-		StorageThread slow(StorageSpec{ 0, 100 });
 		ToldAnswers told;
-		DiskStorage storage = open_storage(run, slow);
+		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
+		const HeldStorage held;
 		storage.append_log(log, a, shared(bytes(3000, 'a')));
 		storage.append_log(log, b, shared(bytes(4000, 'b')));
 		storage.append_log(other, c, shared(bytes(10, 'c')));
@@ -418,16 +458,17 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 3), b = sum_name(request, 1, 0, 3);
 	{
-		StorageThread slow(StorageSpec{ 0, 100 });
 		ToldAnswers told;
-		DiskStorage storage = open_storage(run, slow);
+		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
 		storage.append_log(log, a, shared(bytes(30, 'a')));
 		storage.append_log(log, b, shared(bytes(40, 'b')));
 		told.wait_for_written(2);
+		HeldStorage held;
 		storage.drop_log(log);
-		CHECK(!told.read(storage, log, a));
 		storage.append_log(log, a, shared(bytes(50, 'x')));
+		CHECK(told.read(storage, log, a) == bytes(50, 'x'));  // from memory: the file is still there
+		held.let_go();
 		told.wait_for_written(3);
 		CHECK(told.read(storage, log, a) == bytes(50, 'x') && !told.read(storage, log, b));
 	}
@@ -452,11 +493,10 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 		return stat(file.c_str(), &about) == 0 ? (size_t)about.st_size : 0;
 	};
 	{
-		StorageThread slow(StorageSpec{ 0, 50 });
 		std::vector<std::pair<size_t, size_t>> as_written;  // as each value is told written, on the storage's
 								    // thread: the file's size, the marks told of
 		ToldAnswers told;
-		DiskStorage storage = open_storage(run, slow);
+		DiskStorage storage = open_storage(run);
 		CHECK(storage.stored_marks().empty());
 		DiskStorage::Hooks hooks = told.hooks();
 		hooks.answer = [&, tell = hooks.answer](StorageAnswer &&answer) {
@@ -465,10 +505,12 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 			tell(std::move(answer));
 		};
 		storage.start(std::move(hooks));
+		HeldStorage held;
 		storage.append_log(header_log_id(request), request_name(request), shared(bytes(30, 'r')));
 		storage.write_mark(m1);
 		storage.append_log(header_log_id(request), token_name(request, 4), shared(bytes(4, 't')));
 		storage.write_mark(m2);
+		held.let_go();
 		told.wait_for_written(2);
 		CHECK(as_written == (std::vector<std::pair<size_t, size_t>>{ { 0, 0 }, { request_mark_bytes, 1 } }));
 	}  // the storage ends: what was put is written first
@@ -521,7 +563,7 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 	std::vector<std::pair<int, std::vector<int32_t>>> asked;
 	const auto wait_until = [&](const std::function<bool()> &is_so) {
 		std::unique_lock<std::mutex> lock(mutex);
-		return changed.wait_for(lock, std::chrono::seconds(20), is_so);
+		return changed.wait_for(lock, give_up, is_so);
 	};
 	{
 		DiskStorage storage = open_storage(run, slow);
@@ -557,7 +599,7 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 		CHECK(read[0] == std::tuple(of_stage_0, true, std::vector<char>(2000, (char)9)));
 		CHECK(read[1] == std::tuple(of_stage_1, false, std::vector<char>{}));
 		// 34 rows, 2 KB: at least 34 ms
-		CHECK(took >= spec.ns(34, 2000), std::format("{:.3f} s", took / 1e9));
+		CHECK(took >= spec.duration_ns(34, 2000), std::format("{:.3f} s", took / 1e9));
 	}
 }
 
@@ -575,7 +617,7 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 	std::vector<ValueName> written;
 	const auto wait_until = [&](const std::function<bool()> &is_so) {
 		std::unique_lock<std::mutex> lock(mutex);
-		return changed.wait_for(lock, std::chrono::seconds(20), is_so);
+		return changed.wait_for(lock, give_up, is_so);
 	};
 	{
 		DiskStorage storage = open_storage(run, slow);
@@ -600,7 +642,7 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 			std::get<2>(read[0]).size() == 100000 && std::get<2>(read[1]) == std::get<2>(read[0]));
 		CHECK(written == (std::vector<ValueName>{ weights_name(2, 0), weights_name(2, 1) }));
 		// four accesses, 350 KB: at least 0.8 s and 0.35 s
-		CHECK(took >= spec.ns(4, 350000), std::format("{:.3f} s", took / 1e9));
+		CHECK(took >= spec.duration_ns(4, 350000), std::format("{:.3f} s", took / 1e9));
 		CHECK(!storage.holds(2));
 		storage.mark_object_stored(weights_name(2, 0));
 		CHECK(storage.shards() == (std::set<int>{ 1, 2 }));

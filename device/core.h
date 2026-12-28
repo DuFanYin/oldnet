@@ -1,9 +1,9 @@
-// The device's one core, which a node's protocol, the kernel's network work and its
-// compute share. The protocol's and the kernel's work is high: it runs first come, first served, as soon as the core
-// has done the high work before it, and before any low work (the device's kernel takes a datagram before any thread
-// runs, and a protocol thread woken by one preempts a computing thread at once). The compute is low: it runs when no
-// high work does. Times are ns on one clock: the simulation's (simulator/node/device.h, SimulatedDevice), or the host's
-// monotonic clock (runtime/emulated/shared_core.h).
+// The device's one core, which a node's protocol, the kernel's network work and the node's compute share. The
+// protocol's and the kernel's work is high: it runs first come, first served, as soon as the core has done the high
+// work before it, and before any low work. (The device's kernel takes a datagram before any thread runs, and a protocol
+// thread that a datagram wakes preempts a computing thread at once.) The compute is low: it runs when no high work
+// does. Times are ns on one clock: the simulation's (simulator/node/device.h, SimulatedDevice), or the host's monotonic
+// clock (runtime/emulated/shared_core.h).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -12,85 +12,87 @@
 
 namespace device {
 
-// What a node's core is charged, on its clock: the kernel's work on a datagram the node takes in (receiving and reading
-// it) and on one it sends (once to each node it goes to), ns; and the protocol's own work, by the instructions its code
-// retires, at what one takes the device's core (instruction_ps, ps: the host's cycles an instruction of the protocol's
-// code, measured, at the device's clock). The runtime counts each event's instructions; where the work is reckoned
-// before it is done (how long an all-reduce takes: planning::allreduce_ms) or not counted (the simulation, whose time
-// cannot hang on the host's counts) a message stands for its average (message_instructions: the protocol's on a layout,
-// as simulate --protocol-cost counts it, which a layout's profile and a run's plan say; 0: not reckoned). All 0:
-// nothing is charged.
+// What a node's core is charged, on its clock. All 0: nothing is charged.
+//
+// - The kernel's work on a datagram that the node takes in (receiving and reading it), and on one that it sends (once
+// to
+//   each node that it goes to).
+// - The protocol's own work, by the instructions that its code retires. instruction_ps: what one of them takes the
+//   device's core, ps. It is the host's cycles an instruction of the protocol's code, measured, at the device's clock.
+//
+// The runtime counts each event's instructions. Where the work is reckoned before it is done (how long an all-reduce
+// takes: planning::allreduce_ms) or not counted (the simulation, whose time cannot hang on the host's counts), a
+// message stands for its average, message_instructions. They are the protocol's on a layout, as simulate
+// --protocol-cost counts them, and a layout's profile and a run's plan say them (0: not reckoned).
 struct CoreCosts {
-	uint64_t in = 0, out = 0, instruction_ps = 0, message_instructions = 0;
-	bool on() const { return in > 0 || out > 0 || instruction_ps > 0; }
-	uint64_t of(uint64_t instructions) const { return instructions * instruction_ps / 1000; }  // ns
-	uint64_t message_in() const
-	{
-		return in + of(message_instructions);
-	}  // a message taken in, its average with it
+	uint64_t datagram_in_ns = 0, datagram_out_ns = 0, instruction_ps = 0, message_instructions = 0;
+	bool is_charged() const { return datagram_in_ns > 0 || datagram_out_ns > 0 || instruction_ps > 0; }
+	uint64_t ns_of(uint64_t instructions) const { return instructions * instruction_ps / 1000; }
+	// a message taken in, with its average work of the protocol's
+	uint64_t message_in_ns() const { return datagram_in_ns + ns_of(message_instructions); }
 };
 
 class CoreTimeline {
 public:
-	// high work of w ns that comes at t: it starts once the high work before it is done; when it ends
-	uint64_t add_high_work(uint64_t t, uint64_t w)
+	// Charges high work that comes at `from`: it starts once the high work before it is done. Returns when it ends.
+	uint64_t add_high_work(uint64_t from, uint64_t work_ns)
 	{
-		forget(std::min(low_from_, t));
-		const uint64_t s = std::max(t, end_);
-		if (w == 0)
-			return s;
-		if (!spans_.empty() && spans_.back().second == s)
-			spans_.back().second = s + w;
+		forget_until(std::min(low_from_, from));
+		const uint64_t start = std::max(from, end_);
+		if (work_ns == 0)
+			return start;
+		if (!spans_.empty() && spans_.back().second == start)
+			spans_.back().second = start + work_ns;
 		else
-			spans_.emplace_back(s, s + w);
-		return end_ = s + w;
+			spans_.emplace_back(start, start + work_ns);
+		return end_ = start + work_ns;
 	}
 	uint64_t free_at() const { return end_; }  // when the high work charged so far is done
-	// low work of w ns that may start at t: when it ends, the high work charged so far having the core first
-	uint64_t low_work_end(uint64_t t, uint64_t w) const
+	// When low work that may start at `from` ends: the high work charged so far has the core first.
+	uint64_t low_work_end(uint64_t from, uint64_t work_ns) const
 	{
-		uint64_t at = t, left = w;
-		for (auto it = first_after(t); it != spans_.end(); ++it) {
-			const auto [a, b] = *it;
-			if (a >= at + left)
+		uint64_t now = from, left_ns = work_ns;
+		for (auto span = first_span_after(from); span != spans_.end(); ++span) {
+			const auto [start, end] = *span;
+			if (start >= now + left_ns)
 				break;
-			if (a > at)
-				left -= a - at;
-			at = std::max(at, b);
+			if (start > now)
+				left_ns -= start - now;
+			now = std::max(now, end);
 		}
-		return at + left;
+		return now + left_ns;
 	}
-	// of [t0, t1), the ns no high work had the core (the low work done there, had it run throughout)
-	uint64_t idle(uint64_t t0, uint64_t t1) const
+	// How many ns of [from, until) no high work had the core: the low work done there, had it run throughout.
+	uint64_t idle_ns(uint64_t from, uint64_t until) const
 	{
-		if (t1 <= t0)
+		if (until <= from)
 			return 0;
-		uint64_t busy = 0;
-		for (auto it = first_after(t0); it != spans_.end() && it->first < t1; ++it)
-			busy += std::min(it->second, t1) - std::max(it->first, t0);
-		return t1 - t0 - busy;
+		uint64_t busy_ns = 0;
+		for (auto span = first_span_after(from); span != spans_.end() && span->first < until; ++span)
+			busy_ns += std::min(span->second, until) - std::max(span->first, from);
+		return until - from - busy_ns;
 	}
-	// low work runs from t on (the earliest time it is asked of: low_work_end, idle), or none does: the high work
-	// that ended before then is not kept
-	void begin_low_work(uint64_t t) { low_from_ = t; }
+	// Low work runs from `from` on, the earliest time that low_work_end and idle_ns are asked of, or none does. The
+	// high work that ended before then is not kept.
+	void begin_low_work(uint64_t from) { low_from_ = from; }
 	void end_low_work() { low_from_ = UINT64_MAX; }
 
 private:
-	std::deque<std::pair<uint64_t, uint64_t>>
-		spans_;  // the high work's [start, end), in order, touching ones merged
+	using Span = std::pair<uint64_t, uint64_t>;  // [start, end)
+	std::deque<Span> spans_;                     // the high work's, in order, touching ones merged
 	uint64_t end_ = 0;
 	uint64_t low_from_ = UINT64_MAX;
 
-	void forget(uint64_t t)
+	void forget_until(uint64_t time)
 	{
-		while (!spans_.empty() && spans_.front().second <= t)
+		while (!spans_.empty() && spans_.front().second <= time)
 			spans_.pop_front();
 	}
-	// the first span that ends after t
-	std::deque<std::pair<uint64_t, uint64_t>>::const_iterator first_after(uint64_t t) const
+	// the first span that ends after `time`
+	std::deque<Span>::const_iterator first_span_after(uint64_t time) const
 	{
-		return std::upper_bound(spans_.begin(), spans_.end(), t,
-			[](uint64_t x, const std::pair<uint64_t, uint64_t> &s) { return x < s.second; });
+		return std::upper_bound(spans_.begin(), spans_.end(), time,
+			[](uint64_t time, const Span &span) { return time < span.second; });
 	}
 };
 

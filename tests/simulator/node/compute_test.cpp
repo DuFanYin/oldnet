@@ -341,7 +341,7 @@ TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 	layout.table_stages = { 0, 1 };
 	for (const double storage_mbs : { 100.0, 0.5 }) {
 		device::DeviceSpec device = options.device;
-		device.storage.mbs = storage_mbs;
+		device.storage.rate_mbs = storage_mbs;
 		SimulatedCluster cluster(
 			layout, run_settings(options), device::Devices(device), options.network, options.config, 1);
 		SimulatedNode &without_tables = cluster.nodes[2];

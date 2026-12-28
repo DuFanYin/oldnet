@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <utility>
 
-using namespace device;
 using namespace protocol;
 
 namespace simulator {
@@ -99,7 +98,7 @@ void FakeStorage::lose_logs()
 uint64_t FakeStorage::request_access(StorageTier tier, uint64_t bytes, std::function<void()> done)
 {
 	return device_.request_storage(
-		tier, [this, bytes] { return device_.spec.storage.ns(1, bytes); }, std::move(done));
+		tier, [this, bytes] { return device_.spec.storage.duration_ns(1, bytes); }, std::move(done));
 }
 
 // ---- the requests' logs and marks
@@ -150,7 +149,7 @@ void FakeStorage::read_log(const LogId &id, const ValueName &name, bool is_for_s
 	}
 	const auto read_ns = [this, id, name] {
 		const Bytes bytes = written_value(id, name);  // as the storage has it when the read begins
-		return device_.spec.storage.ns(1, bytes ? bytes->size() : 0);
+		return device_.spec.storage.duration_ns(1, bytes ? bytes->size() : 0);
 	};
 	device_.request_storage(is_for_step ? StorageTier::step : StorageTier::others, read_ns, [this, id, name] {
 		const Bytes bytes = written_value(id, name);
@@ -177,7 +176,7 @@ void FakeStorage::pick_unreadable_step(const LogStep &read)
 		return;
 	will_fail_next_log_read_ = false;
 	unreadable_step_ = read;
-	device::Line line("unreadable");
+	common::Line line("unreadable");
 	line.put("node", device_.id)
 		.put("requester", read.log.request.requester)
 		.put("request", read.log.request.number);
@@ -210,7 +209,7 @@ void FakeStorage::write_mark(const RequestMark &mark)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	const auto write_ns = [this, mark] {
-		return device_.spec.storage.ns(1, request_mark_bytes * marks.lines_to_write(mark));
+		return device_.spec.storage.duration_ns(1, request_mark_bytes * marks.lines_to_write(mark));
 	};
 	device_.request_storage(StorageTier::log, write_ns, [this, mark] {
 		marks.put(mark);
@@ -227,7 +226,7 @@ void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 	WorkMeter::OutsideSection outside(device_.meter);
 	const FakeModel &model = env_.config.model;
 	const uint64_t row_count = model.row_count(token_count), bytes = model.rows_bytes(token_count);
-	const auto read_ns = [this, row_count, bytes] { return device_.spec.storage.ns(row_count, bytes); };
+	const auto read_ns = [this, row_count, bytes] { return device_.spec.storage.duration_ns(row_count, bytes); };
 	device_.request_storage(StorageTier::step, read_ns, [this, rows, bytes] {
 		std::vector<char> data(bytes, (char)(rows.stage_or_shard * 7 + rows.step));
 		device_.give_answer([this, rows, data = std::move(data)]() mutable {

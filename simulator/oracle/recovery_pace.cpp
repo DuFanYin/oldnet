@@ -251,7 +251,7 @@ void RecoveryPace::on_run_end()
 
 const RecoveryRates::Storage &RecoveryPace::storage_rates_of(int node) const
 {
-	return rates_.storage_by_device_kind.at((size_t)cluster_.env.devices.kind(node));
+	return rates_.storage_by_device_kind.at((size_t)cluster_.env.devices.kind_or_nominal(node));
 }
 
 void RecoveryPace::update_node(int node)
@@ -894,7 +894,7 @@ std::vector<int> RecoveryPace::pacing_device_kinds() const
 {
 	std::vector<std::set<int>> kinds((size_t)cluster_.env.layout.S);
 	for (const auto &[node, shard] : nodes_with_loaded_shard())
-		kinds[(size_t)shard].insert(cluster_.env.devices.kind(node));
+		kinds[(size_t)shard].insert(cluster_.env.devices.kind_or_nominal(node));
 	return rates_.token_step.pacing_device_kinds(kinds);
 }
 

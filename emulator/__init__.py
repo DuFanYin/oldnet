@@ -1,5 +1,5 @@
 """The emulator: nodes as network namespaces and cgroups on one host, their memory bandwidth and L3
-capped with resctrl, links shaped with tc netem, a time dilation (docs/emulator.md).
+capped with resctrl, links shaped with tc netem, a time dilation.
 
 Run `uv run -m emulator <command>` (emulator/__main__.py); experiments bring it up and down in their own process
 (emulator/lifecycle.py, emulated()).

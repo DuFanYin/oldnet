@@ -7,44 +7,44 @@
 
 #include "device/network.h"
 #include "protocol/base/allreduce_load.h"
+#include "protocol/base/settings.h"
 
 namespace planning {
 
-// memory_gbs: the bandwidth of the device's memory, GB/s (0: unknown, reads are taken as free).
 struct Speeds {
-	device::NetworkSpec net;
-	double memory_gbs = 0;
+	device::NetworkSpec network;
+	double memory_gbs = 0;  // the memory's bandwidth, GB/s (0: unknown, and reads are taken as free)
 };
 
-// Milliseconds the memory takes to read `bytes` bytes (0 if its bandwidth is unknown).
+// How long the memory takes to read so many bytes, ms (0 if its bandwidth is unknown).
 inline double read_ms(const Speeds &speeds, uint64_t bytes)
 {
 	return speeds.memory_gbs > 0 ? (double)bytes / (speeds.memory_gbs * 1e6) : 0;
 }
 
-// Milliseconds that an all-reduce takes the busiest node (protocol::AllreduceLoad). The link carries each way at its
-// own rate, and the core takes each datagram in as it comes. So the longest of the three counts: the link up, the link
-// down or the core. Each round adds one delay.
-inline double allreduce_ms(
-	const device::NetworkSpec &net, int P, size_t bytes, bool slices, size_t own = 0, bool handoff = false)
-{
-	const protocol::AllreduceLoad load = protocol::allreduce_load(P, bytes, slices, own, handoff);
-	const double link_ms = std::max(load.up / net.up_mbit, load.down / net.down_mbit) * 8 / 1e3;
-	const double core_ms = (load.in * (double)net.core.message_in() + load.out * (double)net.core.out) / 1e6;
-	return std::max(link_ms, core_ms) + load.rounds * net.delay_ms;
-}
+struct AllreduceWay {
+	bool is_handoff = false;    // the next stage adds it up (protocol::AllreduceLoad)
+	bool may_be_sliced = true;  // it goes in slices where that is sooner (protocol::is_slicing_sooner). Else whole
+};
 
-// Milliseconds that a step of token_count tokens waits at one all-reduce, on the busiest node of a stage of P nodes a
-// layer. own, added: the bytes a token of a node's partial sum. It is exchanged whole or in slices, as the protocol
-// would send it. handoff: the next stage adds it up.
-inline double allreduce_ms(
-	const Speeds &speeds, int P, uint64_t own, uint64_t added, int token_count, bool handoff = false)
+// How long a step of token_count tokens waits at an all-reduce, ms, on the busiest node of a stage of P shards.
+// per_token: the bytes of a node's partial sum. The link carries each way at its own rate, and the core takes each
+// datagram in as it comes. So the longest of the three counts: the link up, the link down or the core. Each round adds
+// one delay.
+inline double allreduce_ms(const device::NetworkSpec &network, int P, const protocol::AllreduceBytes &per_token,
+	int token_count, const AllreduceWay &way = {})
 {
-	const device::NetworkSpec &net = speeds.net;
-	const size_t bytes = (size_t)(own + added) * (size_t)token_count, own_bytes = (size_t)own * (size_t)token_count;
-	const bool in_slices =
-		protocol::is_slicing_sooner(net.up_mbit, net.one_way_delay_ms(), P, bytes, own_bytes, handoff);
-	return allreduce_ms(net, P, bytes, in_slices, own_bytes, handoff);
+	const size_t own_bytes = per_token.own * (size_t)token_count;
+	const size_t bytes = own_bytes + per_token.added * (size_t)token_count;
+	const bool in_slices = way.may_be_sliced &&
+		protocol::is_slicing_sooner(
+			network.up_mbit, network.one_way_delay_ms(), P, bytes, own_bytes, way.is_handoff);
+	const protocol::AllreduceLoad load = protocol::allreduce_load(P, bytes, in_slices, own_bytes, way.is_handoff);
+	const double link_ms = std::max(load.up / network.up_mbit, load.down / network.down_mbit) * 8 / 1e3;
+	const double core_ms =
+		(load.in * (double)network.core.message_in_ns() + load.out * (double)network.core.datagram_out_ns) /
+		1e6;
+	return std::max(link_ms, core_ms) + load.rounds * network.delay_ms;
 }
 
 }  // namespace planning

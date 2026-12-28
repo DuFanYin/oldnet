@@ -36,6 +36,7 @@ def footer(fig, text):
 
 def save(fig, name):
     """a matplotlib figure, to OUT/<name>.svg"""
+    OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / f"{name}.svg", bbox_inches="tight", pad_inches=0.15, metadata={"Date": None})
     plt.close(fig)
     print(f"wrote {OUT / name}.svg")
@@ -43,6 +44,7 @@ def save(fig, name):
 
 def write_svg(name, text):
     """a drawing in plain SVG, to OUT/<name>.svg"""
+    OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{name}.svg").write_text(text)
     print(f"wrote {OUT / name}.svg")
 

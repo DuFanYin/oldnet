@@ -36,7 +36,7 @@ public:
 	CoreEvents(const CoreEvents &) = delete;
 	CoreEvents &operator=(const CoreEvents &) = delete;
 
-	static void log(int32_t step) { log_own(Line("core").put("step", step).str()); }
+	static void log(int32_t step) { log_own(common::Line("core").put("step", step).str()); }
 	void log_busy() const { log(step_); }
 	static void log_idle() { log(-1); }
 
@@ -380,7 +380,7 @@ void RealCompute::run(RequestThread &request)
 			} else if (shard.runner()) {
 				if (!request.kv_cache) {
 					request.kv_cache = std::make_unique<model::KvCache>();
-					request.kv_cache->init(*shard.model(), backend_.backend, plan_.set.n_ctx);
+					request.kv_cache->init(*shard.model(), backend_.backend, plan_.settings.n_ctx);
 				}
 				const Ticket ticket{ shard.load_epoch(), request.run.number, op.job->kv_cache_version,
 					op.job->step };
@@ -551,7 +551,7 @@ std::vector<char> RealCompute::add_partial_sums(
 // The step could not be done: the protocol is told that the KV cache is gone, and an event says so.
 void RealCompute::lose_kv_cache(const Step &step)
 {
-	log_own(Line("kv_cache_lost").put("run", step.ticket.run_number).str());
+	log_own(common::Line("kv_cache_lost").put("run", step.ticket.run_number).str());
 	answer(ComputeAnswer::kv_cache_lost(
 		{ step.ticket.load_epoch, step.ticket.run_number, step.ticket.kv_cache_version }));
 }
@@ -585,7 +585,7 @@ std::string RealCompute::counts_line() const
 		const std::lock_guard<std::mutex> lock(graphs_mutex_);
 		graphs = graphs_;
 	}
-	return Line("counts steps")
+	return common::Line("counts steps")
 		.add(decode_counts_, "decode_")
 		.add(prompt_counts_, "prompt_")
 		.add(graphs, "graphs_")

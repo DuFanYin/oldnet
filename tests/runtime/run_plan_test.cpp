@@ -31,26 +31,27 @@ TEST(plan_says_the_nominal_device)
 {
 	const std::string pad = "pad 21.4 22.4 0.4\n", cache = "cache_kib 512\n", core = "core 23926 10536 3080 7500\n";
 	const device::DeviceSpec cpu = plan_from(pad + cache).devices.at(0);
-	CHECK(cpu.ops == 21.4 && cpu.sw == 22.4 && cpu.memory_gbs == 0.4 && cpu.cache == 512 * 1024);
-	CHECK(!cpu.storage.on() && !cpu.core.on() && !cpu.sock.said());
+	CHECK(cpu.extra_ns_per_op_ns == 21.4 && cpu.extra_ns_per_other_ns == 22.4 && cpu.memory_gbs == 0.4 &&
+		cpu.cache_bytes == 512 * 1024);
+	CHECK(!cpu.storage.takes_time() && !cpu.core.is_charged() && !cpu.socket_limits.is_said());
 	CHECK(refuses("pad 21.4 21.4 0.4 sleep\n" + cache) && refuses("pad 21.4 21.4\n" + cache));
 	CHECK(refuses(pad) && refuses("pad 21.4 21.4 0\n" + cache) && refuses("threads 2\n" + pad + cache));
 	CHECK(!refuses("threads 2\n"));
 
 	const device::StorageSpec storage = plan_from("storage_mbs 20\nstorage_ms 0.5\n").devices.at(0).storage;
-	CHECK(storage.mbs == 20 && storage.ms == 0.5);
-	const uint64_t rows_ns = storage.ns(17, 3328);  // a decode step's rows on shard 0 of 14 x 16
+	CHECK(storage.rate_mbs == 20 && storage.latency_ms == 0.5);
+	const uint64_t rows_ns = storage.duration_ns(17, 3328);  // a decode step's rows on shard 0 of 14 x 16
 	CHECK(rows_ns + 1 >= 8500000 + 166400 && rows_ns <= 8500000 + 166400);
 	CHECK(refuses("storage_ms -1\n") && refuses("storage_gb -1\n"));
 
 	const device::CoreCosts costs = plan_from(pad + cache + core).devices.at(0).core;
-	CHECK(costs.in == 23926 && costs.out == 10536 && costs.instruction_ps == 3080 &&
-		costs.message_instructions == 7500 && costs.message_in() == 23926 + 23100 && costs.on());
+	CHECK(costs.datagram_in_ns == 23926 && costs.datagram_out_ns == 10536 && costs.instruction_ps == 3080 &&
+		costs.message_instructions == 7500 && costs.message_in_ns() == 23926 + 23100 && costs.is_charged());
 	CHECK(refuses(core) && refuses(pad + cache + "core 23926 10536 3080\n") &&
 		refuses(pad + cache + "core 23926 10536 3080 7500 1\n"));
 
-	const device::SocketLimits limits = plan_from("socket_max 4194304 212992\n").devices.at(0).sock;
-	CHECK(limits.rmem == 4194304 && limits.wmem == 212992 && limits.said());
+	const device::SocketLimits limits = plan_from("socket_max 4194304 212992\n").devices.at(0).socket_limits;
+	CHECK(limits.max_receive_bytes == 4194304 && limits.max_send_bytes == 212992 && limits.is_said());
 	CHECK(refuses("socket_max 4194304\n") && refuses("socket_max 4194304 0\n") && refuses("socket_max 1 1 1\n"));
 	CHECK(refuses("host_gbs 40\n"));  // no line of a plan
 }
@@ -66,20 +67,20 @@ TEST(plan_gives_each_node_its_kind_of_device)
 	const RunPlan plan = plan_from(
 		"device slow pad 21.4 21.4 0.2\ndevice card storage_mbs 10\ndevice slow memory 150\n" + nominal,
 		{ "", "slow", "card" });
-	CHECK(plan.devices.kinds.size() == 3 && plan.devices.kind(0) == 0 &&
-		plan.devices.kinds[(size_t)plan.devices.kind(1)].name == "slow" &&
-		plan.devices.kinds[(size_t)plan.devices.kind(2)].name == "card");
+	CHECK(plan.devices.kinds.size() == 3 && plan.devices.kind_or_nominal(0) == 0 &&
+		plan.devices.kinds[(size_t)plan.devices.kind_or_nominal(1)].name == "slow" &&
+		plan.devices.kinds[(size_t)plan.devices.kind_or_nominal(2)].name == "card");
 	const device::DeviceSpec &every = plan.devices.at(0), &slow = plan.devices.at(1), &card = plan.devices.at(2);
-	CHECK(every.memory_gbs == 0.4 && every.memory == 200ull << 20 && every.storage.mbs == 20);
-	CHECK(slow.memory_gbs == 0.2 && slow.memory == 150ull << 20 && slow.storage.mbs == 20 &&
-		slow.core.in == 23926 && slow.cache == 512 * 1024);
-	CHECK(card.memory_gbs == 0.4 && card.memory == 200ull << 20 && card.storage.mbs == 10 &&
-		card.storage.ms == 0.5);
-	CHECK(plan.net.core.in == 23926 && plan.devices.nominal().memory_gbs == 0.4 &&
-		plan.devices.nominal().sock.rmem == 4194304);
+	CHECK(every.memory_gbs == 0.4 && every.memory_bytes == 200ull << 20 && every.storage.rate_mbs == 20);
+	CHECK(slow.memory_gbs == 0.2 && slow.memory_bytes == 150ull << 20 && slow.storage.rate_mbs == 20 &&
+		slow.core.datagram_in_ns == 23926 && slow.cache_bytes == 512 * 1024);
+	CHECK(card.memory_gbs == 0.4 && card.memory_bytes == 200ull << 20 && card.storage.rate_mbs == 10 &&
+		card.storage.latency_ms == 0.5);
+	CHECK(plan.network.core.datagram_in_ns == 23926 && plan.devices.nominal().memory_gbs == 0.4 &&
+		plan.devices.nominal().socket_limits.max_receive_bytes == 4194304);
 
 	const device::Devices alone = plan_from(nominal).devices;
-	CHECK(alone.kinds.size() == 1 && alone.kind_of.empty() && &alone.at(0) == &alone.kinds[0].spec);
+	CHECK(alone.kinds.size() == 1 && alone.kind_by_node.empty() && &alone.at(0) == &alone.kinds[0].spec);
 
 	CHECK(refuses(nominal, { "slow" }));  // no line says what it is
 	CHECK(refuses("device slow\n" + nominal) && refuses("device slow graph_cap 8\n" + nominal) &&
@@ -105,7 +106,7 @@ TEST(plan_says_an_address_for_each_node)
 // of the lines has the device.
 TEST(device_lines_in_a_plan_are_the_device)
 {
-	const device::DeviceFacts &duo = *device::device_named("duo256m");
+	const device::DeviceFacts &duo = *device::find_device("duo256m");
 	const std::vector<std::string> link = { "link_up_mbit 20", "link_down_mbit 100", "link_delay_ms 20",
 		"link_jitter_ms 2", "link_loss 0.001" };
 	std::vector<std::string> lines = { "pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 0",
@@ -118,24 +119,25 @@ TEST(device_lines_in_a_plan_are_the_device)
 	CHECK(device_lines(duo, 4.5, true) == at_4_5_ghz);
 	without_core.erase(without_core.begin() + 2);
 	CHECK(device_lines(duo, 0, false) == without_core);
-	const std::vector<std::string> host = device_lines(*device::device_named("host"), 0, true);
+	const std::vector<std::string> host = device_lines(*device::find_device("host"), 0, true);
 	CHECK(host.size() == 6 + link.size() && host[0] == "storage_mbs 0" && host[2] == "storage_gb 0" &&
 		host[3].starts_with("socket_max ") && host[4] == "memory 4096" && host[5] == "graph_cap none");
-	CHECK(!device::device_named("pi5"));
+	CHECK(!device::find_device("pi5"));
 
 	std::string text;
 	for (const std::string &line : lines)
 		text += line + "\n";
 	const RunPlan plan = plan_from(text);
 	const device::DeviceSpec &read = plan.devices.at(0), spec = device::duo256m();
-	CHECK(read.memory_gbs == spec.memory_gbs && read.cache == spec.cache && read.memory == 200ull << 20 &&
-		read.sock.rmem == 4194304);
-	CHECK(read.storage.mbs == spec.storage.mbs && read.storage.ms == spec.storage.ms &&
-		read.storage.gb == spec.storage.gb && read.storage.bytes() == 32000000000ull);
-	CHECK(read.core.in == spec.core.in && read.core.out == spec.core.out &&
+	CHECK(read.memory_gbs == spec.memory_gbs && read.cache_bytes == spec.cache_bytes &&
+		read.memory_bytes == 200ull << 20 && read.socket_limits.max_receive_bytes == 4194304);
+	CHECK(read.storage.rate_mbs == spec.storage.rate_mbs && read.storage.latency_ms == spec.storage.latency_ms &&
+		read.storage.size_gb == spec.storage.size_gb && read.storage.size_bytes() == 32000000000ull);
+	CHECK(read.core.datagram_in_ns == spec.core.datagram_in_ns &&
+		read.core.datagram_out_ns == spec.core.datagram_out_ns &&
 		read.core.instruction_ps == spec.core.instruction_ps &&
 		read.core.message_instructions == spec.core.message_instructions);
-	CHECK(plan.graph_cap == 16ll << 20 && plan.net.loss == 0.001);
+	CHECK(plan.graph_cap == 16ll << 20 && plan.network.loss == 0.001);
 }
 
 // The network's lines, and their defaults. They are no settings. The settings that follow from them do so unless a set
@@ -144,20 +146,20 @@ TEST(device_lines_in_a_plan_are_the_device)
 TEST(plan_says_the_network_and_what_follows_from_it)
 {
 	const auto window_bytes = [](const RunPlan &plan) {
-		return make_timing(plan.set).window_bytes(make_group_config(plan.set, {}).link);
+		return make_timing(plan.settings).window_bytes(make_group_config(plan.settings, {}).link);
 	};
 	const RunPlan slow =
 		plan_from("link_up_mbit 2.5\nlink_down_mbit 7\nlink_delay_ms 5\nlink_jitter_ms 1\nlink_loss 0.01\n");
-	CHECK(slow.net.up_mbit == 2.5 && slow.net.down_mbit == 7 && slow.net.delay_ms == 5 && slow.net.jitter_ms == 1 &&
-		slow.net.loss == 0.01);
-	CHECK(slow.set.retry_interval_ms == 2 * (5 + 2) + slow.set.tick_ms && slow.set.up_mbit == 2.5 &&
+	CHECK(slow.network.up_mbit == 2.5 && slow.network.down_mbit == 7 && slow.network.delay_ms == 5 &&
+		slow.network.jitter_ms == 1 && slow.network.loss == 0.01);
+	CHECK(slow.settings.retry_interval_ms == 2 * (5 + 2) + slow.settings.tick_ms && slow.settings.up_mbit == 2.5 &&
 		window_bytes(slow) == 64 * 1024);
 	const RunPlan unsaid = plan_from("");
-	CHECK(unsaid.net.up_mbit == 20 && unsaid.net.down_mbit == 100 && unsaid.net.delay_ms == 20 &&
-		unsaid.net.jitter_ms == 2 && unsaid.net.loss == 0.001);
-	CHECK(unsaid.set.retry_interval_ms == 2 * (20 + 4) + unsaid.set.tick_ms && unsaid.set.up_mbit == 20 &&
-		window_bytes(unsaid) == 256 * 1024);
-	CHECK(plan_from("link_delay_ms 5\nset retry_interval_ms 100\n").set.retry_interval_ms == 100);
+	CHECK(unsaid.network.up_mbit == 20 && unsaid.network.down_mbit == 100 && unsaid.network.delay_ms == 20 &&
+		unsaid.network.jitter_ms == 2 && unsaid.network.loss == 0.001);
+	CHECK(unsaid.settings.retry_interval_ms == 2 * (20 + 4) + unsaid.settings.tick_ms &&
+		unsaid.settings.up_mbit == 20 && window_bytes(unsaid) == 256 * 1024);
+	CHECK(plan_from("link_delay_ms 5\nset retry_interval_ms 100\n").settings.retry_interval_ms == 100);
 	CHECK(refuses("link_up_mbit 0\n") && refuses("link_down_mbit 0\n") && refuses("link_mbit 100\n"));
 	CHECK(refuses("set link_up_mbit 10\n"));
 }
@@ -199,4 +201,11 @@ TEST(plan_says_a_division_of_the_layers)
 	CHECK(plan_from(three_stages).division.empty());
 	for (const char *first_layers : { "4", "4,9,12", "9,4", "4,4", "0,4", "4,x", "4,,9" })
 		CHECK(refuses(three_stages + "division " + first_layers + "\n"), first_layers);
+}
+
+TEST(plan_with_a_dilation_needs_the_time_that_the_clocks_agree_at)
+{
+	const RunPlan plan = plan_from("log_t0 5\ndilation 2\n");
+	CHECK(plan.dilation == 2 && plan.log_t0 == 5);
+	CHECK(refuses("dilation 2\n") && refuses("log_t0 5\ndilation 0.5\n") && !refuses("dilation 1\n"));
 }

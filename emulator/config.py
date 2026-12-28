@@ -29,7 +29,7 @@ PROFILES = {
     "pi5": {"cpu": 0.5, "memory": "1G", "mem_bw": 10},
 }
 # Scheduler slice for node tasks unless the config says otherwise. With HZ=1000 a
-# 0.3 ms slice gives 1 ms turns between busy nodes on a CPU (docs/results/emulator-checks.md, scheduling).
+# 0.3 ms slice gives 1 ms turns between busy nodes on a CPU (uv run -m emulator.validate measures it: scheduling).
 DEFAULT_SLICE = "0.3ms"
 MAX_DILATION = 100
 

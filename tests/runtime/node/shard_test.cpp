@@ -53,8 +53,8 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 	const TinyModel tiny;
 	RunPlan plan = take_plan(plan_with(""));
 	plan.model = tiny.path;
-	plan.set.n_ctx = 64;
-	const device::StorageSpec spec{ .mbs = 2 };
+	plan.settings.n_ctx = 64;
+	const device::StorageSpec spec{ .rate_mbs = 2 };
 	StorageThread storage_thread(spec);
 	// The storage is busy with this until the test lets it go on, however long the loads take the host.
 	std::promise<void> may_go_on;
@@ -95,7 +95,7 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 	may_go_on.set_value();
 	CHECK(tests::wait_until([&] { return !loads().empty(); }));
 	const uint64_t took = device_ns() - asked_at;
-	CHECK(took >= spec.ns(0, bytes), std::format("{} ns for {} bytes at 2 MB/s", took, bytes));
+	CHECK(took >= spec.duration_ns(0, bytes), std::format("{} ns for {} bytes at 2 MB/s", took, bytes));
 	slot.reset();
 	CHECK(loads() == std::vector<uint32_t>({ 2 }));
 }

@@ -2,6 +2,7 @@
 #include "runtime/emulated/core.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -11,8 +12,7 @@
 #include "runtime/event_gate.h"
 #include "tests/runtime/emulated/harness.h"
 #include "tests/runtime/harness.h"
-
-using namespace device;
+#include "tests/waiting.h"
 
 constexpr uint64_t ms = 1000000;
 
@@ -23,28 +23,30 @@ TEST(core_runs_an_event_once_what_was_charged_before_it_is_done)
 	Loop loop;
 	const RunPlan plan = plan_of({ free_port(), free_port() });
 	EventGate at_once(loop);
-	EmulatedCore core(loop, CoreCosts{ .in = 3 * ms });
+	EmulatedCore core(loop, CoreCosts{ .datagram_in_ns = 3 * ms });
 	Endpoint sender(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
 	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, core, test_buffers(plan));
 	std::vector<uint64_t> times;  // the core's, of each datagram's event
 	std::vector<int> order;
+	uint64_t event_ran = 0;
 	receiver.start([&](int, std::vector<char> &&bytes) {
 		times.push_back(core.time());
 		for (int k = 0; k < 4; k++)
 			if (intact(bytes, k, 10))
 				order.push_back(k);
+		if (times.size() == 1)
+			loop.post([&] {
+				core.run([&] { event_ran = core.time(); });
+				loop.stop();
+			});
 	});
-	for (int k = 0; k < 4; k++)
-		sender.send(1, numbered(k, 10));
-	uint64_t event_ran = 0;
-	bool asked = false;
-	CHECK(run_until(loop, 2, [&] {
-		if (times.size() == 1 && !asked) {
-			asked = true;
-			core.run([&] { event_ran = core.time(); });
-		}
-		return times.size() == 4 && event_ran;
-	}));
+	{
+		const FrozenClock frozen;  // the event comes before the core is done with the first datagram
+		for (int k = 0; k < 4; k++)
+			sender.send(1, numbered(k, 10));
+		CHECK(run_to_stop(loop) && times.size() == 1 && !event_ran);
+	}
+	CHECK(run_until(loop, [&] { return times.size() == 4 && event_ran; }));
 	CHECK(order == std::vector<int>({ 0, 1, 2, 3 }) && core.counts.core_in == 4 &&
 		core.counts.core_in_ns == 12 * ms);
 	for (size_t k = 1; k < times.size(); k++)
@@ -52,38 +54,52 @@ TEST(core_runs_an_event_once_what_was_charged_before_it_is_done)
 	CHECK(event_ran >= times[0] + 3 * ms && event_ran <= times[1] && core.counts.core_waited == 1);
 }
 
-// Datagrams that wait for the core are each at the time when the one before freed it, to the ns, however late the loop
-// gets to them. What an event sends is charged from the event's time on. The first datagram is at its stamp, when it
-// came, and not when the loop read it.
+// The first of the datagrams that came together is at the time when they came, and each next one at the time when the
+// one before freed the core, to the ns, however late the loop gets to them: here a second late. What an event sends is
+// charged from the event's time on.
 TEST(core_times_do_not_add_up_the_loops_lateness)
+{
+	Loop loop;
+	EmulatedCore core(loop, CoreCosts{ .datagram_in_ns = ms, .datagram_out_ns = ms / 2 });
+	NotedNetwork noted;
+	EmulatedNetwork network(noted, core, loop);
+	const uint64_t came = device_ns() - 1000 * ms;
+	std::vector<uint64_t> times;
+	for (int k = 0; k < 6; k++)
+		core.take_datagram(came, [&] {
+			times.push_back(core.time());
+			if (times.size() == 3) {
+				network.send(0, numbered(9, 10));
+				CHECK(core.opens_at() == core.time() + ms + ms / 2);
+			}
+		});
+	const uint64_t fourth = came + 3 * ms + ms / 2;  // after the datagram that the third sent, too
+	CHECK(times == std::vector<uint64_t>({ came, came + ms, came + 2 * ms, fourth, fourth + ms, fourth + 2 * ms }));
+	CHECK(core.opens_at() == fourth + 3 * ms && core.counts.core_in == 6 && core.counts.core_out == 1);
+}
+
+// A datagram's event is at the time when it reached the endpoint's socket, and not at the later one when the loop read
+// it. The kernel does not stamp the first ones (stamp_arrivals), so datagrams are sent until one is at its time.
+TEST(core_begins_with_a_datagram_when_it_came_to_the_endpoint)
 {
 	Loop loop;
 	const RunPlan plan = plan_of({ free_port(), free_port() });
 	EventGate at_once(loop);
-	EmulatedCore core(loop, CoreCosts{ .in = 1000000, .out = 500000 });
+	EmulatedCore core(loop, CoreCosts{ .datagram_in_ns = 1000 });
 	Endpoint sender(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
 	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, core, test_buffers(plan));
-	EmulatedNetwork network(receiver, core, loop);
-	std::vector<uint64_t> times, read;
-	uint64_t free_after_send = 0;
+	uint64_t began = 0;
 	receiver.start([&](int, std::vector<char> &&) {
-		times.push_back(core.time());
-		read.push_back(device_ns());
-		if (times.size() == 3) {
-			network.send(0, numbered(9, 10));
-			free_after_send = core.opens_at();
-		}
+		began = core.time();
+		loop.stop();
 	});
-	const uint64_t start = device_ns();
-	for (int k = 0; k < 6; k++)
-		sender.send(1, numbered(k, 10));
-	CHECK(run_until(loop, 2, [&] { return times.size() == 6; }));
-	CHECK(times[0] >= start && times[0] <= read[0]);
-	for (size_t k = 1; k < times.size(); k++)
-		CHECK(times[k] - times[k - 1] ==
-			(k == 3 ? 1500000u : 1000000u));  // after the third, its datagram out too
-	CHECK(free_after_send == times[2] + 1500000);
-	CHECK(core.counts.core_in == 6 && core.counts.core_out == 1);
+	CHECK(tests::wait_until([&] {
+		const uint64_t before = device_ns();
+		sender.send(1, numbered(1, 10));
+		const uint64_t after = device_ns();
+		CHECK(run_to_stop(loop) && began >= before);
+		return began <= after;
+	}));
 }
 
 // The protocol's own work is charged by the instructions that the loop's thread retires in an event. What the event did
@@ -92,7 +108,7 @@ TEST(core_charges_an_events_work_by_its_instructions)
 {
 	CHECK(thread_counters().counts_instructions());
 	Loop loop;
-	EmulatedCore core(loop, CoreCosts{ .out = ms, .instruction_ps = 2000 });  // 2 ns an instruction
+	EmulatedCore core(loop, CoreCosts{ .datagram_out_ns = ms, .instruction_ps = 2000 });  // 2 ns an instruction
 	uint64_t start = 0, sent = 0, charged_before = 0, charged_at_send = 0;
 	core.run([&] {
 		start = core.time();
@@ -113,13 +129,13 @@ TEST(core_charges_an_events_work_by_its_instructions)
 TEST(core_calls_after_event_outside_the_event)
 {
 	Loop loop;
-	EmulatedCore core(loop, CoreCosts{ .in = ms, .instruction_ps = 2000 });
+	EmulatedCore core(loop, CoreCosts{ .datagram_in_ns = ms, .instruction_ps = 2000 });
 	std::vector<std::string> ran;
-	core.after_event = [&] { ran.push_back(core.time() + 100000 < device_ns() ? "after, inside" : "after"); };
-	core.take_datagram(1, [&] {
-		ran.push_back("datagram");
-		sleep_ns(ms);
-	});
+	core.after_event = [&] {
+		const uint64_t now = device_ns();
+		ran.push_back(core.time() < now ? "after, inside" : "after");  // inside, the core's time is the event's
+	};
+	core.take_datagram(1, [&] { ran.push_back("datagram"); });
 	CHECK(ran == std::vector<std::string>({ "datagram", "after" }));
 	CHECK_THROWS(core.run([&] { core.take_datagram(0, [] {}); }), std::logic_error);  // none runs inside another
 }
@@ -130,7 +146,7 @@ TEST(core_calls_after_event_outside_the_event)
 TEST(core_counts_the_time_the_loop_is_behind_once)
 {
 	Loop loop;
-	EmulatedCore core(loop, CoreCosts{ .in = 1000, .out = 1000 });
+	EmulatedCore core(loop, CoreCosts{ .datagram_in_ns = 1000, .datagram_out_ns = 1000 });
 	for (int k = 0; k < 5; k++)  // sent at 100 to 104, and all left at 200
 		core.record_late_datagram(100 + k, 200);
 	CHECK(core.counts.core_late == 5 && core.counts.core_late_ns == 100 + 99 + 98 + 97 + 96);

@@ -36,8 +36,8 @@ std::vector<char> datagram_of_requester(const RunPlan &plan, int requester)
 {
 	Datagram datagram;
 	datagram.sender = requester;
-	return encode(
-		datagram, make_group_id(plan.layout, make_group_config(plan.set, plan.shape), make_timing(plan.set)));
+	return encode(datagram,
+		make_group_id(plan.layout, make_group_config(plan.settings, plan.shape), make_timing(plan.settings)));
 }
 
 }  // namespace
@@ -56,7 +56,7 @@ TEST(endpoint_gives_each_datagram_with_the_node_it_came_from)
 	second.start(at_second.deliver());
 	first.send(1, numbered(1, 100));
 	second.send(0, numbered(2, max_datagram_bytes));
-	CHECK(run_until(loop, 2, [&] { return at_first.entries.size() == 1 && at_second.entries.size() == 1; }));
+	CHECK(run_until(loop, [&] { return at_first.entries.size() == 1 && at_second.entries.size() == 1; }));
 	CHECK(at_second.entries[0].sender == 0 && intact(at_second.entries[0].bytes, 1, 100));
 	CHECK(at_first.entries[0].sender == 1 && intact(at_first.entries[0].bytes, 2, max_datagram_bytes));
 	CHECK(first.counts().out_udp == 1 && first.counts().in_udp == 1 && first.counts().out_bytes == 100 &&
@@ -89,10 +89,10 @@ TEST(endpoint_learns_a_requesters_address_from_its_datagrams)
 		CHECK(node.counts().lost == 1);
 		requester.send(0, numbered(1, 10));  // none of the protocol's
 		requester.send(0, datagram_of_requester(plan, 1));
-		CHECK(run_until(loop, 2, [&] { return at_node.entries.size() == 1; }));
+		CHECK(run_until(loop, [&] { return at_node.entries.size() == 1; }));
 		CHECK(at_node.entries[0].sender == 1 && node.counts().in_unknown == 1);
 		node.send(1, numbered(2, 10));
-		CHECK(run_until(loop, 2, [&] { return at_requester.entries.size() == 1; }));
+		CHECK(run_until(loop, [&] { return at_requester.entries.size() == 1; }));
 		CHECK(at_requester.entries[0].sender == 0 && intact(at_requester.entries[0].bytes, 2, 10) &&
 			node.counts().lost == 1);
 	}
@@ -101,19 +101,19 @@ TEST(endpoint_learns_a_requesters_address_from_its_datagrams)
 		Inbox at_another;
 		another.start(at_another.deliver());
 		another.send(0, datagram_of_requester(plan, 2));
-		CHECK(run_until(loop, 2, [&] { return at_node.entries.size() == 2; }));
+		CHECK(run_until(loop, [&] { return at_node.entries.size() == 2; }));
 		CHECK(at_node.entries[1].sender == 2);
 		node.send(2, numbered(3, 10));
-		CHECK(run_until(loop, 2, [&] { return at_another.entries.size() == 1; }));
+		CHECK(run_until(loop, [&] { return at_another.entries.size() == 1; }));
 		CHECK(intact(at_another.entries[0].bytes, 3, 10));
 	}
 	Endpoint requester = endpoint_at(1, new_port);
 	Inbox at_requester;
 	requester.start(at_requester.deliver());
 	requester.send(0, datagram_of_requester(plan, 1));
-	CHECK(run_until(loop, 2, [&] { return at_node.entries.size() == 3; }));
+	CHECK(run_until(loop, [&] { return at_node.entries.size() == 3; }));
 	node.send(1, numbered(4, 10));
-	CHECK(run_until(loop, 2, [&] { return at_requester.entries.size() == 1; }));
+	CHECK(run_until(loop, [&] { return at_requester.entries.size() == 1; }));
 	CHECK(at_node.entries[2].sender == 1 && intact(at_requester.entries[0].bytes, 4, 10));
 }
 
@@ -125,6 +125,6 @@ TEST(endpoint_counts_are_on_their_line_by_name)
 	counts.in_udp = 1;
 	counts.lost = 9;
 	counts.lost_at_buffer = 2;
-	CHECK(device::Line("counts net").add(counts, "x_").put("y", 3).str() ==
+	CHECK(common::Line("counts net").add(counts, "x_").put("y", 3).str() ==
 		"counts net x_in_udp=1 x_in_bytes=0 x_out_udp=0 x_out_bytes=0 x_lost=9 x_lost_at_buffer=2 x_in_unknown=0 y=3");
 }

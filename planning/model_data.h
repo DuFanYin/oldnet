@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "protocol/base/settings.h"
+
 namespace planning {
 
 // The sizes of a set of graphs, in bytes. kept: all of them together, as the graph cache counts a kept graph (metadata
@@ -55,12 +57,6 @@ struct GraphTable {
 };
 
 struct ModelData {
-	// An all-reduce that a step waits at, in bytes a token of a node's partial sum: its own part, and the part that
-	// is added up.
-	struct AllreduceBytes {
-		uint64_t own = 0, added = 0;
-		bool operator==(const AllreduceBytes &) const = default;
-	};
 	struct Item {
 		uint64_t held = 0;     // weights in the node's memory
 		uint64_t experts = 0;  // the routed experts among them
@@ -69,8 +65,9 @@ struct ModelData {
 		uint64_t read = 0;
 		uint64_t kv_cache = 0;   // one request's, for n_ctx positions
 		bool attention = false;  // not recurrent: its graphs vary with how much of the KV cache they read
-		// The all-reduces that a step waits at, in order. None if P is 1: the partial sum is the value.
-		std::vector<AllreduceBytes> allreduces;
+		// The all-reduces that a step waits at, in order, by the bytes a token of a node's partial sum. None if
+		// P is 1: the partial sum is the value.
+		std::vector<protocol::AllreduceBytes> allreduces;
 		// The largest load buffers of its tensors: for reading, for gathering.
 		uint64_t load_read = 0, load_gather = 0;
 		bool operator==(const Item &) const = default;

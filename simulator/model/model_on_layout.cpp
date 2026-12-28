@@ -54,12 +54,12 @@ int ModelOnLayout::allreduce_count(int shard, bool yields_token) const
 	return stage_allreduce_count(layout.stage(shard)) + (has_head_allreduce ? 1 : 0);
 }
 
-double ModelOnLayout::compute_stretch_ns(int stage, int token_count, const device::Slower &slower) const
+double ModelOnLayout::compute_stretch_ns(int stage, int token_count, const device::SlowerKind &slower) const
 {
 	return fake_model.step_duration_ms(stage, token_count, slower) * 1e6 / compute_stretch_count(stage);
 }
 
-double ModelOnLayout::after_output_ns(int stage, int token_count, const device::Slower &slower) const
+double ModelOnLayout::after_output_ns(int stage, int token_count, const device::SlowerKind &slower) const
 {
 	if (!hands_off_last_sum(stage) || fake_model.stage_after_output_ms.empty())
 		return 0;

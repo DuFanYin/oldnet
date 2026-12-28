@@ -2,7 +2,7 @@
 // device's time is charged (runtime/emulated/compute_device.h). The all-reduces return at once, or after --ar-us.
 //
 //   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N]
-//             [--pad OPS SW GBS --cache-kib KIB --costs FILE] [--storage MBS ns_per_ms]
+//             [--pad OPS SW GBS --cache-kib KIB --costs FILE] [--storage MBS MS]
 //             [--settle-spin] [--start-at NS] [--ar-us US] [--graph-cap MIB] [--n-ctx N] [--layers A-B]
 //             [--ops FILE [--meter FILE]] [--graphs FILE]
 //
@@ -100,16 +100,16 @@ Options parse_options(int argc, char **argv)
 		else if (name == "--steps")
 			options.decode_steps = atoi(next());
 		else if (name == "--pad") {
-			options.device.ops = atof(next());
-			options.device.sw = atof(next());
+			options.device.extra_ns_per_op_ns = atof(next());
+			options.device.extra_ns_per_other_ns = atof(next());
 			options.device.memory_gbs = atof(next());
 		} else if (name == "--cache-kib")
-			options.device.cache = (size_t)(atof(next()) * 1024);
+			options.device.cache_bytes = (size_t)(atof(next()) * 1024);
 		else if (name == "--costs")
 			options.costs_path = next();
 		else if (name == "--storage") {
-			options.device.storage.mbs = atof(next());
-			options.device.storage.ms = atof(next());
+			options.device.storage.rate_mbs = atof(next());
+			options.device.storage.latency_ms = atof(next());
 		} else if (name == "--settle-spin")
 			options.spins = true;
 		else if (name == "--start-at")
@@ -138,7 +138,8 @@ Options parse_options(int argc, char **argv)
 	if (options.model.empty())
 		throw std::invalid_argument("--model is needed");
 	const DeviceSpec &device = options.device;
-	if (device.padded() && !(device.cache > 0 && device.memory_gbs > 0 && !options.costs_path.empty()))
+	if (device.is_cpu_emulated() &&
+		!(device.cache_bytes > 0 && device.memory_gbs > 0 && !options.costs_path.empty()))
 		throw std::invalid_argument(
 			"--pad needs the device's bandwidth, --cache-kib (each above 0) and --costs");
 	if (options.n_ctx <= 0)
@@ -159,6 +160,7 @@ ShardSpec shard_of(const Options &options)
 	network.core = options.device.core;
 	set_from_network(settings, network);
 	const Layout layout = make_block_layout(options.G, options.P, options.G * options.P, 1);
+	// Whether the budget fits is not asked: it only divides the layers here, and one shard runs, without a node.
 	const ModelBudget budget =
 		layout_budget(gguf, layout, network, settings, options.graph_cap.value_or(-1), Devices(options.device));
 	ShardSpec spec = shard_spec(
@@ -548,10 +550,10 @@ void run(const Options &options)
 	SharedCore core;  // of the steps alone: no protocol runs here
 	StorageThread storage_thread(options.device.storage);
 	HostCosts costs;
-	if (options.device.padded())
+	if (options.device.is_cpu_emulated())
 		costs = HostCosts::parse(read_lines(options.costs_path));
 	EmulatedComputeDevice device(model.w, options.device, costs, core, storage_thread);
-	if (options.device.padded())
+	if (options.device.is_cpu_emulated())
 		device.check_costs(chunk_len, model.hp.n_used);
 	device.spins = options.spins;
 	RunnerOptions runner_options{ .device = &device };

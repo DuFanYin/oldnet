@@ -22,7 +22,8 @@
 //
 // - A layout is of the compute node the system is sized for (device::duo256m) on the default network, with the memory
 //   and the socket limits the options give. Without them nothing is refused for its memory or its sockets.
-// - --division gives each stage's first layer but the first stage's. Without it the budget divides the layers.
+// - --division gives the first layer of each stage after the first (runtime::parse_division). Without it the budget
+//   divides the layers.
 // - --set gives a setting; the others are the defaults, then the times that follow from the network.
 // - --host-ghz is the clock the run's host cores hold (default: the one the core's costs were measured at). --no-core
 //   leaves the core uncharged.
@@ -33,6 +34,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <format>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -130,8 +132,9 @@ Options parse_options(int argc, char **argv)
 			options.memory = (uint64_t)(atof(next()) * 1048576);
 		else if (option == "--socket-max") {
 			device::SocketLimits &limits = options.socket_limits;
-			if (sscanf(next(), "%lld,%lld", (long long *)&limits.rmem, (long long *)&limits.wmem) != 2 ||
-				limits.rmem <= 0 || limits.wmem <= 0)
+			if (sscanf(next(), "%lld,%lld", (long long *)&limits.max_receive_bytes,
+				    (long long *)&limits.max_send_bytes) != 2 ||
+				limits.max_receive_bytes <= 0 || limits.max_send_bytes <= 0)
 				usage();
 		} else if (option == "--set")
 			options.assignments.push_back(next());
@@ -156,8 +159,8 @@ struct Hardware {
 
 	explicit Hardware(const Options &options)
 	{
-		node.memory = options.memory;
-		node.sock = options.socket_limits;
+		node.memory_bytes = options.memory;
+		node.socket_limits = options.socket_limits;
 		network.core = node.core;
 	}
 	Speeds speeds() const { return { network, node.memory_gbs }; }
@@ -184,24 +187,16 @@ Settings make_settings(const Options &options, int n_ctx, const device::NetworkS
 	return settings;
 }
 
-// --division's: each stage's first layer, then the number of layers. Empty without --division.
-std::vector<int> first_layers(const Options &options, int G, int layer_count)
+// --division's, as the planning has a division (planning::make_division). Empty without --division.
+std::vector<int> division_of(const Options &options, int layer_count)
 {
-	const std::string &division = options.division;
-	if (division.empty())
+	if (options.division.empty())
 		return {};
-	std::vector<int> first = { 0 };
-	for (size_t start = 0; start < division.size();) {
-		const size_t comma = std::min(division.find(',', start), division.size());
-		first.push_back(atoi(division.substr(start, comma - start).c_str()));
-		start = comma + 1;
-	}
-	first.push_back(layer_count);
-	for (size_t i = 1; i < first.size(); i++)
-		if ((int)first.size() != G + 1 || first[i] <= first[i - 1])
-			throw std::invalid_argument(
-				std::format("--division: {} first layers, rising, of 1 to {}", G - 1, layer_count - 1));
-	return first;
+	const std::optional<std::vector<int>> first_layers = parse_division(options.division);
+	if (!first_layers)
+		throw std::invalid_argument(
+			std::format("--division {}: the first layers of stages 1 to G - 1, rising", options.division));
+	return make_division(*first_layers, layer_count);
 }
 
 // A model on G stages of P nodes, as --layout, --sim-profile and --model-data give them.
@@ -219,7 +214,7 @@ struct LaidOutModel {
 			throw std::invalid_argument(
 				std::format("{} stages of {} nodes: 1 to {} stages, and nodes a layer splits over",
 					options.G, options.P, hparams.n_layer));
-		division.first = first_layers(options, options.G, hparams.n_layer);
+		division.first = division_of(options, hparams.n_layer);
 		settings = make_settings(options, options.n_ctx, hardware.network);
 	}
 	ModelBudget budget(const Options &options, const Hardware &hardware) const
@@ -259,7 +254,7 @@ int print_info(const Options &options)
 
 int print_device(const Options &options)
 {
-	const device::DeviceFacts *facts = device::device_named(options.subject);
+	const device::DeviceFacts *facts = device::find_device(options.subject);
 	if (!facts) {
 		std::string names;
 		for (const device::DeviceFacts &known : device::devices)
@@ -275,11 +270,11 @@ int print_device(const Options &options)
 // the nominal device.
 int print_kinds(const Options &options)
 {
-	for (const auto &kind : device::kinds_said(options.kinds, options.nodes, true)) {
+	for (const auto &kind : device::parse_kinds(options.kinds, options.nodes, true)) {
 		std::string line = kind.name + " ";
 		for (size_t i = 0; i < kind.nodes.size(); i++)
 			line += std::format("{}{}", i ? "," : "", kind.nodes[i]);
-		for (const auto &[option, value] : kind.has)
+		for (const auto &[option, value] : kind.options)
 			line += std::format(" {} {}", option->name, value);
 		std::println("{}", line);
 	}
@@ -292,7 +287,7 @@ int print_plan_budget(const Options &options)
 	const ModelBudget budget = plan_budget(plan);
 	const uint64_t graph_cap = plan.graph_cap < 0 ? default_graph_cap : (uint64_t)plan.graph_cap;
 	std::println("layout {} x {}, n_ctx {}, chunk_len {}, graph cap {}", plan.layout.G, plan.layout.P,
-		plan.set.n_ctx, plan.set.chunk_len,
+		plan.settings.n_ctx, plan.settings.chunk_len,
 		plan.graph_cap == INT64_MAX ? "none" : std::format("{:.1f} MiB", graph_cap / 1048576.0));
 	budget.print(stdout);
 	for (const std::string &line : budget_lines(budget))
@@ -317,7 +312,7 @@ int print_data_budget(const Options &options)
 		throw std::invalid_argument(
 			std::format("{}: {} shards of {} a stage", options.subject, data.S, data.P));
 	const int G = data.S / data.P;
-	const std::vector<int> division = first_layers(options, G, data.n_layer());
+	const std::vector<int> division = division_of(options, data.n_layer());
 	const uint64_t graph_cap = options.graph_cap < 0 ? default_graph_cap
 		: options.graph_cap == INT64_MAX         ? UINT64_MAX
 							 : (uint64_t)options.graph_cap;

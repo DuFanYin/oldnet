@@ -123,10 +123,14 @@ struct Budget {
 	std::string figures() const;
 };
 
+// A division of the layers as the planning has it, each stage's first layer and then the number of layers, from the
+// first layers of the stages after the first, which rise. Throws if the last of them is no layer of the model.
+std::vector<int> make_division(const std::vector<int> &first_layers, int layer_count);
+
 // Makes the budget. The data must be made for the layout's P and S and the settings' n_ctx and chunk_len, else it
-// throws. graph_cap: the most bytes of kept graphs (UINT64_MAX: no cap). given: the division to use (each stage's first
-// layer, then the number of layers); nullptr: divide_layers makes one that fits with the memory that the protocol
-// takes under it, if one is found. A plan that does not fit is returned all the same: see Budget::refusal.
+// throws. graph_cap: the most bytes of kept graphs (UINT64_MAX: no cap). given: the division to use (make_division);
+// nullptr: divide_layers makes one that fits with the memory that the protocol takes under it, if one is found. A plan
+// that does not fit is returned all the same: see Budget::refusal.
 Budget layout_budget(const ModelData &data, const protocol::Layout &layout, const device::NetworkSpec &network,
 	const protocol::Settings &settings, uint64_t graph_cap, const device::Devices &devices,
 	const std::vector<int> *given = nullptr);

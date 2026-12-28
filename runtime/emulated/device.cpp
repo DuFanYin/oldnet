@@ -13,21 +13,21 @@ std::unique_ptr<EmulatedDevice> EmulatedDevice::for_node(
 	const RunPlan &plan, int id, Loop &loop, StorageThread &storage_thread)
 {
 	const device::DeviceSpec &spec = plan.devices.at(id);
-	if (!spec.padded() && !spec.core.on() && !spec.storage.on())
+	if (!spec.is_cpu_emulated() && !spec.core.is_charged() && !spec.storage.takes_time())
 		return nullptr;
 	return std::unique_ptr<EmulatedDevice>(new EmulatedDevice(plan, id, loop, storage_thread));
 }
 
 EmulatedDevice::EmulatedDevice(const RunPlan &plan, int id, Loop &loop, StorageThread &storage_thread)
 	: spec_(plan.devices.at(id)),
-	  chunk_len_(plan.set.chunk_len),
+	  chunk_len_(plan.settings.chunk_len),
 	  loop_(loop),
 	  storage_thread_(storage_thread),
 	  at_once_(loop)
 {
-	if (spec_.core.on())
+	if (spec_.core.is_charged())
 		core_ = std::make_unique<EmulatedCore>(loop, spec_.core);
-	if (!spec_.padded())
+	if (!spec_.is_cpu_emulated())
 		return;
 	if (plan.cost_lines.empty())
 		throw std::runtime_error(std::format(
@@ -50,7 +50,7 @@ std::unique_ptr<model::ComputeDevice> EmulatedDevice::compute_device(const model
 {
 	auto device = std::make_unique<EmulatedComputeDevice>(
 		model.w, spec_, costs_, core_ ? core_->shared : uncharged_core_, storage_thread_);
-	if (spec_.padded())
+	if (spec_.is_cpu_emulated())
 		device->check_costs(chunk_len_, model.hp.n_used);
 	return device;
 }
@@ -58,7 +58,7 @@ std::unique_ptr<model::ComputeDevice> EmulatedDevice::compute_device(const model
 void EmulatedDevice::log_counts() const
 {
 	if (core_)
-		log_own(device::Line("counts core").add(core_->counts).str());
+		log_own(common::Line("counts core").add(core_->counts).str());
 }
 
 }  // namespace runtime

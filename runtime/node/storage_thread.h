@@ -51,7 +51,7 @@ public:
 	std::optional<uint64_t> wait(protocol::StorageTier tier, uint64_t from, const StorageWork &work,
 		const std::function<bool()> &still_wanted = {});
 
-	bool takes_time() const { return spec_.on(); }
+	bool takes_time() const { return spec_.takes_time(); }
 	device::StorageQueue::Counts counts() const;
 
 private:

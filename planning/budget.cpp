@@ -84,8 +84,7 @@ ModelShape shape_of(const ModelData &data, const std::vector<int> &first, uint64
 		shape.stages[stage].weights_bytes = cost.held;
 		shape.stages[stage].tables_bytes = cost.tables;
 		for (int layer = first[stage]; layer < first[stage + 1]; layer++)
-			for (const ModelData::AllreduceBytes &allreduce : data.layer[(size_t)layer].allreduces)
-				shape.stages[stage].allreduces.push_back({ allreduce.own, allreduce.added });
+			shape.stages[stage].allreduces.append_range(data.layer[(size_t)layer].allreduces);
 	}
 	return shape;
 }
@@ -210,6 +209,17 @@ std::string layout_refusal(const Layout &layout)
 		layout.S);
 }
 
+std::vector<int> make_division(const std::vector<int> &first_layers, int layer_count)
+{
+	if (!first_layers.empty() && first_layers.back() >= layer_count)
+		throw std::invalid_argument(
+			std::format("a division of {} layers: first layers below {}", layer_count, layer_count));
+	std::vector<int> division = { 0 };
+	division.append_range(first_layers);
+	division.push_back(layer_count);
+	return division;
+}
+
 Budget layout_budget(const ModelData &data, const Layout &layout, const device::NetworkSpec &network,
 	const Settings &settings, uint64_t graph_cap, const device::Devices &devices, const std::vector<int> *given)
 {
@@ -220,14 +230,16 @@ Budget layout_budget(const ModelData &data, const Layout &layout, const device::
 			"and the settings say {}, {}, {} and {}",
 			data.P, data.S, data.n_ctx, data.tokens, layout.P, layout.S, settings.n_ctx,
 			std::max(settings.chunk_len, 1)));
-	if (given && ((int)given->size() != layout.G + 1 || given->front() != 0 || given->back() != data.n_layer()))
+	if (given && (int)given->size() != layout.G + 1)
 		throw std::invalid_argument(
-			std::format("a division of {} layers in {} stages: {} first layers and the number of layers",
-				data.n_layer(), layout.G, layout.G));
-	const std::map<int, std::vector<int>> kinds = devices.of_nodes(layout.N);
+			std::format("a division in {} stages: the layout has {}", given->size() - 1, layout.G));
+	if (given && (given->front() != 0 || given->back() != data.n_layer()))
+		throw std::invalid_argument(std::format("a division of layers {} to {}: the model has layers 0 to {}",
+			given->front(), given->back() - 1, data.n_layer() - 1));
+	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
 	uint64_t min_memory = 0;  // the least memory known
 	for (const auto &[kind, nodes] : kinds)
-		if (const uint64_t memory = devices.kinds[(size_t)kind].spec.memory;
+		if (const uint64_t memory = devices.kinds[(size_t)kind].spec.memory_bytes;
 			memory && (!min_memory || memory < min_memory))
 			min_memory = memory;
 	const double memory_gbs = devices.nominal().memory_gbs;
@@ -244,9 +256,9 @@ Budget layout_budget(const ModelData &data, const Layout &layout, const device::
 		budget.chosen);
 	for (const auto &[kind, nodes] : kinds) {
 		const auto &[name, device] = devices.kinds[(size_t)kind];
-		budget.kinds.push_back({ kinds.size() > 1 ? name : "", nodes, device.memory, device.storage.bytes(),
-			find_fullest_storage(data, layout, settings, budget, nodes),
-			udp_room(network, settings, layout, device.sock) });
+		budget.kinds.push_back({ kinds.size() > 1 ? name : "", nodes, device.memory_bytes,
+			device.storage.size_bytes(), find_fullest_storage(data, layout, settings, budget, nodes),
+			udp_room(network, settings, layout, device.socket_limits) });
 	}
 	return budget;
 }
@@ -261,8 +273,7 @@ Demands demands_of(const ModelData &data, const Layout &layout, const std::vecto
 		const StageCost cost = stage_cost(data, first_layer, end_layer);
 		ModelShape::StageShape &stage_shape = demands.shape.stages[(size_t)stage];
 		for (int layer = first_layer; layer < end_layer; layer++)
-			for (const ModelData::AllreduceBytes &allreduce : data.layer[(size_t)layer].allreduces)
-				stage_shape.allreduces.push_back({ allreduce.own, allreduce.added });
+			stage_shape.allreduces.append_range(data.layer[(size_t)layer].allreduces);
 		// The last all-reduce of such a stage is the handoff. The stage does not wait for its sum.
 		if (layout.P > 1 && stage + 1 < layout.G) {
 			stage_shape.allreduces.pop_back();
@@ -287,18 +298,13 @@ StageStep stage_step(const ModelShape &shape, int stage, double compute_s, int t
 	group_config.link.one_way_delay_ns = (uint64_t)std::llround(network.one_way_delay_ms() * 1e6);
 	StageStep step{ compute_s + (network.one_way_delay_ms() / 1e3 + settings.tick_ms / 1e3),
 		protocol::step_uplink_bytes(P, group_config, stage, token_count) };
-	const auto add = [&](const AllreduceBytes &allreduce, bool handoff) {
-		const size_t own_bytes = allreduce.own * (size_t)token_count,
-			     bytes = own_bytes + allreduce.added * (size_t)token_count;
-		const bool in_slices = group_config.allreduce_slices &&
-			is_slicing_sooner(network.up_mbit, network.one_way_delay_ms(), P, bytes, own_bytes, handoff);
-		step.duration_s += allreduce_ms(network, P, bytes, in_slices, own_bytes, handoff) / 1e3;
-	};
 	const ModelShape::StageShape &stage_shape = shape.stages[(size_t)stage];
+	AllreduceWay way{ .may_be_sliced = group_config.allreduce_slices };
 	for (const AllreduceBytes &allreduce : stage_shape.allreduces)
-		add(allreduce, false);
+		step.duration_s += allreduce_ms(network, P, allreduce, token_count, way) / 1e3;
+	way.is_handoff = true;
 	if (stage_shape.handoff != AllreduceBytes{})
-		add(stage_shape.handoff, true);
+		step.duration_s += allreduce_ms(network, P, stage_shape.handoff, token_count, way) / 1e3;
 	return step;
 }
 
@@ -313,21 +319,21 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 	result.tick_s = settings.tick_ms / 1e3;
 	result.up_mbit = network.up_mbit;
 	result.loss = settings.loss;
-	const std::map<int, std::vector<int>> kinds = devices.of_nodes(layout.N);
+	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
 	for (int stage = 0; stage < layout.G; stage++) {
 		const ModelShape::StageShape &stage_shape = demands.shape.stages[(size_t)stage];
 		for (const auto &[kind, nodes] : kinds) {
 			const device::DeviceSpec &device = devices.kinds[(size_t)kind].spec;
 			device::NetworkSpec own_network = network;
 			own_network.core = device.core;
-			const device::Slower slower = devices.slower(kind);
+			const device::SlowerKind slower = devices.slower(kind);
 			const double compute_s = slower.reads * demands.reads_s[(size_t)stage] +
 				(demands.ops_s.empty() ? 0 : slower.ops * demands.ops_s[(size_t)stage]);
 			result.step_s = std::max(result.step_s,
 				stage_step(demands.shape, stage, compute_s, 1, layout.P, own_network, settings)
 					.duration_s);
-			result.load_s =
-				std::max(result.load_s, (double)device.storage.ns(1, stage_shape.weights_bytes) / 1e9);
+			result.load_s = std::max(
+				result.load_s, (double)device.storage.duration_ns(1, stage_shape.weights_bytes) / 1e9);
 		}
 		result.pull_s = std::max(result.pull_s, pull_s((double)stage_shape.weights_bytes, network.up_mbit));
 	}
@@ -415,10 +421,11 @@ void Budget::print(FILE *file) const
 		const std::string prefix = kind.who();
 		// what one socket requests: half of what the kernel counts
 		const std::string sockets_refusal = buffers_refusal(kind.udp);
-		const std::string verdict = !kind.udp.max.said() ? "the plan says no limits (socket_max)"
-			: sockets_refusal.empty() ? std::format("the device's net.core.rmem_max {}, wmem_max {}: fit",
-							    kind.udp.max.rmem, kind.udp.max.wmem)
-						  : "DOES NOT FIT: " + sockets_refusal;
+		const std::string verdict = !kind.udp.limits.is_said() ? "the plan says no limits (socket_max)"
+			: sockets_refusal.empty()
+			? std::format("the device's net.core.rmem_max {}, wmem_max {}: fit",
+				  kind.udp.limits.max_receive_bytes, kind.udp.limits.max_send_bytes)
+			: "DOES NOT FIT: " + sockets_refusal;
 		std::println(file, "{}sockets: a UDP socket asks at most {} bytes to receive, {} to send; {}", prefix,
 			kind.udp.in / 2, kind.udp.out / 2, verdict);
 		if (kind.memory) {
@@ -472,9 +479,9 @@ std::string Budget::figures() const
 	}) + hardest("stored_bytes", "storage_bytes", [](const KindBudget &kind) {
 		return std::pair{ kind.stored.all(), kind.storage };
 	}) + hardest("receive_bytes", "rmem_max", [](const KindBudget &kind) {
-		return std::pair{ (uint64_t)kind.udp.in / 2, (uint64_t)kind.udp.max.rmem };
+		return std::pair{ (uint64_t)kind.udp.in / 2, (uint64_t)kind.udp.limits.max_receive_bytes };
 	}) + hardest("send_bytes", "wmem_max", [](const KindBudget &kind) {
-		return std::pair{ (uint64_t)kind.udp.out / 2, (uint64_t)kind.udp.max.wmem };
+		return std::pair{ (uint64_t)kind.udp.out / 2, (uint64_t)kind.udp.limits.max_send_bytes };
 	});
 }
 

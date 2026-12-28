@@ -6,45 +6,45 @@
 
 namespace model {
 
-using planning::read_ms;
-
-double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool handoff)
+protocol::AllreduceBytes bytes_per_token(const AllreduceSpec &allreduce)
 {
-	return planning::allreduce_ms(
-		v, P, (uint64_t)a.own * sizeof(float), (uint64_t)a.added * sizeof(float), T, handoff);
+	return { (size_t)allreduce.own * sizeof(float), (size_t)allreduce.added * sizeof(float) };
 }
 
-Splits choose_splits(const GgufModel &g, int P, const Speeds &v)
+Splits choose_splits(const GgufModel &gguf, int P, const planning::Speeds &speeds)
 {
 	if (P < 2)
 		return {};
-	Hparams hp;
-	hp.load(g);
-	// what a decode step of all the layers waits at their all-reduces, split so
-	auto waits = [&](const Splits &sp) {
+	Hparams hparams;
+	hparams.load(gguf);
+	// how long a decode step of all the layers waits at their all-reduces
+	const auto wait_ms = [&](const Splits &splits) {
 		double ms = 0;
-		for (const AllreduceSpec &a : stage_plan(hp, P, sp, 0, hp.n_layer - 1, true).allreduces)
-			ms += allreduce_ms(v, P, a, 1);
+		for (const AllreduceSpec &allreduce :
+			stage_plan(hparams, P, splits, 0, hparams.n_layer - 1, true).allreduces)
+			ms += planning::allreduce_ms(speeds.network, P, bytes_per_token(allreduce), 1);
 		return ms;
 	};
-	// what a node reads less of the weights sp splits that are whole unsplit: each whole less its largest rank's
-	// share
-	auto saved = [&](const Splits &sp) {
-		uint64_t b = 0;
-		for (const auto &[name, ti] : g.tensors) {
-			if (split_ranges(hp, name, P, sp, 0).dim < 0 || split_ranges(hp, name, P, {}, 0).dim >= 0)
+	// how many bytes a node reads less, of the weights that are split so and are whole otherwise
+	const auto saved_bytes = [&](const Splits &splits) {
+		uint64_t saved = 0;
+		for (const auto &[name, tensor] : gguf.tensors) {
+			if (split_ranges(hparams, name, P, splits, 0).dim < 0 ||
+				split_ranges(hparams, name, P, {}, 0).dim >= 0)
 				continue;
-			uint64_t most = 0;
-			for (int r = 0; r < P; r++)
-				most = std::max(most, held_bytes(name, ti, split_ranges(hp, name, P, sp, r)));
-			b += held_bytes(name, ti, {}) - most;
+			uint64_t largest_share = 0;
+			for (int rank = 0; rank < P; rank++)
+				largest_share = std::max(largest_share,
+					held_bytes(name, tensor, split_ranges(hparams, name, P, splits, rank)));
+			saved += held_bytes(name, tensor, {}) - largest_share;
 		}
-		return b;
+		return saved;
 	};
-	const Splits mixes{ .mixes = true }, ple{ .ple = true };
-	const double whole = waits({});
-	return { .mixes = read_ms(v, saved(mixes)) > waits(mixes) - whole,
-		.ple = read_ms(v, saved(ple)) > waits(ple) - whole };
+	const double unsplit_ms = wait_ms({});
+	const auto is_sooner = [&](const Splits &splits) {
+		return planning::read_ms(speeds, saved_bytes(splits)) > wait_ms(splits) - unsplit_ms;
+	};
+	return { .mixes = is_sooner({ .mixes = true }), .ple = is_sooner({ .ple = true }) };
 }
 
 }  // namespace model

@@ -116,13 +116,16 @@ inline RunPlan plan_of(const std::vector<int> &ports)
 
 inline planning::UdpBuffers test_buffers(const RunPlan &plan)
 {
-	return planning::udp_room(plan.net, plan.set, plan.layout, plan.devices.nominal().sock);
+	return planning::udp_room(plan.network, plan.settings, plan.layout, plan.devices.nominal().socket_limits);
 }
 
-// Runs the loop until done() or for so many seconds. Returns whether it is done.
-inline bool run_until(Loop &loop, double seconds, const std::function<bool()> &done)
+// A minute of the host's, as the device's clock counts it. Only a test that fails waits for so long.
+inline uint64_t a_minute() { return device::device_at(device::host_ns() + 60'000'000'000) - device::device_ns(); }
+
+// Runs the loop until done(), which each tick asks. Returns whether it is done.
+inline bool run_until(Loop &loop, const std::function<bool()> &done)
 {
-	const uint64_t end = device::device_ns() + (uint64_t)(seconds * 1e9);
+	const uint64_t end = device::device_ns() + a_minute();
 	bool is_done = false;
 	loop.run(1000000, [&] {
 		is_done = done();
@@ -131,6 +134,35 @@ inline bool run_until(Loop &loop, double seconds, const std::function<bool()> &d
 	});
 	return is_done;
 }
+
+// Runs the loop until something that it runs stops it. No tick wakes it before. Returns whether it was stopped so.
+inline bool run_to_stop(Loop &loop)
+{
+	bool is_stopped = true;
+	loop.run(a_minute(), [&] {
+		is_stopped = false;
+		loop.stop();
+	});
+	return is_stopped;
+}
+
+// Runs so many passes of the loop, one after the other without a wait. What is to be read by then is read.
+inline void run_passes(Loop &loop, int count)
+{
+	for (int i = 0; i < count; i++) {
+		loop.post([&] { loop.stop(); });
+		CHECK(run_to_stop(loop));
+	}
+}
+
+// While it lives, the device's clock stands still, however long the host takes: a second of the host's is a nanosecond
+// of it. Then it is the host's again. For a test whose process has no other thread at work.
+struct FrozenClock {
+	FrozenClock() { device::slow_down(device::device_ns(), 1e9); }
+	~FrozenClock() { device::slow_down(0, 1); }
+	FrozenClock(const FrozenClock &) = delete;
+	FrozenClock &operator=(const FrozenClock &) = delete;
+};
 
 // The bytes of the k-th datagram of a test. None is of the protocol, for a k below 8: the first byte is no version of
 // it.

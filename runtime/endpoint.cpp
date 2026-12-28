@@ -27,7 +27,8 @@ Endpoint::Endpoint(const RunPlan &plan, int id, const EndpointAddress &own_addre
 	const planning::UdpBuffers &buffers)
 	: layout_(plan.layout),
 	  id_(id),
-	  group_id_(make_group_id(plan.layout, make_group_config(plan.set, plan.shape), make_timing(plan.set))),
+	  group_id_(
+		  make_group_id(plan.layout, make_group_config(plan.settings, plan.shape), make_timing(plan.settings))),
 	  loop_(loop),
 	  gate_(gate)
 {
@@ -54,7 +55,7 @@ void Endpoint::start(std::function<void(int, std::vector<char> &&)> deliver)
 	loop_.watch(socket_, [this] { read_datagrams(); });
 }
 
-std::string Endpoint::counts_line() const { return device::Line("counts net").add(counts_).str(); }
+std::string Endpoint::counts_line() const { return common::Line("counts net").add(counts_).str(); }
 
 std::optional<sockaddr_in> Endpoint::find_address(int endpoint) const
 {

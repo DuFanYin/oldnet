@@ -1,5 +1,5 @@
-// Clocks: the device's clock (device_ns, which the runtime goes by) and the host's monotonic clock it is made
-// of, a thread's CPU time and the instructions it retired, and sleeping on the device's clock.
+// Clocks: the device's clock, which the runtime goes by (device_ns); the host's monotonic clock, which it is made of; a
+// thread's CPU time, and the instructions that it retired; and a sleep of the device's time.
 #pragma once
 #include <linux/perf_event.h>
 #include <sys/syscall.h>
@@ -13,19 +13,20 @@
 
 namespace device {
 
-// CPU time of the calling thread (user and system), ns
+// The calling thread's CPU time (user and system), ns.
 inline uint64_t thread_cpu_ns()
 {
-	timespec ts;
-	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+	timespec time;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
+	return (uint64_t)time.tv_sec * 1000000000ull + time.tv_nsec;
 }
 
-// The calling thread's instructions and cycles retired in user mode, from the host's counters (perf_event_open, opened
-// at the thread's first use, closed when it ends), each read by a system call: read in user mode instead (rdpmc), the
-// same op counted tens of instructions more now and then, more as the host was busier, which the counts are meant not
-// to be. None (0) where the host gives none (kernel.perf_event_paranoid above 2 and no CAP_PERFMON). Unlike CPU time,
-// the instructions are not more when the host is busy (the core's other hardware thread, the memory); the cycles are.
+// The instructions and the cycles that the calling thread retired in user mode, from the host's counters
+// (perf_event_open). They are opened at the thread's first use and closed when it ends. Each is read by a system call:
+// read in user mode instead (rdpmc), the same op counted tens of instructions more now and then, and more of them the
+// busier the host was, which these counts are meant not to show. A counter that the host does not give reads 0
+// (kernel.perf_event_paranoid above 2 and no CAP_PERFMON). Unlike CPU time, the instructions are not more when the host
+// is busy (the core's other hardware thread, the memory). The cycles are.
 class ThreadCounters {
 public:
 	struct Reading {
@@ -33,34 +34,34 @@ public:
 	};
 	ThreadCounters()
 	{
-		instr.open(PERF_COUNT_HW_INSTRUCTIONS);
-		cyc.open(PERF_COUNT_HW_CPU_CYCLES);
+		instructions_.open(PERF_COUNT_HW_INSTRUCTIONS);
+		cycles_.open(PERF_COUNT_HW_CPU_CYCLES);
 	}
 	~ThreadCounters()
 	{
-		instr.close();
-		cyc.close();
+		instructions_.close();
+		cycles_.close();
 	}
 	ThreadCounters(const ThreadCounters &) = delete;
 	ThreadCounters &operator=(const ThreadCounters &) = delete;
-	bool on() const { return instr.fd >= 0 && cyc.fd >= 0; }
-	bool counts_instructions() const { return instr.fd >= 0; }
-	Reading read() const { return { instr.read(), cyc.read() }; }
-	uint64_t instructions() const { return instr.read(); }
+	bool counts_instructions_and_cycles() const { return instructions_.fd >= 0 && cycles_.fd >= 0; }
+	bool counts_instructions() const { return instructions_.fd >= 0; }
+	Reading read() const { return { instructions_.read(), cycles_.read() }; }
+	uint64_t instructions() const { return instructions_.read(); }
 
 private:
 	struct Counter {
 		int fd = -1;
 		void open(uint64_t config)
 		{
-			perf_event_attr a;
-			memset(&a, 0, sizeof(a));
-			a.size = sizeof(a);
-			a.type = PERF_TYPE_HARDWARE;
-			a.config = config;
-			a.exclude_kernel = 1;
-			a.exclude_hv = 1;
-			fd = (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
+			perf_event_attr attributes;
+			memset(&attributes, 0, sizeof(attributes));
+			attributes.size = sizeof(attributes);
+			attributes.type = PERF_TYPE_HARDWARE;
+			attributes.config = config;
+			attributes.exclude_kernel = 1;
+			attributes.exclude_hv = 1;
+			fd = (int)syscall(SYS_perf_event_open, &attributes, 0, -1, -1, 0);
 		}
 		void close()
 		{
@@ -70,83 +71,76 @@ private:
 		}
 		uint64_t read() const
 		{
-			uint64_t n = 0;
-			if (fd < 0 || ::read(fd, &n, sizeof(n)) != (ssize_t)sizeof(n))
+			uint64_t count = 0;
+			if (fd < 0 || ::read(fd, &count, sizeof(count)) != (ssize_t)sizeof(count))
 				return 0;
-			return n;
+			return count;
 		}
 	};
-	Counter instr, cyc;
+	Counter instructions_, cycles_;
 };
 
-// the calling thread's counters
+// The calling thread's counters.
 inline const ThreadCounters &thread_counters()
 {
-	thread_local ThreadCounters c;
-	return c;
+	thread_local ThreadCounters counters;
+	return counters;
 }
 
-// Instructions the calling thread retired in user mode so far (ThreadCounters); 0 if the host gives no counter
+// How many instructions the calling thread has retired in user mode so far (0: the host gives no counter).
 inline uint64_t thread_instructions() { return thread_counters().instructions(); }
 
-// CLOCK_MONOTONIC, ns: the host's, shared by all processes of the host
+// CLOCK_MONOTONIC, ns. It is the host's, and every process of the host shares it.
 inline uint64_t host_ns()
 {
-	timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+	timespec time;
+	clock_gettime(CLOCK_MONOTONIC, &time);
+	return (uint64_t)time.tv_sec * 1000000000ull + time.tv_nsec;
 }
 
-// The run's clock. A process of a run d times slower than its devices keeps the
-// device's time: its clock runs d times slower than the host's from the run's origin t0 (the plan's log_t0, one for
-// every process of the run), so every time it reads, waits for or reports is the device's, and nothing that reads the
-// clock knows of d. Set once, before the process starts a thread (dilate); not dilated (d = 1), the device's clock is
-// the host's, and every conversion below is the identity. A time is converted only where it crosses into the host's
-// kernel: a wait's length, an absolute deadline, a time the kernel stamped.
+// The run's clock. A process of a run that goes `slowdown` times slower than its devices keeps the device's time: its
+// clock runs that many times slower than the host's from the run's origin (the plan's log_t0, one for every process of
+// the run). So every time that it reads, waits for or reports is the device's, and nothing that reads the clock knows
+// of the slowdown. It is set once, before the process starts a thread (slow_down). At a slowdown of 1 the device's
+// clock is the host's, and every conversion below is the identity. A time is converted only where it crosses into the
+// host's kernel: a wait's length, an absolute deadline, a time that the kernel stamped.
 struct RunClock {
-	uint64_t t0 = 0;
-	double d = 1;
+	uint64_t origin_ns = 0;
+	double slowdown = 1;
 };
 inline RunClock run_clock;
-inline void dilate(uint64_t t0, double d) { run_clock = { t0, d }; }
+inline void slow_down(uint64_t origin_ns, double slowdown) { run_clock = { origin_ns, slowdown }; }
 
-// a time of the host's clock as the device's clock reads it, and the other way
-inline uint64_t device_at(uint64_t host)
+// How long the host takes for a length of the device's time, and how much of the device's time passes in a length of
+// the host's. ns; either may be below 0.
+inline int64_t host_span(int64_t device_span_ns)
 {
-	if (run_clock.d == 1)
-		return host;
-	return (uint64_t)((int64_t)run_clock.t0 +
-		std::llround((double)((int64_t)host - (int64_t)run_clock.t0) / run_clock.d));
+	return run_clock.slowdown == 1 ? device_span_ns : std::llround((double)device_span_ns * run_clock.slowdown);
 }
-inline uint64_t host_at(uint64_t device)
+inline int64_t device_span(int64_t host_span_ns)
 {
-	if (run_clock.d == 1)
-		return device;
-	return (uint64_t)((int64_t)run_clock.t0 +
-		std::llround((double)((int64_t)device - (int64_t)run_clock.t0) * run_clock.d));
+	return run_clock.slowdown == 1 ? host_span_ns : std::llround((double)host_span_ns / run_clock.slowdown);
 }
 
-// a length of the device's time as the host waits it (ns, ms: a timeout below 0, none, stays), and a length of the
-// host's time as the device's clock counts it
-inline uint64_t host_span(uint64_t ns)
+// A time of one clock, as the other clock reads it.
+inline uint64_t host_at(uint64_t device_time)
 {
-	return run_clock.d == 1 ? ns : (uint64_t)std::llround((double)ns * run_clock.d);
+	return run_clock.origin_ns + (uint64_t)host_span((int64_t)(device_time - run_clock.origin_ns));
 }
-inline int host_ms(int ms) { return run_clock.d == 1 || ms <= 0 ? ms : (int)std::ceil(ms * run_clock.d); }
-inline uint64_t device_span(uint64_t ns)
+inline uint64_t device_at(uint64_t host_time)
 {
-	return run_clock.d == 1 ? ns : (uint64_t)std::llround((double)ns / run_clock.d);
+	return run_clock.origin_ns + (uint64_t)device_span((int64_t)(host_time - run_clock.origin_ns));
 }
 
-// the device's clock, ns: one for every process of the run (the traces' clock)
+// The device's clock, ns. It is one clock for every process of the run.
 inline uint64_t device_ns() { return device_at(host_ns()); }
 
-// waits ns of the device's time, signals or not
+// Waits ns of the device's time. A signal does not end the wait.
 inline void sleep_ns(uint64_t ns)
 {
-	const uint64_t h = host_span(ns);
-	timespec ts = { (time_t)(h / 1000000000ull), (long)(h % 1000000000ull) };
-	while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {  // a signal: sleep the rest
+	const int64_t host_wait_ns = host_span((int64_t)ns);
+	timespec left = { (time_t)(host_wait_ns / 1000000000), (long)(host_wait_ns % 1000000000) };
+	while (clock_nanosleep(CLOCK_MONOTONIC, 0, &left, &left) == EINTR) {
 	}
 }
 

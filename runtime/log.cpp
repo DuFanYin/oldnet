@@ -35,7 +35,7 @@ void log_own(const std::string &line)
 {
 	const std::lock_guard<std::mutex> lock(log_mutex);
 	const double seconds = (double)(int64_t)(device::device_ns() - origin) / 1e9;
-	const std::string text = device::line_at(seconds, line_owner + line) + '\n';
+	const std::string text = common::line_at(seconds, line_owner + line) + '\n';
 	for (size_t written = 0; written < text.size();) {
 		const ssize_t size = write(STDERR_FILENO, text.data() + written, text.size() - written);
 		if (size < 0 && errno == EINTR)

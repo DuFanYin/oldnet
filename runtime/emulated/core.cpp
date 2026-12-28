@@ -35,10 +35,10 @@ void EmulatedCore::run(std::move_only_function<void()> event)
 void EmulatedCore::take_datagram(uint64_t arrived_at, std::move_only_function<void()> event)
 {
 	const uint64_t now = device_ns(), from = arrived_at ? std::min(arrived_at, now) : now;
-	const uint64_t taken = shared.add_high_work(from, shared.costs.in);
+	const uint64_t taken = shared.add_high_work(from, shared.costs.datagram_in_ns);
 	counts.core_in++;
-	counts.core_in_ns += shared.costs.in;
-	run_event_at(taken - shared.costs.in, event);
+	counts.core_in_ns += shared.costs.datagram_in_ns;
+	run_event_at(taken - shared.costs.datagram_in_ns, event);
 }
 
 uint64_t EmulatedCore::charge_datagram_out()
@@ -46,8 +46,8 @@ uint64_t EmulatedCore::charge_datagram_out()
 	if (in_event_ && charges_work())
 		charge_work();
 	counts.core_out++;
-	counts.core_out_ns += shared.costs.out;
-	return shared.add_high_work(time(), shared.costs.out);
+	counts.core_out_ns += shared.costs.datagram_out_ns;
+	return shared.add_high_work(time(), shared.costs.datagram_out_ns);
 }
 
 void EmulatedCore::record_late_datagram(uint64_t sent_at, uint64_t now)
@@ -98,7 +98,7 @@ void EmulatedCore::charge_work()
 {
 	const uint64_t retired = thread_instructions();
 	const uint64_t instructions = retired > charged_to_ ? retired - charged_to_ : 0;
-	const uint64_t work_ns = shared.costs.of(instructions);
+	const uint64_t work_ns = shared.costs.ns_of(instructions);
 	charged_to_ = retired;
 	counts.core_instructions += instructions;
 	counts.core_work_ns += work_ns;

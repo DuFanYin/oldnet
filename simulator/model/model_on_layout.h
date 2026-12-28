@@ -50,8 +50,8 @@ struct ModelOnLayout {
 	// stretches of a step are equally long.
 	// after_output_ns: what is left of the last two stretches once the stage's output is made. It is the same
 	// share of a step on every device.
-	double compute_stretch_ns(int stage, int token_count, const device::Slower &slower = {}) const;
-	double after_output_ns(int stage, int token_count, const device::Slower &slower = {}) const;
+	double compute_stretch_ns(int stage, int token_count, const device::SlowerKind &slower = {}) const;
+	double after_output_ns(int stage, int token_count, const device::SlowerKind &slower = {}) const;
 	// What a datagram carries, which decides the work it costs a device: a message that says something; a piece of
 	// a value that a step takes; or a piece of weights or tables (bulk_piece).
 	enum class DatagramContent : uint8_t { message, piece, bulk_piece };

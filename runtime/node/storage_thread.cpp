@@ -81,7 +81,7 @@ StorageQueue::Counts StorageThread::counts() const
 
 uint64_t StorageThread::time_left(const StorageWork &work) const
 {
-	const uint64_t all = spec_.ns(work.accesses, work.bytes);
+	const uint64_t all = spec_.duration_ns(work.accesses, work.bytes);
 	return all > work.spent_ns ? all - work.spent_ns : 0;
 }
 
@@ -93,8 +93,8 @@ void StorageThread::run()
 		const std::optional<StorageQueue::Next> next = queue_.next(now, free_from_);
 		if (!next)
 			changed_.wait(lock);
-		else if (next->at > now)
-			changed_.wait_for(lock, std::chrono::nanoseconds(host_span(next->at - now)));
+		else if (next->starts_at > now)
+			changed_.wait_for(lock, std::chrono::nanoseconds(host_span(next->starts_at - now)));
 		else
 			do_piece(*next, lock);
 	}
@@ -103,24 +103,24 @@ void StorageThread::run()
 void StorageThread::do_piece(const StorageQueue::Next &next, std::unique_lock<std::mutex> &lock)
 {
 	is_working_ = true;
-	if (!next.begun) {
+	if (!next.has_begun) {
 		const std::function<StorageWork()> start = std::move(requests_.at(next.id).start);
 		lock.unlock();
 		const StorageWork work = start();
 		lock.lock();
 		queue_.begin(next.id, time_left(work));
 	}
-	if (queue_.pending(next.id)) {  // (it may have been cancelled meanwhile)
-		const StorageQueue::Piece piece = queue_.piece(next.id, next.at);
-		free_from_ = piece.end;
+	if (queue_.is_pending(next.id)) {  // (it may have been cancelled meanwhile)
+		const StorageQueue::Piece piece = queue_.take_piece(next.id, next.starts_at);
+		free_from_ = piece.ends_at;
 		// The piece lasts until then. Nobody waits for it once its request is cancelled.
-		while (!stopping_ && device_ns() < piece.end && requests_.count(next.id))
-			changed_.wait_for(lock, std::chrono::nanoseconds(host_span(piece.end - device_ns())));
-		if (const auto request = requests_.find(next.id); piece.last && request != requests_.end()) {
+		while (!stopping_ && device_ns() < piece.ends_at && requests_.count(next.id))
+			changed_.wait_for(lock, std::chrono::nanoseconds(host_span(piece.ends_at - device_ns())));
+		if (const auto request = requests_.find(next.id); piece.is_last && request != requests_.end()) {
 			const std::function<void(uint64_t)> done = std::move(request->second.done);
 			requests_.erase(request);
 			lock.unlock();
-			done(piece.end);
+			done(piece.ends_at);
 			lock.lock();
 		}
 	}

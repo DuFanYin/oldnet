@@ -1,5 +1,5 @@
 """llama.cpp's RPC backend: one model split over emulated nodes, as a baseline (run as root in the container,
-nothing up before; docs/results/baseline.md).
+nothing up before).
 
   docker exec -u root oldnet uv run -m experiments.llama.baseline --nodes 8 [--warm] [--split layer] [-p 128 -n 32 -r 2]
   docker exec -u root oldnet uv run -m experiments.llama.baseline --single    # whole model on one 16-CPU node

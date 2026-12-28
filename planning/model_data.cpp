@@ -48,7 +48,7 @@ std::string item_text(const ModelData::Item &item)
 {
 	std::string text = std::format("{} {} {} {} {:d} {} {}", item.held, item.experts, item.read, item.kv_cache,
 		item.attention, item.load_read, item.load_gather);
-	for (const ModelData::AllreduceBytes &allreduce : item.allreduces)
+	for (const protocol::AllreduceBytes &allreduce : item.allreduces)
 		text += std::format(" {} {}", allreduce.own, allreduce.added);
 	return text;
 }

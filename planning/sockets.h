@@ -18,7 +18,7 @@ constexpr int64_t datagram_charge = 2304;
 struct UdpBuffers {
 	int64_t in = 0, out = 0;  // as the kernel counts them: twice the size requested
 	// The device's: no buffer is requested, or forced, beyond them.
-	device::SocketLimits max;
+	device::SocketLimits limits;
 };
 // The buffers that hold so many datagrams at once each way.
 inline UdpBuffers udp_buffers(int64_t in_datagrams, int64_t out_datagrams, const device::SocketLimits &limits)
@@ -54,7 +54,7 @@ UdpBuffers udp_room(const device::NetworkSpec &network, const protocol::Settings
 // "" if a buffer fits the device's limit, else why not. what: the buffer, for the message. asked: the bytes requested,
 // half of what the kernel counts. limit: the device's net.core.<name> (0: unknown, everything fits).
 std::string buffer_refusal(const char *what, int64_t asked, int64_t limit, const char *name);
-// The same for both buffers of a node's socket, against buffers.max.
+// The same for both buffers of a node's socket, against buffers.limits.
 std::string buffers_refusal(const UdpBuffers &buffers);
 
 // The most memory the network takes on a node: the socket's buffers as the kernel counts them, and the datagrams held

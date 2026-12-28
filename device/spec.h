@@ -1,6 +1,6 @@
-// The devices a node can stand for: each device's facts, and what they charge a node
-// for its CPU, its memory, its storage and its core's network work. A run's plan says its nodes' device
-// (runtime/run_plan.h writes a device's lines and reads them); the simulation's is the compute node's (duo256m()).
+// The devices that a node can stand for: each device's facts, and what they charge a node for its CPU, its memory, its
+// storage and its core's network work. A run's plan says its nodes' device (runtime/run_plan.h writes a device's lines
+// and reads them). The simulation's is the compute node (duo256m).
 #pragma once
 #include <cmath>
 #include <cstddef>
@@ -11,64 +11,66 @@
 
 namespace device {
 
-// A read or a write of the device's storage waits its latency, then its bytes at the storage's rate. Its size bounds
-// what a node's storage holds by the layout, which a plan's budget checks before anything starts (planning/budget.h)
+// A read or a write of the device's storage takes the latency, then its bytes at the storage's rate. The storage's size
+// bounds what a node stores by the layout, which a plan's budget checks before anything starts (planning/budget.h).
 struct StorageSpec {
-	double mbs = 0;  // MB/s; 0: no limit
-	double ms = 0;   // latency of one read or write
-	double gb = 0;   // its size, GB (10^9 bytes, as a card's is said); 0: not said
-	bool on() const { return mbs > 0 || ms > 0; }
-	uint64_t bytes() const { return (uint64_t)(gb * 1e9); }
-	// ns that ops reads or writes of bytes in all take
-	uint64_t ns(uint64_t ops, uint64_t bytes) const
+	double rate_mbs = 0;    // MB/s (0: no limit)
+	double latency_ms = 0;  // of one read or write
+	double size_gb = 0;     // 10^9 bytes, as a card's size is said (0: not said)
+	bool takes_time() const { return rate_mbs > 0 || latency_ms > 0; }
+	uint64_t size_bytes() const { return (uint64_t)(size_gb * 1e9); }
+	// How long so many reads or writes take, of so many bytes in all.
+	uint64_t duration_ns(uint64_t accesses, uint64_t bytes) const
 	{
-		return (uint64_t)(ops * ms * 1e6 + (mbs > 0 ? bytes / (mbs * 1e6) * 1e9 : 0));
+		return (uint64_t)(accesses * latency_ms * 1e6 + (rate_mbs > 0 ? bytes / (rate_mbs * 1e6) * 1e9 : 0));
 	}
 };
 
-// The most one socket may ask for its buffers, receiving and sending: the device's OS image's net.core.rmem_max and
-// wmem_max. 0: not said.
+// The most that one socket may ask for each of its buffers: net.core.rmem_max and wmem_max of the device's OS image. 0:
+// not said.
 struct SocketLimits {
-	int64_t rmem = 0, wmem = 0;
-	bool said() const { return rmem > 0 || wmem > 0; }
+	int64_t max_receive_bytes = 0, max_send_bytes = 0;
+	bool is_said() const { return max_receive_bytes > 0 || max_send_bytes > 0; }
 };
 
 struct DeviceSpec {
-	// the CPU: wall ns a node adds per ns of its host thread's CPU, for graph ops (ops) and for the rest of
-	// its work (sw); both 0: not emulated
-	double ops = 0, sw = 0;
-	double memory_gbs = 0;  // its memory's bandwidth, GB/s (bytes per ns)
-	size_t cache = 0;       // a core's cache, bytes (runtime/emulated/device_cache.h)
-	uint64_t memory = 0;    // bytes; 0: not said
+	// The CPU: how many ns a node adds to each ns of its host thread's CPU, for the ops of its graphs and for the
+	// rest of its work. Both 0: the CPU is not emulated.
+	double extra_ns_per_op_ns = 0, extra_ns_per_other_ns = 0;
+	double memory_gbs = 0;      // the memory's bandwidth, GB/s, which is bytes a ns
+	size_t cache_bytes = 0;     // a core's cache (runtime/emulated/device_cache.h)
+	uint64_t memory_bytes = 0;  // 0: not said
 	StorageSpec storage;
-	// its one core's high work, wall time: the kernel's network work and the protocol's (device/core.h, CoreCosts;
-	// all 0: not charged)
-	CoreCosts core;
-	SocketLimits sock;  // its sockets' buffers: the budget's must fit them, or the plan is refused
-	bool padded() const { return ops > 0 || sw > 0; }
+	CoreCosts core;              // the high work of the one core: the kernel's network work and the protocol's
+	SocketLimits socket_limits;  // a plan whose budget needs larger buffers is refused
+	bool is_cpu_emulated() const { return extra_ns_per_op_ns > 0 || extra_ns_per_other_ns > 0; }
 };
 
-// What a device's core costs are reckoned from, measured on the host: the kernel's work on a datagram taken in and on
-// one sent (us of a host thread, on plain veth) at the host's clock then (host_ghz: its highest, which an unlocked
-// run's cores run at); the host's cycles an instruction of the protocol's code takes. Not the instructions a message
-// stands for: those are the protocol's on a layout, not the device's (a layout's profile has them as simulate
-// --protocol-cost counted them)
+// What a device's core costs are reckoned from, measured on the host.
+// - The kernel's work on a datagram taken in, and on one sent: us of a host thread, on plain veth, at host_ghz. That is
+//   the host's highest clock, which the cores of a run without a locked clock run at.
+// - protocol_cpi: how many of the host's cycles an instruction of the protocol's code takes.
+// The instructions that a message stands for are not here. They are the protocol's on a layout, not the device's, and a
+// layout's profile has them as simulate --protocol-cost counted them.
 struct CoreMeasured {
 	double host_ghz, kernel_in_us, kernel_out_us, protocol_cpi;
 };
 inline constexpr CoreMeasured core_measured{ 5.4876, 1.09, 0.48, 0.8 };
 
-// A device as its facts give it
+// A device as its facts give it.
 struct DeviceFacts {
 	std::string_view name;
-	double ops_ghz = 0, sw_ghz = 0;  // its core as a host core's clock, GHz: graph ops, the rest; 0: not emulated
-	double memory_gbs = 0;           // its memory's bandwidth, GB/s
-	size_t cache_kib = 0;            // a core's cache
-	double memory_mib = 0;           // what a node may use of its memory
-	double graph_cap_mib = -1;  // what a node keeps of its steps' graphs (model/run/graph_cache.h); below 0: no cap
+	// The clock at which a host core would do as much as the device's: the ops of graphs, and the rest of a node's
+	// work. 0: the CPU is not emulated.
+	double ops_ghz = 0, other_ghz = 0;
+	double memory_gbs = 0;  // the memory's bandwidth
+	size_t cache_kib = 0;   // a core's cache
+	double memory_mib = 0;  // how much of its memory a node may use
+	double graph_cap_mib =
+		-1;  // how much a node keeps of its steps' graphs (model/run/graph_cache.h; below 0: no cap)
 	StorageSpec storage;
-	SocketLimits sock;  // its OS image's; not said: the machine's own
-	bool emulated() const { return ops_ghz > 0 && sw_ghz > 0; }
+	SocketLimits socket_limits;  // the OS image's (not said: the limits are those of the machine that it runs on)
+	bool is_cpu_emulated() const { return ops_ghz > 0 && other_ghz > 0; }
 };
 
 // duo256m: the compute node the system is sized for (one Cortex-A53 at 1 GHz with 256 MB in the package, a Milk-V Duo
@@ -79,50 +81,50 @@ struct DeviceFacts {
 inline constexpr DeviceFacts devices[] = {
 	{ .name = "duo256m",
 		.ops_ghz = 0.25,
-		.sw_ghz = 0.25,
+		.other_ghz = 0.25,
 		.memory_gbs = 0.5,
 		.cache_kib = 2048,
 		.memory_mib = 200,
 		.graph_cap_mib = 16,
 		.storage = { 20, 0.5, 32 },
-		.sock = { 4194304, 4194304 } },
-	{ .name = "host", .memory_gbs = 10, .memory_mib = 4096, .storage = {}, .sock = {} },
+		.socket_limits = { 4194304, 4194304 } },
+	{ .name = "host", .memory_gbs = 10, .memory_mib = 4096, .storage = {}, .socket_limits = {} },
 };
 inline constexpr const DeviceFacts &compute_node = devices[0];
 
-// the device of that name, or null
-inline const DeviceFacts *device_named(std::string_view name)
+// The device of that name (null: there is none).
+inline const DeviceFacts *find_device(std::string_view name)
 {
-	for (const DeviceFacts &d : devices)
-		if (d.name == name)
-			return &d;
+	for (const DeviceFacts &facts : devices)
+		if (facts.name == name)
+			return &facts;
 	return nullptr;
 }
 
-// What a device's core is charged, wall ns at no dilation (device/core.h): the kernel's work, as measured, at the
-// device's clock for the rest (single-threaded work); an instruction of the protocol's, its cycles at that clock; all 0
-// if its CPU is not emulated. A message's instructions are left 0: the layout's to say (CoreCosts)
-inline CoreCosts core_costs(const DeviceFacts &d)
+// What a device's core is charged (device/core.h), ns of the device's clock. The kernel's work and an instruction of
+// the protocol's take the cycles that they were measured to take, at the clock that the device has for work outside a
+// graph's ops. All 0 if its CPU is not emulated. A message's instructions are left 0, for a layout says them
+// (CoreCosts).
+inline CoreCosts core_costs(const DeviceFacts &facts)
 {
-	if (!d.emulated())
+	if (!facts.is_cpu_emulated())
 		return {};
-	const CoreMeasured &m = core_measured;
-	const double f = m.host_ghz / d.sw_ghz * 1e3;
-	return { (uint64_t)std::llround(m.kernel_in_us * f), (uint64_t)std::llround(m.kernel_out_us * f),
-		(uint64_t)std::llround(m.protocol_cpi / d.sw_ghz * 1e3), 0 };
+	const double device_ns_per_host_us = core_measured.host_ghz / facts.other_ghz * 1e3;
+	return { (uint64_t)std::llround(core_measured.kernel_in_us * device_ns_per_host_us),
+		(uint64_t)std::llround(core_measured.kernel_out_us * device_ns_per_host_us),
+		(uint64_t)std::llround(core_measured.protocol_cpi / facts.other_ghz * 1e3), 0 };
 }
 
 // The compute node as the simulation and the tests take it. Its memory and its sockets are left unsaid (a node's budget
-// and limits are a run's plan's), and so is its CPU's speed against the host's (ops, sw), which is the host's to
-// measure.
+// and limits are a run's plan's), and so is its CPU's speed against the host's (extra_ns_per_op_ns), which is the
+// host's to measure.
 inline DeviceSpec duo256m()
 {
-	const DeviceFacts &d = compute_node;
-	return { .memory_gbs = d.memory_gbs,
-		.cache = d.cache_kib * 1024,
-		.storage = d.storage,
-		.core = core_costs(d),
-		.sock = {} };
+	return { .memory_gbs = compute_node.memory_gbs,
+		.cache_bytes = compute_node.cache_kib * 1024,
+		.storage = compute_node.storage,
+		.core = core_costs(compute_node),
+		.socket_limits = {} };
 }
 
 }  // namespace device

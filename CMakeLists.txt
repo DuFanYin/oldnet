@@ -1,4 +1,4 @@
-# The C++: Qwen4-35B-A3B over many small nodes, CPU only (docs/system.md).
+# The C++: Qwen4-35B-A3B over many small nodes, CPU only.
 # Built inside the container against the ggml that third_party/llama.cpp builds:
 #   cmake -S . -B build && cmake --build build -j
 # This file holds what every part shares; each part's directory lists its own sources, programs and unit tests and

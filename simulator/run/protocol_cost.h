@@ -9,7 +9,7 @@ namespace simulator {
 
 // A node's `counts inputs` line: for each kind of input (WorkMeter::Input) the most instructions one input took, and
 // the time of the largest on the device's core.
-device::Line max_input_work_line(const SimulatedDevice &device);
+common::Line max_input_work_line(const SimulatedDevice &device);
 
 // Prints the protocol's work (WorkMeter::WorkTotals).
 void print_protocol_cost(const SimulatedCluster &cluster);

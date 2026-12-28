@@ -3,7 +3,7 @@ and its lines of the run's plan (runtime/run_plan.h: `device <name> <one of a de
 of its nodes' lines)."""
 from dataclasses import dataclass
 
-from common.device import kinds_said
+from common.device import parse_kinds
 from emulator.host import fmt_list
 
 # What --kind says of a kind (device/kinds.h, which checks it) that is a line of a device's in the plan as it is. The
@@ -25,7 +25,7 @@ class Kind:
 def parse(said, N):
     """The kinds --kind says, each NAME:NODES:WHAT=VALUE[,WHAT=VALUE..], of a run of N nodes; ValueError, with what is
     wrong"""
-    return [Kind(*k) for k in kinds_said(said, N)]
+    return [Kind(*k) for k in parse_kinds(said, N)]
 
 
 def of_node(kinds, i):

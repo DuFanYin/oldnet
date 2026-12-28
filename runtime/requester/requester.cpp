@@ -101,15 +101,15 @@ try {
 	if (!plan.layout.is_requester(id))
 		throw std::invalid_argument(
 			std::format("a requester's id is at least the number of nodes, {}", plan.layout.N));
-	device::dilate(plan.log_t0, plan.dilation);  // before the clock is read for the run
+	device::slow_down(plan.log_t0, plan.dilation);  // before the clock is read for the run
 	if (plan.log_t0)
 		set_log_origin(plan.log_t0);
 	const std::vector<int32_t> prompt = read_prompt(prompt_path);
 	// A request that the nodes would not take, or could not compute, is not asked.
-	if (!request_fits((int)prompt.size(), plan.set.chunk_len, n_gen, plan.set.n_ctx))
+	if (!request_fits((int)prompt.size(), plan.settings.chunk_len, n_gen, plan.settings.n_ctx))
 		throw std::runtime_error(std::format(
 			"requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions",
-			id, prompt.size(), n_gen, plan.set.n_ctx));
+			id, prompt.size(), n_gen, plan.settings.n_ctx));
 	if (!plan.has_tokens(prompt))
 		throw std::runtime_error(std::format(
 			"requester {}: a token of the prompt is not one of the model's {}", id, plan.n_vocab));
@@ -117,9 +117,9 @@ try {
 	Loop loop;
 	EventGate gate(loop);
 	Endpoint endpoint(plan, id, EndpointAddress{ ip, port }, loop, gate,
-		planning::udp_room(plan.net, plan.set, plan.layout, plan.devices.nominal().sock));
-	Requester requester(plan.layout, plan.shape, plan.set, endpoint, id, prompt, n_gen);
-	if (plan.set.kept_asks)
+		planning::udp_room(plan.network, plan.settings, plan.layout, plan.devices.nominal().socket_limits));
+	Requester requester(plan.layout, plan.shape, plan.settings, endpoint, id, prompt, n_gen);
+	if (plan.settings.kept_asks)
 		requester.set_producer_forecast(will_produce_token);
 	// Each token is an event as it comes: token (requester, request, n), its n-th of the request of that number.
 	// The last one is one more: done (requester, request, tokens).
@@ -128,13 +128,13 @@ try {
 		requester.receive_datagram(device_ns(), sender, std::move(bytes));
 		const size_t after = requester.tokens().tokens.size();
 		for (size_t n = before + 1; n <= after; n++)
-			log_own(Line("token")
+			log_own(common::Line("token")
 					.put("requester", id)
 					.put("request", requester.request_id.number)
 					.put("n", n)
 					.str());
 		if (before < (size_t)n_gen && after >= (size_t)n_gen)
-			log_own(Line("done")
+			log_own(common::Line("done")
 					.put("requester", id)
 					.put("request", requester.request_id.number)
 					.put("tokens", after)
@@ -144,7 +144,7 @@ try {
 	const uint64_t started_at = device_ns();
 	requester.start(started_at, last_used_number);
 	// An event: it starts to ask its request, for so many tokens, with a prompt of so many.
-	log_own(Line("request").put("requester", id).put("tokens", n_gen).put("prompt", prompt.size()).str());
+	log_own(common::Line("request").put("requester", id).put("tokens", n_gen).put("prompt", prompt.size()).str());
 	int exit_code = 0;
 	loop.on_signal([&](int signal) {
 		if (is_end_signal(signal)) {
@@ -157,7 +157,8 @@ try {
 		requester.tick(now);
 		if (requester.is_finished() ||
 			(requester.has_all_tokens() &&
-				now - requester.tokens().arrived_at.back() > 3 * ms_to_ns(plan.set.failure_timeout_ms)))
+				now - requester.tokens().arrived_at.back() >
+					3 * ms_to_ns(plan.settings.failure_timeout_ms)))
 			loop.stop();
 		else if (requester.is_superseded()) {
 			log_own(std::format(

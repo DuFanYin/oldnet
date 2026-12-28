@@ -20,8 +20,8 @@ counts and the sentences, and writes them in the order of their times. Text, UTF
 
 The first line is the run: `timeline` (the events' version, `events_version`: 2), and what the run's `run`
 event carries: `source` (`simulator` or `processes`), `stages`, `shards_per_stage` (shard q is of stage q /
-shards_per_stage), `nodes` (numbered from 0; the requesters' endpoints follow), `store` (the most shards a storage
-holds at the start), `requests`, `tokens` (a request asks for so many), `chunk` (so many tokens of a prompt are a
+shards_per_stage), `nodes` (numbered from 0; the requesters' endpoints follow), `shards_per_node` (the most shards a
+storage holds at the start), `requests`, `tokens` (a request asks for so many), `chunk` (so many tokens of a prompt are a
 step), `command`. To these the program adds:
 
 | key | |
@@ -49,17 +49,18 @@ A node, from its events:
 
 | event | the node |
 |---|---|
-| `start` | its process runs, and has nothing of one before: no shard, an empty storage, no request. Every event of its after this is a change from that state, so a process that starts with an empty storage says no `stores` |
+| `start` | its process runs, and has nothing of one before: no shard, an empty storage, no request. Every event of its after this is a change from that state, so a process that starts with an empty storage says no `storage` |
 | `off` (the experiment's, of the node) | its process has ended |
 | `assigned` | it is on that shard, and not ready |
 | `ready` | it has the shard's weights loaded |
-| `stores` | its storage holds these shards' weights |
+| `storage` | its storage holds these shards' weights |
 | `pulled` | it has so many of so many parts of that shard's weights in its storage |
-| `computes` | its lane computes that requester's request |
-| `step`, `through` | it is at work on that step from `step` until `through` (or until `dropped`, another `computes`, `assigned`, `off`: the step was cut short); its KV cache includes the step from `through` on |
+| `request_started` | its lane computes that requester's request |
+| `step_started`, `step_done` | it is at work on that step from `step_started` until `step_done` (or until `dropped`, another `request_started`, `assigned`, `off`: the step was cut short); its KV cache includes the step from `step_done` on |
+| `dropped` | it has no KV cache of the request that it still computes |
 | `stop`, `cont` (the experiment's) | its process is stopped, and goes on |
 
-Between a node's `step` and its `through` its core computes, or waits for what the other shards of its stage add. Its
+Between a node's `step_started` and its `step_done` its core computes, or waits for what the other shards of its stage add. Its
 `core` says which, as it changes: the step its core computes for (-1: none), which is another than its own while it
 makes its rows of the head for another node. The fold does not take it: a node is drawn at work for all of a step.
 

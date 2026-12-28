@@ -218,8 +218,8 @@ NodeProcess::NodeProcess(const RunPlan &plan, int id, const planning::UdpBuffers
 				      [this](const model::Model &model) { return emulated_->compute_device(model); })
 			    : model::MakeComputeDevice()),
 	  endpoint_(plan, id, plan.node_addresses[(size_t)id], loop_, gate_, buffers),
-	  node_(plan.layout, plan.shape, plan.set, id, emulated_ ? emulated_->network(endpoint_) : endpoint_, compute_,
-		  disk_)
+	  node_(plan.layout, plan.shape, plan.settings, id, emulated_ ? emulated_->network(endpoint_) : endpoint_,
+		  compute_, disk_)
 {
 }
 
@@ -261,7 +261,7 @@ void NodeProcess::start()
 	size_t value_count = 0;
 	for (const StoredLog &log : disk_.stored_logs())
 		value_count += log.names.size();
-	log_own(Line("start")
+	log_own(common::Line("start")
 			.put("incarnation", disk_.incarnation())
 			.put("logs", disk_.stored_logs().size())
 			.put("values", value_count)
@@ -308,7 +308,7 @@ void NodeProcess::log_new_events()
 	if (state == logged_state_)
 		return;
 	for (const NodeEvent &event : events_between(logged_state_, state))
-		log_own(Line(event).str());
+		log_own(common::Line(event).str());
 	logged_state_ = std::move(state);
 }
 
@@ -337,19 +337,19 @@ void NodeProcess::log_counts()
 {
 	counts_logged_at_ = device_ns();
 	log_own(endpoint_.counts_line());
-	log_own(Line("counts protocol").add(node_.counts()).str());
+	log_own(common::Line("counts protocol").add(node_.counts()).str());
 	rusage usage{};
 	getrusage(RUSAGE_THREAD, &usage);
 	const auto ns = [](const timeval &time) {
 		return (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_usec * 1000;
 	};
-	log_own(Line("counts loop")
+	log_own(common::Line("counts loop")
 			.put("loop_user_ns", ns(usage.ru_utime))
 			.put("loop_sys_ns", ns(usage.ru_stime))
 			.str());
 	// (held_requests: those that it knows of and that did not end. None is left once every node heard that they
 	// did)
-	log_own(Line("counts held")
+	log_own(common::Line("counts held")
 			.put("held_requests", (uint64_t)node_.request_headers().held_request_count())
 			.put("held_kv_caches", compute_.runs_held())
 			.str());
@@ -357,7 +357,7 @@ void NodeProcess::log_counts()
 		emulated_->log_counts();
 	if (storage_thread_.takes_time()) {
 		const StorageQueue::Counts storage = storage_thread_.counts();
-		log_own(Line("counts storage")
+		log_own(common::Line("counts storage")
 				.put("storage_pieces", storage.pieces)
 				.put("storage_waited_ns", storage.waited_ns)
 				.str());
@@ -393,7 +393,7 @@ try {
 	const ModelBudget budget = plan_budget(plan);
 	if (!plan.layout.is_node(id))
 		throw std::invalid_argument(std::format("node {}: the plan has {} nodes", id, plan.layout.N));
-	device::dilate(plan.log_t0, plan.dilation);  // before any thread, and before the clock is read for the run
+	device::slow_down(plan.log_t0, plan.dilation);  // before any thread, and before the clock is read for the run
 	if (plan.log_t0)
 		set_log_origin(plan.log_t0);
 	check_budget(plan, id, budget);

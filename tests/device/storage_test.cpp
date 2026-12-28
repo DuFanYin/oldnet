@@ -11,78 +11,152 @@
 using namespace device;
 using protocol::StorageTier;
 
-// A request of a tier, as whoever runs the queue adds it.
-static uint64_t push(StorageQueue &queue, StorageTier tier, uint64_t from)
+namespace {
+
+// Adds a request of a tier as whoever runs the queue does.
+uint64_t push(StorageQueue &queue, StorageTier tier, uint64_t from)
 {
 	return queue.push((int)tier, protocol::takes_turns(tier), from);
 }
 
-// Of the requests that may start, the first tier first, within one the first asked, from when the storage is free and
-// it may (not when the executor gets to it); one that may start only later goes once none may now, from then. A piece
-// at a time, the order looked at again between pieces: a step's read asked while another node's is under way goes
-// before that one's next piece; loads and what is read for others have a piece each in turn. Cancelled, it does not go
-// at all. Counted: the pieces of some time, and how long the requests waited for others'
-TEST(storage_queue)
+// Which request goes next at `now`, the storage free since then.
+uint64_t next_at(const StorageQueue &queue, uint64_t now)
 {
-	StorageQueue q(10);  // pieces of 10 ns
-	const uint64_t w1 = push(q, StorageTier::write, 0), o1 = push(q, StorageTier::others, 0),
-		       w2 = push(q, StorageTier::write, 0);
-	std::optional<StorageQueue::Next> n = q.next(0, 0);
-	CHECK(n && n->id == o1 && n->at == 0 && !n->begun);
-	q.begin(o1, 15);
-	StorageQueue::Piece p = q.piece(o1, 0);
-	CHECK(p.end == 10 && !p.last && q.pending(o1));
-	const uint64_t s1 = push(q, StorageTier::step, 5);  // asked meanwhile
-	n = q.next(10, 10);
-	CHECK(n && n->id == s1);
-	q.begin(s1, 4);
-	p = q.piece(s1, 10);
-	CHECK(p.end == 14 && p.last && !q.pending(s1));
-	n = q.next(14, 14);
-	CHECK(n && n->id == o1 && n->begun);
-	p = q.piece(o1, 14);
-	CHECK(p.end == 19 && p.last);
-	n = q.next(19, 19);
-	CHECK(n && n->id == w1);  // the writes: the first asked first
-	q.cancel(w2);
-	CHECK(q.next(19, 19)->id == w1);
-	q.begin(w1, 0);  // of no time
-	p = q.piece(w1, 19);
-	CHECK(p.end == 19 && p.last && !q.next(19, 19));
-	const uint64_t later = push(q, StorageTier::step, 100), now = push(q, StorageTier::write, 50);
-	n = q.next(60, 19);
-	CHECK(n && n->id == now && n->at == 50);  // the one that may start goes, from when it may; the step's later
-	q.cancel(now);
-	n = q.next(60, 19);
-	CHECK(n && n->id == later && n->at == 100);
-	StorageQueue w(10);  // ranges of weights written, and a log's values after them: next, once a piece of a range
-			     // has ended
-	const uint64_t r1 = push(w, StorageTier::write, 0), r2 = push(w, StorageTier::write, 0);
-	w.begin(r1, 40);
-	w.piece(r1, 0);
-	const uint64_t l1 = push(w, StorageTier::log, 1), l2 = push(w, StorageTier::log, 1),
-		       o2 = push(w, StorageTier::others, 1);
-	w.begin(l1, 15);
-	w.piece(l1, 10);  // (a write under way goes on: what was put after it is written after it)
-	for (const uint64_t id : { l1, l2, o2, r1, r2 }) {
-		CHECK(w.next(10, 10)->id == id);
-		w.cancel(id);
+	const std::optional<StorageQueue::Next> next = queue.next(now, now);
+	CHECK(next);
+	return next->id;
+}
+
+}  // namespace
+
+// Pieces of 10 ns. A step's read that is asked for while a read for another node is under way goes before that one's
+// next piece.
+TEST(storage_queue_chooses_the_most_urgent_request_again_after_each_piece)
+{
+	StorageQueue queue(10);
+	push(queue, StorageTier::write, 0);
+	const uint64_t for_other = push(queue, StorageTier::others, 0);
+	const std::optional<StorageQueue::Next> next = queue.next(0, 0);
+	CHECK(next && next->id == for_other && next->starts_at == 0 && !next->has_begun);
+	queue.begin(for_other, 15);
+	StorageQueue::Piece piece = queue.take_piece(for_other, 0);
+	CHECK(piece.ends_at == 10 && !piece.is_last && queue.is_pending(for_other));
+
+	const uint64_t of_step = push(queue, StorageTier::step, 5);
+	CHECK(next_at(queue, 10) == of_step);
+	queue.begin(of_step, 4);
+	piece = queue.take_piece(of_step, 10);
+	CHECK(piece.ends_at == 14 && piece.is_last && !queue.is_pending(of_step));
+
+	CHECK(next_at(queue, 14) == for_other && queue.next(14, 14)->has_begun);
+	piece = queue.take_piece(for_other, 14);
+	CHECK(piece.ends_at == 19 && piece.is_last);
+}
+
+// A log's values go before ranges of weights, once the piece of a range that is under way has ended. The write that has
+// begun goes on before another begins, for what was put after it is written after it.
+TEST(storage_queue_does_requests_of_one_tier_in_the_order_they_were_asked)
+{
+	StorageQueue queue(10);
+	const uint64_t range = push(queue, StorageTier::write, 0), next_range = push(queue, StorageTier::write, 0);
+	queue.begin(range, 40);
+	queue.take_piece(range, 0);
+	const uint64_t value = push(queue, StorageTier::log, 1), next_value = push(queue, StorageTier::log, 1),
+		       for_other = push(queue, StorageTier::others, 1);
+	queue.begin(value, 15);
+	queue.take_piece(value, 10);
+	for (const uint64_t id : { value, next_value, for_other, range, next_range }) {
+		CHECK(next_at(queue, 10) == id);
+		queue.cancel(id);
 	}
-	StorageQueue s(10);  // a shard loaded, and two ranges asked meanwhile for others: a piece each in turn
-	const uint64_t load = push(s, StorageTier::others, 0);
-	s.begin(load, 100);
-	uint64_t t = s.piece(load, 0).end;
-	const uint64_t a = push(s, StorageTier::others, 3), b = push(s, StorageTier::others, 4);
-	std::vector<uint64_t> turns;
+	CHECK(!queue.next(10, 10));
+}
+
+// A shard is loaded, and two ranges are asked for meanwhile for other nodes.
+TEST(storage_queue_gives_the_requests_that_take_turns_a_piece_each)
+{
+	StorageQueue queue(10);
+	const uint64_t load = push(queue, StorageTier::others, 0);
+	queue.begin(load, 100);
+	uint64_t now = queue.take_piece(load, 0).ends_at;
+	const uint64_t range = push(queue, StorageTier::others, 3), other_range = push(queue, StorageTier::others, 4);
+	std::vector<uint64_t> pieces;  // of which request each was
 	for (int i = 0; i < 7; i++) {
-		n = s.next(t, t);
-		if (!n->begun)
-			s.begin(n->id, 20);
-		turns.push_back(n->id);
-		t = s.piece(n->id, t).end;
+		const std::optional<StorageQueue::Next> next = queue.next(now, now);
+		CHECK(next);
+		if (!next->has_begun)
+			queue.begin(next->id, 20);
+		pieces.push_back(next->id);
+		now = queue.take_piece(next->id, now).ends_at;
 	}
-	CHECK(turns == std::vector<uint64_t>({ load, a, b, load, a, b, load }) && t == 80 && s.pending(load) &&
-		!s.pending(a) && !s.pending(b));
-	// s1 asked at 5, done at 14 for 4: 5 waited; o1 at 0, at 19 for 15: 4; w1 at 0, at 19 for none: 19
-	CHECK(q.counts().pieces == 3 && q.counts().waited_ns == 28);
+	CHECK(pieces == std::vector<uint64_t>({ load, range, other_range, load, range, other_range, load }));
+	CHECK(now == 80 && queue.is_pending(load) && !queue.is_pending(range) && !queue.is_pending(other_range));
+}
+
+// A request that may not start yet does not hold up one that may, however urgent it is. It starts when it may, or when
+// the storage is free, not when whoever runs the queue gets to it.
+TEST(storage_queue_starts_no_request_before_it_may_start)
+{
+	StorageQueue queue(10);
+	const uint64_t later = push(queue, StorageTier::step, 100), ready = push(queue, StorageTier::write, 50);
+	std::optional<StorageQueue::Next> next = queue.next(60, 19);
+	CHECK(next && next->id == ready && next->starts_at == 50);
+	CHECK(queue.next(60, 55)->starts_at == 55);
+	queue.cancel(ready);
+	next = queue.next(60, 19);
+	CHECK(next && next->id == later && next->starts_at == 100);
+	const uint64_t sooner = push(queue, StorageTier::write, 70);
+	next = queue.next(60, 19);
+	CHECK(next && next->id == sooner && next->starts_at == 70);
+}
+
+// The storage is busy until 20, and the step's read may start at 10: it may by the time that the storage is free.
+TEST(storage_queue_chooses_among_all_that_may_start_when_the_storage_is_free)
+{
+	StorageQueue queue(10);
+	push(queue, StorageTier::write, 0);
+	const uint64_t of_step = push(queue, StorageTier::step, 10);
+	const std::optional<StorageQueue::Next> next = queue.next(5, 20);
+	CHECK(next && next->id == of_step && next->starts_at == 20);
+}
+
+TEST(storage_queue_does_nothing_more_of_a_cancelled_request)
+{
+	StorageQueue queue(10);
+	const uint64_t kept = push(queue, StorageTier::write, 0), cancelled = push(queue, StorageTier::step, 0);
+	CHECK(next_at(queue, 0) == cancelled);
+	queue.cancel(cancelled);
+	CHECK(!queue.is_pending(cancelled) && next_at(queue, 0) == kept);
+	queue.begin(cancelled, 10);  // as when it is cancelled between next and begin
+	CHECK(next_at(queue, 0) == kept);
+	queue.clear();
+	CHECK(!queue.is_pending(kept) && !queue.next(0, 0));
+}
+
+// The read for another node takes 15 ns from 0 and ends at 19. The step's read takes 4 from 5 and ends at 14. The write
+// takes no time from 0 and ends at 19, and a piece of no time is not counted.
+TEST(storage_queue_counts_how_long_requests_waited_for_one_another)
+{
+	StorageQueue queue(10);
+	const uint64_t write = push(queue, StorageTier::write, 0), for_other = push(queue, StorageTier::others, 0);
+	queue.begin(for_other, 15);
+	queue.take_piece(for_other, 0);
+	const uint64_t of_step = push(queue, StorageTier::step, 5);
+	queue.begin(of_step, 4);
+	queue.take_piece(of_step, 10);
+	queue.take_piece(for_other, 14);
+	queue.begin(write, 0);
+	const StorageQueue::Piece piece = queue.take_piece(write, 19);
+	CHECK(piece.ends_at == 19 && piece.is_last && !queue.next(19, 19));
+	CHECK(queue.counts().pieces == 3 && queue.counts().waited_ns == 4 + 5 + 19);
+}
+
+// A spec with no rate cuts nothing: a request is one piece.
+TEST(storage_queue_of_a_storage_without_a_rate_cuts_no_request)
+{
+	StorageQueue queue(storage_piece_ns(StorageSpec{ .latency_ms = 0.5 }));
+	const uint64_t request = push(queue, StorageTier::write, 0);
+	queue.begin(request, 1000000000);
+	const StorageQueue::Piece piece = queue.take_piece(request, 0);
+	CHECK(piece.ends_at == 1000000000 && piece.is_last);
 }

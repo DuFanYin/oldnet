@@ -350,7 +350,7 @@ TEST(simulated_cluster_keeps_the_max_of_names_a_node_asked_for)
 TEST(simulated_cluster_keeps_the_max_of_unwritten_steps_of_a_node)
 {
 	SimulateOptions options = asked("kill:4@10", false);
-	options.device.storage.mbs = 1;
+	options.device.storage.rate_mbs = 1;
 	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
 	MaxSeen seen(*cluster);
 	cluster->watcher = &seen;

@@ -1,71 +1,63 @@
-// Tests of a dilated run's clock (device/clock.h).
-#include <atomic>
-#include <condition_variable>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <fstream>
-#include <functional>
-#include <memory>
-#include <mutex>
-#include <netinet/in.h>
-#include <string>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <thread>
-#include <unistd.h>
-#include <vector>
-
+// Tests of a slowed-down run's clock (device/clock.h).
 #include "device/clock.h"
-#include "gguf.h"
-#include "model/model.h"
-#include "protocol/base/reduce.h"
-#include "runtime/endpoint.h"
-#include "runtime/log.h"
-#include "runtime/net.h"
-#include "runtime/node/budget.h"
-#include "runtime/node/cpu_turns.h"
-#include "runtime/node/disk_storage.h"
-#include "runtime/run_plan.h"
+
+#include <cstdint>
+
+#include "runtime/loop.h"
+#include "tests/check.h"
 #include "tests/runtime/harness.h"
 
 using namespace device;
-using namespace model;
-using namespace protocol;
 using namespace runtime;
 
-// A dilated run's clock (device/clock.h, RunClock), d = 2: the device's runs half as fast as the host's from the run's
-// origin; a wait of the device's time takes twice as long on the host, a sleep and the loop's alike; the plan's
-// dilation line needs log_t0
-TEST(dilated_clock)
+namespace {
+
+// The clock at this slowdown from now on, until the end of the test.
+struct SlowedClock {
+	explicit SlowedClock(double slowdown)
+		: origin_ns(host_ns())
+	{
+		slow_down(origin_ns, slowdown);
+	}
+	~SlowedClock() { slow_down(0, 1); }
+	const uint64_t origin_ns;
+};
+
+constexpr uint64_t ms = 1000000;
+
+}  // namespace
+
+// The two clocks agree at the origin, and before it one lags as it does after it.
+TEST(clock_of_a_run_at_half_speed_takes_two_of_the_hosts_ns_for_one)
 {
-	struct Undilate {
-		~Undilate() { dilate(0, 1); }
-	} undo;
-	const uint64_t h0 = host_ns();
-	dilate(h0, 2);
-	CHECK(device_at(h0) == h0 && host_at(h0 + 1000000) == h0 + 2000000 && device_at(h0 + 2000000) == h0 + 1000000);
-	CHECK(host_span(10000000) == 20000000 && device_span(20000000) == 10000000);
-	CHECK(host_ms(200) == 400 && host_ms(-1) == -1 && host_ms(0) == 0);
-	uint64_t s0 = host_ns(), d0 = device_ns();
-	sleep_ns(20000000);  // the device's 20 ms: the host's 40
-	CHECK(host_ns() - s0 >= 40000000 && device_ns() - d0 >= 20000000 && host_ns() - s0 < 1000000000);
+	const SlowedClock clock(2);
+	const uint64_t origin = clock.origin_ns;
+	CHECK(device_at(origin) == origin && host_at(origin) == origin);
+	CHECK(host_at(origin + ms) == origin + 2 * ms && device_at(origin + 2 * ms) == origin + ms);
+	CHECK(host_at(origin - ms) == origin - 2 * ms && device_at(origin - 2 * ms) == origin - ms);
+	CHECK(host_span(10 * ms) == 20 * ms && host_span(-10 * (int64_t)ms) == -20 * (int64_t)ms);
+}
+
+// Exact also for a time that a double does not hold to the ns.
+TEST(clock_of_a_run_at_full_speed_is_the_hosts)
+{
+	const uint64_t time = (1ull << 60) + 1;
+	CHECK(device_at(time) == time && host_at(time) == time && host_span((int64_t)time) == (int64_t)time);
+}
+
+TEST(clock_makes_a_sleep_and_a_loops_wait_as_long_as_the_device_would)
+{
+	const SlowedClock clock(2);
+	uint64_t host_began = host_ns(), device_began = device_ns();
+	sleep_ns(20 * ms);
+	CHECK(host_ns() - host_began >= 40 * ms && device_ns() - device_began >= 20 * ms);
 	Loop loop;
-	uint64_t woke = 0;
-	s0 = host_ns();
-	d0 = device_ns();
-	loop.at(d0 + 20000000, [&] {  // a time of the device's clock
-		woke = host_ns();
+	uint64_t woke_at = 0;  // the host's time
+	host_began = host_ns();
+	device_began = device_ns();
+	loop.at(device_began + 20 * ms, [&] {
+		woke_at = host_ns();
 		loop.stop();
 	});
-	loop.run(10000000000ULL, [] {});
-	CHECK(woke >= s0 + 40000000 && woke < s0 + 1000000000);
-	dilate(0, 1);
-	const std::string p = plan_with("log_t0 5\ndilation 2\n");
-	const RunPlan r = read_plan(p);
-	unlink(p.c_str());
-	CHECK(r.dilation == 2 && r.log_t0 == 5);
-	CHECK(plan_refused(plan_with("dilation 2\n")));  // no origin
-	CHECK(plan_refused(plan_with("log_t0 5\ndilation 0.5\n")));
-	CHECK(!plan_refused(plan_with("dilation 1\n")));
+	CHECK(run_to_stop(loop) && woke_at >= host_began + 40 * ms);
 }

@@ -102,7 +102,7 @@ struct SimulatedDevice {
 	// Charges the protocol's own work. Returns when it is done.
 	uint64_t charge_instructions(uint64_t instructions)
 	{
-		const uint64_t ns = spec.core.of(instructions);
+		const uint64_t ns = spec.core.ns_of(instructions);
 		meter.charged_ns += ns;
 		return charge_core(ns);
 	}

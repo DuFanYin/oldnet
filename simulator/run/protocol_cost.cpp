@@ -19,9 +19,9 @@ constexpr const char *input_names[kinds] = { "message", "piece", "bulk piece", "
 
 }  // namespace
 
-device::Line max_input_work_line(const SimulatedDevice &device)
+common::Line max_input_work_line(const SimulatedDevice &device)
 {
-	device::Line line("counts inputs");
+	common::Line line("counts inputs");
 	uint64_t max_instructions = 0;
 	for (int kind = 0; kind < kinds; kind++) {
 		std::string name = input_names[kind];
@@ -30,7 +30,7 @@ device::Line max_input_work_line(const SimulatedDevice &device)
 		line.put(name, instructions);
 		max_instructions = std::max(max_instructions, instructions);
 	}
-	return line.put("core_ns", device.spec.core.of(max_instructions));
+	return line.put("core_ns", device.spec.core.ns_of(max_instructions));
 }
 
 // ---- the whole run

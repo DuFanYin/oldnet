@@ -47,7 +47,7 @@ TEST(compute_device_takes_the_storages_time_for_a_read)
 	SmallDevice small(Weights(), spec, { {}, made_up_ops({}) });
 	EmulatedComputeDevice &device = small.device;
 	const PadCounts &counts = device.counts();
-	const uint64_t want = spec.storage.ns(17, 3328);  // a decode step's rows on shard 0 of 14 x 16
+	const uint64_t want = spec.storage.duration_ns(17, 3328);  // a decode step's rows on shard 0 of 14 x 16
 	CHECK(tests::is_once_undisturbed([&] {
 		const uint64_t began_at = device_ns();
 		device.begin_step();
@@ -74,7 +74,7 @@ TEST(compute_device_takes_the_storages_time_for_a_read_on_the_hosts_own_cpu)
 {
 	const DeviceSpec spec = duo_storage();
 	SmallDevice small(Weights(), spec, {});
-	const uint64_t want = spec.storage.ns(17, 3328);
+	const uint64_t want = spec.storage.duration_ns(17, 3328);
 	small.device.begin_step();
 	uint64_t t = device_ns();
 	small.device.read_storage(reads(17, 3328));
@@ -99,7 +99,8 @@ TEST(compute_device_waits_for_a_read_ahead_where_it_is_used)
 	SmallDevice small(Weights(), spec, { {}, made_up_ops({}) });
 	EmulatedComputeDevice &device = small.device;
 	const PadCounts &counts = device.counts();
-	const uint64_t few = spec.storage.ns(17, 3328), many = spec.storage.ns(136, 26624);  // 14 x 16's
+	const uint64_t few = spec.storage.duration_ns(17, 3328),
+		       many = spec.storage.duration_ns(136, 26624);  // 14 x 16's
 	CHECK(few < 15000000 && many > 60000000);
 	const uint64_t began_at = device_ns();
 	device.begin_step();
@@ -122,7 +123,7 @@ TEST(compute_device_waits_for_a_read_ahead_on_the_hosts_own_cpu)
 {
 	const DeviceSpec spec = duo_storage();
 	SmallDevice small(Weights(), spec, {});
-	const uint64_t want = spec.storage.ns(17, 3328);
+	const uint64_t want = spec.storage.duration_ns(17, 3328);
 	CHECK(tests::is_once_undisturbed([&] {
 		small.device.begin_step();
 		const uint64_t t = device_ns();
@@ -307,7 +308,8 @@ TEST(compute_device_charges_a_product_by_its_measured_cost)
 	SmallDevice small(weights, spec, { costs, made_up_ops({}) });
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
-	const uint64_t want = (uint64_t)((1 + spec.ops) * costs.dense_product_ns(kind, (double)ggml_nbytes(matrix), 8));
+	const uint64_t want = (uint64_t)((1 + spec.extra_ns_per_op_ns) *
+		costs.dense_product_ns(kind, (double)ggml_nbytes(matrix), 8));
 	std::vector<uint64_t> device_times;
 	std::vector<char> junk(64 << 20);
 	for (int i = 0; i < 6; i++) {
@@ -359,7 +361,7 @@ TEST(compute_device_charges_a_product_of_experts_by_its_shape)
 	small.device.begin_step();
 	small.device.compute(backend, graph, 3);
 	const double expert_bytes = (double)(ggml_nbytes(experts) / 4);
-	const uint64_t want = (uint64_t)((1 + spec.ops) *
+	const uint64_t want = (uint64_t)((1 + spec.extra_ns_per_op_ns) *
 		(expert_bytes * (costs.byte_ns_of(kind, 3) + costs.byte_ns_of(kind, 2) + costs.byte_ns_of(kind, 1)) +
 			costs.fixed_ns_of_experts(kind, false, 2, 3)));  // a row a token
 	CHECK(trace.size() == 1 && trace[0].is_product && trace[0].bytes == 3 * expert_bytes &&
@@ -403,7 +405,8 @@ TEST(compute_device_charges_a_product_by_the_table_given)
 	small.device.trace = &trace;
 	small.device.begin_step();
 	small.device.compute(backend, graph, 3);
-	const uint64_t want = (uint64_t)((1 + spec.ops) * ((double)ggml_nbytes(matrix) * 0.125 + 3000));  // 3 columns
+	const uint64_t want =
+		(uint64_t)((1 + spec.extra_ns_per_op_ns) * ((double)ggml_nbytes(matrix) * 0.125 + 3000));  // 3 columns
 	CHECK(trace.size() == 1 && trace[0].is_product && trace[0].compute_ns == want &&
 		trace[0].device_ns == 300 + want);
 	CHECK_THROWS(small.device.check_costs(8, 8), std::runtime_error);  // steps of 8 tokens, a table of 4
@@ -470,7 +473,8 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 			}
 			const double instruction_ns = op.op == GGML_OP_ADD ? 0.5 : op.op == GGML_OP_UNARY ? 2 : 0.25;
 			const double host_ns = instruction_ns * (double)(op.instructions - 40);
-			CHECK(op.instructions > 40 && op.compute_ns == (uint64_t)(host_ns + spec.ops * host_ns) &&
+			CHECK(op.instructions > 40 &&
+				op.compute_ns == (uint64_t)(host_ns + spec.extra_ns_per_op_ns * host_ns) &&
 				op.device_ns == 300 + op.compute_ns);
 		}
 		return instructions;

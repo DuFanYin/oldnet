@@ -9,7 +9,7 @@ where it is kept beside this repository, the same as cited.tsv.
 
 The write-up is any Markdown under the main checkout that marks a number as cited: 6.51<!--token_time.default_k1_s-->,
 the mark, which does not show, right behind the number; where a value has several, which of them:
-<!--churn.pace_h#2-->. The number is the cited one to the digits it is written with. It is no part of this repository:
+<!--churn.pace_half_tenth_hundredth_800_h#2-->. The number is the cited one to the digits it is written with. It is no part of this repository:
 where there is none, none is looked at. An archive's numbers are as they were.
 
 Run from anywhere inside the container, the build made (build/ at the root, or $OLDNET_BUILD).

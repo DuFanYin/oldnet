@@ -18,7 +18,7 @@ inline planning::ModelData make_made_up_data(int layer_count, unsigned seed)
 		item.read = item.held / 2 + (seed >> 20) % 3;
 		item.kv_cache = (seed >> 24) % 2;
 		item.load_read = (seed >> 26) % 3;
-		item.allreduces.assign(layer == 1 ? 3 : 2, planning::ModelData::AllreduceBytes{ 0, 4 });
+		item.allreduces.assign(layer == 1 ? 3 : 2, protocol::AllreduceBytes{ 0, 4 });
 	}
 	data.tokens = 2;
 	data.graph_meta = 11;
@@ -54,7 +54,7 @@ inline planning::ModelData make_made_up_data(int layer_count, unsigned seed)
 inline planning::Speeds slow_speeds()
 {
 	planning::Speeds speeds;
-	speeds.net.delay_ms = 3;
+	speeds.network.delay_ms = 3;
 	speeds.memory_gbs = 1e-6;
 	return speeds;
 }

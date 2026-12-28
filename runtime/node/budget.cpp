@@ -18,11 +18,6 @@ namespace runtime {
 
 namespace {
 
-AllreduceBytes bytes_of(const AllreduceSpec &allreduce)
-{
-	return { (size_t)allreduce.own * sizeof(float), (size_t)allreduce.added * sizeof(float) };
-}
-
 // The model's shape at one stage of a budget.
 ModelShape::StageShape stage_shape(
 	const Hparams &hparams, const planning::ModelData &data, const ModelBudget &budget, int P, int stage)
@@ -32,9 +27,9 @@ ModelShape::StageShape stage_shape(
 	const StagePlan plan = stage_plan(hparams, P, stages.splits, first, end - 1, true);
 	ModelShape::StageShape shape;
 	for (const AllreduceSpec &allreduce : plan.allreduces)
-		shape.allreduces.push_back(bytes_of(allreduce));
+		shape.allreduces.push_back(bytes_per_token(allreduce));
 	if (plan.handoff)
-		shape.handoff = bytes_of(*plan.handoff);
+		shape.handoff = bytes_per_token(*plan.handoff);
 	shape.output_bytes_per_token = stage + 1 < stages.G() ? data.hand_token : data.embd_token;
 	const bool reads_ple =
 		std::ranges::any_of(hparams.ple_layers, [&](int64_t layer) { return layer >= first && layer < end; });
@@ -50,7 +45,7 @@ ModelBudget layout_budget(const GgufModel &gguf, const Layout &layout, const dev
 	const Settings &settings, int64_t graph_cap, const device::Devices &devices, const Stages *given)
 {
 	ModelBudget budget;
-	budget.splits = choose_splits(gguf, layout.P, Speeds{ network, devices.nominal().memory_gbs });
+	budget.splits = choose_splits(gguf, layout.P, planning::Speeds{ network, devices.nominal().memory_gbs });
 	const planning::ModelData data =
 		model_costs(gguf, layout.P, layout.S, settings.n_ctx, settings.chunk_len, budget.splits);
 	const uint64_t max_graph_bytes = graph_cap < 0 ? default_graph_cap
@@ -70,17 +65,12 @@ ModelBudget layout_budget(const GgufModel &gguf, const Layout &layout, const dev
 ModelBudget plan_budget(const GgufModel &gguf, const RunPlan &plan)
 {
 	if (plan.division.empty())
-		return layout_budget(gguf, plan.layout, plan.net, plan.set, plan.graph_cap, plan.devices);
+		return layout_budget(gguf, plan.layout, plan.network, plan.settings, plan.graph_cap, plan.devices);
 	Hparams hparams;
 	hparams.load(gguf);
-	if (plan.division.back() >= hparams.n_layer)
-		throw std::runtime_error(std::format(
-			"plan: a division of {} layers: first layers below {}", hparams.n_layer, hparams.n_layer));
 	Stages given;
-	given.first = plan.division;
-	given.first.insert(given.first.begin(), 0);
-	given.first.push_back(hparams.n_layer);
-	return layout_budget(gguf, plan.layout, plan.net, plan.set, plan.graph_cap, plan.devices, &given);
+	given.first = planning::make_division(plan.division, hparams.n_layer);
+	return layout_budget(gguf, plan.layout, plan.network, plan.settings, plan.graph_cap, plan.devices, &given);
 }
 
 ModelBudget plan_budget(const RunPlan &plan)

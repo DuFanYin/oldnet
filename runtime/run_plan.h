@@ -3,7 +3,9 @@
 // datagrams (endpoint.h).
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "device/devices.h"
@@ -46,9 +48,9 @@ struct RunPlan {
 
 	// link_up_mbit <x>, link_down_mbit <x>, link_delay_ms <x>, link_jitter_ms <x>, link_loss <x>: device/network.h
 	// says what each is, and its default. What a datagram costs a core is the nominal device's `core` line
-	device::NetworkSpec net;
+	device::NetworkSpec network;
 	// set <name> <value>, n_ctx <n> (protocol/base/settings.h). The times that no line sets follow from the network
-	protocol::Settings set;
+	protocol::Settings settings;
 
 	// The devices that the nodes stand for (device/spec.h). These lines say the nominal one. `device <name> <one of
 	// these lines>` says what a kind of that name has other than it, a line each, anywhere in the plan.
@@ -81,6 +83,10 @@ struct RunPlan {
 
 // Throws a runtime_error that says what is wrong with the plan.
 RunPlan read_plan(const std::string &path);
+
+// The first layers of the stages after the first, as a `division` line gives them: "F1,F2,..", each at least 1, rising.
+// Nothing if the text is not that.
+std::optional<std::vector<int>> parse_division(std::string_view text);
 
 // The lines of a plan that say this device and the default network. experiments/run copies them into a plan (model-info
 // --device). host_ghz: the clock that the run's host cores hold, which its CPU is slowed against (0: the one that the

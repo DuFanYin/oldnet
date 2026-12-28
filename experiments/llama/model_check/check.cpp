@@ -287,8 +287,8 @@ bool check_layerwise(const CheckOptions &o)
 namespace {
 
 // P threads of one process as the nodes of a split layer: each puts its partial sum, all wait, each makes the value
-// of the partial sums as the nodes do (protocol/base/reduce.h's reduce_floats: their own in rank order, the rest added
-// in rank order), all wait again (so no partial sum is overwritten while being read)
+// of the partial sums as the nodes do (protocol::sum_partial_sums: their own in rank order, the rest added in rank
+// order), all wait again (so no partial sum is overwritten while being read)
 struct LocalSum {
 	int P;
 	std::vector<std::vector<float>> partial;

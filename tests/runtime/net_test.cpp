@@ -19,8 +19,10 @@
 #include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
 #include "tests/runtime/harness.h"
+#include "tests/waiting.h"
 
 using namespace planning;
+using tests::wait_until;
 
 namespace {
 
@@ -48,6 +50,17 @@ struct Socket {
 	const int fd;
 	~Socket() { close(fd); }
 };
+
+// The next datagram of a socket, waited for.
+UdpReadResult read_next(const Socket &socket)
+{
+	UdpReadResult read;
+	CHECK(wait_until([&] {
+		read = read_udp(socket.fd);
+		return !read.is_empty;
+	}));
+	return read;
+}
 
 }  // namespace
 
@@ -82,11 +95,13 @@ TEST(net_gives_a_socket_the_buffers_that_were_counted)
 	const sockaddr_in to = make_socket_address(loopback, port).value();
 	for (int k = 0; k < pieces_in + messages; k++)
 		CHECK(send_udp(sender.fd, to, numbered(1, max_datagram_bytes)) == 0);
-	device::sleep_ns(50000000);
 	int kept = 0;
-	while (!read_udp(receiver.fd).is_empty)
-		kept++;
-	CHECK(kept == pieces_in + messages);
+	CHECK(wait_until([&] {
+		while (!read_udp(receiver.fd).is_empty)
+			kept++;
+		return kept == pieces_in + messages;
+	}),
+		std::format("{} kept", kept));
 }
 
 // A buffer that the host does not give (it is over the host's limit, and the process may not force it) is refused by
@@ -106,26 +121,25 @@ TEST(net_refuses_a_buffer_over_the_hosts_limit_or_the_devices)
 		(is_receive ? large.in : large.out) = 4 * (is_receive ? rmem : wmem);
 		const std::string why = host_buffers_refusal(large);
 		CHECK(may_force ? why.empty() : names(why, is_receive ? "net.core.rmem_max" : "net.core.wmem_max"));
-		large.max = { 2 * rmem - 1, 2 * wmem - 1 };
+		large.limits = { 2 * rmem - 1, 2 * wmem - 1 };
 		CHECK(names(host_buffers_refusal(large),
 			is_receive ? "the device's net.core.rmem_max" : "the device's net.core.wmem_max"));
 		CHECK(buffers_refusal(large) == host_buffers_refusal(large));
 	}
 	UdpBuffers limited = buffers;
-	limited.max = { buffers.in / 2, buffers.out / 2 };  // the bytes that are asked for, just allowed
+	limited.limits = { buffers.in / 2, buffers.out / 2 };  // the bytes that are asked for, just allowed
 	CHECK(buffers_refusal(limited).empty() && host_buffers_refusal(limited).empty());
-	limited.max.rmem--;
+	limited.limits.max_receive_bytes--;
 	CHECK(names(buffers_refusal(limited),
 		std::format("receive buffer asks {} bytes, more than the device's net.core.rmem_max, {}",
 			buffers.in / 2, buffers.in / 2 - 1)
 			.c_str()));
-	limited.max = { buffers.in / 2, buffers.out / 2 - 1 };
+	limited.limits = { buffers.in / 2, buffers.out / 2 - 1 };
 	CHECK(names(buffers_refusal(limited), "send buffer"));
 }
 
 // A read of an empty socket says so. One that finds a datagram longer than the protocol's gives none, and does not call
-// the socket empty: the next one is still there. A datagram has the time when it reached the socket if the kernel was
-// asked to stamp it, however late it is read.
+// the socket empty: the next one is still there.
 TEST(net_read_tells_an_empty_socket_from_a_datagram_that_is_lost)
 {
 	const UdpBuffers buffers = buffers_of_a_node();
@@ -135,20 +149,28 @@ TEST(net_read_tells_an_empty_socket_from_a_datagram_that_is_lost)
 	CHECK(read_udp(receiver.fd).is_empty);
 	send_udp(sender.fd, to, numbered(1, max_datagram_bytes + 1));
 	send_udp(sender.fd, to, numbered(2, max_datagram_bytes));
-	const UdpReadResult longer = read_udp(receiver.fd), longest = read_udp(receiver.fd);
+	const UdpReadResult longer = read_next(receiver), longest = read_next(receiver);
 	CHECK(!longer.is_empty && !longer.datagram);
 	CHECK(!longest.is_empty && longest.datagram && intact(longest.datagram->bytes, 2, max_datagram_bytes));
 	CHECK(ntohs(longest.datagram->from.sin_port) == from_port && longest.datagram->arrived_at == 0);
 	CHECK(read_udp(receiver.fd).is_empty);
+}
 
+// If the kernel was asked to stamp a socket's datagrams, each has the time when it reached the socket, and not the
+// later one when it was read. The kernel does not begin at once, so datagrams are sent until one has its time.
+TEST(net_tells_when_a_datagram_reached_a_socket_that_is_stamped)
+{
+	const UdpBuffers buffers = buffers_of_a_node();
+	const int port = free_port();
+	const Socket receiver{ bind_udp(loopback, port, buffers) }, sender{ bind_udp(loopback, free_port(), buffers) };
+	const sockaddr_in to = make_socket_address(loopback, port).value();
 	stamp_arrivals(receiver.fd);
-	device::sleep_ns(50000000);  // the kernel's stamping is not on at once
-	const uint64_t before = device::device_ns();
-	send_udp(sender.fd, to, numbered(3, 10));
-	const uint64_t after = device::device_ns();
-	device::sleep_ns(20000000);
-	const UdpReadResult late = read_udp(receiver.fd);
-	// (two clocks are read one after the other to tell the time of the stamp: it may be some microseconds off)
-	CHECK(late.datagram && late.datagram->arrived_at + 5000000 > before &&
-		late.datagram->arrived_at < after + 5000000);
+	CHECK(wait_until([&] {
+		const uint64_t before = device::device_ns();
+		CHECK(send_udp(sender.fd, to, numbered(3, 10)) == 0);
+		const uint64_t after = device::device_ns();
+		const UdpReadResult read = read_next(receiver);
+		CHECK(read.datagram && read.datagram->arrived_at >= before);
+		return read.datagram->arrived_at <= after;
+	}));
 }

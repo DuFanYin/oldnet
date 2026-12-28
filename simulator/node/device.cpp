@@ -68,7 +68,7 @@ void SimulatedDevice::on_callback(uint64_t at_life, uint32_t slot)
 uint64_t SimulatedDevice::request_storage(StorageTier tier, std::function<uint64_t()> start, std::function<void()> done)
 {
 	const uint64_t id = storage_.push((int)tier, takes_turns(tier), env.queue.now);
-	if (!spec.storage.on()) {
+	if (!spec.storage.takes_time()) {
 		storage_.cancel(id);
 		call_after(0, [start = std::move(start), done = std::move(done)] {
 			start();
@@ -103,19 +103,19 @@ void SimulatedDevice::storage_next()
 	const std::optional<device::StorageQueue::Next> next = storage_.next(env.queue.now, storage_free_at_);
 	if (!next)
 		return;
-	if (next->at > env.queue.now) {
-		wake_storage_at(next->at);
+	if (next->starts_at > env.queue.now) {
+		wake_storage_at(next->starts_at);
 		return;
 	}
 	StorageCalls &calls = storage_calls_[next->id];
-	if (!next->begun)
+	if (!next->has_begun)
 		storage_.begin(next->id, calls.start ? calls.start() : 0);
 	const uint64_t waited_before = storage_.counts().waited_ns;
-	const device::StorageQueue::Piece piece = storage_.piece(next->id, next->at);
+	const device::StorageQueue::Piece piece = storage_.take_piece(next->id, next->starts_at);
 	storage_wait_ns += storage_.counts().waited_ns - waited_before;
-	storage_free_at_ = piece.end;
+	storage_free_at_ = piece.ends_at;
 	std::function<void()> done;  // empty: more pieces follow
-	if (piece.last) {
+	if (piece.is_last) {
 		done = std::move(calls.done);
 		storage_calls_.erase(next->id);
 	}
@@ -127,7 +127,7 @@ void SimulatedDevice::storage_next()
 		storage_next();
 	};
 	// The storage goes on while the process is stopped. A piece that ended meanwhile is done at once.
-	const uint64_t left = piece.end > env.queue.now ? piece.end - env.queue.now : 0;
+	const uint64_t left = piece.ends_at > env.queue.now ? piece.ends_at - env.queue.now : 0;
 	call_after(left, std::move(piece_ended));
 }
 
@@ -210,7 +210,7 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 	case WorkMeter::Input::piece:
 	case WorkMeter::Input::bulk_piece: {
 		// The kernel's work on the datagram.
-		charge_core(spec.core.in);
+		charge_core(spec.core.datagram_in_ns);
 		charge_instructions(work);
 		env.record.mix_into_hash(
 			(uint64_t)id << 32 ^ (uint64_t)(uint32_t)input.from << 8 ^ input.datagram.size());
@@ -269,7 +269,7 @@ uint64_t SimulatedDevice::charge_send(ModelOnLayout::DatagramContent content)
 		charge_instructions(env.config.model.input_instructions.sent_piece);
 		meter.record_piece_sent();
 	}
-	return charge_core(spec.core.out);
+	return charge_core(spec.core.datagram_out_ns);
 }
 
 void SimulatedDevice::reset_core()

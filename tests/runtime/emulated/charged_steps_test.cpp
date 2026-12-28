@@ -141,7 +141,8 @@ TEST(runner_gives_nothing_before_the_device_made_it)
 		run_steps(model, cpu, host, plain, hidden, 3);
 
 		DeviceSpec device = duo();
-		device.ops = 300;  // so slow that the host's overhead an op of so small a model is nothing beside it
+		device.extra_ns_per_op_ns =
+			300;  // so slow that the host's overhead an op of so small a model is nothing beside it
 		ChargedRunner charged(model, cpu, device, hidden);
 		Runner &runner = charged.runner;
 		charged.small.device.trace = &timed.ops;
@@ -157,7 +158,8 @@ TEST(runner_gives_nothing_before_the_device_made_it)
 			retire(1000000);
 			return (uint64_t)0;
 		});
-		CHECK(device_ns() - began_at >= (uint64_t)(device.sw * charged.costs.others.outside_ns * 1e6));
+		CHECK(device_ns() - began_at >=
+			(uint64_t)(device.extra_ns_per_other_ns * charged.costs.others.outside_ns * 1e6));
 	}
 }
 
@@ -244,7 +246,7 @@ TEST(runner_charges_a_step_the_same_if_it_lets_the_cpu_go_mid_graph)
 	}
 	// Charged again, the ops or the other step's work would add at least this much to the work between graphs.
 	const double other_ns = (double)((uint64_t)other.times * AlwaysWanted::instructions) *
-		charged.costs.others.outside_ns * spec.sw;
+		charged.costs.others.outside_ns * spec.extra_ns_per_other_ns;
 	const double charged_again = std::min((double)ops_ns, other_ns);
 	CHECK((double)shared.work_between_graphs < (double)alone.work_between_graphs + charged_again / 2,
 		std::format(
@@ -289,8 +291,8 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 	Runner host(model, cpu.backend);
 	const Ran plain = run(host, false);
 	DeviceSpec emulated = duo(), storage_alone;
-	emulated.storage = storage_alone.storage = StorageSpec{ .ms = 100 };  // far longer than a step computes
-	const uint64_t read_ns = storage_alone.storage.ns(1, 0);
+	emulated.storage = storage_alone.storage = StorageSpec{ .latency_ms = 100 };  // far longer than a step computes
+	const uint64_t read_ns = storage_alone.storage.duration_ns(1, 0);
 	// Returns whether each step came to its rows before the storage had read them.
 	const auto check = [&](Runner &runner) {
 		const Ran ahead = run(runner, true);

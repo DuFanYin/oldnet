@@ -44,7 +44,7 @@ TEST(storage_keeps_the_logged_values_it_has_written)
 	const auto sim = build(options, 1);
 	SimulatedNode &node = sim->nodes[0];
 	FakeStorage &storage = node.storage;
-	CHECK(options.device.storage.mbs == 20 && options.device.storage.ms == 0.5);
+	CHECK(options.device.storage.rate_mbs == 20 && options.device.storage.latency_ms == 0.5);
 	const RequestId request{ 77, 1 };
 	const LogId id{ request, 0 };
 	const ValueName output = stage_output_name(request, 0, 0), sum = sum_name(request, 0, 1, 0);
@@ -199,7 +199,7 @@ TEST(storage_takes_turns_between_a_load_and_a_read_for_another_node)
 	CHECK(node.compute.is_loading);
 	uint64_t read_at = 0;
 	const uint64_t asked_at = sim->env.queue.now;
-	node.device.request_storage(StorageTier::others, [&] { return options.device.storage.ns(1, 1 << 20); },
+	node.device.request_storage(StorageTier::others, [&] { return options.device.storage.duration_ns(1, 1 << 20); },
 		[&] { read_at = sim->env.queue.now; });
 	sim->run_until(started_at + s_to_ns(30), [&] { return !node.compute.is_loading; });
 	CHECK(read_at > asked_at + ms_to_ns(52) && read_at < asked_at + ms_to_ns(160),

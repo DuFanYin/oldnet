@@ -153,7 +153,7 @@ private:
 	// An event: what the compute side was given for a step is not what the step takes.
 	template <class... A> void log_wrong(std::format_string<A...> format, A &&...args)
 	{
-		log_own(device::Line("wrong").put("text", std::format(format, std::forward<A>(args)...)).str());
+		log_own(common::Line("wrong").put("text", std::format(format, std::forward<A>(args)...)).str());
 	}
 
 	const RunPlan &plan_;

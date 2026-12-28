@@ -19,7 +19,9 @@ TEST(device_charges_a_datagram_by_what_it_carries)
 {
 	SimulateOptions options;
 	options.G = 2, options.P = 1, options.requests = 0;
-	options.device.core = { .in = 1000, .out = 70, .instruction_ps = 1000 };  // 1 ns an instruction
+	options.device.core = {
+		.datagram_in_ns = 1000, .datagram_out_ns = 70, .instruction_ps = 1000
+	};  // 1 ns an instruction
 	options.config.model.input_instructions = { .message = 500000,
 		.tick = 10,
 		.answer = 20,
@@ -52,7 +54,7 @@ TEST(device_charges_a_datagram_by_what_it_carries)
 			receiving(weights) == 1000 + 3000 && receiving(tables) == 1000 + 3000,
 		std::format("{} {} {} {}", receiving(says), receiving(value), receiving(weights), receiving(tables)));
 	CHECK(sending(says) == 70 && sending(value) == 70 + 200 && sending(weights) == 70 + 200);
-	CHECK(devices_of(options).nominal().core.message_in() == 1000 + 500000);
+	CHECK(devices_of(options).nominal().core.message_in_ns() == 1000 + 500000);
 }
 
 // Work that the core is charged during a step makes the step end that much later. With one shard a stage a step waits

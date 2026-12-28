@@ -72,8 +72,8 @@ std::string set_buffer(int socket, const BufferKind &kind, int64_t bytes, int64_
 
 std::string set_buffers(int socket, const planning::UdpBuffers &buffers)
 {
-	const std::string why = set_buffer(socket, receive_buffer, buffers.in, buffers.max.rmem);
-	return !why.empty() ? why : set_buffer(socket, send_buffer, buffers.out, buffers.max.wmem);
+	const std::string why = set_buffer(socket, receive_buffer, buffers.in, buffers.limits.max_receive_bytes);
+	return !why.empty() ? why : set_buffer(socket, send_buffer, buffers.out, buffers.limits.max_send_bytes);
 }
 
 int64_t ns_of(const timespec &time) { return (int64_t)time.tv_sec * 1000000000 + time.tv_nsec; }

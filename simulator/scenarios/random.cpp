@@ -412,7 +412,7 @@ void SwitchDraw::draw_switches()
 	set("late-cb", options_.config.bugs.dropped_step_answer_rate, dropped_step_answer);
 	set("cb-ms", options_.config.model.max_callback_delay_ms, cb_ms);
 	// A node's 200 MiB. Not with chunks of 64 tokens: such a step takes more.
-	set("mem-mb", options_.device.memory, has_memory_bound && !base_.has_long_chunks ? 200u << 20 : 0);
+	set("mem-mb", options_.device.memory_bytes, has_memory_bound && !base_.has_long_chunks ? 200u << 20 : 0);
 	set("burst-ms", options_.network.burst_ms, burst_ms);
 }
 
@@ -422,7 +422,7 @@ void SwitchDraw::draw_storage()
 {
 	Rng storage = source(0x7374);
 	if (const double mbs = draw_switch(storage, 0.3, 0.2, 5); mbs > 0)
-		set("storage-mbs", options_.device.storage.mbs, mbs);
+		set("storage-mbs", options_.device.storage.rate_mbs, mbs);
 }
 
 // --hard: every seed loses 5% of the IP packets. --chunks without it: half the seeds lose 0.5 to 3%.
@@ -497,9 +497,9 @@ void RunTotals::add(const SimulateOptions &base, const SimulateOptions &options,
 	runs_with_["dup"] += options.network.duplicate_rate > 0;
 	runs_with_["late"] += options.network.late_rate > 0;
 	runs_with_["late-cb"] += options.config.bugs.dropped_step_answer_rate > 0;
-	runs_with_["mem-mb"] += options.device.memory > 0;
+	runs_with_["mem-mb"] += options.device.memory_bytes > 0;
 	runs_with_["burst"] += options.network.loss > 0 && options.network.burst_ms > 0;
-	runs_with_["storage-mbs"] += options.device.storage.mbs != base.device.storage.mbs;
+	runs_with_["storage-mbs"] += options.device.storage.rate_mbs != base.device.storage.rate_mbs;
 	runs_with_["loss"] += options.network.loss > 0;
 	runs_with_["own-bytes"] += options.config.model.own_bytes_per_token > 0;
 	runs_++;

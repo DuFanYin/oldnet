@@ -15,11 +15,11 @@ def device_lines(device, host_ghz=None, core=True):
     return {line.split()[0]: line for line in said}
 
 
-def kinds_said(said, N):
-    """The kinds of device --kind says of a run of N nodes, checked where the simulation's are (device/kinds.h):
+def parse_kinds(given, N):
+    """The kinds of device that these --kind give a run of N nodes, checked where the simulation's are (device/kinds.h):
     [(name, its nodes, {what it has other than the nominal device: how much})]. ValueError, with what is wrong."""
     kinds = []
-    for line in model_info("--kinds", str(N), *said) if said else []:
+    for line in model_info("--kinds", str(N), *given) if given else []:
         name, nodes, *has = line.split()
         kinds.append((name, tuple(map(int, nodes.split(","))),
                       {what: float(x) for what, x in zip(has[::2], has[1::2], strict=True)}))

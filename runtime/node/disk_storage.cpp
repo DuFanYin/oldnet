@@ -342,7 +342,7 @@ void DiskStorage::wipe_and_restart()
 {
 	if (is_to_be_emptied_.exchange(true))
 		return;
-	log_own(Line("restarts").put("emptied", 1).str());  // an event
+	log_own(common::Line("restarts").put("emptied", 1).str());  // an event
 	if (!replace_file(dir_ + "/emptied", {}))
 		throw std::runtime_error(std::format("cannot write {}/emptied", dir_));
 	hooks_.restart();

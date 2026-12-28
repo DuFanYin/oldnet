@@ -3,7 +3,7 @@
 // the seed, so the same seed gives the same run. An observer such as the oracle follows it through a ClusterWatcher and
 // changes nothing.
 //
-// The events it writes (RunRecord::write_event, device/line.h). As "run", what is done to the endpoints:
+// The events it writes (RunRecord::write_event, common/line.h). As "run", what is done to the endpoints:
 //   off         node | requester [, shard]   the power goes off (shard: the one the node was on)
 //   on          node, wiped                  a node is started again (wiped: with an emptied storage)
 //   stop        node | requester, frozen     its process stops running (frozen: its kernel too)

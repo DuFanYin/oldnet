@@ -28,9 +28,9 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 	options.extra_nodes = 1;
 	options.shards_per_node = 1;
 	// Without model data it is built, whatever the device's memory.
-	options.device.memory = 1000;
+	options.device.memory_bytes = 1000;
 	CHECK(build(options, 1)->env.settings.chunk_len == options.settings.chunk_len);
-	options.device.memory = 0;
+	options.device.memory_bytes = 0;
 	// A made-up model's data of this layout, which fits into the compute node's own memory. The settings are the
 	// options'.
 	planning::ModelData model_data = make_made_up_data(4, 7);
@@ -44,7 +44,7 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 	// needs the run is built, and with a byte less it is refused.
 	const Layout layout = make_block_layout(2, 2, 5, 1);
 	device::DeviceSpec device_spec = options.device;
-	device_spec.sock = device::compute_node.sock;
+	device_spec.socket_limits = device::compute_node.socket_limits;
 	device::NetworkSpec network = options.network;
 	network.core = device_spec.core;
 	const uint64_t graph_cap = (uint64_t)(device::compute_node.graph_cap_mib * 1048576);
@@ -54,19 +54,19 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 			.peak();
 	// The layers are divided to fit the memory given, so the peak for exactly that memory has to be approached.
 	for (int round = 0; round < 8; round++) {
-		device_spec.memory = peak;
+		device_spec.memory_bytes = peak;
 		peak = planning::layout_budget(
 			model_data, layout, network, settings, graph_cap, device::Devices(device_spec))
 			       .heaviest()
 			       .peak();
 	}
-	options.device.memory = peak;
+	options.device.memory_bytes = peak;
 	CHECK(build(options, 1)->env.settings.chunk_len == settings.chunk_len);
-	options.device.memory = peak - 1;
+	options.device.memory_bytes = peak - 1;
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
 	// One kind of device has a byte less than the heaviest node needs. Any node may come to be the heaviest, so the
 	// run is refused, and the reason names the nodes of that kind. With just enough it is built.
-	options.device.memory = peak + 1000;
+	options.device.memory_bytes = peak + 1000;
 	const auto small = [](uint64_t bytes) {
 		return std::format("small:3-4:mem-mb={:.17g}", (double)bytes / 1048576);
 	};
@@ -83,9 +83,9 @@ TEST(build_refuses_a_plan_that_does_not_fit)
 	CHECK(build(options, 1)->env.settings.chunk_len == settings.chunk_len);
 	options.kinds.clear();
 	// A plan that does not fit is refused, and so is data of another layout.
-	options.device.memory = 1000;
+	options.device.memory_bytes = 1000;
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
-	options.device.memory = 0;
+	options.device.memory_bytes = 0;
 	options.P = 1;
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
 }
@@ -258,17 +258,20 @@ TEST(build_gives_each_node_the_device_of_its_kind)
 		{ "--kind", "old:1,4-5:mem-gbs=0.25,storage-mbs=10", "--storage-ms", "2", "--slow", "7", "--mem-mb",
 			"200" }));
 	const device::Devices devices = devices_of(options);
-	CHECK(devices.kinds.size() == 3 && devices.at(0).memory_gbs == 0.5 && devices.at(0).storage.mbs == 20 &&
-		devices.at(0).storage.ms == 2);
+	CHECK(devices.kinds.size() == 3 && devices.at(0).memory_gbs == 0.5 && devices.at(0).storage.rate_mbs == 20 &&
+		devices.at(0).storage.latency_ms == 2);
 	for (int node : { 1, 4, 5 })
-		CHECK(devices.kinds[(size_t)devices.kind(node)].name == "old" && devices.at(node).storage.mbs == 10 &&
-			devices.at(node).storage.ms == 2 && devices.at(node).memory == 200ull << 20 &&
-			devices.slower(devices.kind(node)).reads == 2 && devices.slower(devices.kind(node)).ops == 1);
-	CHECK(devices.kinds[(size_t)devices.kind(7)].name == "slow" && devices.slower(devices.kind(7)).reads == 3 &&
-		devices.slower(devices.kind(7)).ops == 3 && devices.at(7).storage.mbs == 20 &&
-		devices.at(7).core.in == devices.at(0).core.in);
+		CHECK(devices.kinds[(size_t)devices.kind_or_nominal(node)].name == "old" &&
+			devices.at(node).storage.rate_mbs == 10 && devices.at(node).storage.latency_ms == 2 &&
+			devices.at(node).memory_bytes == 200ull << 20 &&
+			devices.slower(devices.kind_or_nominal(node)).reads == 2 &&
+			devices.slower(devices.kind_or_nominal(node)).ops == 1);
+	CHECK(devices.kinds[(size_t)devices.kind_or_nominal(7)].name == "slow" &&
+		devices.slower(devices.kind_or_nominal(7)).reads == 3 &&
+		devices.slower(devices.kind_or_nominal(7)).ops == 3 && devices.at(7).storage.rate_mbs == 20 &&
+		devices.at(7).core.datagram_in_ns == devices.at(0).core.datagram_in_ns);
 	for (int node : { 0, 2, 3, 6 })
-		CHECK(devices.kind(node) == 0);
+		CHECK(devices.kind_or_nominal(node) == 0);
 	CHECK(describe(options).find(" kind old:1,4-5:mem-gbs=0.25,storage-mbs=10") != std::string::npos,
 		describe(options));
 	// Building the run refuses what no run could use: a bad kind (device/kinds.h), a node of two kinds, a slow node

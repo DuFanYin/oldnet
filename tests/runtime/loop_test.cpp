@@ -7,7 +7,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <format>
+#include <semaphore>
 #include <string>
 #include <thread>
 #include <vector>
@@ -16,8 +19,10 @@
 #include "runtime/endpoint.h"
 #include "runtime/event_gate.h"
 #include "tests/runtime/harness.h"
+#include "tests/waiting.h"
 
 using namespace device;
+using tests::wait_until;
 
 constexpr uint64_t ms = 1000000;
 
@@ -51,7 +56,7 @@ TEST(loop_runs_calls_then_posts_then_signals_then_sockets)
 	sender.send(1, numbered(1, 10));
 	loop.post([&] { ran.push_back("post"); });
 	loop.at(device_ns(), [&] { ran.push_back("call"); });
-	CHECK(run_until(loop, 2, [&] { return ran.size() == 4; }));
+	CHECK(run_until(loop, [&] { return ran.size() == 4; }));
 	CHECK(ran == std::vector<std::string>({ "call", "post", "signal", "socket" }));
 }
 
@@ -74,28 +79,34 @@ TEST(loop_runs_each_call_at_its_time)
 	loop.at(start + 20 * ms, call(2));
 	loop.at(start + 10 * ms, call(1));
 	loop.at(start + 20 * ms, call(3));
-	loop.run(5000 * ms, [] {});
+	CHECK(run_to_stop(loop));
 	CHECK(ran == std::vector<int>({ 1, 2, 3 }));
-	CHECK(ran_at[0] >= start + 10 * ms && ran_at[1] >= start + 20 * ms && ran_at[2] < start + 1000 * ms);
+	CHECK(ran_at[0] >= start + 10 * ms && ran_at[1] >= start + 20 * ms);
 }
 
-// What another thread posts wakes the loop, and runs on the loop's thread.
+// What another thread posts wakes the loop, and runs on the loop's thread. It is so each time, whether the loop sleeps
+// already or is about to: here the other thread posts again as soon as what it posted has run.
 TEST(loop_wakes_for_what_another_thread_posts)
 {
+	constexpr int posts = 200;
 	Loop loop;
-	const uint64_t start = device_ns();
-	std::thread::id ran_on;
-	std::thread other([&] {
-		sleep_ns(20 * ms);
-		loop.post([&] {
-			ran_on = std::this_thread::get_id();
-			loop.stop();
-		});
+	int ran = 0;
+	bool on_loops_thread = true;
+	std::binary_semaphore has_run(0);
+	std::jthread other([&, loops_thread = std::this_thread::get_id()] {
+		for (int i = 0; i < posts; i++) {
+			loop.post([&, loops_thread] {
+				on_loops_thread = on_loops_thread && std::this_thread::get_id() == loops_thread;
+				if (++ran == posts)
+					loop.stop();
+				has_run.release();
+			});
+			if (!has_run.try_acquire_for(std::chrono::minutes(2)))
+				return;
+		}
 	});
-	loop.run(5000 * ms, [] {});
-	other.join();
-	CHECK(ran_on == std::this_thread::get_id());
-	CHECK(device_ns() - start >= 20 * ms && device_ns() - start < 1000 * ms);
+	CHECK(run_to_stop(loop), std::format("{} of {} ran", ran, posts));
+	CHECK(ran == posts && on_loops_thread);
 }
 
 // The loop ticks once a period until it is stopped, and stops in the tick that stops it.
@@ -111,8 +122,9 @@ TEST(loop_ticks_once_a_period_until_it_is_stopped)
 	CHECK(ticks == 5 && device_ns() - start >= 25 * ms);
 }
 
-// An endpoint reads at most max_reads_per_pass datagrams a pass. The rest of a longer burst is read in the next passes:
-// none stays in the socket, and they come in the order they were sent.
+// An endpoint reads at most max_reads_per_pass datagrams a pass, so what was posted does not wait for a whole burst.
+// The rest of a longer burst is read in the next passes: none stays in the socket, and they come in the order they were
+// sent.
 TEST(loop_reads_the_rest_of_a_burst_in_the_next_passes)
 {
 	Loop loop;
@@ -120,30 +132,38 @@ TEST(loop_reads_the_rest_of_a_burst_in_the_next_passes)
 	EventGate gate(loop);
 	Endpoint sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
 	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
-	int came = 0;
-	bool in_order = true, posted_between = false;
+	int came = 0, in_this_pass = 0, most_in_a_pass = 0;
+	bool in_order = true;
 	receiver.start([&](int, std::vector<char> &&bytes) {
-		in_order = in_order && intact(bytes, came, 10);
-		if (++came == Endpoint::max_reads_per_pass)
-			loop.post([&] { posted_between = came == Endpoint::max_reads_per_pass; });
+		in_order = in_order && intact(bytes, came++, 10);
+		if (in_this_pass++ == 0)
+			loop.post([&] {  // it runs in the next pass, before the sockets are read
+				most_in_a_pass = std::max(most_in_a_pass, in_this_pass);
+				in_this_pass = 0;
+			});
 	});
 	const int sent = Endpoint::max_reads_per_pass + 44;
 	for (int k = 0; k < sent; k++)
 		sender.send(1, numbered(k, 10));
 	CHECK(sender.counts().lost == 0);
-	CHECK(run_until(loop, 2, [&] { return came == sent; }), std::format("{} of {} came", came, sent));
-	CHECK(in_order && posted_between);  // what was posted did not wait for the whole burst
+	CHECK(run_until(loop, [&] { return came == sent; }), std::format("{} of {} came", came, sent));
+	run_passes(loop, 1);
+	CHECK(in_order && most_in_a_pass <= Endpoint::max_reads_per_pass, std::format("{} in a pass", most_in_a_pass));
 }
 
-// A gate that the test closes until a time. It counts how often it is looked at.
+// A gate that the test closes. While it is kept closed, each look at it finds that it opens 20 ms later. It counts the
+// looks.
 struct TimedGate final : EventGate {
 	using EventGate::EventGate;
-	uint64_t closed_until = 0;
+	bool is_kept_closed = false;
+	mutable uint64_t closed_until = 0;
 	mutable int looks = 0;
 	bool is_open() const override
 	{
 		looks++;
-		return device_ns() >= closed_until;
+		if (is_kept_closed)
+			closed_until = device_ns() + 20 * ms;
+		return !is_kept_closed && device_ns() >= closed_until;
 	}
 	uint64_t opens_at() const override { return closed_until; }
 };
@@ -165,20 +185,30 @@ TEST(loop_reads_what_came_while_the_gate_was_closed_once_it_opens)
 		in_order = in_order && intact(bytes, (int)came_at.size(), 10);
 		came_at.push_back(device_ns());
 		if (came_at.size() == 1)
-			gate.closed_until = device_ns() + 40 * ms;
+			gate.is_kept_closed = true;
+		if (came_at.size() == 5)
+			loop.stop();
 	});
 	sender.send(1, numbered(0, 10));
 	sender.send(1, numbered(1, 10));
-	const uint64_t start = device_ns();
-	bool was_closed = false;
-	for (int k = 2; k < 5; k++)
-		loop.at(start + (uint64_t)k * 5 * ms, [&, k] {
-			was_closed = !gate.is_open();
-			sender.send(1, numbered(k, 10));
-		});
-	CHECK(run_until(loop, 2, [&] { return came_at.size() == 5; }), std::format("{} of 5 came", came_at.size()));
-	CHECK(gate.looks < 50, std::format("{} looks", gate.looks));
-	CHECK(in_order && was_closed && came_at[1] >= gate.closed_until && came_at[4] < gate.closed_until + 1000 * ms);
+	CHECK(wait_until([&] {
+		run_passes(loop, 1);
+		return !came_at.empty();
+	}));
+	for (int k = 2; k < 5; k++) {  // each comes, and is told of, while the gate is closed
+		const int looks_before = gate.looks;
+		sender.send(1, numbered(k, 10));
+		CHECK(wait_until([&] {
+			run_passes(loop, 1);
+			return gate.looks > looks_before;
+		}));
+	}
+	CHECK(came_at.size() == 1);
+	gate.is_kept_closed = false;
+	gate.looks = 0;
+	CHECK(run_to_stop(loop), std::format("{} of 5 came", came_at.size()));
+	CHECK(in_order && came_at[1] >= gate.closed_until);
+	CHECK(gate.looks < 10, std::format("{} looks", gate.looks));  // one for each datagram, and one or two too early
 }
 
 // A socket that was read empty is read again as soon as something comes.
@@ -189,15 +219,15 @@ TEST(loop_reads_a_socket_again_when_something_comes_after_it_was_empty)
 	EventGate gate(loop);
 	Endpoint sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
 	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
-	std::vector<uint64_t> came_at;
+	int came = 0;
 	receiver.start([&](int, std::vector<char> &&) {
-		came_at.push_back(device_ns());
-		if (came_at.size() == 1)  // the socket is empty long before the next one is sent
-			loop.at(came_at[0] + 20 * ms, [&] { sender.send(1, numbered(1, 10)); });
+		if (++came == 3)
+			loop.stop();
+		else  // it runs in the next pass: in this one the socket is read until it is empty
+			loop.post([&] { sender.send(1, numbered(1, 10)); });
 	});
 	sender.send(1, numbered(0, 10));
-	CHECK(run_until(loop, 2, [&] { return came_at.size() == 2; }));
-	CHECK(came_at[1] >= came_at[0] + 20 * ms);
+	CHECK(run_to_stop(loop), std::format("{} of 3 came", came));
 }
 
 // Two connected sockets: what is written to one comes to the other, a message at a time.
@@ -239,16 +269,18 @@ TEST(loop_reads_a_half_read_socket_again_only_if_asked_and_when)
 		read_at.push_back(device_ns());
 		if (read_at.size() == 2) {
 			loop.read_again(sockets.near, again_at = device_ns() + 20 * ms);
-			loop.at(device_ns() + 5 * ms, [&] { sockets.write_one(); });
+			loop.post([&] { sockets.write_one(); });
 		}
 		if (read_at.size() == 3)
 			loop.stop();
 	});
-	CHECK(!run_until(loop, 0.02, [&] { return read_at.size() > 1; }));
+	run_passes(loop, 5);
+	CHECK(read_at.size() == 1);
 	sockets.write_one();
-	loop.run(5000 * ms, [&] { loop.stop(); });
-	CHECK(read_at.size() == 3 && read_at[2] >= again_at && read_at[2] < again_at + 1000 * ms);
-	CHECK(!run_until(loop, 0.02, [&] { return read_at.size() > 3; }));
+	CHECK(run_to_stop(loop));
+	CHECK(read_at.size() == 3 && read_at[2] >= again_at);
+	run_passes(loop, 5);
+	CHECK(read_at.size() == 3);
 }
 
 // A socket that is not watched any more is not read, though something came to it or it was to be read again.
@@ -262,11 +294,12 @@ TEST(loop_leaves_a_socket_that_is_not_watched_any_more)
 		reads++;
 		loop.read_again(sockets.near, 0);
 	});
-	CHECK(run_until(loop, 2, [&] { return reads > 2; }));  // again in each pass
+	CHECK(run_until(loop, [&] { return reads > 2; }));  // again in each pass
 	loop.unwatch(sockets.near);
 	const int before = reads;
 	sockets.write_one();
-	CHECK(!run_until(loop, 0.02, [&] { return reads > before; }));
+	run_passes(loop, 5);
+	CHECK(reads == before);
 	loop.watch(sockets.near, [&] { reads = -1; });  // as another socket of the same number
-	CHECK(run_until(loop, 2, [&] { return reads == -1; }));
+	CHECK(run_until(loop, [&] { return reads == -1; }));
 }

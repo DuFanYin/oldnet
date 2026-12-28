@@ -17,25 +17,25 @@ public:
 	const device::CoreCosts costs;
 
 	// Each is device::CoreTimeline's.
-	uint64_t add_high_work(uint64_t t, uint64_t w)
+	uint64_t add_high_work(uint64_t from, uint64_t work_ns)
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);
-		return core_.add_high_work(t, w);
+		return core_.add_high_work(from, work_ns);
 	}
 	uint64_t free_at() const
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);
 		return core_.free_at();
 	}
-	uint64_t low_work_end(uint64_t t, uint64_t w) const
+	uint64_t low_work_end(uint64_t from, uint64_t work_ns) const
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);
-		return core_.low_work_end(t, w);
+		return core_.low_work_end(from, work_ns);
 	}
-	void begin_low_work(uint64_t t)
+	void begin_low_work(uint64_t from)
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);
-		core_.begin_low_work(t);
+		core_.begin_low_work(from);
 	}
 	void end_low_work()
 	{

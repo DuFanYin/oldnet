@@ -489,7 +489,7 @@ def report_dir(d, out=None):
     d = Path(d).resolve()
     seen = load_seen(d)
     if seen is None:
-        sys.exit(f"{PROG}: --report {d}: not a run whose processes wrote events as they do now (device/line.h), and "
+        sys.exit(f"{PROG}: --report {d}: not a run whose processes wrote events as they do now (common/line.h), and "
                  f"one from before is not read: its report is the summary.txt it wrote")
     a = options(seen["argv"], checking=False)
     a.slept = seen["padding"] == "slept"

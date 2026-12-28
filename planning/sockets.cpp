@@ -38,10 +38,10 @@ std::string buffer_refusal(const char *what, int64_t asked, int64_t limit, const
 
 std::string buffers_refusal(const UdpBuffers &buffers)
 {
-	const device::SocketLimits &limits = buffers.max;
-	for (const std::string &why :
-		{ buffer_refusal("a UDP socket's receive buffer", buffers.in / 2, limits.rmem, "rmem_max"),
-			buffer_refusal("a UDP socket's send buffer", buffers.out / 2, limits.wmem, "wmem_max") })
+	const device::SocketLimits &limits = buffers.limits;
+	for (const std::string &why : { buffer_refusal("a UDP socket's receive buffer", buffers.in / 2,
+						limits.max_receive_bytes, "rmem_max"),
+		     buffer_refusal("a UDP socket's send buffer", buffers.out / 2, limits.max_send_bytes, "wmem_max") })
 		if (!why.empty())
 			return why;
 	return "";

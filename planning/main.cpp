@@ -124,8 +124,8 @@ try {
 	}
 	if (nodes_per_shard < 1 || extra_nodes < 0 || shards_per_node < 1)
 		usage("--replication at least 1, --extra-nodes at least 0, --shards-per-node at least 1");
-	device.memory = (uint64_t)((mem_mib >= 0 ? mem_mib : compute_node.memory_mib) * 1048576);
-	device.sock = compute_node.sock;
+	device.memory_bytes = (uint64_t)((mem_mib >= 0 ? mem_mib : compute_node.memory_mib) * 1048576);
+	device.socket_limits = compute_node.socket_limits;
 	device::NetworkSpec network;
 	network.core = device.core;
 	set_from_network(settings, network);

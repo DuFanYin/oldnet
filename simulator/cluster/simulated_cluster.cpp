@@ -47,7 +47,7 @@ SimulatedCluster::SimulatedCluster(const Layout &layout, const Settings &setting
 	for (int node = 0; node < N; node++)
 		env.queue.call_at(rng_start.next() % starts_within, [this, node] { start_at_drawn_time(node); });
 	env.queue.call_at(s_to_ns(1), [this] { on_second(); });
-	const auto has_memory_bound = [](const SimulatedNode &node) { return node.device.spec.memory > 0; };
+	const auto has_memory_bound = [](const SimulatedNode &node) { return node.device.spec.memory_bytes > 0; };
 	if (std::any_of(nodes.begin(), nodes.end(), has_memory_bound))
 		env.queue.call_at(memory_looked_at_every, [this] { check_memory(); });
 }
@@ -119,7 +119,7 @@ void SimulatedCluster::start_request(int request_index)
 	const uint32_t used =
 		asked_before ? requests[(size_t)requester.current_request_index].process->highest_used_number() : 0;
 	requester.current_request_index = request_index;
-	device::Line line("request");
+	common::Line line("request");
 	line.put("requester", requester.endpoint)
 		.put("tokens", request.process->request().n_gen)
 		.put("prompt", request.process->request().prompt.size());
@@ -253,7 +253,7 @@ void SimulatedCluster::check_memory()
 		for (const auto &[run, kv_cache] : node.compute.kv_caches)
 			memory_mb += model.compute_graph_mb + model.kv_cache_kb * kv_cache.position_count / 1024;
 		max_memory_mb = std::max(max_memory_mb, memory_mb);
-		const uint64_t max_bytes = node.device.spec.memory;
+		const uint64_t max_bytes = node.device.spec.memory_bytes;
 		if (max_bytes > 0 && memory_mb > (double)max_bytes / mib) {
 			over_memory_events.push_back(
 				std::format("at {:.3f} node {}: out of memory ({:.1f} MiB, a step of {} tokens)",
@@ -290,7 +290,7 @@ void SimulatedCluster::start_node(int node)
 	size_t values = 0;
 	for (const StoredLog &log : logs)
 		values += log.names.size();
-	device::Line line("start");
+	common::Line line("start");
 	line.put("incarnation", device.incarnation).put("logs", logs.size()).put("values", values);
 	env.record.write_event(endpoint_label(node), line);
 	before_[(size_t)node] = device.node->state();
@@ -325,14 +325,14 @@ void SimulatedCluster::write_node_events(int node_id, const NodeState &before, c
 		return;
 	const std::string node = endpoint_label(node_id);
 	for (const NodeEvent &event : events_between(before, now))
-		env.record.write_event(node, device::Line(event));
+		env.record.write_event(node, common::Line(event));
 }
 
 // The same as a `wipe` fault that ends at once.
 void SimulatedCluster::wipe_and_restart(int node)
 {
 	self_emptied_storage_count++;
-	env.record.write_event(endpoint_label(node), device::Line("restarts").put("emptied", 1));
+	env.record.write_event(endpoint_label(node), common::Line("restarts").put("emptied", 1));
 	power_off_to_restart(node);
 	wipe_storage(node);
 	restart_wiped(node);
@@ -417,10 +417,10 @@ void SimulatedCluster::deliver_to_requester(int endpoint, int from, std::vector<
 	const size_t all = (size_t)process.request().n_gen;
 	for (size_t token = before + 1; token <= now; token++)
 		env.record.write_event(endpoint_label(endpoint),
-			device::Line("token").put("requester", endpoint).put("request", id.number).put("n", token));
+			common::Line("token").put("requester", endpoint).put("request", id.number).put("n", token));
 	if (before < all && now >= all)
 		env.record.write_event(endpoint_label(endpoint),
-			device::Line("done").put("requester", endpoint).put("request", id.number).put("tokens", now));
+			common::Line("done").put("requester", endpoint).put("request", id.number).put("tokens", now));
 	moments.record_tokens(before, now, all);
 }
 
@@ -436,7 +436,7 @@ void SimulatedCluster::power_off(int endpoint)
 		const int shard = node.device.node ? node.device.node->current_shard() : no_shard;
 		node.power_off();
 		network.drop_unsent(endpoint);
-		env.record.write_event("run", device::Line("off").put("node", endpoint).put("shard", shard));
+		env.record.write_event("run", common::Line("off").put("node", endpoint).put("shard", shard));
 		return;
 	}
 	SimulatedRequester &stopped = requester(endpoint);
@@ -444,7 +444,7 @@ void SimulatedCluster::power_off(int endpoint)
 		return;
 	stopped.power_off();
 	network.drop_unsent(endpoint);
-	env.record.write_event("run", device::Line("off").put("requester", endpoint));
+	env.record.write_event("run", common::Line("off").put("requester", endpoint));
 	if (stopped.current_request_index >= 0)
 		schedule_request_after(stopped.current_request_index);
 	start_held_requests(stopped);
@@ -472,7 +472,7 @@ void SimulatedCluster::restart_node(int node, bool is_wiped)
 	if (device.power != Power::off)
 		return;
 	device.will_restart = false;
-	env.record.write_event("run", device::Line("on").put("node", node).put("wiped", is_wiped));
+	env.record.write_event("run", common::Line("on").put("node", node).put("wiped", is_wiped));
 	start_node(node);
 }
 
@@ -486,7 +486,7 @@ void SimulatedCluster::stop(int endpoint)
 	if (stopped.power != Power::up)
 		return;
 	stopped.stop();
-	env.record.write_event("run", device::Line("stop").put("requester", endpoint).put("frozen", false));
+	env.record.write_event("run", common::Line("stop").put("requester", endpoint).put("frozen", false));
 }
 
 void SimulatedCluster::freeze(int node) { stop_node(node, true); }
@@ -501,7 +501,7 @@ void SimulatedCluster::stop_node(int node, bool is_frozen)
 	else
 		stopped.stop();
 	stopped_at[(size_t)node] = env.queue.now;
-	env.record.write_event("run", device::Line("stop").put("node", node).put("frozen", is_frozen));
+	env.record.write_event("run", common::Line("stop").put("node", node).put("frozen", is_frozen));
 }
 
 // What arrived in the meantime is delivered again here. So it counts twice in delivered_count, and a requester's is
@@ -512,14 +512,14 @@ void SimulatedCluster::resume(int endpoint)
 		SimulatedNode &node = nodes[(size_t)endpoint];
 		if (node.device.power != Power::stopped)
 			return;
-		env.record.write_event("run", device::Line("cont").put("node", endpoint));
+		env.record.write_event("run", common::Line("cont").put("node", endpoint));
 		node.resume(*this);
 		return;
 	}
 	SimulatedRequester &resumed = requester(endpoint);
 	if (resumed.power != Power::stopped)
 		return;
-	env.record.write_event("run", device::Line("cont").put("requester", endpoint));
+	env.record.write_event("run", common::Line("cont").put("requester", endpoint));
 	resumed.resume(*this);
 	start_held_requests(resumed);
 }
@@ -527,26 +527,26 @@ void SimulatedCluster::resume(int endpoint)
 void SimulatedCluster::corrupt_node(int node)
 {
 	nodes[(size_t)node].compute.corrupt_kv_caches();
-	env.record.write_event("run", device::Line("corrupt").put("node", node));
+	env.record.write_event("run", common::Line("corrupt").put("node", node));
 }
 
 void SimulatedCluster::hang_node(int node)
 {
 	nodes[(size_t)node].compute.is_hung = true;
-	env.record.write_event("run", device::Line("hang").put("node", node));
+	env.record.write_event("run", common::Line("hang").put("node", node));
 }
 
 void SimulatedCluster::forget_logs(int node)
 {
 	nodes[(size_t)node].storage.lose_logs();
-	env.record.write_event("run", device::Line("forget").put("node", node));
+	env.record.write_event("run", common::Line("forget").put("node", node));
 }
 
 int SimulatedCluster::add_cut(
 	const std::set<int> &first_side, const std::set<int> &second_side, const CutOptions &options)
 {
 	const int id = network.add_cut(first_side, second_side, options);
-	device::Line line("cut");
+	common::Line line("cut");
 	line.put("id", id).put("a", first_side).put("b", second_side);
 	line.put("oneway", options.is_oneway && !second_side.empty()).put("for_good", options.is_permanent);
 	env.record.write_event("run", line);
@@ -556,7 +556,7 @@ int SimulatedCluster::add_cut(
 void SimulatedCluster::remove_cut(int id)
 {
 	network.remove_cut(id);
-	env.record.write_event("run", device::Line("heal").put("id", id));
+	env.record.write_event("run", common::Line("heal").put("id", id));
 }
 
 // ---- whether a request can still be computed

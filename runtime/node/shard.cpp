@@ -229,7 +229,7 @@ ShardSlot::RowsSource ShardSlot::rows_source(const LoadRequest &request) const
 void ShardSlot::log_loaded(const LoadRequest &request, uint64_t began_at)
 {
 	static constexpr const char *source_names[] = { "nowhere", "here", "remote" };
-	hooks_.log(Line("loaded")
+	hooks_.log(common::Line("loaded")
 			.put("shard", request.shard)
 			.put("first", spec_.first)
 			.put("last", spec_.last)

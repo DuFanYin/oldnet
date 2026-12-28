@@ -14,88 +14,93 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <utility>
 
 #include "device/spec.h"
 
 namespace device {
 
-// The most one request to the storage carries: Linux's SD host driver (sdhci) caps a request at 512 KiB.
-inline constexpr uint64_t storage_request = 512 << 10;
+// The most that one request to the storage carries: Linux's SD host driver (sdhci) caps a request at 512 KiB.
+inline constexpr uint64_t max_storage_request_bytes = 512 << 10;
 
-// the longest piece of a read or write: the largest request at the storage's rate (0: no rate, not cut)
-inline uint64_t storage_piece_ns(const StorageSpec &s) { return s.ns(0, storage_request); }
+// How long the longest piece of a read or a write lasts: the largest request, at the storage's rate (0: the storage has
+// no rate, and nothing is cut).
+inline uint64_t storage_piece_ns(const StorageSpec &spec) { return spec.duration_ns(0, max_storage_request_bytes); }
 
 class StorageQueue {
 public:
-	explicit StorageQueue(uint64_t piece_ns)
-		: piece_(piece_ns)
+	explicit StorageQueue(uint64_t max_piece_ns)
+		: max_piece_ns_(max_piece_ns)
 	{
 	}
 
 	// Adds a request that may start at `from`: an asker's time may run ahead of the clock. Returns the request's
-	// number. How long it takes is said when it first has the storage (begin).
+	// id. How long it takes is said when it first has the storage (begin).
 	uint64_t push(int priority, bool takes_turns, uint64_t from)
 	{
-		reqs_[++last_] = Request{ priority, takes_turns, from, turns_++ };
-		return last_;
+		requests_[++last_id_] = Request{ priority, takes_turns, from, next_turn_++ };
+		return last_id_;
 	}
-	void cancel(uint64_t id) { reqs_.erase(id); }  // nothing more of it (a piece under way ends)
-	void clear() { reqs_.clear(); }                // ... of any
-	bool pending(uint64_t id) const { return reqs_.count(id) > 0; }
+	// Nothing more of the request is done, or of any request. A piece that is under way ends.
+	void cancel(uint64_t id) { requests_.erase(id); }
+	void clear() { requests_.clear(); }
+	bool is_pending(uint64_t id) const { return requests_.contains(id); }
 
-	// What goes next at `now`, the storage free from `free`: of those that may start by now, the one of the
-	// lowest priority number whose turn it is; else the one that may start first. at: when its piece starts, once
-	// the storage is free and it may (the device's time, not when its executor gets to it). begun: it has had a
-	// piece. None: nothing is asked
+	// The piece that goes next.
 	struct Next {
-		uint64_t id = 0, at = 0;
-		bool begun = false;
+		uint64_t id = 0;  // its request
+		// Once the storage is free and the request may start. It is the device's time, not the time when what
+		// runs the queue gets to it.
+		uint64_t starts_at = 0;
+		bool has_begun = false;  // its request has had a piece
 	};
-	std::optional<Next> next(uint64_t now, uint64_t free) const
+	// What goes next at `now`, when the storage is free from `free_from` on. If any request may start by then, it
+	// is the one of the lowest priority number whose turn it is. Else it is the one that may start first. None:
+	// nothing is asked.
+	std::optional<Next> next(uint64_t now, uint64_t free_from) const
 	{
-		const std::pair<const uint64_t, Request> *may = nullptr, *later = nullptr;
-		for (const auto &e : reqs_)
-			if (e.second.from <= std::max(now, free)) {
-				if (!may ||
-					std::pair(e.second.priority, e.second.turn) <
-						std::pair(may->second.priority, may->second.turn))
-					may = &e;
-			} else if (!later || e.second.from < later->second.from)
-				later = &e;
-		const auto *r = may ? may : later;
-		if (!r)
+		std::optional<uint64_t> ready, later;  // ids
+		for (const auto &[id, request] : requests_)
+			if (request.from <= std::max(now, free_from)) {
+				if (!ready || request.goes_before(requests_.at(*ready)))
+					ready = id;
+			} else if (!later || request.from < requests_.at(*later).from)
+				later = id;
+		const std::optional<uint64_t> chosen = ready ? ready : later;
+		if (!chosen)
 			return std::nullopt;
-		return Next{ r->first, std::max(free, r->second.from), r->second.begun };
+		const Request &request = requests_.at(*chosen);
+		return Next{ *chosen, std::max(free_from, request.from), request.has_begun };
 	}
-	// request id has the storage: ns of its time in all
-	void begin(uint64_t id, uint64_t ns)
+	// The request has the storage for the first time. total_ns: how much of its time it takes in all.
+	void begin(uint64_t id, uint64_t total_ns)
 	{
-		if (auto it = reqs_.find(id); it != reqs_.end()) {
-			it->second.begun = true;
-			it->second.left = it->second.all = ns;
+		if (const auto request = requests_.find(id); request != requests_.end()) {
+			request->second.has_begun = true;
+			request->second.left_ns = request->second.total_ns = total_ns;
 		}
 	}
-	// its next piece, from t: when it ends; last: the request is done with it, and goes
 	struct Piece {
-		uint64_t end = 0;
-		bool last = false;
+		uint64_t ends_at = 0;
+		bool is_last = false;  // the request is done with it, and is no longer in the queue
 	};
-	Piece piece(uint64_t id, uint64_t t)
+	// Takes the request's next piece, which starts at `from`.
+	Piece take_piece(uint64_t id, uint64_t from)
 	{
-		Request &r = reqs_.at(id);
-		const uint64_t p = piece_ ? std::min(r.left, piece_) : r.left;
-		r.left -= p;
-		if (r.takes_turns)
-			r.turn = turns_++;  // the others of its priority have one each before its next
-		counts_.pieces += p > 0;
-		const Piece out{ t + p, r.left == 0 };
-		if (out.last) {
-			counts_.waited_ns += out.end - std::min(out.end, r.from + r.all);
-			reqs_.erase(id);
+		Request &request = requests_.at(id);
+		const uint64_t piece_ns = max_piece_ns_ ? std::min(request.left_ns, max_piece_ns_) : request.left_ns;
+		request.left_ns -= piece_ns;
+		if (request.takes_turns)
+			request.turn = next_turn_++;  // the others of its priority have one each before its next
+		counts_.pieces += piece_ns > 0;
+		const Piece piece{ from + piece_ns, request.left_ns == 0 };
+		if (piece.is_last) {
+			counts_.waited_ns += piece.ends_at - std::min(piece.ends_at, request.from + request.total_ns);
+			requests_.erase(id);
 		}
-		return out;
+		return piece;
 	}
-	// its pieces so far, and the ns the requests waited for others'
+	// How many pieces there were, and how many ns the requests waited for one another's.
 	struct Counts {
 		uint64_t pieces = 0, waited_ns = 0;
 	};
@@ -106,13 +111,17 @@ private:
 		int priority = 0;
 		bool takes_turns = false;
 		uint64_t from = 0;
-		uint64_t turn = 0;  // the least of its priority is next
-		uint64_t left = 0, all = 0;
-		bool begun = false;
+		uint64_t turn = 0;  // of one priority, the lowest is next
+		uint64_t left_ns = 0, total_ns = 0;
+		bool has_begun = false;
+		bool goes_before(const Request &other) const
+		{
+			return std::pair(priority, turn) < std::pair(other.priority, other.turn);
+		}
 	};
-	uint64_t piece_;
-	uint64_t last_ = 0, turns_ = 0;
-	std::map<uint64_t, Request> reqs_;  // by number
+	const uint64_t max_piece_ns_;
+	uint64_t last_id_ = 0, next_turn_ = 0;
+	std::map<uint64_t, Request> requests_;  // by id
 	Counts counts_;
 };
 

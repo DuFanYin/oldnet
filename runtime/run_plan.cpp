@@ -136,15 +136,15 @@ void PlanReader::read_line(const std::string &line)
 		if (!(words >> plan_.n_vocab) || plan_.n_vocab < 1)
 			refuse_line("vocab <how many tokens the model has>", line);
 	} else if (name == "link_up_mbit")
-		words >> plan_.net.up_mbit;
+		words >> plan_.network.up_mbit;
 	else if (name == "link_down_mbit")
-		words >> plan_.net.down_mbit;
+		words >> plan_.network.down_mbit;
 	else if (name == "link_delay_ms")
-		words >> plan_.net.delay_ms;
+		words >> plan_.network.delay_ms;
 	else if (name == "link_jitter_ms")
-		words >> plan_.net.jitter_ms;
+		words >> plan_.network.jitter_ms;
 	else if (name == "link_loss")
-		words >> plan_.net.loss;
+		words >> plan_.network.loss;
 	else if (name == "set") {
 		auto &[setting, value] = settings_.emplace_back();
 		words >> setting >> value;
@@ -168,7 +168,7 @@ void PlanReader::read_line(const std::string &line)
 	else if (name == "division") {
 		std::string text;
 		words >> text;
-		const std::optional<std::vector<int>> first_layers = parse_rising(text, 1);
+		const std::optional<std::vector<int>> first_layers = parse_division(text);
 		if (!first_layers || !plan_.division.empty())
 			refuse_line("division <first layers of stages 1 to G - 1, rising>, once", line);
 		plan_.division = *first_layers;
@@ -189,30 +189,31 @@ bool PlanReader::read_device_line(const std::string &line, device::DeviceSpec &s
 	std::string name;
 	words >> name;
 	if (name == "pad") {
-		if (!read_to_end(words, spec.ops, spec.sw, spec.memory_gbs))
+		if (!read_to_end(words, spec.extra_ns_per_op_ns, spec.extra_ns_per_other_ns, spec.memory_gbs))
 			refuse_line("pad <ops> <sw> <GB/s>", line);
 	} else if (name == "cache_kib") {
 		double kib = 0;
 		words >> kib;
-		spec.cache = kib > 0 ? (size_t)(kib * 1024) : 0;
+		spec.cache_bytes = kib > 0 ? (size_t)(kib * 1024) : 0;
 	} else if (name == "core") {
-		if (!read_to_end(words, spec.core.in, spec.core.out, spec.core.instruction_ps,
+		if (!read_to_end(words, spec.core.datagram_in_ns, spec.core.datagram_out_ns, spec.core.instruction_ps,
 			    spec.core.message_instructions))
 			refuse_line("core <in ns> <out ns> <instruction ps> <message instructions>", line);
 	} else if (name == "storage_mbs")
-		words >> spec.storage.mbs;
+		words >> spec.storage.rate_mbs;
 	else if (name == "storage_ms")
-		words >> spec.storage.ms;
+		words >> spec.storage.latency_ms;
 	else if (name == "storage_gb")
-		words >> spec.storage.gb;
+		words >> spec.storage.size_gb;
 	else if (name == "memory") {
 		double mib = 0;
 		words >> mib;
 		if (!(mib > 0) || mib > 1e9)
 			refuse_line("memory <MiB>", line);
-		spec.memory = (uint64_t)(mib * 1048576);
+		spec.memory_bytes = (uint64_t)(mib * 1048576);
 	} else if (name == "socket_max") {
-		if (!read_to_end(words, spec.sock.rmem, spec.sock.wmem) || spec.sock.rmem <= 0 || spec.sock.wmem <= 0)
+		if (!read_to_end(words, spec.socket_limits.max_receive_bytes, spec.socket_limits.max_send_bytes) ||
+			spec.socket_limits.max_receive_bytes <= 0 || spec.socket_limits.max_send_bytes <= 0)
 			refuse_line("socket_max <rmem_max> <wmem_max>, bytes, each above 0", line);
 	} else
 		return false;
@@ -291,7 +292,7 @@ void PlanReader::check() const
 		refuse(std::format("tables of stage {}: the layout has {} stages", table_stages_->back(), G_));
 	if (!stages_.empty() && stages_.rbegin()->first >= G_)
 		refuse(std::format("a stage line of stage {}: the layout has {} stages", stages_.rbegin()->first, G_));
-	const device::NetworkSpec &network = plan_.net;
+	const device::NetworkSpec &network = plan_.network;
 	if (!(network.up_mbit > 0) || !(network.down_mbit > 0))
 		refuse("link_up_mbit and link_down_mbit above 0");
 	if (!(network.delay_ms >= 0) || !(network.jitter_ms >= 0) || !(network.loss >= 0 && network.loss < 1))
@@ -303,13 +304,13 @@ void PlanReader::check() const
 // A device's numbers are the plan's to say (device_lines). None is assumed here.
 void PlanReader::check_device(const device::DeviceSpec &spec) const
 {
-	if (spec.padded() && plan_.threads > 1)
+	if (spec.is_cpu_emulated() && plan_.threads > 1)
 		refuse("padding counts one thread's CPU: threads 1 with a pad line");
-	if (spec.padded() && !(spec.cache > 0 && spec.memory_gbs > 0))
+	if (spec.is_cpu_emulated() && !(spec.cache_bytes > 0 && spec.memory_gbs > 0))
 		refuse("a pad line needs the device's bandwidth and cache_kib (each above 0)");
-	if (spec.core.on() && !spec.padded())
+	if (spec.core.is_charged() && !spec.is_cpu_emulated())
 		refuse("a core line needs a pad line (the device's compute waits behind its core's high work)");
-	if (spec.storage.mbs < 0 || spec.storage.ms < 0 || spec.storage.gb < 0)
+	if (spec.storage.rate_mbs < 0 || spec.storage.latency_ms < 0 || spec.storage.size_gb < 0)
 		refuse("storage_mbs, storage_ms and storage_gb 0 or more");
 }
 
@@ -324,12 +325,12 @@ void PlanReader::fill_in()
 	plan_.shape = ModelShape(G_);
 	for (auto &[stage, shape] : stages_)
 		plan_.shape.stages[(size_t)stage] = std::move(shape);
-	plan_.net.core = plan_.devices.nominal().core;
+	plan_.network.core = plan_.devices.nominal().core;
 	// The times that follow from the network come before the settings, which may say one of them otherwise.
-	plan_.set.n_ctx = n_ctx_;
-	set_from_network(plan_.set, plan_.net);
+	plan_.settings.n_ctx = n_ctx_;
+	set_from_network(plan_.settings, plan_.network);
 	for (const auto &[setting, value] : settings_)
-		if (!set_setting(plan_.set, setting, value))
+		if (!set_setting(plan_.settings, setting, value))
 			refuse(std::format("no setting {}, or {} is not a value of it", setting, value));
 }
 
@@ -375,6 +376,8 @@ int64_t host_socket_limit(const char *name)
 
 RunPlan read_plan(const std::string &path) { return PlanReader(path).read(); }
 
+std::optional<std::vector<int>> parse_division(std::string_view text) { return parse_rising(text, 1); }
+
 bool RunPlan::has_tokens(const std::vector<int32_t> &tokens) const
 {
 	return std::ranges::all_of(
@@ -384,25 +387,25 @@ bool RunPlan::has_tokens(const std::vector<int32_t> &tokens) const
 std::vector<std::string> device_lines(const device::DeviceFacts &facts, double host_ghz, bool is_core_charged)
 {
 	std::vector<std::string> lines;
-	if (facts.emulated()) {
+	if (facts.is_cpu_emulated()) {
 		// how many ns more each ns of the host's work takes on the device
 		const double ghz = host_ghz > 0 ? host_ghz : device::core_measured.host_ghz;
 		lines.push_back(std::format("pad {:g} {:g} {:g}", std::max(0.0, ghz / facts.ops_ghz - 1),
-			std::max(0.0, ghz / facts.sw_ghz - 1), facts.memory_gbs));
+			std::max(0.0, ghz / facts.other_ghz - 1), facts.memory_gbs));
 		lines.push_back(std::format("cache_kib {}", facts.cache_kib));
 		if (is_core_charged) {
 			const device::CoreCosts core = device::core_costs(facts);
-			lines.push_back(std::format(
-				"core {} {} {} {}", core.in, core.out, core.instruction_ps, core.message_instructions));
+			lines.push_back(std::format("core {} {} {} {}", core.datagram_in_ns, core.datagram_out_ns,
+				core.instruction_ps, core.message_instructions));
 		}
 	}
-	lines.push_back(std::format("storage_mbs {:g}", facts.storage.mbs));
-	lines.push_back(std::format("storage_ms {:g}", facts.storage.ms));
-	lines.push_back(std::format("storage_gb {:g}", facts.storage.gb));
-	const device::SocketLimits sockets = facts.sock.said()
-		? facts.sock
+	lines.push_back(std::format("storage_mbs {:g}", facts.storage.rate_mbs));
+	lines.push_back(std::format("storage_ms {:g}", facts.storage.latency_ms));
+	lines.push_back(std::format("storage_gb {:g}", facts.storage.size_gb));
+	const device::SocketLimits sockets = facts.socket_limits.is_said()
+		? facts.socket_limits
 		: device::SocketLimits{ host_socket_limit("rmem_max"), host_socket_limit("wmem_max") };
-	lines.push_back(std::format("socket_max {} {}", sockets.rmem, sockets.wmem));
+	lines.push_back(std::format("socket_max {} {}", sockets.max_receive_bytes, sockets.max_send_bytes));
 	lines.push_back(std::format("memory {:g}", facts.memory_mib));
 	lines.push_back(
 		facts.graph_cap_mib < 0 ? "graph_cap none" : std::format("graph_cap {:g}", facts.graph_cap_mib));

@@ -2,14 +2,14 @@
 // after its time and whose it is:
 //
 //       12.345 node 3: ready shard=5
-//       13.002 node 3: through step=4
+//       13.002 node 3: step_done step=4
 //       13.002 node 3: counts steps decode_steps=4 prompt_steps=1
 //       20.000 run: off node=3
 //       20.100 node 3: request (5,1) still for 2.0 s: ...
 //
-//   <seconds> <who>: <kind> <name>=<value> <name>=<value> ...
+//   <seconds> <speaker>: <kind> <name>=<value> <name>=<value> ...
 //
-// seconds: since the run's origin, to the millisecond. who: "node 3", "requester 20", or "run" (whoever runs the
+// seconds: since the run's origin, to the millisecond. speaker: "node 3", "requester 20", or "run" (whoever runs the
 // experiment: the simulator's cluster, experiments.run). Two sorts of line have this form, and a program reads these
 // and no other:
 //
@@ -38,96 +38,96 @@
 #include <type_traits>
 #include <variant>
 
-namespace device {
+namespace common {
 
 inline constexpr int events_version = 2;
 
 class Line {
 public:
 	explicit Line(std::string_view kind)
-		: s(kind)
+		: text_(kind)
 	{
 	}
 	// An event given as its kind and what it carries, each a name with a value of one of several types
 	// (protocol::NodeEvent)
-	template <class E>
-		requires requires(const E &e) {
-			e.kind;
-			e.values;
+	template <class Event>
+		requires requires(const Event &event) {
+			event.kind;
+			event.values;
 		}
-	explicit Line(const E &e)
-		: s(e.kind)
+	explicit Line(const Event &event)
+		: text_(event.kind)
 	{
-		for (const auto &[name, value] : e.values)
-			std::visit([&](const auto &v) { put(name, v); }, value);
+		for (const auto &[name, value] : event.values)
+			std::visit([&](const auto &typed) { put(name, typed); }, value);
 	}
 
-	template <std::integral T> Line &put(std::string_view name, T v)
+	template <std::integral T> Line &put(std::string_view name, T number)
 	{
 		begin(name);
-		s += std::format("{}", (std::conditional_t<std::signed_integral<T>, int64_t, uint64_t>)v);
+		text_ += std::format("{}", (std::conditional_t<std::signed_integral<T>, int64_t, uint64_t>)number);
 		return *this;
 	}
-	Line &put(std::string_view name, double v)  // to the millisecond, as a time is
+	Line &put(std::string_view name, double number)  // to the millisecond, as a time is
 	{
 		begin(name);
-		s += std::format("{:.3f}", v);
+		text_ += std::format("{:.3f}", number);
 		return *this;
 	}
-	template <std::ranges::range R>
-		requires std::integral<std::ranges::range_value_t<R>> &&
-		(!std::convertible_to<const R &, std::string_view>)
-	Line &put(std::string_view name, const R &list)
+	template <std::ranges::range List>
+		requires std::integral<std::ranges::range_value_t<List>> &&
+		(!std::convertible_to<const List &, std::string_view>)
+	Line &put(std::string_view name, const List &list)
 	{
 		begin(name);
-		s += '[';
-		bool first = true;
-		for (const auto v : list) {
-			s += std::format("{}{}", first ? "" : ",", (int64_t)v);
-			first = false;
+		text_ += '[';
+		bool is_first = true;
+		for (const auto number : list) {
+			text_ += std::format("{}{}", is_first ? "" : ",", (int64_t)number);
+			is_first = false;
 		}
-		s += ']';
+		text_ += ']';
 		return *this;
 	}
 	Line &put(std::string_view name, std::string_view text)
 	{
 		begin(name);
-		s += '"';
+		text_ += '"';
 		for (const char c : text)
 			if (c == '"' || c == '\\')
-				s += { '\\', c };
+				text_ += { '\\', c };
 			else if (c == '\n')
-				s += "\\n";
+				text_ += "\\n";
 			else
-				s += c;
-		s += '"';
+				text_ += c;
+		text_ += '"';
 		return *this;
 	}
 	// A struct's counts, each named once where the struct is defined: its each() gives every one with its name (its
 	// X macro: NODE_COUNTS, ENDPOINT_COUNTS, STEP_COUNTS, GRAPH_STATS); a prefix tells apart two of one kind
-	template <class C> Line &add(const C &counts, std::string_view prefix = "")
+	template <class Counts> Line &add(const Counts &counts, std::string_view prefix = "")
 	{
-		counts.each([&](const char *name, uint64_t v) { put(std::string(prefix) + name, v); });
+		counts.each([&](const char *name, uint64_t count) { put(std::string(prefix) + name, count); });
 		return *this;
 	}
-	const std::string &str() const { return s; }
+	const std::string &str() const { return text_; }
 
 private:
-	std::string s;
+	std::string text_;
 	void begin(std::string_view name)
 	{
-		s += ' ';
-		s += name;
-		s += '=';
+		text_ += ' ';
+		text_ += name;
+		text_ += '=';
 	}
 };
 
 // a line of a process's output, of any sort, after its time
 inline std::string line_at(double seconds, std::string_view line) { return std::format("{:10.3f} {}", seconds, line); }
 // ... one of the form above, after its time and whose it is
-inline std::string line_at(double seconds, std::string_view who, const Line &l)
+inline std::string line_at(double seconds, std::string_view speaker, const Line &line)
 {
-	return std::format("{:10.3f} {}: {}", seconds, who, l.str());
+	return std::format("{:10.3f} {}: {}", seconds, speaker, line.str());
 }
 
-}  // namespace device
+}  // namespace common

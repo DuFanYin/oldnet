@@ -9,9 +9,9 @@
 #include <vector>
 
 #include "common/line.h"
-#include "tests/runtime/harness.h"
+#include "tests/check.h"
 
-using namespace device;
+using namespace common;
 
 namespace {
 
@@ -32,7 +32,7 @@ struct Event {
 
 }  // namespace
 
-TEST(line_values_by_type)
+TEST(line_writes_a_value_by_its_type)
 {
 	CHECK(Line("ready").put("shard", 5).str() == "ready shard=5");
 	CHECK(Line("assigned").put("shard", (int32_t)3).put("was", -1).str() == "assigned shard=3 was=-1");
@@ -51,15 +51,14 @@ TEST(line_values_by_type)
 	CHECK(Line("wrong").put("text", "").str() == R"(wrong text="")");
 }
 
-// a counts line: "counts", its kind, then each count of a struct as name=value, named as the struct names it, in its
-// order, a prefix before each
-TEST(line_of_counts)
+// The counts have the names and the order of the struct, and a prefix before each if one is given.
+TEST(line_of_counts_has_each_count_of_a_struct)
 {
 	CHECK(Line("counts net").add(Counts{}, "x_").put("y", (uint64_t)3).str() == "counts net x_in=1 x_lost=9 y=3");
 	CHECK(Line("counts net").add(Counts{}).str() == "counts net in=1 lost=9");
 }
 
-TEST(line_of_an_event)
+TEST(line_of_an_event_has_its_kind_and_what_it_carries)
 {
 	const Event stores{ "storage", { { "shards", std::vector<int32_t>{ 3, 7 } } } },
 		assigned{ "assigned", { { "shard", 3 }, { "was", -1 } } };
@@ -67,7 +66,7 @@ TEST(line_of_an_event)
 	CHECK(Line(assigned).str() == "assigned shard=3 was=-1");
 }
 
-TEST(line_after_its_time)
+TEST(line_comes_after_its_time_and_its_speaker)
 {
 	CHECK(line_at(12.3456, "node 3", Line("ready").put("shard", 5)) == "    12.346 node 3: ready shard=5");
 	CHECK(line_at(0, "run", Line("off").put("node", 3)) == "     0.000 run: off node=3");

@@ -192,8 +192,8 @@ class DeviceSpec(unittest.TestCase):
 
     def test_no_bandwidth_groups(self):
         """the emulator caps no padded node's memory (the padding charges the device's): experiments.run brings it
-        up with no resctrl group and a burner on each thread (resctrl must_stay for nodes not padded, the baseline),
-        and with a storage each in memory, under the run's directory"""
+        up with no resctrl group (those are for nodes that are not padded, the baseline's) and a burner on each
+        thread, and with a storage each in memory, under the run's directory"""
         from emulator import config
         from experiments.run import procs
         a = cli.options(self.ARGS, checking=False)

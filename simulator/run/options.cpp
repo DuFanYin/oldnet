@@ -219,7 +219,7 @@ void take_device_option(SimulateOptions &options, const DeviceOption &device, co
 		throw Refused{ std::format(
 			"{}: of some of the nodes, by --kind NAME:NODES:mem-gbs=X: of every node alike it changes nothing",
 			option) };
-	if (const std::string why = value_refused(device, value); !why.empty())
+	if (const std::string why = value_refusal(device, value); !why.empty())
 		throw Refused{ std::format("{}: {}", option, why) };
 	device.set(options.device, value);
 }
@@ -233,7 +233,7 @@ void take_account_node(SimulateOptions &options, const std::string &option, Argu
 
 const DeviceOption *settable_device_option(const std::string &option)
 {
-	const DeviceOption *device = option.starts_with("--") ? device_option(option.substr(2)) : nullptr;
+	const DeviceOption *device = option.starts_with("--") ? find_device_option(option.substr(2)) : nullptr;
 	return device && device->set ? device : nullptr;
 }
 
@@ -329,17 +329,18 @@ static std::string describe_device(const DeviceSpec &device)
 {
 	const DeviceSpec usual = SimulateOptions{}.device;
 	std::string text;
-	if (device.memory > 0)
-		text += std::format(" mem-mb {}", (int)(device.memory / 1048576));
-	if (device.storage.mbs != usual.storage.mbs)
-		text += " storage-mbs " + std::to_string(device.storage.mbs);
-	if (device.storage.ms != usual.storage.ms)
-		text += " storage-ms " + std::to_string(device.storage.ms);
-	if (device.storage.gb != usual.storage.gb)
-		text += " storage-gb " + std::to_string(device.storage.gb);
+	if (device.memory_bytes > 0)
+		text += std::format(" mem-mb {}", (int)(device.memory_bytes / 1048576));
+	if (device.storage.rate_mbs != usual.storage.rate_mbs)
+		text += " storage-mbs " + std::to_string(device.storage.rate_mbs);
+	if (device.storage.latency_ms != usual.storage.latency_ms)
+		text += " storage-ms " + std::to_string(device.storage.latency_ms);
+	if (device.storage.size_gb != usual.storage.size_gb)
+		text += " storage-gb " + std::to_string(device.storage.size_gb);
 	const CoreCosts &core = device.core;
-	if (core.in != usual.core.in || core.out != usual.core.out || core.instruction_ps != usual.core.instruction_ps)
-		text += std::format(" core {},{},{}", core.in, core.out, core.instruction_ps);
+	if (core.datagram_in_ns != usual.core.datagram_in_ns || core.datagram_out_ns != usual.core.datagram_out_ns ||
+		core.instruction_ps != usual.core.instruction_ps)
+		text += std::format(" core {},{},{}", core.datagram_in_ns, core.datagram_out_ns, core.instruction_ps);
 	return text;
 }
 

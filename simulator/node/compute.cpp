@@ -130,7 +130,7 @@ void FakeCompute::check_rows(uint32_t request, const StepJob &job, bool needs_ro
 
 uint64_t FakeCompute::rows_read_ns(int token_count) const
 {
-	return device_.spec.storage.ns(
+	return device_.spec.storage.duration_ns(
 		env_.config.model.row_count(token_count), env_.config.model.rows_bytes(token_count));
 }
 
@@ -224,7 +224,7 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	const bool is_warm =
 		env_.config.model.is_first_load_free && device_.incarnation == 1 && env_.queue.now < s_to_ns(1);
 	const uint64_t bytes = env_.model.shape.stages[(size_t)stage].weights_bytes;
-	const uint64_t read_ns = is_stored && !is_warm ? device_.spec.storage.ns(1, bytes) : 0;
+	const uint64_t read_ns = is_stored && !is_warm ? device_.spec.storage.duration_ns(1, bytes) : 0;
 	auto done = [this, number = load_number, loaded_shard, epoch] { load_done(number, loaded_shard, epoch); };
 	if (read_ns)
 		device_.request_storage(StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
@@ -262,7 +262,7 @@ void FakeCompute::write_core_event()
 	if (at == last_reported_step)
 		return;
 	last_reported_step = at;
-	env_.record.write_event(device_.name(), device::Line("core").put("step", at == no_step ? -1 : at));
+	env_.record.write_event(device_.name(), common::Line("core").put("step", at == no_step ? -1 : at));
 }
 
 // Gives the CPU to the ready step that goes first, and takes it from the step being computed if that one goes later.
@@ -308,7 +308,7 @@ FakeCompute::FakeStep *FakeCompute::computing()
 void FakeCompute::interrupt(FakeStep &step)
 {
 	// What the core has done of it so far.
-	const uint64_t computed = std::min(running_ns, device_.core.idle(running_since, env_.queue.now));
+	const uint64_t computed = std::min(running_ns, device_.core.idle_ns(running_since, env_.queue.now));
 	step.remaining_ns = running_ns - computed;
 	step.is_ready = true;
 	is_busy = false;
@@ -338,7 +338,7 @@ uint64_t FakeCompute::stretch_ns(const FakeStep &step) const
 {
 	if (step.remaining_ns)
 		return *step.remaining_ns;
-	const device::Slower slower = env_.devices.slower(env_.devices.kind(device_.id));
+	const device::SlowerKind slower = env_.devices.slower(env_.devices.kind_or_nominal(device_.id));
 	if (step.is_head_job || step.part == FakeStep::Part::head_rows)
 		return (uint64_t)(env_.config.model.head_ms * 1e6 * slower.reads);
 	const int stage = env_.layout.stage(shard);

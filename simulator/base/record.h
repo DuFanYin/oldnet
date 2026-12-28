@@ -1,7 +1,7 @@
 // What a run records. Every tick and every datagram that a node or a requester takes is mixed into a hash (FNV-1a),
 // which tells whether two runs were the same.
 // A run also writes two kinds of output, which are no part of the hash:
-// - events (device/line.h), lines that programs read: to the screen with --verbose, to a file with --events;
+// - events (common/line.h), lines that programs read: to the screen with --verbose, to a file with --events;
 // - the oracle's notes, sentences for a person: to the screen with --verbose.
 // record_failure() writes a failed check as an event and keeps it for the run's verdict.
 #pragma once
@@ -42,13 +42,13 @@ struct RunRecord {
 	// Whether anyone reads the events. A caller with many events asks first and builds none if nobody does.
 	bool has_reader() const { return verbose || events_file; }
 	// Writes an event at the current time. who: "node 3", "requester 20", or "run" for the simulation itself.
-	void write_event(std::string_view who, const device::Line &line) { write_event_at(queue_.now, who, line); }
+	void write_event(std::string_view who, const common::Line &line) { write_event_at(queue_.now, who, line); }
 	// Writes an event of an earlier time, for what is known only later.
-	void write_event_at(uint64_t at, std::string_view who, const device::Line &line)
+	void write_event_at(uint64_t at, std::string_view who, const common::Line &line)
 	{
 		if (!has_reader())
 			return;
-		const std::string text = device::line_at(at / 1e9, who, line);
+		const std::string text = common::line_at(at / 1e9, who, line);
 		if (events_file) {
 			std::println(events_file, "{}", text);
 			written_event_count++;
@@ -60,7 +60,7 @@ struct RunRecord {
 	void record_failure(std::string_view who, const std::string &what)
 	{
 		failures.push_back(std::format("{}: WRONG: {}", who, what));
-		write_event(who, device::Line("wrong").put("text", what));
+		write_event(who, common::Line("wrong").put("text", what));
 	}
 	// Writes a note of the oracle's. It is not an event.
 	void write_note(const std::string &line) const

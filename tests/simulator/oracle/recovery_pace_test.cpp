@@ -113,7 +113,7 @@ SimulateOptions with(std::vector<std::string> faults)
 	options.extra_nodes = 4;
 	options.shards_per_node = 3;
 	options.n_gen = 40;
-	options.device.storage.mbs = 20;
+	options.device.storage.rate_mbs = 20;
 	options.faults = std::move(faults);
 	return options;
 }
@@ -476,7 +476,7 @@ TEST(recovery_pace_allows_steps_more_time_while_a_slow_storage_is_refilled)
 	const Filled every_table_storage{ .faults = { "kill:0,2,9,11,18-20@4", "wipe:10@4-5" }, .steps_a_piece = 1 };
 	for (const Filled &filled : { one_storage, every_table_storage }) {
 		SimulateOptions options = with(filled.faults);
-		options.device.storage.mbs = 0.2144;
+		options.device.storage.rate_mbs = 0.2144;
 		const Paced run(options, { .seconds = 600 });
 		const RecoveryRates::Step &step = run.rates.token_step;
 		const double step_s = step.all_stages_s({ 0, 0, 0 });
@@ -529,7 +529,7 @@ TEST(recovery_pace_times_a_stage_that_repeats_its_steps_as_a_catch_up)
 TEST(recovery_pace_allows_a_load_more_time_beside_a_pull_that_is_not_timed)
 {
 	SimulateOptions options = with({ "kill:2,11@8", "kill:0-1,9-10,19@10", "cut:3|4@16-18", "restart:20@19-19.5" });
-	options.device.storage.mbs = 1;
+	options.device.storage.rate_mbs = 1;
 	const Paced run(options);
 	CHECK(run.measured(RecoveryPart::pulled).empty(), run.str());
 	const std::vector<RecoveryPace::MeasuredPart> loaded = run.measured(RecoveryPart::loaded);

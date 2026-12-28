@@ -28,7 +28,7 @@ using namespace runtime;
 inline DeviceSpec duo()
 {
 	DeviceSpec d = duo256m();
-	d.ops = d.sw = 21.4;
+	d.extra_ns_per_op_ns = d.extra_ns_per_other_ns = 21.4;
 	return d;
 }
 

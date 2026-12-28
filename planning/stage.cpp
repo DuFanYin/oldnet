@@ -128,8 +128,8 @@ uint64_t node_peak(const StageCost &cost, const MemoryOverhead &overhead)
 double allreduces_ms(const ModelData &data, int layer, const Speeds &speeds)
 {
 	double ms = 0;
-	for (const ModelData::AllreduceBytes &allreduce : data.layer[layer].allreduces)
-		ms += allreduce_ms(speeds, data.P, allreduce.own, allreduce.added, data.tokens);
+	for (const protocol::AllreduceBytes &allreduce : data.layer[layer].allreduces)
+		ms += allreduce_ms(speeds.network, data.P, allreduce, data.tokens);
 	return ms;
 }
 

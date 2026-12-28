@@ -19,6 +19,7 @@
 
 namespace model {
 
+using planning::allreduce_ms;
 using planning::ModelData;
 
 // the largest of an item's load buffers and those of one more tensor of it
@@ -127,8 +128,7 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	}
 	for (const Subgraph &p : plan.subgraphs)  // a step waits at none with one node a layer
 		if (P > 1 && p.ar)
-			c.layer[p.il].allreduces.push_back(
-				{ (uint64_t)p.ar->own * sizeof(float), (uint64_t)p.ar->added * sizeof(float) });
+			c.layer[p.il].allreduces.push_back(bytes_per_token(*p.ar));
 	auto table = [&](TableId t) {
 		auto it = g.tensors.find(table_names[t]);
 		return it == g.tensors.end() ? 0 : (uint64_t)it->second.nbytes;
@@ -142,19 +142,23 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 }
 
 double decode_step_ms(const Hparams &hparams, const Splits &splits, int P, const std::vector<StageReads> &stages,
-	const Speeds &speeds)
+	const planning::Speeds &speeds)
 {
-	const double one_way_ms = speeds.net.delay_ms;
+	const device::NetworkSpec &network = speeds.network;
+	const double one_way_ms = network.delay_ms;
 	const double output_bits = (double)handed_floats(hparams, P) * sizeof(float) * 8;
-	const double output_ms = output_bits / (speeds.net.up_mbit * 1e3);
+	const double output_ms = output_bits / (network.up_mbit * 1e3);
 	double ms = 3 * one_way_ms;
 	for (const StageReads &stage : stages) {
-		ms += read_ms(speeds, stage.bytes);
+		ms += planning::read_ms(speeds, stage.bytes);
 		const StagePlan plan = stage_plan(hparams, P, splits, stage.first, stage.last, true);
 		if (stage.last < hparams.n_layer - 1)
-			ms += output_ms + (plan.handoff ? allreduce_ms(speeds, P, *plan.handoff, 1, true) : one_way_ms);
+			ms += output_ms +
+				(plan.handoff ? allreduce_ms(network, P, bytes_per_token(*plan.handoff), 1,
+							{ .is_handoff = true })
+					      : one_way_ms);
 		for (const AllreduceSpec &allreduce : plan.allreduces)
-			ms += allreduce_ms(speeds, P, allreduce, 1);
+			ms += allreduce_ms(network, P, bytes_per_token(allreduce), 1);
 	}
 	return ms;
 }

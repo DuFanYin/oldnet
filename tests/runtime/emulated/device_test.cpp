@@ -60,11 +60,15 @@ TEST(device_of_a_node_is_of_its_own_kind)
 		protocol::NodeNetwork &network = device->network(real);
 
 		const uint64_t arrived = device_ns();
-		device->gate().take_datagram(arrived, [] {});
-		CHECK(device->gate().opens_at() == arrived + want.in_ns);
-		network.send(0, numbered(0, 10));
-		CHECK(device->gate().opens_at() == arrived + want.in_ns + want.out_ns);
-		CHECK(real.sent.empty() && device->held_bytes() == 10);
+		{
+			const FrozenClock
+				frozen;  // the datagram is sent before the core is done with the one that came
+			device->gate().take_datagram(arrived, [] {});
+			CHECK(device->gate().opens_at() == arrived + want.in_ns);
+			network.send(0, numbered(0, 10));
+			CHECK(device->gate().opens_at() == arrived + want.in_ns + want.out_ns);
+			CHECK(real.sent.empty() && device->held_bytes() == 10);
+		}
 
 		compute->work_outside_step([] {
 			retire(1000000);

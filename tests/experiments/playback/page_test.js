@@ -13,7 +13,7 @@ const Timeline = require(path.join(PAGE, 'timeline.js'));
 
 // two stages of two shards, two nodes a shard: node n starts on shard n mod 4; the requester is endpoint 8. A prompt of
 // one step and three more tokens: steps 0 to 3
-const RUN = {timeline: 2, source: 'simulator', stages: 2, shards_per_stage: 2, nodes: 8, store: 1, tokens: 4,
+const RUN = {timeline: 2, source: 'simulator', stages: 2, shards_per_stage: 2, nodes: 8, shards_per_node: 1, tokens: 4,
              prompt: {tokens: 7}, chunk: 8};
 const NODES = [0, 1, 2, 3, 4, 5, 6, 7], STAGE = [[0, 1, 4, 5], [2, 3, 6, 7]];
 const ev = (t, e, carries = {}) => ({t, e, ...carries});

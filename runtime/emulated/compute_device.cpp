@@ -29,7 +29,7 @@ EmulatedComputeDevice::EmulatedComputeDevice(const Weights &weights, const Devic
 	  weights_(tensors_of(weights)),
 	  has_mapped_weights_(weights.mapped > 0)
 {
-	cache_.max_bytes = spec.cache;
+	cache_.max_bytes = spec.cache_bytes;
 }
 
 void EmulatedComputeDevice::check_costs(int token_count, int experts_a_token) const
@@ -77,7 +77,7 @@ void EmulatedComputeDevice::charge_work()
 {
 	if (is_cpu_emulated()) {
 		const uint64_t host_ns = (uint64_t)(costs_.others.outside_ns * (double)meter_.spent().instructions);
-		const uint64_t more_ns = (uint64_t)(spec_.sw * (double)host_ns);
+		const uint64_t more_ns = (uint64_t)(spec_.extra_ns_per_other_ns * (double)host_ns);
 		done_at_ += host_ns + more_ns;
 		counts_.pad_ns += more_ns;
 	}
@@ -91,7 +91,7 @@ StorageReads EmulatedComputeDevice::read_on_host(const std::function<StorageRead
 	counts_.storage_cpu_ns += meter_.spent().cpu_ns;
 	counts_.storage_ops += reads.count;
 	counts_.storage_bytes += reads.bytes;
-	counts_.storage_ns += spec_.storage.ns(reads.count, reads.bytes);
+	counts_.storage_ns += spec_.storage.duration_ns(reads.count, reads.bytes);
 	meter_.restart();
 	return reads;
 }
@@ -157,7 +157,7 @@ void EmulatedComputeDevice::work_outside_step(const std::function<uint64_t()> &w
 			counts_.cold_ops++;
 			counts_.cold_bytes += bytes;
 		}
-		charge(spent.cpu_ns, host_ns + (uint64_t)(spec_.sw * (double)host_ns), 0, bytes);
+		charge(spent.cpu_ns, host_ns + (uint64_t)(spec_.extra_ns_per_other_ns * (double)host_ns), 0, bytes);
 	}
 	sleep_until_done();
 }
@@ -231,7 +231,7 @@ EmulatedComputeDevice::ProductCost EmulatedComputeDevice::cost_of_product(const 
 	if (!kind)
 		throw std::runtime_error(std::format("a product with weights {} of a kind not calibrated ({})",
 			weights->name, ggml_type_name(weights->type)));
-	const double factor = 1 + spec_.ops;
+	const double factor = 1 + spec_.extra_ns_per_op_ns;
 	if (op->op != GGML_OP_MUL_MAT_ID) {
 		// each of the input's matrices by the weights' one, or by its own
 		const uint64_t matrix_bytes = ggml_nbytes(weights) / (weights->ne[2] * weights->ne[3]);
@@ -408,7 +408,7 @@ EmulatedComputeDevice::OpCharge EmulatedComputeDevice::charge_op(
 		const uint64_t alone = costs_.others.single_op_instructions;
 		const double host_ns = costs_.others.instruction_ns(OpCosts::kind_of(op), token_count) *
 			(double)(host.instructions > alone ? host.instructions - alone : 0);
-		charged.compute_ns = (uint64_t)(host_ns + spec_.ops * host_ns);
+		charged.compute_ns = (uint64_t)(host_ns + spec_.extra_ns_per_op_ns * host_ns);
 	}
 	counts_.pad_ops_ns += charge(host.cpu_ns > single_op_ns ? host.cpu_ns - single_op_ns : 0, charged.compute_ns,
 		single_op_ns, charged.cold_bytes);

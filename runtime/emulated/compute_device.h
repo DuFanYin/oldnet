@@ -95,7 +95,7 @@ public:
 	bool spins = false;  // waits by spinning, to tell apart what comes from the thread being idle
 
 private:
-	bool is_cpu_emulated() const { return spec_.padded(); }
+	bool is_cpu_emulated() const { return spec_.is_cpu_emulated(); }
 	void charge_work();  // the work outside graphs, since the last charge
 	void compute_op(ggml_backend_t backend, ggml_tensor *op, int token_count);
 	// What an op was charged by.

@@ -64,8 +64,8 @@ static void write_run_event(SimulatedCluster &cluster, const SimulateOptions &op
 	}
 	const Layout &layout = cluster.env.layout;
 	cluster.env.record.write_event("run",
-		device::Line("run")
-			.put("version", device::events_version)
+		common::Line("run")
+			.put("version", common::events_version)
 			.put("source", "simulator")
 			.put("stages", layout.G)
 			.put("shards_per_stage", layout.P)
@@ -308,7 +308,7 @@ static void write_last_counts(SimulatedCluster &cluster)
 	for (const SimulatedNode &simulated_node : cluster.nodes) {
 		const std::string who = simulated_node.device.name();
 		record.write_event(
-			who, device::Line("counts steps").put("steps", simulated_node.compute.counts.step_count));
+			who, common::Line("counts steps").put("steps", simulated_node.compute.counts.step_count));
 		if (cluster.env.counters)
 			record.write_event(who, max_input_work_line(simulated_node.device));
 	}
@@ -330,7 +330,7 @@ struct RunEnd {
 // there, and how often a KV cache went back: experiments/playback/timeline.py counts the same from the events.
 static void write_end_event(RunRecord &record, const RunEnd &run_end)
 {
-	device::Line event("end");
+	common::Line event("end");
 	for (const auto &[name, value] : run_end.line)
 		event.put(name, value);
 	event.put("taken_back", run_end.kv_cache_rollback_count);
@@ -369,7 +369,7 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		account.attach(cluster, options);
 	result.unsuitable_settings = unsuitable_settings_or_throw(cluster, options, prints);
 	const bool counts_cost = options.protocol_cost >= 0;
-	if (counts_cost && device::thread_counters().on())
+	if (counts_cost && device::thread_counters().counts_instructions_and_cycles())
 		cluster.env.counters = &device::thread_counters();
 	Oracle oracle(cluster, recovery_bound_of(options, cluster.env.layout, cluster.env.settings),
 		rates_of(options, cluster.env.layout, cluster.env.settings));
