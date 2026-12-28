@@ -12,7 +12,8 @@ add_executable(protocol-tests main.cpp protocol/base/layout_test.cpp protocol/ba
                protocol/transport/pieces_test.cpp protocol/transport/uplink_test.cpp protocol/serving/log_test.cpp protocol/serving/request_headers_test.cpp protocol/serving/on_demand_values_test.cpp protocol/serving/run_inputs_test.cpp protocol/serving/lane_test.cpp protocol/serving/request_reporter_test.cpp protocol/serving/hosted_shard_test.cpp
                protocol/requester/requester_test.cpp protocol/node/state_test.cpp protocol/node/node_lane_test.cpp protocol/node/node_logs_test.cpp
                protocol/node/node_storage_test.cpp protocol/node/node_asks_test.cpp protocol/node/node_pieces_test.cpp
-               protocol/node/node_messages_test.cpp protocol/node/memory_test.cpp)
+               protocol/node/node_messages_test.cpp protocol/node/memory_test.cpp
+               protocol/node/held_memory_test.cpp)
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 

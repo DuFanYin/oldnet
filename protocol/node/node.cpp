@@ -189,7 +189,7 @@ void Node::tick()
 	// Work that goes over every endpoint heard of is done once per refresh interval, not for every input.
 	if (now_ - refresh_at_ >= env.timing.refresh_interval) {
 		refresh_at_ = now_;
-		uplink_.expire_records(now_, env.timing.failure_timeout);
+		uplink_.expire_records(now_);
 		membership_.forget_timed_out_requesters(now_);
 	}
 	request_reporter_.update_news(now_, env.timing.refresh_interval);

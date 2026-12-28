@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 #include "protocol/base/settings.h"
 #include "protocol/serving/run_values.h"
@@ -83,6 +84,14 @@ public:
 	void drop_unused(uint64_t now, uint64_t retention, uint64_t interval);
 	uint64_t memory_bytes() const;
 
+	// Memory budget of the reads that wait, at most this many: their entries in queued_ and in by_order_.
+	static uint64_t max_queued_bytes(uint64_t reads)
+	{
+		return reads *
+			(tree_entry_bytes<decltype(queued_)::value_type> +
+				tree_entry_bytes<decltype(by_order_)::value_type>);
+	}
+
 private:
 	using ReadKey = std::pair<Priority, ValueName>;
 	struct QueuedRead {
@@ -105,6 +114,10 @@ private:
 	std::map<ReadKey, QueuedRead> queued_;
 	std::map<std::pair<Priority, uint64_t>, ValueName> by_order_;  // the queue: by priority, first asked first
 	std::map<ReadKey, StartedRead> started_;
+	// a read's bytes have a control block of their own
+	static_assert(tree_entry_bytes<std::pair<const ReadKey, StartedRead>> +
+			2 * allocated_bytes(2 * sizeof(void *) + sizeof(std::vector<char>)) + 16 <=
+		value_overhead_bytes);
 	std::array<uint64_t, priority_count> used_bytes_ = {};  // what started_ takes of each quota
 	uint64_t scanned_at_ = 0;                               // when drop_unused last scanned
 	uint64_t ask_count_ = 0;

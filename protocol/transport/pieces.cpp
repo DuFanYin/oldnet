@@ -178,7 +178,6 @@ static void append_missing_piece(std::vector<ByteRange> &ranges, size_t index)
 
 PieceAssembly::MissingPieces PieceAssembly::find_missing(uint32_t window) const
 {
-	constexpr size_t max_ranges = 16;
 	const size_t first = (size_t)(std::find(arrived.begin(), arrived.end(), false) - arrived.begin());
 	MissingPieces found{ .first_offset = (uint32_t)first * piece_bytes, .ranges = {} };
 	const size_t end =
@@ -186,7 +185,7 @@ PieceAssembly::MissingPieces PieceAssembly::find_missing(uint32_t window) const
 	for (size_t index = first; index < end; index++) {
 		if (!arrived[index])
 			append_missing_piece(found.ranges, index);
-		else if (found.ranges.size() == max_ranges)
+		else if (found.ranges.size() == max_missing_ranges)
 			break;  // the last range allowed has ended
 	}
 	return found;

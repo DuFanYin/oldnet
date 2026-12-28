@@ -11,6 +11,7 @@
 
 #include "protocol/base/env.h"
 #include "protocol/base/layout.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/settings.h"
 #include "protocol/membership/placement.h"
 #include "protocol/transport/datagram.h"
@@ -76,13 +77,15 @@ public:
 	// The entries from entries_to_send() were sent, in the datagram with this stamp.
 	void record_sent(int32_t to, uint64_t stamp, uint64_t now);
 
-	// Memory per node, for the budget: its entry, with a bitmap of the shards it stores beyond the layout and the
-	// shards it left; its place in by_last_change_; and its PeerSyncState.
-	static constexpr uint64_t bytes_per_entry = 48 + 104 + 16 + 48 + max_former_shards * sizeof(int32_t),
-				  bytes_per_peer = 88;
+	// Memory budget, per node: its entry, with a bit per shard for the weights it stores beyond the layout's and
+	// the shards it left; its place in by_last_change_; and its PeerSyncState.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &)
 	{
-		return (uint64_t)layout.N * (bytes_per_entry + ((uint64_t)layout.S + 7) / 8 + bytes_per_peer);
+		const uint64_t entry = tree_entry_bytes<decltype(entries_)::value_type> +
+			allocated_bytes(((uint64_t)layout.S + 7) / 8) +
+			allocated_bytes(max_former_shards * sizeof(int32_t)) +
+			tree_entry_bytes<decltype(by_last_change_)::value_type>;
+		return (uint64_t)layout.N * entry + allocated_bytes((uint64_t)layout.N * sizeof(PeerSyncState));
 	}
 
 private:
@@ -113,7 +116,6 @@ private:
 		bool is_batch_unreported = false;
 		bool is_unechoed() const { return sent_stamp != 0 && !is_echoed; }
 	};
-	static_assert(sizeof(PeerSyncState) <= bytes_per_peer && sizeof(KnownEntry) <= 104 + 16);
 
 	bool matches_layout(const RosterEntry &entry) const;
 	void put_entry(const RosterEntry &entry);

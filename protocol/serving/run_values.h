@@ -8,12 +8,14 @@
 #include <vector>
 
 #include "protocol/base/bytes.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 
 namespace protocol {
 
-// What a held value costs in memory besides its bytes: its map entry, its name, its vector's header and malloc's.
-constexpr uint64_t value_overhead_bytes = 192;
+// What a held value costs in memory besides its bytes, at most: its map entry with its name, its vector's header and
+// the allocator's. It covers a run's value (RunValues) and one read for others (ReadsForPeers).
+constexpr uint64_t value_overhead_bytes = 224;
 
 // The sizes of a stage's values in bytes per token, for the memory budget (max_run_values). PLE: the per-layer
 // embedding, which one layer of the model has, with an all-reduce of its own.
@@ -98,6 +100,10 @@ public:
 	}
 
 private:
+	static_assert(tree_entry_bytes<std::pair<const ValueName, HeldValue>> +
+			allocated_bytes(2 * sizeof(void *) + sizeof(std::vector<char>)) + 16 <=
+		value_overhead_bytes);
+
 	std::map<ValueName, HeldValue> values_;
 	std::vector<ValueName> &changed_;
 	uint64_t version_ = 0;

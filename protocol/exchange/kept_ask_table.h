@@ -11,10 +11,12 @@
 
 #include "protocol/base/cached.h"
 #include "protocol/base/env.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 #include "protocol/base/settings.h"
 #include "protocol/exchange/local_values.h"
 #include "protocol/transport/datagram.h"
+#include "protocol/transport/pieces.h"
 #include "protocol/transport/uplink.h"
 
 namespace protocol {
@@ -70,13 +72,19 @@ public:
 		return std::max<size_t>(
 			1, (size_t)(own_link.up_mbit * 1e6 / 8 * (double)retry_interval / 1e9 / piece_bytes));
 	}
-	static uint64_t max_memory_bytes(size_t max_count) { return max_count * kept_ask_bytes; }
+	static uint64_t max_memory_bytes(size_t max_count) { return max_count * kept_ask_bytes(); }
 	// names_per_asker: the names one asker is sent pieces of at the same time. For each of its next
 	// fetch_ahead_steps steps these are an input, the sum of the handoff, and one all-reduce's partial sum and sum,
 	// whole or as a slice. kept_ask_bytes: what the budget counts for one kept ask.
 	static constexpr uint64_t names_per_step = 4;
 	static constexpr uint64_t names_per_asker = fetch_ahead_steps * names_per_step;
-	static constexpr uint64_t kept_ask_bytes = 160;
+	// Its name's entry (as if each name had one asker), its own entry, and the ranges, which one datagram adds one
+	// by one (PieceAssembly::max_missing_ranges at most).
+	static uint64_t kept_ask_bytes()
+	{
+		return tree_entry_bytes<ByName::value_type> + tree_entry_bytes<ByAsker::value_type> +
+			allocated_bytes(PieceAssembly::max_missing_ranges * sizeof(KeptAsk::Range));
+	}
 
 private:
 	using ByAsker = std::map<int32_t, KeptAsk>;

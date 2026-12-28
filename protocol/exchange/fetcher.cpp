@@ -80,7 +80,8 @@ uint64_t Fetcher::max_memory_bytes(const Layout &layout, const GroupConfig &grou
 	const uint64_t kept_parity_bytes = piece_bytes;
 	const uint64_t request_bytes = max_request_bytes(group_config.n_ctx) + kept_parity_bytes;
 	const uint64_t names = max_asked_names(layout, group_config, tokens);
-	return FetchTable::max_memory_bytes(names) + (uint64_t)group_config.max_requesters * request_bytes;
+	return FetchTable::max_memory_bytes(names, group_config.range_bytes) +
+		(uint64_t)group_config.max_requesters * request_bytes;
 }
 
 bool Fetcher::is_fetched_with_slot(const ValueName &name) const

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "protocol/base/graph.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 #include "protocol/exchange/provider_slots.h"
 #include "protocol/membership/placement.h"
@@ -321,10 +322,27 @@ public:
 	const DuplicateCounts &duplicate_counts() const { return duplicate_counts_; }
 	// The bytes of the values arriving in pieces, kept parities included.
 	uint64_t memory_bytes() const;
-	// Memory budget for each value fetched at once: its fetch, two places that list it, its entries in the orders
-	// and indexes below, the nodes it remembers, and its assembly without the bytes of the pieces.
-	static constexpr uint64_t bytes_per_name = 1096;
-	static uint64_t max_memory_bytes(uint64_t names) { return names * bytes_per_name; }
+	// Memory budget for each value fetched at once: its fetch and its assembly, without the bytes of the pieces;
+	// two places that list it; its entries in the orders and indexes below; and the nodes it remembers. A value
+	// that arrived whole or is not wanted has given these up before it is in the lists for the next commit().
+	// max_value_bytes: of the longest value, for the bit per piece.
+	static uint64_t bytes_per_name(uint64_t max_value_bytes)
+	{
+		constexpr uint64_t places = 2, node_lists = 2, byte_vectors = 2;  // the assembly's, the kept parity's
+		return tree_entry_bytes<decltype(states_)::value_type> +
+			tree_entry_bytes<decltype(assemblies_)::value_type> +
+			places * sizeof(std::optional<MissingValue>) +
+			allocated_bytes(places * sizeof(FetchState::ListPosition)) +
+			allocated_bytes(2 * sizeof(void *) + sizeof(FetchState *)) +  // in by_asked_at_ or suspended_
+			tree_entry_bytes<decltype(suspended_by_time_)::value_type> +
+			tree_entry_bytes<decltype(suspended_by_asked_node_)::value_type> +
+			node_lists * allocated_bytes(FetchState::max_remembered_nodes * sizeof(int32_t)) +
+			allocated_bytes(max_value_bytes / piece_bytes / 8 + sizeof(uint64_t)) + byte_vectors * 16;
+	}
+	static uint64_t max_memory_bytes(uint64_t names, uint64_t max_value_bytes)
+	{
+		return names * bytes_per_name(max_value_bytes);
+	}
 	// As text: what is asked from whom, and how many pieces are missing of what is arriving.
 	std::string describe_waiting(uint64_t now) const;
 

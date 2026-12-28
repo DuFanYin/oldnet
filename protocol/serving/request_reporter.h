@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 #include "protocol/serving/request_headers.h"
 
@@ -55,10 +56,12 @@ public:
 	Reports make_reports(int32_t endpoint, const std::optional<PeerRequests> &peer_requests, int32_t own_requester,
 		const RequestHeaders &headers);
 
-	// Memory budget: for each node, the requester last reported to it; for each requester, its place in the queue.
+	// Memory budget: for each node, the requester last reported to it; for each requester, its place in the queue;
+	// and what the queue takes when it is empty, its first block and its map.
 	static uint64_t max_memory_bytes(int32_t node_count, int requesters)
 	{
-		return ((uint64_t)node_count + (uint64_t)requesters) * sizeof(int32_t);
+		return ((uint64_t)node_count + (uint64_t)requesters) * sizeof(int32_t) + allocated_bytes(512) +
+			allocated_bytes(8 * sizeof(void *));
 	}
 
 private:

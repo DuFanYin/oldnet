@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/base/memory.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
 
@@ -161,16 +162,16 @@ public:
 	// Erases the requesters that have timed out, and returns them. Records are erased nowhere else.
 	std::vector<int32_t> forget_timed_out_requesters(uint64_t now);
 
-	// Memory per endpoint, for the budget: its record in the map, its place in checks_, and its place in retries_
-	// or timed_out_. A node has one more bit per shard, for the weights it stores beyond the layout's. Counted for
-	// every node, and for max_requesters requesters with one request each.
-	static constexpr uint64_t bytes_per_endpoint = 212 + 8 + 2 * 48;
-	static_assert(sizeof(PeerRecord) <= 212);
+	// Memory budget: each endpoint's record, its place in checks_, and its place in retries_ or timed_out_. A
+	// node's record also has a bit per shard, for the weights it stores beyond the layout's. Counted for every
+	// node, and for max_requesters requesters with one request each.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
 	{
-		const uint64_t weights = ((uint64_t)layout.S + 7) / 8;
-		return (uint64_t)layout.N * (bytes_per_endpoint + weights) +
-			(uint64_t)group_config.max_requesters * bytes_per_endpoint;
+		const uint64_t endpoint = tree_entry_bytes<decltype(records_by_node_)::value_type> +
+			tree_entry_bytes<decltype(checks_)::value_type> +
+			tree_entry_bytes<decltype(retries_)::value_type>;
+		const uint64_t weights = allocated_bytes(((uint64_t)layout.S + 7) / 8);
+		return (uint64_t)layout.N * (endpoint + weights) + (uint64_t)group_config.max_requesters * endpoint;
 	}
 
 private:

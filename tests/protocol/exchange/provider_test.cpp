@@ -285,7 +285,7 @@ TEST(provider_reads_the_next_range_while_one_is_being_sent)
 			}
 		});
 		if (fixture.now % fixture.timing.tick_interval == 0)
-			fixture.uplink.expire_records(fixture.now, fixture.timing.failure_timeout);
+			fixture.uplink.expire_records(fixture.now);
 		fixture.local_values.start_reads(fixture.now);
 		for (const ValueName &name : std::exchange(fixture.storage.ranges, {}))
 			reads.emplace_back(fixture.now + ms_to_ns(100), name);

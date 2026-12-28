@@ -102,8 +102,8 @@ ORDER = {
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic and what it puts on a
     # node, the settings, the value graph; the datagram and the uplink; what a node heard; the values a node holds,
     # takes and gives; where a node is, and the logs it keeps
-    "protocol/base": ("expect", "layout", "names", "request_steps", "bytes", "formats", "cached", "reduce", "allreduce_load",
-                      "number", "settings", "graph", "env"),
+    "protocol/base": ("expect", "memory", "layout", "names", "request_steps", "bytes", "formats", "cached", "reduce",
+                      "allreduce_load", "number", "settings", "graph", "env"),
     "protocol/transport": ("datagram", "pieces", "uplink"),
     "protocol/membership": ("candidate_choice", "peer_records", "liveness", "placement", "roster", "membership",
                             "vacant_shards"),

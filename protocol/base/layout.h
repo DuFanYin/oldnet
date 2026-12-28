@@ -33,7 +33,9 @@ struct Layout {
 	int G = 1, P = 1, S = 1, N = 1;                         // stages, shards per stage, shards, nodes
 	std::vector<std::set<int>> assigned_shards_by_node;     // by node: the shards its storage holds at the start
 	std::vector<std::vector<int>> assigned_nodes_by_shard;  // by shard: the nodes that store it at the start
-	int shards_per_node = 1;                                // at most, at the start
+	// What these two tables take: the budget counts them, because they grow with the number of nodes.
+	uint64_t memory_bytes() const;
+	int shards_per_node = 1;  // at most, at the start
 	// The stages that read a table: the one with layer 0 reads the token embeddings, the one with the PLE layer the
 	// n-gram table. They follow from how the layers are divided, so a plan sets them. The default is the
 	// simulator's.

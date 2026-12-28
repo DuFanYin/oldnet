@@ -513,7 +513,7 @@ TEST(uplink_frees_the_place_of_a_value_no_longer_asked_for)
 		nominal);
 	CHECK(senders_order(uplink, now) == "12" && uplink.bytes_ahead_of(3, third) == 4 * window);
 	uplink.reserve_place(3, Ask{ .name = third, .length = window, .priority = Priority::background }, now);
-	uplink.expire_records(now, timing.failure_timeout);
+	uplink.expire_records(now);
 	CHECK(uplink.bytes_ahead_of(3, third) == 4 * window && uplink.bytes_ahead_of(2, second) == 2 * window);
 	// The link is given pieces at most two wakeup delays ahead, and one piece more.
 	now += 2 * timing.max_wakeup_delay + timing.transmit_time(nominal, piece_bytes + 100) +
@@ -522,7 +522,7 @@ TEST(uplink_frees_the_place_of_a_value_no_longer_asked_for)
 		Ask{ .name = second, .offset = 2 * window, .length = window, .priority = Priority::background }, whole,
 		now, nominal);
 	uplink.reserve_place(3, Ask{ .name = third, .length = window, .priority = Priority::background }, now);
-	uplink.expire_records(now, timing.failure_timeout);
+	uplink.expire_records(now);
 	CHECK(uplink.bytes_ahead_of(3, third) == 2 * window && uplink.bytes_ahead_of(2, second) == 0);
 }
 

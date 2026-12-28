@@ -4,6 +4,8 @@
 #include <format>
 #include <stdexcept>
 
+#include "protocol/base/memory.h"
+
 namespace protocol {
 
 // ---- a storage's report
@@ -157,6 +159,17 @@ Layout make_block_layout(int G, int P, int N, int shards_per_node)
 		}
 	}
 	return layout;
+}
+
+uint64_t Layout::memory_bytes() const
+{
+	uint64_t bytes = assigned_shards_by_node.size() * sizeof(std::set<int>) +
+		assigned_nodes_by_shard.size() * sizeof(std::vector<int>);
+	for (const std::set<int> &shards : assigned_shards_by_node)
+		bytes += shards.size() * tree_entry_bytes<int>;
+	for (const std::vector<int> &nodes : assigned_nodes_by_shard)
+		bytes += allocated_bytes(growth * nodes.size() * sizeof(int));
+	return bytes;
 }
 
 }  // namespace protocol

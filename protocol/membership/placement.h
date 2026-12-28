@@ -10,6 +10,7 @@
 
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 
 namespace protocol {
@@ -99,12 +100,21 @@ public:
 	// the candidates. It need not be a candidate's key: the round starts at the first key from it on.
 	uint64_t start_key_for(const Candidates &candidates, uint32_t rotation_offset) const;
 
-	// Memory per node, for the budget: its place in guests_, former_nodes_ and extra_storing_nodes_ (48 each);
-	// current_shard_, failed_, and its entries in nodes_on_, alive_nodes_ and guest_shards_of_stage_ (4 each); a
-	// shard's headers in nodes_on_ and alive_nodes_ (24 each); and its former_shards_ and extra_shards_ with one
-	// shard each. A node with more such shards takes more.
-	static constexpr uint64_t bytes_per_node = 3 * 48 + 5 * 4 + 2 * 24 + 2 * (24 + 4);
-	static uint64_t expected_memory_bytes(const Layout &layout) { return (uint64_t)layout.N * bytes_per_node; }
+	// Memory budget, as it is expected: each node with one shard it left and one it stores beyond the layout, both
+	// listed by node and by shard. A node with more takes more; how many shards it stores beyond the layout has no
+	// bound but its storage.
+	static uint64_t expected_memory_bytes(const Layout &layout)
+	{
+		using Nodes = std::set<int32_t>;
+		// in nodes_on_, alive_nodes_, guest_shards_of_stage_ and table_nodes_
+		const uint64_t listed = 4 * growth * sizeof(int32_t);
+		const uint64_t node = sizeof(int32_t) + sizeof(char) + 2 * sizeof(std::vector<int32_t>) + listed +
+			3 * tree_entry_bytes<Nodes::value_type> + 2 * allocated_bytes(sizeof(int32_t));
+		const uint64_t shard =
+			3 * tree_entry_bytes<decltype(guests_)::value_type> + 2 * sizeof(std::vector<int32_t>);
+		const uint64_t stage = 2 * sizeof(std::vector<int32_t>);
+		return (uint64_t)layout.N * node + (uint64_t)layout.S * shard + (uint64_t)layout.G * stage;
+	}
 
 private:
 	bool move_to(int32_t node, int32_t shard);

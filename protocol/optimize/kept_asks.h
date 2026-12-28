@@ -15,6 +15,7 @@
 #include "protocol/base/env.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 #include "protocol/base/settings.h"
 #include "protocol/exchange/fetcher.h"
@@ -38,12 +39,17 @@ public:
 	// fetcher: the one whose asks these are.
 	KeptAskFetcher(const Env &env, const PeerRecords &peer_records, const Lane &lane,
 		const HostedShard &hosted_shard, const RequestHeaders &headers, const Fetcher &fetcher);
-	// Memory budget (max_memory_bytes), for so many names asked for (Fetcher::max_asked_names). Per name: its
-	// KeptAskState with the map entry, and an entry in unconfirmed_digests_. Per stage: one step.
-	static constexpr uint64_t bytes_per_name = 176;
+	// Memory budget, for so many names asked for (Fetcher::max_asked_names). Per name: its KeptAskState, and a node
+	// in each of the three tables by node (each name is asked of one node). Per stage: one step.
+	static uint64_t bytes_per_name()
+	{
+		return tree_entry_bytes<std::pair<const ValueName, KeptAskState>> +
+			tree_entry_bytes<decltype(unconfirmed_digests_)::value_type> +
+			2 * tree_entry_bytes<decltype(refreshed_nodes_)::value_type>;
+	}
 	static uint64_t max_memory_bytes(const Layout &layout, uint64_t names)
 	{
-		return names * bytes_per_name + (uint64_t)layout.G * sizeof(int32_t);
+		return names * bytes_per_name() + (uint64_t)layout.G * sizeof(int32_t);
 	}
 	ProducerChoice choose_producer(LocalPlace local_place, const MissingValue &missing_value,
 		const FetchState &fetch, uint64_t now) override;
@@ -149,16 +155,17 @@ public:
 	// of the sum, for each all-reduce of two steps. The next stage's shards ask for its stage output and its
 	// partial sum of the handoff, for the step they compute and the fetch_ahead_steps after it.
 	static size_t max_count(const Layout &layout, const GroupConfig &group_config);
-	// Memory budget (max_memory_bytes): each ask, and its name once more in names_by_asker_.
+	// Memory budget: each ask, its name once more in names_by_asker_, and as many askers as there are asks at most.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
 	{
-		const size_t asks = max_count(layout, group_config);
-		return KeptAskTable::max_memory_bytes(asks) + asks * bytes_per_name;
+		const uint64_t asks = max_count(layout, group_config);
+		const uint64_t askers =
+			std::min<uint64_t>(asks, (uint64_t)layout.N + (uint64_t)group_config.max_requesters);
+		return KeptAskTable::max_memory_bytes(asks) + asks * tree_entry_bytes<ValueName> +
+			askers * tree_entry_bytes<decltype(names_by_asker_)::value_type>;
 	}
 
 private:
-	static constexpr uint64_t bytes_per_name = 64;
-
 	void erase_name(const ValueName &name, int32_t asker);  // from names_by_asker_
 
 	const LocalValues &local_values_;

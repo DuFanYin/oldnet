@@ -11,6 +11,7 @@
 // Also counted here: how many values are asked from each node at a priority that no step waits for. All of the node's
 // FetchTables add to the same counts, and Holders::choose_holder spreads new asks by them.
 #pragma once
+#include "protocol/base/memory.h"
 #include <algorithm>
 #include <cstdint>
 #include <map>
@@ -57,12 +58,12 @@ public:
 	}
 	// only nodes with a count above 0
 	const std::map<int32_t, int> &asked_counts() const { return asked_counts_; }
-	// Memory budget (max_memory_bytes): the slots and the counts. names: the most values asked for at once
-	// (Fetcher::max_asked_names). Each is asked from one node at a time, so no more nodes than that have a count.
-	static constexpr uint64_t bytes_per_count = 48;  // an entry of asked_counts_
+	// Memory budget: the slots and the counts. names: the most values asked for at once (Fetcher::max_asked_names).
+	// Each is asked from one node at a time, so no more nodes than that have a count.
 	static uint64_t max_memory_bytes(int max_providers, uint64_t names)
 	{
-		return (uint64_t)max_providers * sizeof(Slot) + names * bytes_per_count;
+		return allocated_bytes((uint64_t)max_providers * sizeof(Slot)) +
+			names * tree_entry_bytes<decltype(asked_counts_)::value_type>;
 	}
 
 private:

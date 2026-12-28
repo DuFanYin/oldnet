@@ -128,7 +128,10 @@ TEST(memory_counts_the_names_of_the_steps_being_backfilled)
 	// known of a kept ask, and at most one node more whose values are counted. Each provider has a slot.
 	const uint64_t more_names = 5 * 3 + 5 * 2, bytes_per_slot = 16;
 	CHECK(budget({ .down_mbit = 200 }).bookkeeping - budget({ .down_mbit = 100 }).bookkeeping ==
-		more_names * (FetchTable::bytes_per_name + KeptAskFetcher::bytes_per_name + 48) + 5 * bytes_per_slot);
+		more_names *
+				(FetchTable::bytes_per_name(GroupConfig{}.range_bytes) +
+					KeptAskFetcher::bytes_per_name() + 48) +
+			5 * bytes_per_slot);
 }
 
 // For each stage with tables a node keeps which rows were asked for while a token is missing. The rows themselves add
@@ -162,6 +165,4 @@ TEST(memory_of_the_tables_grows_with_nodes_uplink_and_request_length)
 		n_ctx * (bytes_per_position + Settings{}.max_requesters * arriving_bytes_per_position));
 	CHECK(RequestHeaders::max_memory_bytes((int)n_ctx, 3) ==
 		n_ctx * bytes_per_position + 3 * RequestHeaders::bytes_per_requester);
-	// what Placement keeps for each node
-	CHECK(Placement::bytes_per_node == 3 * 48 + 5 * 4 + 2 * 24 + 2 * 28);
 }

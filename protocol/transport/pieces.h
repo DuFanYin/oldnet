@@ -49,12 +49,13 @@ struct PieceAssembly {
 	AddResult add_piece(const Piece &piece);
 
 	// The missing pieces within `window` bytes from the first of them: what to ask for next. Each range is
-	// consecutive missing pieces, each counted as a full piece. There are at most 16.
+	// consecutive missing pieces, each counted as a full piece. There are at most max_missing_ranges.
 	struct MissingPieces {
 		uint32_t first_offset = 0;  // where the first missing piece begins
 		// none: no piece or parity has arrived yet (then the whole window is asked for), or none is missing
 		std::vector<ByteRange> ranges;
 	};
+	static constexpr size_t max_missing_ranges = 16;
 	MissingPieces find_missing(uint32_t window) const;
 	// The missing pieces of kept_parity's group, in the same form (none: no parity is kept).
 	std::vector<ByteRange> find_missing_in_parity_group() const;

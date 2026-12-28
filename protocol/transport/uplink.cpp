@@ -167,8 +167,9 @@ Uplink::Places::iterator Uplink::erase_place(Places::iterator place)
 	return places_.erase(place);
 }
 
-void Uplink::expire_records(uint64_t now, uint64_t max_age)
+void Uplink::expire_records(uint64_t now)
 {
+	const uint64_t max_age = timing_.ask_expires_after(link_) + timing_.in_flight_time(link_);
 	for (auto pieces_of_value = sent_pieces_.begin(); pieces_of_value != sent_pieces_.end();) {
 		std::map<uint32_t, uint64_t> &sent_at_by_offset = pieces_of_value->second;
 		std::erase_if(sent_at_by_offset, [&](const auto &piece) {
@@ -296,8 +297,8 @@ uint64_t Uplink::max_queue_bytes_per_asker(const Timing &timing, const Link &lin
 	const uint64_t window = timing.window_bytes(link);
 	const uint64_t pieces = (window + piece_bytes - 1) / piece_bytes;
 	const uint64_t groups = asked_values + pieces / timing.max_parity_group(link);
-	return window + pieces * queued_piece_bytes + groups * (queued_parity_bytes + parity_group_bytes) +
-		asked_values * place_bytes;
+	return window + pieces * queued_piece_bytes() + groups * (queued_parity_bytes() + parity_group_bytes()) +
+		asked_values * place_bytes();
 }
 
 uint64_t Uplink::max_sent_record_bytes(const Timing &timing, const Link &link)
@@ -307,8 +308,11 @@ uint64_t Uplink::max_sent_record_bytes(const Timing &timing, const Link &link)
 		const double duration_ms = (double)duration / 1e6;
 		return (uint64_t)(bytes_per_s * duration_ms / 1e3 / (double)piece_bytes);
 	};
-	return pieces_sent_in(timing.failure_timeout) * sent_record_bytes +
-		pieces_sent_in(timing.ask_expires_after(link)) * place_bytes;
+	// expire_records() is called at a tick, once a refresh interval has passed.
+	const uint64_t between_scans = timing.refresh_interval + timing.tick_interval;
+	return pieces_sent_in(timing.ask_expires_after(link) + timing.in_flight_time(link) + between_scans) *
+		sent_record_bytes() +
+		pieces_sent_in(timing.ask_expires_after(link) + between_scans) * place_bytes();
 }
 
 }  // namespace protocol

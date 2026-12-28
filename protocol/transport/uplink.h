@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "protocol/base/bytes.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
 
@@ -103,10 +104,12 @@ public:
 	// When the node should next call send_ready_pieces: Timing::max_wakeup_delay before the link has sent what it
 	// was given, so that the link does not run dry even if the call comes that late. 0: nothing is queued.
 	uint64_t next_wakeup_at() const;
-	// Forgets the pieces sent more than max_age ago: asked for again, they count as lost. So max_age must be at
-	// least Timing::in_flight_time. Frees the places that have nothing queued and were neither asked for nor sent
-	// from for Timing::ask_expires_after: an asker that still wanted the value would have repeated its ask.
-	void expire_records(uint64_t now, uint64_t max_age);
+	// Forgets the pieces that no ask can be about any more: an ask is answered with the time it was last asked, at
+	// most Timing::ask_expires_after ago, and a piece sent Timing::in_flight_time before that had arrived by then.
+	// Asked for again, such a piece counts as lost. Frees the places that have nothing queued and were neither
+	// asked for nor sent from for Timing::ask_expires_after: an asker that still wanted the value would have
+	// repeated its ask. Called once per refresh interval.
+	void expire_records(uint64_t now);
 
 	// ---- memory budget (max_memory_bytes)
 	// The most queued for one asker that asks for `asked_values` values at once: a window of pieces
@@ -114,16 +117,33 @@ public:
 	// Timing::max_parity_group pieces), and the places. The window's bytes are shared with the values, but they
 	// count here, because a queued piece keeps them alive after the node drops the value.
 	static uint64_t max_queue_bytes_per_asker(const Timing &timing, const Link &link, uint64_t asked_values);
-	// The most kept about what was sent: a record of each piece the link sends in a failure timeout, and the places
-	// of the values sent last, at least one piece each, which stay for Timing::ask_expires_after.
+	// The most kept about what was sent: a record of each piece the link sends until expire_records forgets it, and
+	// the places of the values sent last, at least one piece each, which stay for Timing::ask_expires_after.
 	static uint64_t max_sent_record_bytes(const Timing &timing, const Link &link);
 
 private:
-	// Bytes counted per entry, map overhead included: a queued piece (in `queued` and in `sequence_by_piece_`); a
-	// queued parity (in `queued` and in `owed`); an open parity group; a record of a piece sent; a place (in
-	// `places_` and in `owed`).
-	static constexpr uint64_t queued_piece_bytes = 112 + 80, queued_parity_bytes = 112 + 80,
-				  parity_group_bytes = 96, sent_record_bytes = 48, place_bytes = 128 + 80;
+	// Bytes per entry. A queued piece or parity is in `entries` and in `sequence_by_piece_` or `owed`. sent_record:
+	// a value's only piece, so the value's entry too. place: in `places_` and in `owed`.
+	static uint64_t queued_piece_bytes()
+	{
+		return tree_entry_bytes<decltype(PieceQueue::entries)::value_type> +
+			tree_entry_bytes<decltype(sequence_by_piece_)::value_type>;
+	}
+	static uint64_t queued_parity_bytes()
+	{
+		return tree_entry_bytes<decltype(PieceQueue::entries)::value_type> +
+			tree_entry_bytes<decltype(PieceQueue::owed)::value_type>;
+	}
+	static uint64_t parity_group_bytes() { return tree_entry_bytes<decltype(parity_groups_)::value_type>; }
+	static uint64_t sent_record_bytes()
+	{
+		return tree_entry_bytes<decltype(sent_pieces_)::value_type> +
+			tree_entry_bytes<std::map<uint32_t, uint64_t>::value_type>;
+	}
+	static uint64_t place_bytes()
+	{
+		return tree_entry_bytes<Places::value_type> + tree_entry_bytes<decltype(PieceQueue::owed)::value_type>;
+	}
 
 	struct QueuedPiece {
 		int32_t asker = no_node;

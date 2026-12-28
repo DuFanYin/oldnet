@@ -6,6 +6,7 @@
 #
 # ---- base/: the world's facts, anyone's to use
 unit	base/expect	value	-	-	-	-
+unit	base/memory	value	-	-	-	-
 unit	base/names	value	-	names:01 names:02	-	-
 unit	base/layout	value	-	names:01	-	-
 unit	base/settings	value	-	names:01	-	-
@@ -65,7 +66,7 @@ unit	optimize/kept_asks	right-of-the-line	-	state:optimizations:kept-asks messag
 unit	requester/requester	state+rule	-	state:requester decision:take-number decision:accepted decision:finish-request wait:11 wait:12 wait:13 message:requester	membership/peer_records(clear_foreign_echo,echo_to,find_fresh_and_responsive,is_ask_due,is_fresh,is_unresponsive,lane,next_candidate,node_record,records) membership/placement(candidate_nodes) membership/candidate_choice(add,choose,node) base/formats	membership/peer_records(due_retries,record_ask,record_datagram,take_stamp)
 # ---- the node, over them all
 unit	node/state	value	-	-	-	-
-unit	node/memory	rule	RunValuesBudget serving/lane:max_run_values serving/lane:step_values_budget	memory:4 resource:memory	membership/membership(max_memory_bytes) membership/placement(expected_memory_bytes) exchange/fetcher(max_asked_names,max_memory_bytes) exchange/kept_ask_table(max_count_for_uplink,max_memory_bytes) exchange/local_values(max_read_bytes) exchange/peer_log_progress(max_memory_bytes) exchange/provider_slots(max_memory_bytes) optimize/kept_asks(max_memory_bytes) serving/request_headers(max_memory_bytes) serving/hosted_shard(max_memory_bytes) serving/lane(max_steps_in_memory) serving/on_demand_values(max_memory_bytes) serving/request_reporter(max_memory_bytes) serving/run_values(allreduces,handoff,max_partial_sum,ple_sum,stage_output,sums,table_rows) transport/uplink(max_queue_bytes_per_asker,max_sent_record_bytes)	-
+unit	node/memory	rule	RunValuesBudget serving/lane:max_run_values serving/lane:step_values_budget	memory:4 resource:memory	membership/membership(max_memory_bytes) membership/placement(expected_memory_bytes) exchange/reads_for_peers(max_queued_bytes) exchange/fetcher(max_asked_names,max_memory_bytes) exchange/kept_ask_table(max_count_for_uplink,max_memory_bytes) exchange/local_values(max_read_bytes) exchange/peer_log_progress(max_memory_bytes) exchange/provider_slots(max_memory_bytes) optimize/kept_asks(max_memory_bytes) serving/request_headers(max_memory_bytes) serving/hosted_shard(max_memory_bytes) serving/lane(max_steps_in_memory) serving/on_demand_values(max_memory_bytes) serving/request_reporter(max_memory_bytes) serving/run_values(allreduces,handoff,max_partial_sum,ple_sum,stage_output,sums,table_rows) transport/uplink(max_queue_bytes_per_asker,max_sent_record_bytes)	-
 unit	node/node	part	-	inputs:1 decision:restart-with-empty-storage message:dispatch resource:datagram message:group-id message:node-record	*	*
 #
 # ---- today's classes the target has no place for: owed whole until gone

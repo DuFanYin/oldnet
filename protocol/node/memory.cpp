@@ -22,7 +22,8 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	MemoryBudget budget;
 	budget.run_values = max_run_values(layout, group_config, tokens, bytes_per_token);
 
-	const uint64_t own_stage_askers = (uint64_t)layout.P, next_stage_askers = (uint64_t)layout.P,
+	// the other shards of its stage, the shards of the next stage, and one node that pulls weights
+	const uint64_t own_stage_askers = (uint64_t)layout.P - 1, next_stage_askers = (uint64_t)layout.P,
 		       weights_askers = 1;
 	const uint64_t askers = own_stage_askers + next_stage_askers + weights_askers;
 	budget.for_peers = OnDemandValues::max_memory_bytes(layout);
@@ -30,9 +31,10 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 		askers * Uplink::max_queue_bytes_per_asker(timing, group_config.link, KeptAskTable::names_per_asker);
 	budget.for_peers += LocalValues::max_read_bytes(group_config);
 
-	budget.bookkeeping = Membership::max_memory_bytes(layout, group_config);
+	budget.bookkeeping = layout.memory_bytes();
+	budget.bookkeeping += Membership::max_memory_bytes(layout, group_config);
 	budget.bookkeeping += Placement::expected_memory_bytes(layout);
-	budget.bookkeeping += PeerLogProgress::max_memory_bytes(layout.N);
+	budget.bookkeeping += PeerLogProgress::max_memory_bytes(layout.G, layout.N);
 	budget.bookkeeping += RequestReporter::max_memory_bytes(layout.N, group_config.max_requesters);
 	budget.bookkeeping += Fetcher::max_memory_bytes(layout, group_config, tokens);
 	const uint64_t asked_names = Fetcher::max_asked_names(layout, group_config, tokens);
@@ -41,6 +43,8 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	const size_t max_stored =
 		KeptAskTable::max_count_for_uplink(group_config.link, timing.retry_interval(group_config.link));
 	budget.bookkeeping += local_place_count * KeptAskTable::max_memory_bytes(max_stored);
+	// Each read that waits is for a kept ask.
+	budget.bookkeeping += ReadsForPeers::max_queued_bytes(local_place_count * max_stored);
 	budget.bookkeeping += KeptAskProvider::max_memory_bytes(layout, group_config);
 	budget.bookkeeping += Uplink::max_sent_record_bytes(timing, group_config.link);
 	budget.bookkeeping += RequestHeaders::max_memory_bytes(group_config.n_ctx, group_config.max_requesters);

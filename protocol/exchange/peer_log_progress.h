@@ -6,6 +6,7 @@
 #include <set>
 #include <vector>
 
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 
 namespace protocol {
@@ -83,8 +84,13 @@ public:
 		return no_node;
 	}
 
-	// Memory budget (max_memory_bytes). Per node: 8 bytes for its LogPosition, 48 for its LogEntry in the set.
-	static uint64_t max_memory_bytes(int32_t nodes) { return (uint64_t)nodes * (8 + 48); }
+	// Memory budget. Per node: its LogPosition and its LogEntry. Per stage: the set.
+	static uint64_t max_memory_bytes(int stages, int32_t nodes)
+	{
+		return allocated_bytes((uint64_t)nodes * sizeof(LogPosition)) +
+			(uint64_t)nodes * tree_entry_bytes<LogEntry> +
+			allocated_bytes((uint64_t)stages * sizeof(std::set<LogEntry>));
+	}
 
 private:
 	struct LogPosition {

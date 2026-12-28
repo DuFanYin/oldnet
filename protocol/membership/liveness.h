@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "protocol/base/layout.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
 
@@ -59,10 +60,15 @@ public:
 	// age_unknown: unknown, or longer than a byte can say. own_id: this node, alive at `now`.
 	std::vector<uint8_t> make_liveness_ages(int32_t first_node, int32_t own_id, uint64_t now) const;
 
-	// Memory per node, for the budget: last_known_alive_, reported_failed_, and the node's place in expiries_ or
-	// failed_.
-	static constexpr uint64_t bytes_per_node = 8 + 1 + 48;
-	static uint64_t max_memory_bytes(const Layout &layout) { return (uint64_t)layout.N * bytes_per_node; }
+	// Memory budget, per node: last_known_alive_, reported_failed_, its place in expiries_ or in failed_ (the
+	// smaller of the two), and its place in revived_.
+	static uint64_t max_memory_bytes(const Layout &layout)
+	{
+		const uint64_t nodes = (uint64_t)layout.N;
+		return allocated_bytes(nodes * sizeof(uint64_t)) + allocated_bytes(nodes * sizeof(uint8_t)) +
+			nodes * tree_entry_bytes<decltype(expiries_)::value_type> +
+			allocated_bytes(growth * nodes * sizeof(int32_t));
+	}
 
 private:
 	// When the node fails, if nothing more is heard of it.
