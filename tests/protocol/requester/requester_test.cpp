@@ -244,6 +244,48 @@ TEST(requester_stamps_every_datagram_later_than_the_last)
 	CHECK(records_of_node.records_by_node.at(world.layout.N).lane.record.first_missing_token_step == 2);
 }
 
+// It asks for the next token alone, though a node says it holds the one after it too, and asks for that one as soon as
+// the next has come. A token it did not ask for yet it does not take.
+TEST(requester_asks_for_one_token_at_a_time)
+{
+	OneRequester world;
+	world.says(0, 5);
+	const RequestId request = world.requester.request_id;
+	for (int node : { 0, 1, 2 })
+		world.wrote(node, request);
+	const auto token = [&](int32_t step) {
+		std::vector<char> bytes;
+		append_int(bytes, 40 + step);
+		return encode_piece(make_piece(token_name(request, step), bytes, 0), 0, world.requester.group_id);
+	};
+	const auto asked_steps = [&] {
+		std::vector<int32_t> steps;
+		for (const auto &[to, datagram] : world.net.sent)
+			for (const Ask &ask : datagram.asks)
+				steps.push_back(ask.name.step);
+		world.net.sent.clear();
+		return steps;
+	};
+	world.says(0, 6, { RequestReport{ request, 2 } });
+	asked_steps();
+	const uint64_t retry_interval = world.requester.timing.retry_interval(world.requester.config.link);
+	for (int ask = 0; ask < 3; ask++) {
+		world.requester.tick(world.now += retry_interval);
+		CHECK(asked_steps() == std::vector<int32_t>{ 0 });
+		world.requester.tick(world.now += retry_interval / 2);
+		CHECK(asked_steps().empty());
+		world.now += retry_interval / 2;
+	}
+	world.requester.receive_datagram(world.now, 0, token(1));
+	CHECK(world.requester.tokens().tokens.empty());
+	asked_steps();
+	world.requester.receive_datagram(world.now, 0, token(0));
+	CHECK(world.requester.tokens().tokens == std::vector<int32_t>{ 40 });
+	CHECK(asked_steps() == std::vector<int32_t>{ 1 });
+	world.requester.receive_datagram(world.now, 0, token(1));
+	CHECK(world.requester.has_all_tokens());
+}
+
 // With kept asks (will_produce_token), the ask for a token that no node is said to hold goes every time to the one node
 // that will make it, whichever of the last stage's nodes that is. A node that computes another request will not make
 // it. Without kept asks the candidates are asked one after another.

@@ -98,19 +98,15 @@ void Requester::receive_token_piece(const Piece &piece)
 	send_due_datagrams();
 }
 
+// Only the next token was asked for, so another that comes is an old one.
 void Requester::store_token(int32_t step, int32_t token)
 {
-	if (step < next_step_ || step >= steps_.step_count() || token == no_token)
+	if (step != next_step_ || step >= steps_.step_count() || token == no_token)
 		return;
-	later_tokens_[step] = token;
-	for (auto next = later_tokens_.find(next_step_); next != later_tokens_.end();
-		next = later_tokens_.find(next_step_)) {
-		tokens_.tokens.push_back(next->second);
-		tokens_.arrived_at.push_back(now_);
-		later_tokens_.erase(next);
-		next_step_++;
-	}
-	asked_tokens_.erase(asked_tokens_.begin(), asked_tokens_.lower_bound(next_step_));
+	tokens_.tokens.push_back(token);
+	tokens_.arrived_at.push_back(now_);
+	next_step_++;
+	asked_token_ = {};
 	if (has_all_tokens())
 		announce_number(request_id.number + 1);
 }
@@ -181,7 +177,7 @@ void Requester::send_due_datagrams()
 	if (!is_finished())
 		send_reports();
 	if (!has_all_tokens() && !writers_of_announced_.empty())
-		ask_for_tokens();
+		ask_for_next_token();
 }
 
 // Tells nodes what the requester says now, each once per refresh interval. It goes through the nodes from its own id
@@ -209,47 +205,36 @@ void Requester::send_reports()
 	}
 }
 
-// Asks for the next token: a node that holds it, else one that may come to have it. The tokens_asked_ahead tokens after
-// it are asked only of nodes that hold them.
-void Requester::ask_for_tokens()
+// Asks for the next token, and again each retry interval until it comes. One token at a time is enough: making one
+// takes at least two trips between nodes, one after the other, and the computing, so a requester that fell behind gets
+// tokens faster than they are made. One whose own link is slower than that gets its tokens later, and no node waits for
+// it.
+void Requester::ask_for_next_token()
 {
-	constexpr int32_t tokens_asked_ahead = 3;
-	const int32_t end_step = std::min(next_step_ + 1 + tokens_asked_ahead, steps_.step_count());
-	std::map<int32_t, Datagram> datagrams;  // by node
-	for (int32_t step = next_step_; step < end_step; step++) {
-		if (later_tokens_.contains(step))
-			continue;
-		AskedToken &asked = asked_tokens_[step];
-		if (asked.asked_at != 0 && now_ - asked.asked_at < timing.retry_interval(config.link))
-			continue;
-		asked.asked_at = now_;
-		const bool is_next = step == next_step_;
-		const int32_t node = choose_token_provider(step, asked.node, is_next);
-		if (node == no_node)
-			continue;
-		asked.node = node;
-		const auto [datagram, is_new] = datagrams.try_emplace(node);
-		if (is_new)
-			datagram->second = start_asking_datagram(node);
-		datagram->second.asks.push_back({ .name = token_name(request_id, step) });
-	}
-	for (auto &[node, datagram] : datagrams)
-		send(node, std::move(datagram));
+	if (asked_token_.asked_at != 0 && now_ - asked_token_.asked_at < timing.retry_interval(config.link))
+		return;
+	const ValueName token = token_name(request_id, next_step_);
+	const int32_t node = choose_token_provider(token);
+	if (node == no_node)
+		return;
+	asked_token_ = { .asked_at = now_, .node = node };
+	Datagram datagram = start_asking_datagram(node);
+	datagram.asks.push_back({ .name = token });
+	send(node, std::move(datagram));
 }
 
-// The node to ask for this step's token (no_node: none). last_asked: the node asked last time. First the nodes that say
-// they hold the token, in rotation, so that one that sends nothing is followed by another. If none does and
-// `asks_non_holders` is set: a node that will make the token and keep the ask (set_producer_forecast), else all
-// candidates in rotation.
-int32_t Requester::choose_token_provider(int32_t step, int32_t last_asked, bool asks_non_holders) const
+// The node to ask for the next token (no_node: none). First the nodes that say they hold it, in rotation, so that one
+// that sends nothing is followed by another. If none does: a node that will make the token and keep the ask
+// (set_producer_forecast), else all candidates in rotation.
+int32_t Requester::choose_token_provider(const ValueName &token) const
 {
-	const ValueName token = token_name(request_id, step);
+	const int32_t last_asked = asked_token_.node;
 	std::vector<int32_t> nodes;
 	for (const auto &[endpoint, peer] : peer_records_.records_by_node)
 		if (layout.is_node(endpoint) && holds(endpoint, peer, token))
 			nodes.push_back(endpoint);
 	const int32_t holder = peer_records_.next_candidate(nodes, now_, (uint32_t)id, last_asked);
-	if (holder != no_node || !asks_non_holders)
+	if (holder != no_node)
 		return holder;
 
 	for (int32_t candidate : placement_.candidate_nodes(graph_.candidates(token)))

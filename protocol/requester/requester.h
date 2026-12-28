@@ -22,9 +22,10 @@ namespace protocol {
 // required_writers nodes have each said that they wrote it; a node speaks only for itself. From then on the request is
 // accepted: the nodes keep it, and nothing waits for the requester.
 //
-// It fetches the tokens by name, in order, from nodes that hold them. Once it has them all, it announces its next
-// number, which names no request, until as many nodes wrote that. By it they know that this request ended. If every
-// node lost the request, they learn of it again from what the requester keeps saying, and fetch it from the requester.
+// It fetches the tokens by name, one after the other, from nodes that hold them. Once it has them all, it announces its
+// next number, which names no request, until as many nodes wrote that. By it they know that this request ended. If
+// every node lost the request, they learn of it again from what the requester keeps saying, and fetch it from the
+// requester.
 //
 // Its numbers only grow, across all its processes, so a number tells the nodes that all lower ones ended. If a node
 // knows a higher number of this requester than the one it says, the request counts as ended (is_superseded).
@@ -74,7 +75,7 @@ public:
 	uint64_t started_at() const { return started_at_; }
 
 private:
-	// When a token was last asked for, and of which node.
+	// When the next token was last asked for, and of which node.
 	struct AskedToken {
 		uint64_t asked_at = 0;  // 0: never
 		int32_t node = no_node;
@@ -92,8 +93,8 @@ private:
 	void announce_number(uint32_t number);
 	void send_due_datagrams();
 	void send_reports();
-	void ask_for_tokens();
-	int32_t choose_token_provider(int32_t step, int32_t last_asked, bool asks_non_holders) const;
+	void ask_for_next_token();
+	int32_t choose_token_provider(const ValueName &token) const;
 	bool holds(int32_t node, const PeerRecord &peer, const ValueName &token) const;
 	Datagram start_datagram(int32_t to);
 	Datagram start_asking_datagram(int32_t to);
@@ -111,9 +112,8 @@ private:
 	RequestSteps steps_;
 	ReceivedTokens tokens_;
 	std::map<int32_t, int32_t> reported_tokens_;  // by node: how many of the request's tokens it last said it has
-	int32_t next_step_ = 0;                       // the step of the token it collects next
-	std::map<int32_t, int32_t> later_tokens_;     // by step: tokens that came before an earlier one
-	std::map<int32_t, AskedToken> asked_tokens_;  // by step
+	int32_t next_step_ = 0;                       // the step of the next token, the one it asks for
+	AskedToken asked_token_;
 	bool has_started_ = false;
 	bool is_superseded_ = false;
 	uint64_t now_ = 0;
