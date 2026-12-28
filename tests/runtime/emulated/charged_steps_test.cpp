@@ -16,6 +16,7 @@
 #include "tests/check.h"
 #include "tests/model/tiny_model.h"
 #include "tests/runtime/emulated/harness.h"
+#include "tests/waiting.h"
 
 namespace {
 
@@ -290,6 +291,7 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 	DeviceSpec emulated = duo(), storage_alone;
 	emulated.storage = storage_alone.storage = StorageSpec{ .ms = 100 };  // far longer than a step computes
 	const uint64_t read_ns = storage_alone.storage.ns(1, 0);
+	// Returns whether each step came to its rows before the storage had read them.
 	const auto check = [&](Runner &runner) {
 		const Ran ahead = run(runner, true);
 		CHECK(ahead.given == plain.given);
@@ -298,13 +300,13 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 		CHECK(t[0].storage_ops == 2 && t[1].storage_ops == 1 && t[2].storage_ops == 0);
 		CHECK(t[0].ahead_ops == 1 && t[1].ahead_ops == 1 && t[2].ahead_ops == 0);
 		CHECK(t[0].storage_wait_ns == 0);
-		CHECK(t[1].storage_wait_ns > 0 && t[1].storage_wait_ns < read_ns);
-		CHECK(t[2].storage_wait_ns > 0 && t[2].storage_wait_ns < read_ns);
+		CHECK(t[1].storage_wait_ns < read_ns && t[2].storage_wait_ns < read_ns);
+		return t[1].storage_wait_ns > 0 && t[2].storage_wait_ns > 0;
 	};
 	const std::vector<float> hidden((size_t)handed_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
 	ChargedRunner charged(model, cpu, emulated, hidden);
-	check(charged.runner);
+	CHECK(tests::is_once_undisturbed([&] { return check(charged.runner); }));
 	SmallDevice small(model.w, storage_alone, {});
 	Runner uncharged(model, cpu.backend, { .device = &small.device });
-	check(uncharged);
+	CHECK(tests::is_once_undisturbed([&] { return check(uncharged); }));
 }

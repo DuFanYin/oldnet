@@ -1,15 +1,14 @@
 // Tests of a step's wait at an all-reduce (runtime/node/allreduce_wait.h), with no model.
 #include "runtime/node/allreduce_wait.h"
 
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <optional>
-#include <thread>
 #include <vector>
 
 #include "tests/check.h"
+#include "tests/waiting.h"
 
 using namespace runtime;
 using protocol::AllreduceInput;
@@ -65,8 +64,8 @@ TEST(allreduce_wait_ends_with_nothing_if_its_step_is_left)
 	AllreduceWait &wait = request.wait;
 	CHECK(wait.begin(5, { 1, 0, 2 }));
 	std::optional<AllreduceInput> came = input(AllreduceInput::Kind::sum);
-	std::thread waits([&] { came = wait.wait(); });
-	std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	tests::WaitingThread waits([&] { came = wait.wait(); });
+	CHECK(waits.comes_to_wait());
 	{
 		const std::lock_guard<std::mutex> lock(request.mutex);
 		request.cut = 6;

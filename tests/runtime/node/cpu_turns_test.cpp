@@ -1,25 +1,30 @@
 // Tests of the CPU's turns (runtime/node/cpu_turns.h).
 #include "runtime/node/cpu_turns.h"
 
+#include <unistd.h>
+
 #include <cstdint>
+#include <deque>
 #include <thread>
 #include <vector>
 
 #include "device/clock.h"
 #include "protocol/io/compute.h"
 #include "tests/check.h"
+#include "tests/waiting.h"
 
-using device::sleep_ns;
+using device::device_ns;
 using protocol::cpu_turn_order;
 using runtime::CpuHold;
 using runtime::CpuTurns;
+using tests::WaitingThread;
 
 // The order in which those who ask one after another, while the CPU is held, have it.
 static std::vector<int> order_of(const std::vector<uint64_t> &claims)
 {
 	CpuTurns cpu;
 	std::vector<int> order;
-	std::vector<std::thread> threads;
+	std::deque<WaitingThread> threads;
 	cpu.lock(cpu_turn_order(1));
 	for (int k = 0; k < (int)claims.size(); k++) {
 		threads.emplace_back([&, k] {
@@ -27,10 +32,10 @@ static std::vector<int> order_of(const std::vector<uint64_t> &claims)
 			order.push_back(k);
 			cpu.unlock();
 		});
-		sleep_ns(20'000'000);  // each asks before the next
+		CHECK(threads.back().comes_to_wait());  // before the next one asks
 	}
 	cpu.unlock();
-	for (std::thread &thread : threads)
+	for (WaitingThread &thread : threads)
 		thread.join();
 	return order;
 }
@@ -56,13 +61,10 @@ TEST(cpu_turns_holder_yields_to_a_claim_before_its_own)
 	};
 	cpu.lock(cpu_turn_order(8));
 	CHECK(!cpu.is_outranked());
-	std::thread later(take_once, cpu_turn_order(9), 2);
-	sleep_ns(20'000'000);
-	CHECK(!cpu.is_outranked());
-	std::thread sooner(take_once, cpu_turn_order(1), 1);
-	for (int i = 0; i < 1000 && !cpu.is_outranked(); i++)
-		sleep_ns(1'000'000);
-	CHECK(cpu.is_outranked());
+	WaitingThread later([&] { take_once(cpu_turn_order(9), 2); });
+	CHECK(later.comes_to_wait() && !cpu.is_outranked());
+	WaitingThread sooner([&] { take_once(cpu_turn_order(1), 1); });
+	CHECK(sooner.comes_to_wait() && cpu.is_outranked());
 	order.push_back(0);
 	cpu.yield();
 	order.push_back(3);
@@ -78,27 +80,30 @@ TEST(cpu_turns_holder_yields_to_a_claim_before_its_own)
 TEST(cpu_hold_gives_back_only_what_it_holds)
 {
 	CpuTurns cpu;
-	uint64_t waited_ns = 0;
+	uint64_t waited_ns = 0, waited_at_least_ns = 0;
 	{
 		CpuHold hold(cpu, cpu_turn_order(1));
 		hold.let_go();
 		cpu.lock(cpu_turn_order(1));
-		std::thread other([&] {
-			sleep_ns(20'000'000);
+		std::thread other([&, waiting = gettid()] {
+			tests::wait_until([&] { return tests::is_asleep(waiting); });
+			const uint64_t since = device_ns();
+			device::sleep_ns(1'000'000);
+			waited_at_least_ns = device_ns() - since;
 			cpu.unlock();
 		});
 		waited_ns = hold.take();
 		other.join();
 	}
-	CHECK(waited_ns >= 15'000'000);
+	CHECK(waited_at_least_ns > 0 && waited_ns >= waited_at_least_ns);
 	{
 		CpuHold hold(cpu, cpu_turn_order(1));
 		hold.let_go();
 		cpu.lock(cpu_turn_order(1));
 	}
-	std::thread waits([&] { cpu.lock(cpu_turn_order(2)); });
-	sleep_ns(20'000'000);
-	CHECK(!cpu.is_outranked());  // the holder is the one of 1 still: the hold's end took nothing from it
+	// The holder is still the one of 1: the hold's end took nothing from it.
+	WaitingThread waits([&] { cpu.lock(cpu_turn_order(2)); });
+	CHECK(waits.comes_to_wait() && !cpu.is_outranked());
 	cpu.unlock();
 	waits.join();
 	cpu.unlock();

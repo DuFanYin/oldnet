@@ -15,6 +15,7 @@
 #include "ggml-cpu.h"
 #include "tests/check.h"
 #include "tests/runtime/emulated/harness.h"
+#include "tests/waiting.h"
 
 // This thread's CPU is busy for so long.
 static void busy(uint64_t ns)
@@ -46,23 +47,25 @@ TEST(compute_device_takes_the_storages_time_for_a_read)
 	EmulatedComputeDevice &device = small.device;
 	const PadCounts &counts = device.counts();
 	const uint64_t want = spec.storage.ns(17, 3328);  // a decode step's rows on shard 0 of 14 x 16
-	const uint64_t began_at = device_ns();
-	device.begin_step();
-	retire(1000000);
-	uint64_t padded = 0;
-	device.read_storage([&] {
-		padded = counts.pad_ns;
-		busy(1000000);  // the read's CPU
-		return StorageReads{ 17, 3328 };
-	});
-	CHECK(padded >= 21400000 && padded < 30000000);  // 1 ms of work and more, at 21.4
-	device.wait_until_done();
-	CHECK(counts.pad_ns - padded < 2140000);  // not the read's 21.4 ms
-	CHECK(counts.storage_ops == 17 && counts.storage_bytes == 3328 && counts.storage_ns == want);
-	CHECK(counts.storage_cpu_ns >= 1000000);
-	const uint64_t took = device_ns() - began_at;
-	CHECK(took >= padded + 1000000 + want);            // the work, what is charged beyond it, and the storage
-	CHECK(took < padded + 1000000 + want + 15000000);  // and not the read's CPU
+	CHECK(tests::is_once_undisturbed([&] {
+		const uint64_t began_at = device_ns();
+		device.begin_step();
+		retire(1000000);
+		uint64_t padded = 0;
+		device.read_storage([&] {
+			padded = counts.pad_ns;
+			busy(1000000);  // the read's CPU
+			return StorageReads{ 17, 3328 };
+		});
+		CHECK(padded >= 21400000 && padded < 30000000);  // 1 ms of work and more, at 21.4
+		device.wait_until_done();
+		CHECK(counts.pad_ns - padded < 2140000);  // not the read's 21.4 ms
+		CHECK(counts.storage_ops == 17 && counts.storage_bytes == 3328 && counts.storage_ns == want);
+		CHECK(counts.storage_cpu_ns >= 1000000);
+		const uint64_t took = device_ns() - began_at;
+		CHECK(took >= padded + 1000000 + want);  // the work, what is charged beyond it, and the storage
+		return took < padded + 1000000 + want + 15000000;  // and not the read's CPU
+	}));
 }
 
 // What the host took to read is part of it.
@@ -75,18 +78,16 @@ TEST(compute_device_takes_the_storages_time_for_a_read_on_the_hosts_own_cpu)
 	uint64_t t = device_ns();
 	small.device.read_storage(reads(17, 3328));
 	CHECK(device_ns() - t >= want);
-	uint64_t least = want;  // beyond the host's read (the least of five: a busy host only adds)
-	for (int i = 0; i < 5; i++) {
+	CHECK(tests::is_once_undisturbed([&] {
 		t = device_ns();
-		uint64_t host = 0;
+		uint64_t host_ns = 0;
 		small.device.read_storage([&] {
 			sleep_ns(want);
-			host = device_ns() - t;
+			host_ns = device_ns() - t;
 			return StorageReads{ 17, 3328 };
 		});
-		least = std::min(least, device_ns() - t - host);
-	}
-	CHECK(least < want / 2);
+		return device_ns() - t - host_ns < want / 2;
+	}));
 }
 
 // The device computes on meanwhile, and waits only for what is left of the read. A read after it waits for it too: the
@@ -121,12 +122,15 @@ TEST(compute_device_waits_for_a_read_ahead_on_the_hosts_own_cpu)
 	const DeviceSpec spec = duo_storage();
 	SmallDevice small(Weights(), spec, {});
 	const uint64_t want = spec.storage.ns(17, 3328);
-	small.device.begin_step();
-	const uint64_t t = device_ns();
-	small.device.read_storage_ahead(reads(17, 3328));
-	CHECK(device_ns() - t < want / 2);
-	CHECK(small.device.wait_for_read_ahead() > 0);
-	CHECK(device_ns() - t >= want);
+	CHECK(tests::is_once_undisturbed([&] {
+		small.device.begin_step();
+		const uint64_t t = device_ns();
+		small.device.read_storage_ahead(reads(17, 3328));
+		const uint64_t asking_ns = device_ns() - t;
+		const uint64_t waited_ns = small.device.wait_for_read_ahead();
+		CHECK(device_ns() - t >= want);
+		return asking_ns < want / 2 && waited_ns > 0;
+	}));
 }
 
 // Such as a KV cache saved: its instructions, or its bytes at the memory's bandwidth if they take longer. All its bytes
@@ -444,42 +448,44 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
 	std::vector<char> junk(64 << 20);
-	std::vector<uint64_t> cpu;
-	std::vector<std::vector<uint64_t>> instructions_by_run;  // each run's, op by op
-	for (int i = 0; i < 4; i++) {
+	// Returns the instructions of each op. The host's caches may hold something else before it.
+	const auto run = [&](bool takes_the_caches) {
 		trace.clear();
-		if (i % 2)
-			memset(junk.data(), i, junk.size());  // the host's caches taken
+		if (takes_the_caches)
+			memset(junk.data(), 1, junk.size());
 		small.device.begin_step();
 		small.device.compute(backend, graph, 8);
 		CHECK(trace.size() == 4);
-		uint64_t cpu_sum = 0;
-		instructions_by_run.emplace_back();
+		std::vector<uint64_t> instructions;
 		for (const OpTrace &op : trace) {
-			instructions_by_run.back().push_back(op.instructions);
-			cpu_sum += op.cpu_ns;
+			instructions.push_back(op.instructions);
 			if (op.op == GGML_OP_RESHAPE) {
 				CHECK(op.device_ns == 300);
 				continue;
 			}
-			const double k = op.op == GGML_OP_ADD ? 0.5 : op.op == GGML_OP_UNARY ? 2 : 0.25;
-			const double host = k * (double)(op.instructions - 40);
-			CHECK(op.instructions > 40 && op.compute_ns == (uint64_t)(host + spec.ops * host) &&
+			const double instruction_ns = op.op == GGML_OP_ADD ? 0.5 : op.op == GGML_OP_UNARY ? 2 : 0.25;
+			const double host_ns = instruction_ns * (double)(op.instructions - 40);
+			CHECK(op.instructions > 40 && op.compute_ns == (uint64_t)(host_ns + spec.ops * host_ns) &&
 				op.device_ns == 300 + op.compute_ns);
 		}
-		cpu.push_back(cpu_sum);
-	}
+		return instructions;
+	};
+	run(false);  // ggml does some work once
 	CHECK(ggml_get_f32_1d(sum, 0) == 3);
-	// ggml does some work once, in the first run. From then on an op's count is the same but for a few
-	// instructions, which are the counter's own.
-	for (size_t k = 0; k < 4; k++) {
-		uint64_t fewest = UINT64_MAX, most = 0;
-		for (size_t i = 1; i < instructions_by_run.size(); i++) {
-			fewest = std::min(fewest, instructions_by_run[i][k]);
-			most = std::max(most, instructions_by_run[i][k]);
+	// An op retires as many instructions whether the caches were taken or not. The counter adds a few of its own.
+	std::vector<uint64_t> fewest(4, UINT64_MAX), fewest_after_junk(4, UINT64_MAX);
+	CHECK(tests::is_once_undisturbed([&] {
+		const std::vector<uint64_t> as_it_is = run(false), after_junk = run(true);
+		bool are_same = true;
+		for (size_t i = 0; i < 4; i++) {
+			fewest[i] = std::min(fewest[i], as_it_is[i]);
+			fewest_after_junk[i] = std::min(fewest_after_junk[i], after_junk[i]);
+			are_same = are_same &&
+				std::max(fewest[i], fewest_after_junk[i]) - std::min(fewest[i], fewest_after_junk[i]) <=
+					32;
 		}
-		CHECK(most - fewest <= 32);
-	}
+		return are_same;
+	}));
 	ggml_backend_free(backend);
 	ggml_free(context);
 }
