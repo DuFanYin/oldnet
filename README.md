@@ -40,7 +40,7 @@ It does not cover several requests computed at once (requests wait their turn), 
 | model | Qwen4-35B-A3B at 4 bits (Q4_K_M), about 20 GiB |
 | node | 200 MiB of memory, one core at 0.25 GHz, 0.5 GB/s of memory bandwidth, a slow storage card (`duo256m` in `device/spec.h`) |
 | network | wide-area: 20 Mbit/s up and 100 down, 20 ms one way between any two nodes, one datagram in a thousand lost |
-| layout | 20 stages of 16 shards, 320 shards; each shard on 1 to 5 nodes, so 320 to 1600 nodes; each node stores the weights of 8 shards |
+| layout | 20 stages of 16 shards, 320 shards; each shard on 1 to 5 nodes, so 320 to 1600 nodes; each node stores the weights of 32 shards |
 
 The model is about a hundred times a node's memory, and no node holds one layer. The node is sized after a small single-board computer, but no such board was used: every node is an emulated process.
 
@@ -138,7 +138,7 @@ The simulator needs neither the model nor root:
 ```bash
 docker exec oldnet ./build/simulate --random 100 --hard     # 100 runs with random faults
 docker exec oldnet ./build/simulate --stages 20 --shards-per-stage 16 --replication 3 --extra-nodes 0 \
-  --shards-per-node 8 --profile simulator/profiles/qwen4-20x16.txt --n-gen 16 --prompt 7 --loss 0.001 \
+  --shards-per-node 32 --profile simulator/profiles/qwen4-20x16.txt --n-gen 16 --prompt 7 --loss 0.001 \
   --fault killrand:0.5@30 --seed 2                          # the instance at 960 nodes, half destroyed at 30 s
 ```
 
@@ -148,7 +148,7 @@ Real processes ([`experiments/run/`](experiments/run/__init__.py)):
 docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --prompt p0 --prompt long0:150
 docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --fault kill:1@2
 docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --shards-per-stage 16 \
-  --replication 3 --shards-per-node 8 --cpus 14-23,46-55 --dilation 6 --n-gen 20 --timeout 400
+  --replication 3 --shards-per-node 32 --cpus 14-23,46-55 --dilation 6 --n-gen 20 --timeout 400
 # 960 emulated nodes, 6 times slower than the device; --cpus names the hardware threads the nodes share, which the
 # container must have, and the container needs more memory than above (see "Getting started")
 ```
@@ -166,7 +166,7 @@ docker exec -u root oldnet uv run -m emulator down
 The odds, computed exactly:
 
 ```bash
-docker exec oldnet ./build/survival-odds --odds 1600 8 800 1200   # 1600 nodes storing 8 shards each, 800 or 1200 destroyed
+docker exec oldnet ./build/survival-odds --odds 1600 32 800 1200   # 1600 nodes storing 32 shards each, 800 or 1200 destroyed
 docker exec oldnet ./build/survival-odds --most 1600 8 0.99       # the most that may be destroyed at 99% odds
 ```
 

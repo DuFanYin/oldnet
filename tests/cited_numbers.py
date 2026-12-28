@@ -6,6 +6,8 @@ where it is kept beside this repository, the same as cited.tsv.
                                     the write-up says none otherwise; else each that is other, and exit 1
   tests/cited_numbers.py --prose    the write-up alone: no module run, no build needed
                          --fix      ... each number in it that is other put right, to as many digits as it had
+  tests/cited_numbers.py --cite     cited.tsv written anew: each key it has, as its module prints it now (after a fact
+                                    of the model is changed; the write-up then with --fix)
 
 The write-up is any Markdown under the main checkout that marks a number as cited: 6.51<!--token_time.default_k1_s-->,
 the mark, which does not show, right behind the number; where a value has several, which of them:
@@ -47,8 +49,8 @@ def cited_table():
 # ---- the modules
 
 
-def printed(cited):
-    """what the modules print other than cited"""
+def printed(cited, cite=False):
+    """what the modules print other than cited; cite: cited.tsv written with what they print"""
     runs = {
         m: subprocess.Popen(
             [sys.executable, "-m", f"{PACKAGE}.{m}"],
@@ -73,6 +75,12 @@ def printed(cited):
         for key, value in cited[m].items():
             if said.get(key) != value:
                 wrong.append(f"{m}: {key} cited {value}, printed {said.get(key, 'nothing')}")
+                if cite and key in said:
+                    cited[m][key] = said[key]
+    if cite:
+        table = ROOT / PACKAGE / "cited.tsv"
+        head = [line for line in table.read_text().splitlines() if line.startswith("#")]
+        table.write_text("\n".join(head + [f"{m}\t{k}\t{v}" for m in cited for k, v in cited[m].items()]) + "\n")
     return wrong
 
 
@@ -147,7 +155,7 @@ def written(cited, fix=False):
 
 def main():
     cited, prose = cited_table(), "--prose" in sys.argv or "--fix" in sys.argv
-    wrong = [] if prose else printed(cited)
+    wrong = [] if prose else printed(cited, "--cite" in sys.argv)
     other, n = written(cited, "--fix" in sys.argv)
     for w in wrong + other:
         print(f"cited_numbers: {w}")

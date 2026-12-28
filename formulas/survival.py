@@ -128,6 +128,8 @@ def compared(k):
     blocks = block_sizes(N, S, facts.SHARDS_PER_NODE)
     half, three = N // 2, N * 3 // 4
     facts.say("fails_1600_kill_800", f"{float(1 - keeps_at_least(blocks, half, 1)):.1e}", "half killed: not finished")
+    facts.say("fails_1600_kill_1200", f"{float(1 - keeps_at_least(blocks, three, 1)):.1e}", "three quarters killed")
+    facts.say("fails_1600_left_320", f"{float(1 - keeps_at_least(blocks, N - S, 1)):.1e}", "as few left as shards")
     for name, odds, what in (
         ("shard_majorities", majorities, "each shard's nodes a majority of themselves"),
         ("five_decide", five, "a majority of five given nodes left"),

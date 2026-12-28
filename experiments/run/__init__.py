@@ -4,7 +4,7 @@
   docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --prompt p0 \\
       --prompt long0:150
   docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --shards-per-stage 16 \\
-      --shards-per-node 8 --nodes 640
+      --shards-per-node 32 --nodes 640
   docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
 
 Faults (faults.py), in the device's seconds after the requesters start: a node killed, restarted at once or later

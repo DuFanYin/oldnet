@@ -74,7 +74,7 @@ def print_heading(text):
     print(f"# {text}")
 
 
-SHARDS_PER_NODE = 8  # shards a node stores: the research's choice
+SHARDS_PER_NODE = 32  # shards a node stores: the research's choice
 
 
 @cached

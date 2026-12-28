@@ -5,8 +5,9 @@
   2   filled: each node works out the same matching of the nodes to spare to the shards with no node, once a gossip
       period C, and goes if it is matched: a shard on average after C / 2, the last of v after C v / (v + 1). First go
       those that store the shard, then any
-  3   the weights pulled: of a block of c shards left with m storers, the c - m nodes from outside ask those m: the
-      most over the blocks of D(m, c - m) (link.pull_s)
+  3   the weights pulled: a block of c shards left with m storers fills min(m, c) of its vacant shards itself, none
+      pulled; the rest are filled from outside, those nodes asking the m: the most over the blocks of D(m, j)
+      (link.pull_s)
   4   the weights read of the storage: R
   5   the token under way: past the stage of the last shard to be ready, that shard's rows of the head are all it waits
       for; not there yet, that shard's replay and the stages from there on (shard_lost.later_s)
@@ -147,9 +148,11 @@ def main():
     facts.say("filled_one_s", f"{shard_lost.found_s():.2f}", "one shard with no node: another goes to it, on average")
     facts.say("filled_all_s", f"{cluster.F - link.last_word_s() + cluster.C:.2f}", "many: the last")
     assert f"{shard_lost.found_s():.2f}" == f"{facts.plan().numbers['find_s']:.2f}"
-    for m in (1, 2, 3, 4):
-        j = facts.SHARDS_PER_NODE - m
-        facts.say(f"pull_left_{m}_s", f"{link.pull_s(m, j):.0f}", f"a block left with {m} storers, {j} pulling")
+    for short in (1, 4, 8, 16):  # a block left with fewer nodes than it has shards: so many come from outside and pull
+        m = facts.SHARDS_PER_NODE - short
+        facts.say(
+            f"pull_short_{short}_s", f"{link.pull_s(m, short):.0f}", f"a block left with {m} storers, {short} pulling"
+        )
     facts.say("read_s", f"{cluster.R:.2f}")
     for N in (S, S * 5):
         facts.say(f"filled_bound_{N}_s", f"{bound(N, 1)[0]:.1f}", "found and filled at the most")
@@ -163,8 +166,7 @@ def main():
         key = f"k{k}_f{round(f * 100)}"
         facts.say(f"{key}_finish", f"{facts.odds(cluster.N, facts.SHARDS_PER_NODE, X):.2f}")
         facts.say(f"{key}_moved", f"{st.median(r['moves'] for r in rs):.0f}")
-        worst_block = survival.worst_block(cluster.N, facts.SHARDS_PER_NODE, X)
-        facts.say(f"{key}_worst_block", "/".join(f"{x:.2f}" for x in worst_block))
+        facts.say(f"{key}_pulled", f"{st.mean(len(r['pulls']) for r in rs):.1f}", "of them pull their weights, mean")
         ready = [r["t_filled"] + r["weights"] if r["moves"] else 0 for r in rs]
         facts.say(f"{key}_ready_s", m(ready), "all ready")
     facts.print_heading(f"{S * 5} nodes, three quarters destroyed, each storing c shards")

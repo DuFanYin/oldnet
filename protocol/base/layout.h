@@ -85,7 +85,7 @@ struct Layout {
 
 // The target layout: 320 shards, 640 nodes. The default of the simulator and of the survival odds.
 struct TargetLayout {
-	static constexpr int G = 20, P = 16, replication = 2, extra_nodes = 0, shards_per_node = 8;
+	static constexpr int G = 20, P = 16, replication = 2, extra_nodes = 0, shards_per_node = 32;
 };
 
 // Cuts the S home shards into ceil(S / shards_per_node) blocks of consecutive shards, as even as possible. Block b is

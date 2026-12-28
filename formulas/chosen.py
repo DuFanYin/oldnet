@@ -15,8 +15,8 @@ What must hold:
   two answers compared a datagram apart         or a node that provides as fast as it can is left
   a step's values leave within the step         or what no step waits for never does
   what was asked is void no sooner than its provider lets go of it, two one-way delays and what both links were handed
-  later a value produced for others kept as long as an asker takes to come round its producers, F: this many nodes a
-  shard
+  later a value produced for others kept as long as an asker takes to ask again, a retry interval and a round trip:
+  kept F, so many times that
 """
 
 from . import facts, link, token_time
@@ -58,7 +58,7 @@ def main():
         facts.say(
             f"step_{key}_link_up_s", f"{token_time.step_uplink_ms(inputs, tokens) / 1e3:.2f}", "a step's values, a node"
         )
-    facts.say("makers_round_most", f"{F // A:.0f}", "nodes a shard, an ask each, within F")
+    facts.say("kept_asks_again", f"{F / (A + there_and_back):.0f}", "times an asker asks again while a value is kept")
 
 
 if __name__ == "__main__":

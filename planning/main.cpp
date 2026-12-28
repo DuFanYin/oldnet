@@ -92,7 +92,7 @@ try {
 	const planning::ModelData data = planning::read_model_data(argv[1]);
 	if (data.P < 1 || data.S < data.P || data.S % data.P)
 		usage(std::format("{}: {} shards of {} a stage", argv[1], data.S, data.P));
-	int nodes_per_shard = 1, extra_nodes = 0, shards_per_node = 8;
+	int nodes_per_shard = 1, extra_nodes = 0, shards_per_node = protocol::TargetLayout::shards_per_node;
 	double mem_mib = -1;
 	const device::DeviceFacts &compute_node = device::compute_node;
 	device::DeviceSpec device = device::make_duo256m();

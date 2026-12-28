@@ -7,9 +7,10 @@ stops come about as Poisson streams, each of rate L and of D on average, so it g
 infinite-server queue's chance of none in service). D grows with the request: whoever comes on a shard computes every
 step again of its log.
 
-  vacated, many spares   S sum_j P(home left j) j (1 - u) u^(j - 1) / A   (a shard of j nodes loses its last), over
-                         1 - r: who fills it leaves its own shard with one less until it goes itself and comes back to
-                         its home, and r of the time that one is vacated before
+  vacated, many spares   S (P(home left 0) + sum_j P(home left j) j (1 - u) u^(j - 1)) / A: a shard of j nodes loses
+                         its last; one with none of its own left is kept by a node from elsewhere, vacated as that one
+                         goes. Over 1 - r: who fills it leaves its own shard with one less until it goes itself and
+                         comes back to its home, and r of the time that one is vacated before
   ... few spares         (S - spare) / A, spare = M (1 - u) - S - 1
   ... D(p)               found and filled (shard_lost.found_s), the weights read, and pulled where few store a block,
                          p steps replayed at t_r, less half a token
