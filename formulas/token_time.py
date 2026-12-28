@@ -201,11 +201,11 @@ class Token:
         dn = inputs.mtu * 8 / inputs.down_mbit / 1e3  # the receiver's downlink
         # one way: a datagram that says something; a piece; of n pieces at once, the last
         self.says = Term(way=inputs.d + inputs.j, bytes=dn, work=inputs.msg)
-        self.gives = Term(way=inputs.d + inputs.j, bytes=dn, work=inputs.pc)
+        self.provides = Term(way=inputs.d + inputs.j, bytes=dn, work=inputs.pc)
         self.top = Term(way=inputs.d + 2 * inputs.j * n / P, bytes=dn, work=inputs.pc)
         # from a stretch's end to what it produced being there to give: the answer's way to the protocol, the last of P,
         # a call
-        self.made = Term(work=inputs.call + inputs.cb * P / (P + 1))
+        self.produced = Term(work=inputs.call + inputs.cb * P / (P + 1))
         # what a node sends a period beside pieces (asks and answers), and its share of the uplink
         steps_asked = inputs.ahead - (inputs.ahead - 1) * inputs.tick / T
         self.polls = 2 * (steps_asked * P + 2 + n) * (T / 1000 if self.kept else 1)
@@ -252,7 +252,7 @@ class Token:
         inputs = self.inputs
         rho = min(0.8, self.polls / inputs.T * inputs.msg + inputs.tk / inputs.tick)
         drawn_out = Term(work=self.compute() * rho / (1 - rho), compute=inputs.rows)
-        return drawn_out + sum(len(a) + 1 for a in inputs.allreduces) * self.made
+        return drawn_out + sum(len(a) + 1 for a in inputs.allreduces) * self.produced
 
     def own(self):
         inputs, n = self.inputs, self.n
@@ -268,14 +268,14 @@ class Token:
             out += (
                 (Term(bytes=n * inputs.uplink_ms(b + inputs.hp)) + self.top)
                 if self.kept
-                else (Term(know=self.W) + self.gives)
+                else (Term(know=self.W) + self.provides)
             )
         return out
 
     def hop(self):
         inputs = self.inputs
         if not self.kept:
-            one = Term(know=inputs.T, queue=self.behind, bytes=self.H) + self.gives
+            one = Term(know=inputs.T, queue=self.behind, bytes=self.H) + self.provides
         elif self.cut:
             one = Term(bytes=self.H + inputs.P * self.slice, work=inputs.call) + self.top + self.round
         else:
@@ -284,7 +284,7 @@ class Token:
 
     def head(self):
         inputs = self.inputs
-        out = Term(compute=inputs.head_ms) + self.made + 3 * self.says
+        out = Term(compute=inputs.head_ms) + self.produced + 3 * self.says
         if self.kept:
             return out + Term(bytes=(inputs.G - 1) * self.on_link(inputs.headin))
         group = max(1, math.ceil((inputs.G - 1) / inputs.P)) * inputs.P
@@ -316,7 +316,7 @@ class Token:
         # the stage output, of any of the P
         if self.parity and self.kept:
             stage_output_late = 1 - (1 - two_lost(inputs.pieces(inputs.stage_output), p)) ** P
-            to_spare = P * self.slice + self.top.ms - self.gives.ms if self.cut else 0.0
+            to_spare = P * self.slice + self.top.ms - self.provides.ms if self.cut else 0.0
             stage_output_ms = by_parity - to_spare
         else:
             asked = P * inputs.pieces(inputs.stage_output) * (1 if self.kept else 0.5)

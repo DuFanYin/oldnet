@@ -109,6 +109,8 @@ struct MissingValuesKey {
 	uint64_t on_demand_version = 0;
 	// It changes when the storage gets a stage's tables, whose rows are read there from then on, not fetched.
 	uint64_t storage_version = 0;
+	// Whether table rows are read from the node's own storage was settled when the shard was loaded.
+	uint32_t load_epoch = 0;
 	std::vector<ValueName> log_backfill;  // from find_log_backfill
 	bool operator==(const MissingValuesKey &) const = default;
 };

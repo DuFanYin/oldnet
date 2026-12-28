@@ -731,3 +731,21 @@ TEST(graph_says_where_a_value_is)
 				(is_sum || name == stage_output_name(r1, stage - 1, 4)));
 	}
 }
+
+// A node of the last stage drops the head's partial sums of the other shards once it holds the head's sum, those of
+// earlier stages too. Two stages of two shards, and a node on shard 2.
+TEST(graph_head_partial_sums_stay_until_the_heads_sum_is_held)
+{
+	const Graph graph(layout, make_config(layout));
+	std::set<ValueName> held_values;
+	const auto stays = [&](const ValueName &name) {
+		return graph.belongs_in_memory(
+			name, 2, 5, [&](const ValueName &held) { return held_values.count(held) > 0; });
+	};
+	const ValueName of_earlier_stage = partial_sum_name(r1, 0, head_allreduce, 6),
+			of_own_stage = partial_sum_name(r1, 3, head_allreduce, 6),
+			own = partial_sum_name(r1, 2, head_allreduce, 6);
+	CHECK(stays(of_earlier_stage) && stays(of_own_stage) && stays(own));
+	held_values = { sum_name(r1, graph.last_stage(), head_allreduce, 6) };
+	CHECK(!stays(of_earlier_stage) && !stays(of_own_stage) && stays(own));
+}

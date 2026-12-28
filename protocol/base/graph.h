@@ -143,7 +143,7 @@ public:
 	//
 	// Of its steps' values, only those of the next fetch_ahead_steps steps stay in memory. Whoever needs one later
 	// reads it from the log. Once the node holds a sum, it drops the sum's slices and the other shards' partial
-	// sums; what it gathered of the head from earlier stages stays until the step is past.
+	// sums, those gathered for the head from earlier stages too.
 	template <class Holds>
 	bool belongs_in_memory(const ValueName &name, int32_t shard, int32_t kv_cache_step, Holds &&holds) const
 	{
@@ -155,9 +155,12 @@ public:
 			return false;
 		if (name.kind == ValueKind::sum && name.is_slice())
 			return !holds(sum_name(name.request, name.stage(), name.allreduce_number, name.step));
-		if (name.kind == ValueKind::partial_sum && name.shard() != shard)
-			return !holds(
-				sum_name(name.request, layout.stage(name.shard()), name.allreduce_number, name.step));
+		if (name.kind == ValueKind::partial_sum && name.shard() != shard) {
+			// The head's sum is the last stage's, whichever stage the partial sum comes from.
+			const int sum_stage =
+				name.allreduce_number == head_allreduce ? last_stage() : layout.stage(name.shard());
+			return !holds(sum_name(name.request, sum_stage, name.allreduce_number, name.step));
+		}
 		return true;
 	}
 

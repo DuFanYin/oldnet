@@ -19,7 +19,11 @@ Uplink::Uplink(const Timing &timing, const Link &link, uint32_t max_parity_group
 
 void Uplink::reserve_place(int32_t asker, const Ask &ask, uint64_t now)
 {
-	QueuePlace &place = find_or_add_place(asker, ask, max_value_bytes_, now);
+	// A value that has its place keeps the size that the place has: a name says every bit of its value, so what is
+	// read again is as long as what was sent. A new place counts for the size assumed.
+	const auto found = places_.find({ asker, ask.name });
+	QueuePlace &place =
+		find_or_add_place(asker, ask, found == places_.end() ? max_value_bytes_ : found->second.size, now);
 	place.is_preparing = true;
 	update_owed(place);
 }

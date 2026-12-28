@@ -21,9 +21,9 @@ namespace protocol {
 // they were taken, so a value leaves whole before one asked for later: its later windows, and pieces of it that were
 // lost, leave from its place. While a place has nothing to send, the ones behind it leave.
 //
-// The bytes ahead of a value (what the earlier places of its priority have yet to send) only shrink, with two
-// exceptions: each parity queued among them may add up to one piece, and a value among them that must be read from
-// storage again counts again, at the size assumed. The node reports them to the asker (Answer::bytes_ahead), and the
+// The bytes ahead of a value (what the earlier places of its priority have yet to send) only shrink, except that each
+// parity queued among them may add up to one piece. A value among them that must be read from storage again does not
+// add to them: its place keeps the size that it had. The node reports them to the asker (Answer::bytes_ahead), and the
 // asker stays with the node because they shrink.
 class Uplink {
 public:
@@ -42,7 +42,8 @@ public:
 
 	// ---- what a node is asked for
 	// Node `asker` asks for a value that must first be read from storage or produced on demand. The value gets its
-	// place now, and its pieces are queued once it is there (enqueue_pieces).
+	// place now, and its pieces are queued once it is there (enqueue_pieces). A new place counts for the size
+	// assumed; one that the value had already keeps its size.
 	void reserve_place(int32_t asker, const Ask &ask, uint64_t now);
 	// Queues the pieces of the window asked for, at the value's place. asked_at: when the ask arrived. asker_link:
 	// the link to the asker.

@@ -146,7 +146,8 @@ TEST(fetcher_packs_asks_into_datagrams)
 		CHECK(steps(sent[2].datagram) == std::vector<int32_t>{ 9000 } && sent[3].datagram.asks.empty());
 	}
 	{
-		// a refresh of steps 0 to 2: one ask for step 0 is in a full datagram, another in the last one
+		// A refresh of steps 0 to 2 goes first. The asks it replaces are in no datagram, and there is one ask
+		// less in the first than without it.
 		sent.clear();
 		OutgoingAsks asks;
 		for (size_t i = 0; i < asks_per_datagram; i++)
@@ -160,12 +161,45 @@ TEST(fetcher_packs_asks_into_datagrams)
 		CHECK(sent.size() == 3);
 		if (sent.size() != 3)
 			return;
-		CHECK(sent[0].to == 5 && steps(sent[0].datagram) == consecutive(0, asks_per_datagram) &&
-			!sent[0].datagram.kept_ask_refresh);
-		CHECK(sent[1].to == 5 && sent[1].datagram.kept_ask_refresh == refresh &&
-			sent[1].datagram.asks == (std::vector<Ask>{ ask(1, true), ask(2, false, true), ask(3) }));
+		std::vector<int32_t> expected_steps = consecutive(3, asks_per_datagram - 3);
+		expected_steps.insert(expected_steps.end(), { 1, 2 });
+		CHECK(sent[0].to == 5 && sent[0].datagram.kept_ask_refresh == refresh &&
+			steps(sent[0].datagram) == expected_steps &&
+			datagram_bytes(sent[0].datagram) <= max_datagram_bytes);
+		CHECK(sent[1].to == 5 && !sent[1].datagram.kept_ask_refresh &&
+			sent[1].datagram.asks == std::vector<Ask>{ ask(3) });
 		CHECK(sent[2].to == 6 && steps(sent[2].datagram) == std::vector<int32_t>{ 0 } &&
 			!sent[2].datagram.kept_ask_refresh);
+	}
+}
+
+// As many asks as fit without the refresh, behind headers of every length modulo that of an ask.
+TEST(fetcher_leaves_room_for_the_refresh_in_a_full_datagram)
+{
+	const RequestId request{ 9, 1 };
+	const KeptAskRefresh refresh{ 1, 77 };
+	for (size_t padding = 1; padding <= ask_bytes; padding++) {
+		const auto start_datagram = [&](int32_t) {
+			Datagram datagram;
+			datagram.liveness_ages.assign(padding, 0);
+			return datagram;
+		};
+		const size_t ask_count = (max_datagram_bytes - datagram_bytes(start_datagram(5))) / ask_bytes;
+		OutgoingAsks asks;
+		for (size_t step = 0; step < ask_count; step++)
+			asks.add(5, Ask{ stage_output_name(request, 0, (int32_t)step), 0, 100 });
+		// It names an ask that is not repeated now, so it replaces none of these.
+		asks.refreshes[5] = FetchHook::CombinedRefresh{ refresh, { stage_output_name(request, 1, 0) } };
+		std::vector<Datagram> sent;
+		pack_asks(std::move(asks), start_datagram,
+			[&](int32_t, Datagram &&datagram) { sent.push_back(std::move(datagram)); });
+		size_t sent_count = 0;
+		for (const Datagram &datagram : sent) {
+			CHECK(datagram_bytes(datagram) <= max_datagram_bytes,
+				std::format("{} bytes, {} of padding", datagram_bytes(datagram), padding));
+			sent_count += datagram.asks.size();
+		}
+		CHECK(sent_count == ask_count && sent.front().kept_ask_refresh == refresh);
 	}
 }
 

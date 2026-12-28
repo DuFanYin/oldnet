@@ -106,6 +106,7 @@ MissingValuesKey make_missing_values_key(const RunContext &run_context, const st
 		.request_holder = inputs_key.has_request ? no_node : run_context.request_holder,
 		.on_demand_version = run_context.on_demand_values.version(),
 		.storage_version = run_context.hosted_shard.storage_version(),
+		.load_epoch = run_context.hosted_shard.load_epoch(),
 		.log_backfill = log_backfill };
 }
 

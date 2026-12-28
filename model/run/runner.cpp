@@ -220,7 +220,7 @@ Runner::Runner(Model &model, ggml_backend_t backend, const RunnerOptions &option
 	  scratch_(std::make_unique<Scratch>(backend)),
 	  graph_cache_(std::make_unique<GraphCache>()),
 	  plan_(plan_of(model, options)),
-	  makes_head_input_(model.shard().has_head_mix && !options.layers_alone),
+	  produces_head_input_(model.shard().has_head_mix && !options.layers_alone),
 	  device_(options.device ? *options.device : host_),
 	  step_timer_(std::make_unique<StepTimer>(device_))
 {
@@ -413,7 +413,7 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 	StepRun(Runner &runner, KvCache &kv_cache, const StepInput &input, StepOutput &output,
 		Communicator *communicator, const StagePlan &plan)
 		: SubgraphStep(runner.model_, plan, kv_cache, input.token_count,
-			  runner.makes_head_input_ && !input.skips_head, input.wants_all_positions),
+			  runner.produces_head_input_ && !input.skips_head, input.wants_all_positions),
 		  runner(runner),
 		  input(input),
 		  output(output),

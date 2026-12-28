@@ -230,7 +230,8 @@ private:
 	std::unique_ptr<Scratch> scratch_;
 	std::unique_ptr<GraphCache> graph_cache_;
 	const std::optional<StagePlan> plan_;  // of the layers that it runs; none without layers
-	const bool makes_head_input_;  // it holds the head's mix (ModelShard::has_head_mix) and runs the shard's layers
+	const bool
+		produces_head_input_;  // it holds the head's mix (ModelShard::has_head_mix) and runs the shard's layers
 	ComputeDevice host_;           // if the caller gives none
 	ComputeDevice &device_;
 	std::unique_ptr<StepTimer> step_timer_;

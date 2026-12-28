@@ -152,12 +152,12 @@ class DiskSide(threading.Thread):
 
 
 class Owner(threading.Thread):
-    """What becomes of the process that brought the emulator up, by the guard's stdin: `gone` is set at its end;
+    """What becomes of the process that brought the emulator up, by the guard's stdin: `exited` is set at its end;
     `handed`, which state file is the guard's to stand by instead"""
 
     def __init__(self, pid: int) -> None:
         super().__init__(daemon=True)
-        self.pid, self.gone = pid, threading.Event()
+        self.pid, self.exited = pid, threading.Event()
         self.handed: tuple[int, ...] | None = None
         self.handed_at = 0.0
         self.start()
@@ -168,17 +168,17 @@ class Owner(threading.Thread):
             self.handed_at = time.monotonic()
             self.handed = tuple(map(int, said.removeprefix(HANDED_OVER).split()))
         else:
-            self.gone.set()
+            self.exited.set()
 
     def end(self) -> None:
         """SIGTERM, and until it is gone, OWNER_S at most"""
-        if self.handed is not None or self.gone.is_set():
+        if self.handed is not None or self.exited.is_set():
             return
         try:
             os.kill(self.pid, signal.SIGTERM)
         except ProcessLookupError:
             return
-        self.gone.wait(OWNER_S)
+        self.exited.wait(OWNER_S)
 
 
 def read(path: Path) -> str:
@@ -224,7 +224,7 @@ LOG_HEAD = ("# unix time | the disk's probe: s since the last was back, its ms |
 def stand_by(disk: DiskSide, owner: Owner, log: TextIO) -> str | None:
     """A look a second, until there is a reason to end what is up (which it is), or no more to guard (None)"""
     looks = 0
-    while not owner.gone.wait(1.0):
+    while not owner.exited.wait(1.0):
         if owner.handed is not None and disk.active_seen > owner.handed_at and disk.active != owner.handed:
             return None
         look = look_at(disk)
@@ -241,9 +241,9 @@ def stand_by(disk: DiskSide, owner: Owner, log: TextIO) -> str | None:
 
 def free_host() -> str:
     """The host's memory and CPUs given back, by what starts no program and reads no disk"""
-    gone, left = cgroup.destroy()
+    removed, left = cgroup.destroy()
     stored, more = storage.detach()
-    return describe_removed({"node cgroups": gone, "storages": stored}, left + more)
+    return describe_removed({"node cgroups": removed, "storages": stored}, left + more)
 
 
 def main() -> int:
@@ -280,8 +280,8 @@ def guard(pid: int, groups: Sequence[str], disk: DiskSide, log: TextIO) -> int:
     elif owner.handed is not None:
         log.write(f"# {time.strftime('%F %T')} what is up is down\n")
         return 0
-    gone, left = take_down(groups, [])      # whatever the owner left: all of it, if it was killed
-    log.write(f"# {time.strftime('%F %T')} the owner's end; {describe_removed(gone, left)}\n")
+    removed, left = take_down(groups, [])      # whatever the owner left: all of it, if it was killed
+    log.write(f"# {time.strftime('%F %T')} the owner's end; {describe_removed(removed, left)}\n")
     if not left:                # the state file of an owner that was killed says otherwise
         ACTIVE.unlink(missing_ok=True)
     return 0

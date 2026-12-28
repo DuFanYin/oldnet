@@ -43,34 +43,40 @@ struct OutgoingAsks {
 };
 
 // Packs the asks into datagrams, for each node in the order given. start_datagram(node): returns a datagram to the node
-// with its header filled in, which must leave room for an ask. send(node, datagram): sends it. A full datagram is sent
-// at once, and the last one for each node at the end, by ascending node id.
+// with its header filled in, which must leave room for a refresh and an ask. send(node, datagram): sends it. A full
+// datagram is sent at once, and the last one for each node at the end, by ascending node id.
 //
-// A refresh goes into the last datagram for its node and replaces the asks it names there. Asks with only_if_held or
-// is_for_lost_bytes stay, because they say something the refresh does not.
+// A refresh goes into the first datagram for its node and replaces the asks it names, so the node checks it before any
+// ask changes what it keeps (Provider::answer_asks). Asks with only_if_held or is_for_lost_bytes stay, because they say
+// something the refresh does not.
 template <class StartDatagram, class Send> void pack_asks(OutgoingAsks &&asks, StartDatagram start_datagram, Send send)
 {
 	std::map<int32_t, Datagram> last_datagrams;  // by node, not sent yet
 	for (const OutgoingAsks::OutgoingAsk &outgoing : asks.all) {
+		const auto refresh = asks.refreshes.find(outgoing.node);
+		const bool has_refresh = refresh != asks.refreshes.end();
 		const auto [entry, is_new] = last_datagrams.try_emplace(outgoing.node);
 		Datagram &datagram = entry->second;
-		const bool is_full = !is_new && datagram_bytes(datagram) + ask_bytes > max_datagram_bytes;
-		// Sent before start_datagram() is called again: the next header goes on from what this one said.
-		if (is_full)
+		if (is_new) {
+			datagram = start_datagram(outgoing.node);
+			datagram.wants_answer = true;
+			if (has_refresh)
+				datagram.kept_ask_refresh = refresh->second.refresh;
+		}
+		if (!outgoing.ask)
+			continue;
+		const Ask &ask = *outgoing.ask;
+		const bool says_more = ask.only_if_held || ask.is_for_lost_bytes;
+		if (has_refresh && !says_more && refresh->second.names.contains(ask.name))
+			continue;
+		if (datagram_bytes(datagram) + ask_bytes > max_datagram_bytes) {
+			// Sent before start_datagram() is called again: the next header goes on from what this one
+			// said.
 			send(outgoing.node, std::move(datagram));
-		if (is_new || is_full) {
 			datagram = start_datagram(outgoing.node);
 			datagram.wants_answer = true;
 		}
-		if (outgoing.ask)
-			datagram.asks.push_back(*outgoing.ask);
-	}
-	for (const auto &[node, combined] : asks.refreshes) {
-		Datagram &datagram = last_datagrams.at(node);
-		std::erase_if(datagram.asks, [&](const Ask &ask) {
-			return !ask.only_if_held && !ask.is_for_lost_bytes && combined.names.count(ask.name) > 0;
-		});
-		datagram.kept_ask_refresh = combined.refresh;
+		datagram.asks.push_back(ask);
 	}
 	for (auto &[node, datagram] : last_datagrams)
 		send(node, std::move(datagram));

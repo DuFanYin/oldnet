@@ -413,6 +413,30 @@ TEST(uplink_reports_the_bytes_ahead_of_a_value)
 		two_priorities.bytes_ahead_of(8, log_value) == piece_bytes);
 }
 
+// A value that was sent in part and must be read from storage again keeps its place and its size: the bytes ahead of
+// the value behind it do not grow.
+TEST(uplink_keeps_the_size_of_a_value_that_is_read_again)
+{
+	Timing timing;
+	timing.max_wakeup_delay = timing.transmit_time(nominal, piece_bytes + 100) - 1;  // two pieces a call
+	const ValueName value_a = stage_output_name(r1, 0, 0), value_b = stage_output_name(r1, 1, 0);
+	Uplink uplink(timing, nominal, 0, assumed_bytes);
+	uplink.enqueue_pieces(1, Ask{ value_a, 0, 0 }, value(4 * piece_bytes), 0, nominal);
+	uplink.enqueue_pieces(2, Ask{ value_b, 0, 0 }, value(piece_bytes), 0, nominal);
+	CHECK(uplink.bytes_ahead_of(2, value_b) == 4 * piece_bytes);
+	CHECK(describe_sent(send_ready(uplink, 0), value_a, 1) == "0 1 ");
+	CHECK(uplink.bytes_ahead_of(2, value_b) == 2 * piece_bytes);
+	// the node has dropped the first value meanwhile, and is asked for it again
+	uplink.reserve_place(1, Ask{ value_a, 0, 0 }, 0);
+	CHECK(uplink.bytes_ahead_of(2, value_b) == 2 * piece_bytes);
+	// and again while it is read: its place still has its size
+	uplink.reserve_place(1, Ask{ value_a, 0, 0 }, 0);
+	CHECK(uplink.bytes_ahead_of(2, value_b) == 2 * piece_bytes);
+	// a value that never was there counts for the size assumed, as before
+	uplink.reserve_place(3, Ask{ stage_output_name(r1, 2, 0), 0, 0 }, 0);
+	CHECK(uplink.queued_bytes(Priority::step) == 2 * piece_bytes + piece_bytes + assumed_bytes);
+}
+
 // Two values of four windows each are asked for a window at a time, the next once half of one has arrived. A lost piece
 // of the first value, asked for again, goes before the second value.
 TEST(uplink_sends_a_value_whole_before_the_next)

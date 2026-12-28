@@ -51,7 +51,6 @@ bool Lane::switch_request(const std::optional<RequestId> &request)
 	if (next == request_id_)
 		return false;
 	if (run_) {
-		drop_kv_cache();
 		compute_.end_run(run_->id().number);
 		run_.reset();
 	}
