@@ -180,6 +180,13 @@ TEST(plan_says_its_models_tables_tokens_and_shape)
 		.weights_bytes = 1,
 		.tables_bytes = 2 };
 	CHECK(shape.stages == std::vector{ said });
+	// a plan of a group that takes snapshots says their bytes, at any position and a position
+	const ModelShape::StageShape with_snapshots =
+		plan_from("stage 0 weights 1 tables 2 history 3 handoff 4 5 handed 6 snapshot 11 12 allreduces 7 8\n")
+			.shape.stages[0];
+	CHECK(with_snapshots.snapshot_bytes == 11 && with_snapshots.snapshot_position_bytes == 12 &&
+		with_snapshots.allreduces.size() == 1 && with_snapshots.output_bytes_per_token == 6);
+	CHECK(refuses("stage 0 weights 1 tables 2 history 3 handoff 4 5 handed 6 snapshot 11 allreduces\n"));
 	CHECK(!refuses(stage_0 + "\n") && refuses(stage_0 + "\n" + stage_0 + "\n"));
 	CHECK(refuses("stage 1" + stage_0.substr(7) + "\n"));  // no stage of the layout
 	CHECK(refuses(stage_0 + " 8\n") && refuses(stage_0.substr(0, stage_0.rfind(' ')) + "\n"));

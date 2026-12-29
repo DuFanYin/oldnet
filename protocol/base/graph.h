@@ -97,16 +97,26 @@ public:
 		int producer_stage = no_stage, consumer_stage = no_stage;
 	};
 
-	// Throws std::invalid_argument unless the model's shape has exactly one entry per stage of the layout.
+	// Throws std::invalid_argument unless the model's shape has exactly one entry per stage of the layout, and no
+	// snapshot has more ranges than a name can say (max_snapshot_ranges).
 	Graph(const Layout &layout, const GroupConfig &group_config);
 
 	// ---- a stage, and what a storage holds of it
 	int last_stage() const { return layout.G - 1; }
 	std::vector<int32_t> stage_shards(int stage) const;
 	const ModelShape::StageShape &stage_shape(int stage) const { return config.model.stages[(size_t)stage]; }
-	// The size of a whole stored object, a shard's weights or a stage's tables. `name` is any range of it.
+	// The size of a shard's weights or a stage's tables, whole. `name` is any range of them.
 	uint64_t stored_object_bytes(const ValueName &name) const;
 	int32_t range_count(const ValueName &name) const { return config.count_ranges(stored_object_bytes(name)); }
+	uint64_t snapshot_bytes(int32_t shard, int positions) const  // with so many positions filled
+	{
+		return stage_shape(layout.stage(shard)).snapshot_bytes_at(positions);
+	}
+	// Of this snapshot: the positions are filled up to the end of its step.
+	uint64_t snapshot_bytes(const ValueName &snapshot, const RequestSteps &steps) const
+	{
+		return snapshot_bytes(snapshot.shard(), steps.end_position(snapshot.step));
+	}
 
 	// ---- a stage's all-reduces
 	// Whether the stage's steps end with a handoff.
@@ -147,7 +157,7 @@ public:
 	template <class Holds>
 	bool belongs_in_memory(const ValueName &name, int32_t shard, int32_t kv_cache_step, Holds &&holds) const
 	{
-		if (is_request_or_token(name) || is_stored_object(name))
+		if (is_request_or_token(name) || is_range(name))
 			return true;
 		const bool is_of_next_steps = kv_cache_step != no_step && name.step > kv_cache_step &&
 			name.step <= kv_cache_step + fetch_ahead_steps;
@@ -198,9 +208,19 @@ public:
 	//   stage output also the next stage's, for a token also stage 0's, which take it as input;
 	// - a shard's weights: the nodes that store them, and those on the shard;
 	// - tables and table rows: the nodes that store the tables;
+	// - a snapshot of a shard's KV cache: the nodes that store the shard's weights, and those on the shard
+	//   (snapshot_candidates);
 	// - the request: every node.
 	// The requester is one more for the request and its tokens.
 	Candidates candidates(const ValueName &name) const;
+	// The nodes that may hold a snapshot of the shard, and in a log its partial sums of the handoff, which are kept
+	// with it: those on the shard and those that store its weights.
+	Candidates snapshot_candidates(int32_t shard) const
+	{
+		return Candidates{ .weights_of_shard = layout.is_shard(shard) ? shard : no_shard };
+	}
+	// The nodes on the shard: by its record no other node holds a snapshot of it or those partial sums (holds).
+	Candidates snapshot_taker_candidates(int32_t shard) const { return shard_candidates(shard, shard + 1); }
 	// The nodes that may hold the stage's log: those on its shards, and those that left one.
 	Candidates stage_log_candidates(int stage) const
 	{
@@ -223,11 +243,9 @@ public:
 	// - the request and the tokens that its lane record names;
 	// - the weights and tables in its storage (NodeRecord::storage_diff);
 	// - rows of those tables, for each step whose tokens it has. Rows in a log do not count, because no record says
-	//   that a log has them.
-	//
-	// lane_record: what the node last said of the value's own request. A node may hold more than its records show:
-	// values of the step being computed, partial sums taken from others, logs of stages it left
-	// (stage_log_candidates).
+	//   that a log has them;
+	// - a snapshot of the shard it is on, at any step that its KV cache is at or past: a guess, which the node
+	//   answers by its storage.
 	bool holds(int32_t node, const NodeRecord &node_record, const LaneRecord &lane_record,
 		const ValueName &name) const;
 	// Whether the node will produce the value, by its records. A node that can compute will produce what its shard

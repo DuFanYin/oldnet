@@ -152,6 +152,34 @@ TEST(numbers_add_up_the_pause_after_the_loss_of_a_shard)
 	CHECK(is_near(result.min_pause_s, result.find_s + 5.3 + 7, 1e-9) && result.pull_s == 53.4);
 }
 
+// A node stores the weights of eight shards, so it pulls snapshots of seven. A token takes 20 stages of 0.35 s, 7 s. A
+// snapshot takes the uplink 12 s, and a step's partial sum 0.02 s: seven of each are 84 s, and 0.14 s of every token's
+// 7 s. The 84 s are sent in the 6.86 s that are left of each token, in 12.2 tokens; in 13.2 where the token's own step
+// takes 0.5 s of the uplink.
+TEST(numbers_say_how_many_steps_the_snapshots_take_to_be_sent)
+{
+	Conditions conditions = study_conditions();
+	CHECK_EQ(numbers(conditions, chosen).least_snapshot_every, 0);
+	conditions.copied_shards = 7;
+	conditions.snapshot_s = 12;
+	conditions.partial_sum_s = 0.02;
+	Chosen with_snapshots = chosen;
+	for (const int snapshot_every : { 12, 13 }) {
+		with_snapshots.snapshot_every = snapshot_every;
+		const Numbers result = numbers(conditions, with_snapshots);
+		CHECK_EQ(result.least_snapshot_every, 13);
+		// they come late: a cost, and nothing that a rule rests on
+		CHECK(is_listed(result.costs, "snapshot_every") == (snapshot_every == 12) &&
+			result.broken_premises.empty());
+	}
+	conditions.step_uplink_s = 0.5;
+	CHECK_EQ(numbers(conditions, with_snapshots).least_snapshot_every, 14);
+	// the partial sums alone take the whole uplink
+	conditions.partial_sum_s = 1;
+	with_snapshots.snapshot_every = 1000;
+	CHECK(is_listed(numbers(conditions, with_snapshots).costs, "snapshot_every"));
+}
+
 TEST(numbers_give_the_parity_group_that_costs_least)
 {
 	Conditions conditions = study_conditions();

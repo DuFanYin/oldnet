@@ -20,7 +20,7 @@ bool OnDemandValues::stores_tables_of(const ValueName &rows) const
 {
 	const RequestHeaders::LoadedRequest *request = run_.loaded_request();
 	return request && rows.request == run_.request() && rows.step < request->steps.step_count() &&
-		hosted_shard_.stored_tables().contains(rows.stage());
+		hosted_shard_.stores_tables(rows.stage());
 }
 
 bool OnDemandValues::can_read_rows(const ValueName &name) const

@@ -127,7 +127,7 @@ bool CopyPace::is_loading(int node) const
 
 // The provider's storage has to read the bytes. While it loads its own node's shard, it takes turns between that load
 // and the ranges it reads for others, a few at a time (ReadsForPeers). At the end of each range lost pieces are asked
-// for again, and meanwhile the taker's other range is sent (HostedShard::ranges_per_provider).
+// for again, and meanwhile the taker's other range is sent (StoredObjects::ranges_per_provider).
 double CopyPace::bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds) const
 {
 	constexpr double ranges_a_turn = ReadsForPeers::values_per_priority;
@@ -138,7 +138,7 @@ double CopyPace::bytes_for_each_taker(int provider, long takers, double uplink_l
 	if (each <= 0)
 		return 0;
 	const double range_s = seconds * rates_.range_bytes / each;
-	const double retried_range_s = (range_s + rates_.range_retry_s) / HostedShard::ranges_per_provider;
+	const double retried_range_s = (range_s + rates_.range_retry_s) / protocol::StoredObjects::ranges_per_provider;
 	return seconds * rates_.range_bytes / std::max(range_s, retried_range_s);
 }
 

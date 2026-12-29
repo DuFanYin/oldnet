@@ -15,7 +15,8 @@ ModelOnLayout::ModelOnLayout(const Layout &layout, const Settings &settings, con
 {
 	for (const size_t stages :
 		{ fake_model.stage_allreduces.size(), fake_model.stage_read_ms.size(), fake_model.stage_ops_ms.size(),
-			fake_model.stage_token_ms.size(), fake_model.stage_after_output_ms.size() })
+			fake_model.stage_token_ms.size(), fake_model.stage_after_output_ms.size(),
+			fake_model.stage_snapshot_bytes.size(), fake_model.stage_snapshot_position_bytes.size() })
 		if (stages != 0 && (int)stages != layout.G)
 			throw std::invalid_argument(std::format(
 				"the model's profile is of {} stages, the layout has {}", stages, layout.G));
@@ -41,6 +42,12 @@ ModelShape::StageShape ModelOnLayout::stage_shape(int stage) const
 	stage_shape.output_bytes_per_token =
 		stage + 1 < layout.G ? output_bytes_per_token() : fake_model.head_input_bytes_per_token;
 	stage_shape.weights_bytes = (uint64_t)(fake_model.shard_mb * 1e6);
+	const auto of_stage = [stage](const std::vector<double> &by_stage, double each) {
+		return (uint64_t)(by_stage.empty() ? each : by_stage[(size_t)stage]);
+	};
+	stage_shape.snapshot_bytes = of_stage(fake_model.stage_snapshot_bytes, fake_model.snapshot_bytes);
+	stage_shape.snapshot_position_bytes =
+		of_stage(fake_model.stage_snapshot_position_bytes, fake_model.snapshot_position_bytes);
 	if (layout.reads_tables(stage)) {
 		stage_shape.row_history_tokens = fake_model.row_history_tokens;
 		stage_shape.tables_bytes = (uint64_t)(fake_model.tables_mb * 1e6);
@@ -75,8 +82,7 @@ ModelOnLayout::DatagramContent ModelOnLayout::content_of(const std::vector<char>
 	const std::optional<ValueKind> piece_kind = find_piece_kind(datagram, group_id);
 	if (!piece_kind)
 		return DatagramContent::message;
-	const bool is_of_the_model = *piece_kind == ValueKind::weights || *piece_kind == ValueKind::tables;
-	return is_of_the_model ? DatagramContent::bulk_piece : DatagramContent::piece;
+	return is_range(*piece_kind) ? DatagramContent::bulk_piece : DatagramContent::piece;
 }
 
 }  // namespace simulator

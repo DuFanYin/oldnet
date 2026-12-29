@@ -10,11 +10,11 @@
 
 namespace runtime {
 
-// The request's thread waits. The loop's thread gives it what came: the sum or the partial sums, which end the wait,
+// The step's thread waits. The loop's thread gives it what came: the sum or the partial sums, which end the wait,
 // and slices of the partial sums to add meanwhile. Only what is for the wait under way is taken. What comes for another
 // KV cache, step or all-reduce, or before the wait begins or after it ended, is not.
 //
-// It is under the request's lock, which also keeps the request's ops and which of them are left.
+// It is under the lock of the ops that the step's thread is to do, and of which of them are left.
 class AllreduceWait {
 public:
 	struct WaitedValue {
@@ -22,7 +22,7 @@ public:
 		int32_t step = 0;
 		bool operator==(const WaitedValue &) const = default;
 	};
-	// changed: signals what changes under the lock. cut: the ops before this one are left.
+	// changed: signals what changes under the lock. first_wanted_op: the ops before this one are left.
 	AllreduceWait(std::mutex &mutex, std::condition_variable &changed, const uint64_t &first_wanted_op)
 		: mutex_(mutex),
 		  changed_(changed),
@@ -30,7 +30,7 @@ public:
 	{
 	}
 
-	// The request's thread, in the op of this number. False: that op is left already.
+	// The step's thread, in the op of this number. False: that op is left already.
 	bool begin(uint64_t op_number, const WaitedValue &value)
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);
@@ -58,7 +58,7 @@ public:
 		return true;
 	}
 
-	// The request's thread. A slice: the wait goes on. The sum or the partial sums, or nothing, as the op is left:
+	// The step's thread. A slice: the wait goes on. The sum or the partial sums, or nothing, as the op is left:
 	// it has ended.
 	std::optional<protocol::AllreduceInput> wait()
 	{

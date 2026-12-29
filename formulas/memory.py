@@ -4,9 +4,9 @@ The items are the planning's (planning/budget.h; the protocol's own by max_memor
 weights, the KV cache, the requests' values (whole, of the steps protocol/serving/lane.h, max_steps_in_memory, names:
 those asked ahead, those its storage has not written, those the log is filled with; the request and its
 tokens), what of a step comes in pieces, the graphs, the network, what a node produces and reads for others and what
-waits for its uplink, its tables that grow with the nodes, the ranges it pulls into its storage, the scratch, the rest
-of the process, the page tables. Here, the plan's numbers of the profile's layout: a node of the
-heaviest stage.
+waits for its uplink, its tables that grow with the nodes, the ranges it pulls into its storage, what its compute side
+holds of snapshots, the scratch, the rest of the process, the page tables. Here, the plan's numbers of the profile's
+layout: a node of the heaviest stage.
 
 Of these the tables and the sockets' buffers grow with the nodes, so the memory bounds how many there may be: the most
 with which the plan still fits. The other layout weighed (facts.OTHER_DATA), of fewer and heavier shards, is here for
@@ -65,7 +65,8 @@ def main():
     facts.say("other_shard_mib", f"{heavier['weights'] / MIB:.0f}", "... of the other layout's")
     facts.say(f"other_left_{most}_mib", mib(memory - heavier["peak"]), "... of its memory")
     facts.say("values_mib", mib(h["kept"] + h["flight"]), "the requests' values, whole and in pieces")
-    facts.say("pulled_mib", mib(h["pulled"]), "the ranges pulled into the storage, on their way and to be written")
+    facts.say("to_storage_mib", mib(h["to_storage"]), "on its way into the storage: ranges pulled, a snapshot saved")
+    facts.say("snapshot_install_mib", mib(h["snapshot_install"]), "the snapshot that a KV cache is being made from")
     facts.say("serving_mib", mib(h["serving"]), "what a node makes and reads for others and what waits for its link up")
 
 

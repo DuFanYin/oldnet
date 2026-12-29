@@ -105,15 +105,16 @@ def model_data(model, P, S):
     alone |= dict(embd_table=size(model.vocab * model.hidden), ple_table=0)  # it has the one table
     alone |= dict.fromkeys(("ple_sum_token", "rows_ple", "rows_raw_ple", "rows_ids_ple"), 0)
     layer = next(w for w in ours if w[:2] == ["layer", "3"])  # with attention, as every layer here
-    load = " ".join(layer[7:9])
+    load = " ".join(layer[9:11])
     head = size(model.vocab * model.hidden / S)
     text = [f"{k} {v}" for k, v in alone.items()] + ["ple_layers"]
-    text += [f"head_rows {head} 0 {head} 0 0 {load}", "head_mix 0 0 0 0 0 0 0", f"layers {model.layers}"]
-    kv_cache = N_CTX * (model.kv_latent + model.head_rope_dim) * 2
+    text += [f"head_rows {head} 0 {head} 0 0 0 0 {load}", "head_mix 0 0 0 0 0 0 0 0 0", f"layers {model.layers}"]
+    kv_position = (model.kv_latent + model.head_rope_dim) * 2  # a snapshot has the positions filled, and nothing else
     for i in range(model.layers):
         beside, experts = (size(n / P) for n in model.layer(i))
         read = beside + round(experts * model.experts_a_token / model.experts)
-        text.append(f"layer {i} {beside + experts} {experts} {read} {kv_cache} 1 {load}" + f" 0 {vector}" * 2)
+        text.append(f"layer {i} {beside + experts} {experts} {read} {N_CTX * kv_position} 0 {kv_position} 1 {load}"
+                    + f" 0 {vector}" * 2)
     text.append("graph_tables 1")
     scaled = lambda words: " ".join(str(round(int(x) * longer)) for x in words)
     for w in ours:

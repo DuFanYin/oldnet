@@ -8,6 +8,7 @@
 
 #include "planning/model_data.h"
 #include "planning/speeds.h"
+#include "protocol/base/settings.h"
 
 namespace planning {
 
@@ -17,7 +18,9 @@ struct StageCost {
 	int layers = 0;
 	uint64_t weights = 0, experts = 0, read = 0, tables = 0;
 	uint64_t kv_cache = 0;  // one request's
-	bool ple = false;       // the stage has the PLE layer
+	// What a snapshot has of it: at any position, and more for each position (ModelData::Item)
+	uint64_t kv_saved = 0, kv_saved_position = 0;
+	bool ple = false;  // the stage has the PLE layer
 	uint64_t scratch = 0;
 	uint64_t graphs_needed = 0;               // what the kept graphs take at most (graphs_kept)
 	uint64_t graphs = 0;                      // ... and at most the plan's cap: what the budget counts
@@ -41,11 +44,28 @@ inline uint64_t page_tables(uint64_t mapped) { return mapped / 512 + (72u << 10)
 // model's.
 StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, std::optional<uint64_t> graph_cap = {});
 
+// What a snapshot's file begins with: how many bytes the saved state has.
+using SavedStateLength = uint64_t;
+// The size of a snapshot of a stage's KV cache as the protocol reckons it (protocol::ModelShape::StageShape): `fixed`
+// bytes with no position filled, and `per_position` more for each. Its file has the saved state's length, the state
+// (model::KvCache::save) and zeros up to this size: a tensor with a row for several positions saves a little less.
+struct SnapshotBytes {
+	uint64_t fixed = 0, per_position = 0;
+	uint64_t at(int positions) const { return fixed + (uint64_t)positions * per_position; }
+};
+SnapshotBytes snapshot_bytes(const StageCost &cost);
+// Puts into a stage's shape the sizes of what a storage holds of it: weights, tables, and snapshots if taken.
+void set_stored_sizes(protocol::ModelShape::StageShape &shape, const StageCost &cost, bool takes_snapshots);
+// What the compute side holds besides the KV cache while it makes one from a snapshot: the snapshot's state, of
+// `positions` positions at the most (0: no snapshots). A state that it saved is in protocol::MemoryBudget::to_storage.
+uint64_t snapshot_install_bytes(const StageCost &cost, int positions);
+
 // What a node takes besides the items of StageCost, in bytes (planning/budget.h). per_layer: the values it keeps for
 // each layer while it runs. ple: the values of the PLE layer's own all-reduce. running, loading: everything else in
-// that phase.
+// that phase. snapshot_positions: as for snapshot_install_bytes, which a running node takes too.
 struct MemoryOverhead {
 	uint64_t per_layer = 0, ple = 0, running = 0, loading = 0;
+	int snapshot_positions = 0;
 };
 // The most memory a node takes: the larger of running and loading, each with its page tables.
 uint64_t node_peak(const StageCost &cost, const MemoryOverhead &overhead);

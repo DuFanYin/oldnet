@@ -48,9 +48,9 @@ struct ChangeList {
 	// Step values put into the run's memory, one entry for each put. One that was held before is only here, not in
 	// held_changed.
 	std::vector<ValueName> run_value_puts;
-	// Read from storage for other nodes: ranges of weights and tables; logged values, table rows, the request and
-	// tokens.
-	std::vector<ValueName> weights_read_for_peers, logs_read_for_peers;
+	// Read from storage for other nodes: ranges of weights, tables and snapshots; logged values, table rows, the
+	// request and tokens.
+	std::vector<ValueName> ranges_read_for_peers, logs_read_for_peers;
 	template <class T> static std::vector<T> take(std::vector<T> &list) { return std::exchange(list, {}); }
 	// For a run that is replaced: its changes say nothing about the next one.
 	void clear_run()

@@ -13,6 +13,21 @@
 
 using namespace planning;
 
+// A snapshot is the 8 bytes that its storage puts first, the saved state's eight numbers and a token a position, and
+// of each of the stage's layers what its KV cache has at any position and what a position adds to it.
+TEST(stage_snapshot_is_what_its_layers_save_and_grows_with_the_positions)
+{
+	ModelData data = make_made_up_data(3, 1);
+	data.layer[0].kv_saved = 100;
+	data.layer[1].kv_saved = 20;
+	data.layer[1].kv_saved_position = 7;
+	data.layer[2].kv_saved = 1000;  // of another stage
+	const SnapshotBytes snapshot = snapshot_bytes(stage_cost(data, 0, 2, std::nullopt));
+	CHECK_EQ(snapshot.fixed, 8 + 32 + 120);
+	CHECK_EQ(snapshot.per_position, 4 + 7);
+	CHECK_EQ(snapshot.at(10), 160 + 110);
+}
+
 // divide_layers against a search of every division, by the order of preference in its header. The memory given is none,
 // one that only the lightest divisions fit, two larger ones, and one that no division fits.
 TEST(stage_layers_are_divided_as_a_search_of_every_division_finds)

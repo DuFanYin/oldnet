@@ -16,6 +16,8 @@ StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, std:
 		cost.experts += item.experts;
 		cost.read += item.read;
 		cost.kv_cache += item.kv_cache;
+		cost.kv_saved += item.kv_saved;
+		cost.kv_saved_position += item.kv_saved_position;
 		cost.load_read = std::max(cost.load_read, item.load_read);
 		cost.load_gather = std::max(cost.load_gather, item.load_gather);
 	};
@@ -115,10 +117,41 @@ uint64_t scratch_bytes(const ModelData &data, int first_layer, int end_layer)
 	return data.graph_meta + graphs + (uint64_t)data.tokens * (rows + raw_rows + rows_ahead) + data.head_graph;
 }
 
+namespace {
+
+// What a saved state has besides the tensors: its head, and the token of each position. The planning knows no model, so
+// they are said here again; tests/model/costs/costs_test.cpp holds them to what a KV cache saves.
+constexpr uint64_t saved_head_bytes = 8 * sizeof(int32_t), saved_token_bytes = sizeof(int32_t);
+
+}  // namespace
+
+SnapshotBytes snapshot_bytes(const StageCost &cost)
+{
+	return { .fixed = sizeof(SavedStateLength) + saved_head_bytes + cost.kv_saved,
+		.per_position = saved_token_bytes + cost.kv_saved_position };
+}
+
+void set_stored_sizes(protocol::ModelShape::StageShape &shape, const StageCost &cost, bool takes_snapshots)
+{
+	shape.weights_bytes = cost.weights;
+	shape.tables_bytes = cost.tables;
+	if (takes_snapshots) {
+		const SnapshotBytes snapshot = snapshot_bytes(cost);
+		shape.snapshot_bytes = snapshot.fixed;
+		shape.snapshot_position_bytes = snapshot.per_position;
+	}
+}
+
+uint64_t snapshot_install_bytes(const StageCost &cost, int positions)
+{
+	return positions > 0 ? snapshot_bytes(cost).at(positions) : 0;
+}
+
 uint64_t node_peak(const StageCost &cost, const MemoryOverhead &overhead)
 {
 	uint64_t running = cost.weights + cost.kv_cache + (uint64_t)cost.layers * overhead.per_layer +
-		(cost.ple ? overhead.ple : 0) + cost.scratch + cost.graphs + overhead.running;
+		(cost.ple ? overhead.ple : 0) + cost.scratch + cost.graphs + overhead.running +
+		snapshot_install_bytes(cost, overhead.snapshot_positions);
 	uint64_t loading = cost.weights + cost.load_bytes() + overhead.loading;
 	running += page_tables(running);
 	loading += page_tables(loading);

@@ -126,6 +126,9 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 		const LayerCache s = layer_cache(ctx, hl, il, kv_cache_cells(n_ctx));
 		for (const ggml_tensor *t : { s.conv, s.ssm, s.k, s.v, s.idx_raw, s.idx_pool, s.ple_hist })
 			layers[il].kv_cache += t ? GGML_PAD(ggml_nbytes(t), cpu_buffer_alignment) : 0;
+		const SavedBytes saved = saved_bytes(s, hl.kpool);
+		layers[il].kv_saved = saved.whole;
+		layers[il].kv_saved_position = saved.per_position;
 		layers[il].attention = !hp.is_recurrent(il);
 		ggml_free(ctx);
 	}

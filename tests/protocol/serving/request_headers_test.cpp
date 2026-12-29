@@ -40,7 +40,7 @@ struct Storage : tests::NullStorage {
 	RequestMarks marks;
 	std::vector<ValueName> read;
 
-	void append_log(const LogId &id, const ValueName &name, Bytes bytes) override
+	void append_log(const LogId &id, const ValueName &name, Bytes bytes, StorageTier) override
 	{
 		asked.push_back({ Ask::What::value, id, name, std::move(bytes), {} });
 	}

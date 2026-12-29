@@ -59,6 +59,9 @@ struct Prediction {
 	double first_request_by_s = 0;
 	double min_pause_s = 0;  // RunResult::max_pause_s is at least this
 	std::optional<int> min_replayed_steps = std::nullopt;
+	std::optional<int> max_replayed_steps = std::nullopt;
+	// Some node's KV cache is made from a snapshot (false: none is; nullopt: not predicted).
+	std::optional<bool> is_snapshot_installed = std::nullopt;
 	std::optional<int> kv_cache_rollback_count = std::nullopt;     // while their process stays on its request
 	std::optional<int> self_emptied_storage_count = std::nullopt;  // wiped because their own process asked for it
 	bool is_blocked_by_storage = false;  // some step waits for a storage (false: none does)
@@ -140,23 +143,26 @@ static std::vector<Scenario> scenarios()
 				"kill:14@30", "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30",
 				"--fault", "kill:18@45" },
 			"no move; node 4 stays on shard 4", { .move_count = 0 } },
+		// b7, b8, b9 and b11 predict what a node computes again from the first step, so they take no snapshots.
+		//
 		// Nodes 0 and 2 are on shard 0, nodes 1 and 3 on shard 1. A step of stage 0 takes only tokens, which
 		// are kept for as long as the request. Node 2 restarts without a KV cache and computes from the first
 		// step. It is far behind when node 0 is killed. Nobody else is on shard 0, so stage 1 waits until node
 		// 2 has computed the steps between.
 		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
 			{ "--stages", "2", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "0",
-				"--shards-per-node", "1", "--n-gen", "200", "--fault", "restart:2@24-25", "--fault",
-				"kill:0@28" },
+				"--shards-per-node", "1", "--n-gen", "200", "--set", "snapshot_every=0", "--fault",
+				"restart:2@24-25", "--fault", "kill:0@28" },
 			"no move: node 2 comes up by computing, and stage 1 waits for it, 4 s at least",
 			{ .move_count = 0, .min_pause_s = 4 } },
 		// Node 13's storage has what each of its steps took from other nodes. After the end of its log it takes
 		// the steps that the others produced since, from the logs that have them.
-		{ "b8 a node of shard 4 started again: it replays its log", { "--fault", "restart:13@10-11" },
+		{ "b8 a node of shard 4 started again: it replays its log",
+			{ "--set", "snapshot_every=0", "--fault", "restart:13@10-11" },
 			"no move: node 13 replays the steps its log holds; no other node's KV cache goes back",
 			{ .move_count = 0, .min_replayed_steps = 5, .kv_cache_rollback_count = 0 } },
 		{ "b9 the only node of shard 4 started again: it replays its log",
-			{ "--fault", "kill:13@5", "--fault", "restart:4@10-11" },
+			{ "--set", "snapshot_every=0", "--fault", "kill:13@5", "--fault", "restart:4@10-11" },
 			"no move: node 4 replays the steps its log holds while the others wait for it",
 			{ .move_count = 0, .min_replayed_steps = 5, .kv_cache_rollback_count = 0 } },
 		// Node 4 comes from stage 0, so it has no log of stage 1. While it pulls and loads the weights, it asks
@@ -164,12 +170,13 @@ static std::vector<Scenario> scenarios()
 		// 0 is in its own log already.) Then it replays those steps from its own storage.
 		{ "b10 a shard's only node killed, a node of another stage goes to it: it fills its log of its stage's other shard",
 			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "1", "--extra-nodes", "2",
-				"--shards-per-node", "2", "--n-gen", "40", "--set", "verify=1", "--fault", "kill:3@8" },
+				"--shards-per-node", "2", "--n-gen", "40", "--set", "verify=1", "--set", "snapshot_every=0",
+				"--fault", "kill:3@8" },
 			"one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0",
 			{ .move_count = 1, .min_replayed_steps = 5, .kv_cache_rollback_count = 1 } },
 		// Node 13's log ends ten seconds of steps before those of its stage's other nodes.
 		{ "b11 a node of shard 4 started again late: it fills its log of its stage's nodes",
-			{ "--fault", "restart:13@10-20" },
+			{ "--set", "snapshot_every=0", "--fault", "restart:13@10-20" },
 			"no move: node 13 replays its own log and what it filled of the others'; no other node's KV cache goes back",
 			{ .move_count = 0, .min_replayed_steps = 12, .kv_cache_rollback_count = 0 } },
 		// Stage 0 has the whole prompt from the start. A node begins no step while two earlier ones are not
@@ -375,6 +382,48 @@ static std::vector<Scenario> scenarios()
 			{ "--kind", "old:0,4,5,10,13,17,20:mem-gbs=0.25,storage-mbs=10", "--fault", "kill:3,12,21@10" },
 			"one move onto shard 3, by as much slower as its stage's nodes are: the last token no sooner than its steps take on them",
 			{ .move_count = 1, .deadlines_from_pace = deadlines_by_step_time } },
+		// ---- with a snapshot of the KV cache after every fourth step (steps 3, 7, 11, ...)
+		//
+		// At 10 s the tokens are past step 11. The node that moves stores shard 4 and is of its stage: it holds
+		// a snapshot of it and the stage's log.
+		{ "s1 both nodes of a shard killed, snapshots kept: the node that comes goes on from a snapshot",
+			{ "--set", "snapshot_every=4", "--fault", "kill:4@10", "--fault", "kill:13@10" },
+			"one move onto shard 4; its KV cache is made from a snapshot in its own storage, and fewer than 8 steps "
+			"are replayed",
+			{ .move_count = 1, .max_replayed_steps = 7, .is_snapshot_installed = true } },
+		{ "s2 a node of shard 4 started again, snapshots kept: it goes on from its own snapshot",
+			{ "--set", "snapshot_every=4", "--fault", "restart:13@10-11" },
+			"no move: node 13 installs the latest snapshot it took and replays the steps after it; no other node's KV "
+			"cache goes back",
+			{ .move_count = 0,
+				.max_replayed_steps = 7,
+				.is_snapshot_installed = true,
+				.kv_cache_rollback_count = 0 } },
+		{ "s3 a node's storage wiped, snapshots kept: it pulls a snapshot with its shard and goes on from it",
+			{ "--n-gen", "80", "--set", "snapshot_every=4", "--fault", "wipe:4@10-12" },
+			"no move: node 4 installs a snapshot that it pulled, once its log is whole up to it",
+			{ .move_count = 0, .is_snapshot_installed = true } },
+		// Copies are kept only of steps that the tokens have passed: before the first token there is none.
+		{ "s4 a shard lost in a long prompt, snapshots kept: no copy yet, the node that comes computes from the first step",
+			{ "--prompt", "320", "--set", "snapshot_every=4", "--fault", "kill:4@1", "--fault",
+				"kill:13@1" },
+			"one move; no KV cache is made from a snapshot",
+			{ .move_count = 1, .is_snapshot_installed = false } },
+		// A storage has five shards, so the three nodes that come hold snapshots. But stage 1's seven nodes are
+		// killed, and nobody is left with the sums of its all-reduces: no log is whole up to a snapshot.
+		{ "s5 every node of a stage killed, snapshots kept: the nodes that come lack the stage's log and install none",
+			{ "--shards-per-node", "5", "--set", "snapshot_every=4", "--fault",
+				"kill:3,4,5,12,13,14,21@10" },
+			"three moves, onto shards 3, 4 and 5; no KV cache is made from a snapshot, and the steps are computed again",
+			{ .move_count = 3, .is_snapshot_installed = false } },
+		// Node 4 comes from stage 0 to stage 1, the last, and stores shard 3 with its snapshots. Its log of
+		// stage 0 has stage 0's outputs; it fills its log of stage 1 with the rest while it loads the weights.
+		{ "s6 a shard's only node killed, snapshots kept, a node of the stage before goes to it: it goes on from a snapshot",
+			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "1", "--extra-nodes", "2",
+				"--shards-per-node", "4", "--n-gen", "40", "--set", "snapshot_every=4", "--fault",
+				"kill:3@14" },
+			"one move; its KV cache is made from a snapshot in its own storage, and fewer than 8 steps are replayed",
+			{ .move_count = 1, .max_replayed_steps = 7, .is_snapshot_installed = true } },
 	};
 	all.push_back(with_target_shard_count());
 	return all;
@@ -502,6 +551,13 @@ static std::vector<std::string> storage_misses(const Prediction &predicted, cons
 	if (predicted.min_replayed_steps && result.replayed_step_count < (uint64_t)*predicted.min_replayed_steps)
 		miss(std::format("steps replayed {} (predicted {} at least)", result.replayed_step_count,
 			*predicted.min_replayed_steps));
+	if (predicted.max_replayed_steps && result.replayed_step_count > (uint64_t)*predicted.max_replayed_steps)
+		miss(std::format("steps replayed {} (predicted {} at the most)", result.replayed_step_count,
+			*predicted.max_replayed_steps));
+	if (predicted.is_snapshot_installed &&
+		(result.installed_snapshot_count > 0) != *predicted.is_snapshot_installed)
+		miss(std::format("snapshots installed {} (predicted {})", result.installed_snapshot_count,
+			*predicted.is_snapshot_installed ? "some" : "none"));
 	if (differs(result.kv_cache_rollback_count, predicted.kv_cache_rollback_count))
 		miss(std::format("KV caches taken back {} (predicted {})", result.kv_cache_rollback_count,
 			*predicted.kv_cache_rollback_count));
@@ -545,8 +601,10 @@ static std::string describe_result(const Prediction &predicted, const Deadlines 
 		text += std::format(", the last token made at {:.2f} s", result.last_request_completed_at_s);
 	if (predicted.first_request_by_s > 0)
 		text += std::format(", the first request's at {:.2f} s", result.first_request_completed_at_s);
-	if (predicted.min_replayed_steps)
+	if (predicted.min_replayed_steps || predicted.max_replayed_steps)
 		text += std::format(", steps replayed {}", result.replayed_step_count);
+	if (predicted.is_snapshot_installed)
+		text += std::format(", snapshots installed {}", result.installed_snapshot_count);
 	if (predicted.kv_cache_rollback_count)
 		text += std::format(", KV caches taken back {}", result.kv_cache_rollback_count);
 	if (predicted.self_emptied_storage_count)

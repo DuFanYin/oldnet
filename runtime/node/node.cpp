@@ -131,13 +131,13 @@ std::string budget_line(const planning::NodeBudget &node, uint64_t memory)
 {
 	const std::string line = std::format(
 		"budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
-		"network {:.2f}, serving {:.2f}, nodes {:.2f}, pulled {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: "
+		"network {:.2f}, serving {:.2f}, nodes {:.2f}, to storage {:.2f}, snapshot installed {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: "
 		"running {:.2f}; loading {:.2f} (load buffers {:.2f}); peak {:.2f} MiB",
 		node.stage_index, node.first, node.last, mib(node.stage.weights), mib(node.stage.kv_cache),
 		mib(node.values_kept), mib(node.values_in_flight), mib(node.graphs), mib(node.network),
-		mib(node.for_peers), mib(node.bookkeeping), mib(node.pulling), mib(node.stage.scratch),
-		mib(planning::fixed_running), mib(node.page_tables_bytes()), mib(node.running()), mib(node.loading()),
-		mib(node.stage.load_bytes()), mib(node.peak()));
+		mib(node.for_peers), mib(node.bookkeeping), mib(node.to_storage), mib(node.snapshot_install),
+		mib(node.stage.scratch), mib(planning::fixed_running), mib(node.page_tables_bytes()),
+		mib(node.running()), mib(node.loading()), mib(node.stage.load_bytes()), mib(node.peak()));
 	return line + (memory ? std::format(" of {:.2f}", mib(memory)) : " (the plan says no memory: nothing refused)");
 }
 
@@ -353,7 +353,7 @@ void NodeProcess::log_counts()
 	// held_requests: those that it knows of and that did not end.
 	log_own(common::Line("counts held")
 			.put("held_requests", (uint64_t)node_.request_headers().held_request_count())
-			.put("held_kv_caches", compute_.count_kv_caches())
+			.put("held_kv_caches", (int)compute_.holds_kv_cache())
 			.str());
 	log_own(common::Line("counts memory").add(most_held_).str());
 	if (emulated_)
@@ -366,6 +366,7 @@ void NodeProcess::log_counts()
 	const Node::StoredBytes stored = node_.stored_bytes();
 	log_own(storage.put("stored_weights_bytes", stored.weights)
 			.put("stored_tables_bytes", stored.tables)
+			.put("stored_snapshots_bytes", stored.snapshots)
 			.put("stored_log_bytes", storage_.log_bytes())
 			.str());
 	log_own(compute_.counts_line());

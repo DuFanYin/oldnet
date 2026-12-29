@@ -140,6 +140,10 @@ TEST(state_gives_an_event_for_each_request_and_step)
 	// ... or not yet
 	after.lane_record.computing_step = no_step;
 	CHECK(events_text(before, after) == "step_done step=5");
+	// the KV cache was made from a snapshot: the steps up to its step were not computed here
+	after.lane_record.kv_cache_step = 7;
+	after.installed_step = 7;
+	CHECK(events_text(before, after) == "installed step=7");
 	// another request: nothing more is said of the one before
 	after = before;
 	after.request = RequestId{ 21, 3 };

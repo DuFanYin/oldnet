@@ -243,6 +243,13 @@ int print_sim_profile(const Options &options)
 		max_weights = std::max(max_weights, node.stage.weights);
 		max_tables = std::max(max_tables, node.stage.tables);
 	}
+	std::string snapshot_fixed, snapshot_per_position;
+	for (const NodeBudget &node : model_budget.budget.node) {
+		const SnapshotBytes snapshot = snapshot_bytes(node.stage);
+		const char *comma = snapshot_fixed.empty() ? "" : ",";
+		snapshot_fixed += std::format("{}{}", comma, snapshot.fixed);
+		snapshot_per_position += std::format("{}{}", comma, snapshot.per_position);
+	}
 	std::println("stage_ms {}", stage_ms);
 	std::println("step_ms {:.3f}", max_stage_ms);
 	std::println("head_ms {:.3f}", read_ms(speeds, data.head_rows.read));
@@ -254,6 +261,9 @@ int print_sim_profile(const Options &options)
 	const uint64_t ple_heads = data.rows_raw_ple ? (uint64_t)hparams.ple_heads : 0;
 	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}\nrows_history {}",
 		data.rows_raw_embd, ple_heads, ple_heads ? data.rows_raw_ple / ple_heads : 0, hparams.ple_ngram - 1);
+	std::println("# A snapshot of a shard's KV cache, by stage, in bytes: what it has at any position, and what each "
+		     "position adds\n# (planning/stage.h). Only a run that takes snapshots goes by them.");
+	std::println("snapshot_bytes {}\nsnapshot_position_bytes {}", snapshot_fixed, snapshot_per_position);
 	return 0;
 }
 

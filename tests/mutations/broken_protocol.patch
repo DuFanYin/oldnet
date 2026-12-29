@@ -7,8 +7,8 @@
 diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
 --- a/protocol/serving/lane_steps.cpp
 +++ b/protocol/serving/lane_steps.cpp
-@@ -81,7 +81,9 @@
- 	if (kv_cache.step || kv_cache.last_step == no_step || !hosted_shard_.is_loaded())
+@@ -80,7 +80,9 @@
+ 	if (kv_cache.step || kv_cache.installing_step || kv_cache.last_step == no_step || !hosted_shard_.is_loaded())
  		return std::nullopt;
  	const int32_t step = kv_cache.last_step + 1;
 -	return step < loaded_request()->steps.step_count() ? std::optional(step) : std::nullopt;

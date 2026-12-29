@@ -21,7 +21,7 @@ SharedBytes make_bytes(size_t n) { return std::make_shared<const std::vector<cha
 
 // Node 0 of the lane fixture, with what it holds for others.
 struct LocalValuesNode : OneLane {
-	LocalValues local_values{ env, lane, headers, logs, hosted_shard, storage, changes };
+	LocalValues local_values{ env, lane, headers, logs, hosted_shard, stored_objects, storage, changes };
 	explicit LocalValuesNode(GroupConfig group_config = make_group_config(make_block_layout(2, 1, 5, 1)),
 		Layout layout = make_block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(group_config), std::move(layout))
@@ -147,7 +147,7 @@ TEST(local_values_table_rows_are_read_once_and_held_like_a_logged_value)
 	node_record.shard = 0;
 	node_record.storage_diff.missing_tables = 1;  // of stage 0
 	CHECK(!is_in_storage(rows) && !local_values.will_hold(LocalPlace::run, node_record, rows));
-	fixture.hosted_shard.restore({}, { 0 });
+	fixture.stored_objects.restore({}, { 0 });
 	node_record.storage_diff.missing_tables = 0;
 	CHECK(is_in_storage(rows) && !is_in_storage(next_rows) &&
 		local_values.will_hold(LocalPlace::run, node_record, next_rows) &&
@@ -201,8 +201,8 @@ TEST(local_values_each_name_is_asked_of_one_local_place)
 	const ValueName own_value = stage_output_name(fixture.request, 0, 1),
 			logged_value = stage_output_name(other_request, 0, 2),
 			read_value = stage_output_name(dropped_request, 0, 4);
-	CHECK(find_local_place(weights_name(0, 3)) == LocalPlace::weights &&
-		find_local_place(tables_name(0, 1)) == LocalPlace::weights);
+	CHECK(find_local_place(weights_name(0, 3)) == LocalPlace::stored_objects &&
+		find_local_place(tables_name(0, 1)) == LocalPlace::stored_objects);
 	CHECK(!find_local_place(own_value) && !find_local_place(logged_value) && !find_local_place(read_value));
 	fixture.logs.put(LogId{ other_request, 0 }, logged_value, make_bytes(8), fixture.storage);
 	fixture.logs.put(LogId{ dropped_request, 0 }, read_value, make_bytes(8), fixture.storage);

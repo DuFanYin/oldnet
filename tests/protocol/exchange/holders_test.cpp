@@ -232,6 +232,36 @@ TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 
 // Fifty nodes store the shard by the layout. Seven of them answer: three that are nearby (candidates_from_own_offset)
 // and four that are not.
+// Every node stores every shard's weights, so 64 nodes may hold a snapshot of shard 5 and two do, those on it. Each of
+// the 62 others asks one of the two for a range, and the next range of the other: both give as much.
+TEST(holders_askers_of_a_snapshot_take_the_nodes_on_its_shard_in_turn)
+{
+	const int shards_per_stage = 16, nodes = 64, shard = 5;
+	const Layout layout = make_block_layout(2, shards_per_stage, nodes, 32);
+	for (const bool is_partial_sum : { false, true })
+		for (int32_t part = 0; part < 3; part++) {  // a range of the snapshot, or the partial sum of a step
+			std::map<int32_t, int> asked_counts;  // how many asked each node
+			for (int32_t asker = 0; asker < nodes; asker++) {
+				if (layout.home_shard(asker) == shard)
+					continue;
+				World world(nodes, shards_per_stage, asker, 32);
+				world.log_step = 3;
+				for (const int32_t node : { shard, shard + layout.S })
+					world.receive_record(node, shard, 3, 150, 200);
+				MissingValue missing_value{ is_partial_sum
+						? partial_sum_name(world.request, shard, handoff_allreduce, part)
+						: snapshot_name(world.request, shard, 3, part) };
+				missing_value.is_for_log = is_partial_sum;
+				missing_value.priority = Priority::extra_copy;
+				const AskerAt at(world, 210, layout.home_shard(asker));
+				asked_counts[at.holders.choose_holder(missing_value, FetchState(), 210)]++;
+			}
+			CHECK(asked_counts == (std::map<int32_t, int>{ { shard, 31 }, { shard + layout.S, 31 } }),
+				std::format("partial sum {}, part {}: {} nodes asked, node {} by {}", is_partial_sum,
+					part, asked_counts.size(), shard, asked_counts[shard]));
+		}
+}
+
 TEST(holders_count_storing_nodes_only_among_the_nearby_candidates)
 {
 	World world(100);  // shard 1: the odd nodes
@@ -257,7 +287,9 @@ TEST(holders_count_storing_nodes_only_among_the_nearby_candidates)
 TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 {
 	World world;  // nodes 0 and 2 on shard 0 (stage 0), 1 and 3 on shard 1 (stage 1); node 1 asks
-	HostedShard hosted_shard(world.env);
+	tests::NullStorage storage;
+	StoredObjects stored_objects(world.env, storage);
+	HostedShard hosted_shard(world.env, stored_objects);
 	// verify_on: each update compares what is kept with what all the records say.
 	const ProviderSlots slots(world.env.max_providers());
 	Holders holders(world.env, verify_on, world.membership.peer_records(), world.membership.placement(),
@@ -320,7 +352,9 @@ TEST(holders_nodes_from_another_stage_each_start_at_a_different_candidate)
 		for (int32_t other : visitors)
 			if (other != node)
 				receive_record(membership, world.request, before_first_step, other, 0, 2, 150, 200);
-		HostedShard hosted_shard(env);
+		tests::NullStorage storage;
+		StoredObjects stored_objects(env, storage);
+		HostedShard hosted_shard(env, stored_objects);
 		hosted_shard.move_to_shard(0);
 		const ProviderSlots slots(env.max_providers());
 		const Holders holders(

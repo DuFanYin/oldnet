@@ -91,6 +91,14 @@ class Recoveries(unittest.TestCase):
         self.assertTrue(found.ends != found.ends and found.stalls[0].until != found.stalls[0].until)
         self.assertEqual(near(found.spent(7.0)), [1.0, 1.5, 0.0])
 
+    def test_a_node_that_installs_a_snapshot_has_caught_up_to_its_step(self):
+        two = up(lambda n: [n % 4, (n + 2) % 4])
+        installs = [x for x in COMES if x[1:3] != ("node 4", "step_started") and x[1:3] != ("node 4", "step_done")]
+        installs += [(8.1, "node 4", "installed", dict(step=1)), *step(1, 2, 8.5, 9.0, [4])]
+        (found,) = recoveries.recoveries(run_of(RUN + two + asked() + taken() + BEFORE + BLOW + installs))
+        self.assertEqual((found.ends, found.parts), (8.1, [(4.5, FINDING), (5.5, LOADING), (8.0, CATCHING_UP)]))
+        self.assertEqual(near(found.spent(9.0)), [1.0, 2.5, 0.1])
+
     def test_a_token_and_a_further_loss_begin_a_new_stall(self):
         more = [token(5.0, 3),      # (one that was on its way)
                 (6.0, "run", "off", dict(node=3, shard=3)), (6.0, "run", "off", dict(node=7, shard=3))]

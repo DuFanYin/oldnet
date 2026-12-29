@@ -13,7 +13,8 @@
 namespace protocol {
 
 Lane::Lane(const Env &env, const Verifier &verify, const HostedShard &hosted_shard, ComputeSide &compute,
-	NodeStorage &storage, Logs &logs, RequestHeaders &headers, ChangeList &changes)
+	NodeStorage &storage, Logs &logs, RequestHeaders &headers, const StoredObjects &stored_objects,
+	ChangeList &changes)
 	: env_(env),
 	  verify_(verify),
 	  hosted_shard_(hosted_shard),
@@ -21,13 +22,15 @@ Lane::Lane(const Env &env, const Verifier &verify, const HostedShard &hosted_sha
 	  storage_(storage),
 	  logs_(logs),
 	  request_headers_(headers),
+	  stored_objects_(stored_objects),
 	  changes_(changes)
 {
 }
 
 RequestRun::RequestRun(const RunId &id, uint32_t kv_cache_version, const Env &env, const Verifier &verify,
 	const HostedShard &hosted_shard, ComputeSide &compute, NodeStorage &storage, Logs &logs,
-	RequestHeaders &headers, ChangeList &changes, uint64_t &storage_blocked_count)
+	RequestHeaders &headers, const StoredObjects &stored_objects, ChangeList &changes,
+	uint64_t &storage_blocked_count)
 	: env_(env),
 	  verify_(verify),
 	  hosted_shard_(hosted_shard),
@@ -35,6 +38,7 @@ RequestRun::RequestRun(const RunId &id, uint32_t kv_cache_version, const Env &en
 	  storage_(storage),
 	  logs_(logs),
 	  request_headers_(headers),
+	  stored_objects_(stored_objects),
 	  changes_(changes),
 	  storage_blocked_count_(storage_blocked_count),
 	  id_(id),
@@ -58,7 +62,7 @@ bool Lane::switch_request(const std::optional<RequestId> &request)
 	request_id_ = next;
 	if (request)
 		run_.emplace(RunId{ ++run_counter_, request_id_ }, ++version_counter_, env_, verify_, hosted_shard_,
-			compute_, storage_, logs_, request_headers_, changes_, storage_blocked_count_);
+			compute_, storage_, logs_, request_headers_, stored_objects_, changes_, storage_blocked_count_);
 	request_headers_.load_request(request);
 	return true;
 }
@@ -69,6 +73,11 @@ bool RequestRun::advance()
 		start_empty_kv_cache();
 		return true;
 	}
+	if (kv_cache_.installing_step)
+		return false;
+	// spec/decisions/log-replay: InstallSnapshot
+	if (install_snapshot())
+		return true;
 	// spec/decisions/log-replay: Replay
 	if (start_log_reads())
 		return true;
@@ -277,9 +286,6 @@ LogProgress RequestRun::log_progress() const
 	const RequestHeaders::LoadedRequest *request = loaded_request();
 	if (!is_on_shard() || !request)
 		return {};
-	Log *log = logs_.find(own_log_id());
-	if (!log)
-		return {};
 	const int32_t shard = hosted_shard_.current_shard();
 	// storage_diff, not storage_diff_for_steps: once the storage holds the tables, a step's rows are read from them
 	// and not logged, even if the compute side was loaded without them.
@@ -290,7 +296,7 @@ LogProgress RequestRun::log_progress() const
 			id_.request, request->steps, shard, env_.id, hosted_shard_.storage_diff(), step);
 		return logged_values(env_.layout, shard, inputs_outputs);
 	};
-	return log->update_progress(shard,
+	return logs_.update_progress(own_log_id(), shard,
 		LoggedNamesByStep{ { .shard = shard, .storage_version = hosted_shard_.storage_version() }, names },
 		verify_);
 }

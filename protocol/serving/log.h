@@ -35,17 +35,20 @@ struct LoggedNamesByStep {
 	};
 	Key key;
 	std::function<Names(int32_t)> names;  // by step
+	// Whether another log of the request holds the value (Logs::update_progress; empty: none does).
+	std::function<bool(const ValueName &)> is_in_another_log = {};
 };
 
 // The names of the values put in one group of a log (Log::is_first_of_group), in little memory however long the request
-// is: the steps that advance() has passed as spans, every other name by itself. A passed step keeps the names it had
-// when it was passed.
+// is: the steps that advance() has passed as spans, every other name by itself. A passed step keeps the names that it
+// had when it was passed and that were put here.
 class LoggedSteps {
 public:
 	bool has(const ValueName &name) const;
 	void put(const ValueName &name);
 	// Passes the steps that are complete by now, and returns the last step passed (before_first_step: none). A step
-	// that lacks a value is looked at again only once that value is put or the key changes.
+	// that lacks a value is looked at again only once that value is put, here or in another log, or the key
+	// changes.
 	int32_t advance(const LoggedNamesByStep &log_names, const Verifier &verify);
 	bool empty() const { return last_step_ == before_first_step && names_outside_spans_.empty(); }
 
@@ -56,9 +59,12 @@ private:
 	};
 	// Whether its step was passed and had this name.
 	bool is_in_span(const ValueName &name) const;
-	// The first of these names that was not put (nullopt: none). They are of a step not passed yet.
-	std::optional<ValueName> first_missing(const std::vector<ValueName> &names) const;
-	// Passes step last_step_ + 1. It has these names, and all of them were put.
+	// Whether the value, of a step not passed yet, was put neither here nor in another log.
+	bool is_missing(const ValueName &name, const LoggedNamesByStep &log_names) const;
+	// The first of these names, all of one step, that is missing (nullopt: none).
+	std::optional<ValueName> first_missing(
+		const std::vector<ValueName> &names, const LoggedNamesByStep &log_names) const;
+	// Passes step last_step_ + 1. It has these names, and none is missing.
 	void add_step(const std::vector<ValueName> &names);
 
 	int32_t last_step_ = before_first_step;
@@ -82,22 +88,35 @@ public:
 	const LogId &id() const { return id_; }
 
 	void restore(const std::vector<ValueName> &names);  // at process start: what the storage holds
-	// Hands the value to the storage, unless it was put before.
-	void append(const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &storage);
+	// Hands the value to the storage, unless it was put before. tier: StorageTier::write for a partial sum pulled
+	// with a snapshot, which no step waits for and which counts in no unwritten step (count_unwritten_steps).
+	void append(const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &storage,
+		StorageTier tier = StorageTier::log);
 	// The storage has written a value. Ignored if the log does not wait for it.
 	void record_written(const ValueName &name);
 	void drop(NodeStorage &storage);  // written or not
 
 	bool contains(const ValueName &name) const;  // put, whether written or not
-	bool is_unwritten(const ValueName &name) const { return unwritten_values_.count(name) > 0; }
-	// The values put and not yet written, with their sizes in bytes.
+	bool is_unwritten(const ValueName &name) const
+	{
+		return unwritten_values_.count(name) > 0 || unwritten_pulled_values_.count(name) > 0;
+	}
+	// The values put and not yet written, with their sizes in bytes: those of steps, and those pulled with a
+	// snapshot.
 	const std::map<ValueName, uint64_t> &unwritten_values() const { return unwritten_values_; }
-	int count_unwritten_steps(int32_t before) const;  // steps before `before` with an unwritten value
+	const std::map<ValueName, uint64_t> &unwritten_pulled_values() const { return unwritten_pulled_values_; }
+	// Steps before `before` with an unwritten value of a step.
+	int count_unwritten_steps(int32_t before) const;
 	// Whether nothing of the value's group was put yet.
 	bool is_first_of_group(const ValueName &name) const;
-	bool empty() const;                               // it holds nothing, or table rows alone
+	bool empty() const;  // it holds nothing, or table rows alone
+	bool has_shared_values() const { return !shared_steps_.empty(); }
 	std::vector<int32_t> partial_sum_shards() const;  // the shards whose partial sums it holds
-	// How far the log is complete for a node on `shard`, which is a shard of the log's stage.
+	// How far the log has the handoff's partial sums of `shard` without a gap from step 0 (before_first_step:
+	// none), of a request of step_count steps: a snapshot of the shard is installed only that far.
+	int32_t partial_sums_through(int32_t shard, int32_t step_count, const Verifier &verify);
+	// How far the log, with what the request's other logs hold, is complete for a node on `shard`, which is a shard
+	// of the log's stage.
 	LogProgress update_progress(int32_t shard, const LoggedNamesByStep &log_names, const Verifier &verify);
 
 	uint64_t last_use = 0;  // Logs::use_count_ at the last use
@@ -116,6 +135,7 @@ private:
 	LoggedSteps table_rows_steps_;
 	std::map<int32_t, LoggedSteps> partial_sum_steps_;  // by shard: its partial sums of the handoff
 	std::map<ValueName, uint64_t> unwritten_values_;
+	std::map<ValueName, uint64_t> unwritten_pulled_values_;
 };
 
 // The logs of a node. A log stays until RequestHeaders drops it (drop_logs_through): a later run of the request replays
@@ -124,9 +144,10 @@ class Logs {
 public:
 	// Called at process start. Skips the headers, which RequestHeaders::restore takes.
 	void restore(const std::vector<StoredLog> &stored);
-	// Puts a value in log `id` (Log::append), which it creates if there is none.
+	// Puts a value in log `id` (Log::append), which it creates if there is none. A value that a log of the request
+	// holds already is not written again, whichever stage's log it is.
 	void put(const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes,
-		NodeStorage &storage);
+		NodeStorage &storage, StorageTier tier = StorageTier::log);
 	// Drops the logs of this request and of every earlier request of its requester, at all stages.
 	void drop_logs_through(const RequestId &request, NodeStorage &storage);
 
@@ -136,7 +157,12 @@ public:
 	Log *find(const LogId &id);
 	// The log that holds the value, written or not, at any stage (nullptr: none).
 	const Log *find_log_with(const ValueName &name) const;
+	// Log::update_progress of log `id` with the request's other logs counted: a node that came from the next stage
+	// has this stage's outputs in the log that it left, and is not to fetch them again.
+	LogProgress update_progress(
+		const LogId &id, int32_t shard, LoggedNamesByStep log_names, const Verifier &verify);
 	int count_unwritten_steps() const;  // steps with an unwritten value, counted once in each log
+	int count_unwritten_pulled_values() const;  // Log::unwritten_pulled_values of every log
 	// Grows with every change that can change the answer of shards_with_logged_values: of the set of logs, of their
 	// order by last use, and of which groups of a log have a value.
 	uint64_t version() const { return version_; }
@@ -166,6 +192,11 @@ private:
 // handoff gives their shards. Any other that is not empty gives the first shard of its stage, for the values that all
 // nodes of the stage log alike. A stage that the node is at home on or is on now is left out then, because the node is
 // asked for its values anyway. shard: the shard the node is on (no_shard: none).
-std::vector<int32_t> shards_with_logged_values(const Layout &layout, int32_t node, int32_t shard, const Logs &logs);
+//
+// In a group that takes snapshots, the shards that the layout has the node store are left out: their partial sums come
+// with their snapshots, and whoever fills a log with one asks the nodes that store the shard (Holders::candidates_of).
+// But for its home shard: a step may wait for a value that a node computed there, and finds it by this alone.
+std::vector<int32_t> shards_with_logged_values(
+	const Layout &layout, const GroupConfig &group_config, int32_t node, int32_t shard, const Logs &logs);
 
 }  // namespace protocol

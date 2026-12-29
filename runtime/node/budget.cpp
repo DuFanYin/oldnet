@@ -10,6 +10,7 @@
 #include "model/costs/splits.h"
 #include "model/run/runner.h"
 #include "model/step/stage_plan.h"
+#include "planning/stage.h"
 #include "planning/step_time.h"
 
 using namespace model;
@@ -36,9 +37,8 @@ ModelShape::StageShape stage_shape(
 	const bool reads_ple =
 		std::ranges::any_of(hparams.ple_layers, [&](int64_t layer) { return layer >= first && layer < end; });
 	shape.row_history_tokens = reads_ple ? hparams.ple_ngram - 1 : 0;
-	const planning::StageCost &cost = model_budget.budget.node.at((size_t)stage).stage;
-	shape.weights_bytes = cost.weights;
-	shape.tables_bytes = cost.tables;
+	const planning::Budget &budget = model_budget.budget;
+	planning::set_stored_sizes(shape, budget.node.at((size_t)stage).stage, budget.settings.snapshot_every > 0);
 	return shape;
 }
 
@@ -126,10 +126,13 @@ std::vector<std::string> budget_lines(const ModelBudget &model_budget)
 		std::format("vocab {}", model_budget.n_vocab) };
 	for (size_t stage = 0; stage < model_budget.shape.stages.size(); stage++) {
 		const ModelShape::StageShape &shape = model_budget.shape.stages[stage];
+		const std::string snapshot = shape.snapshot_bytes > 0
+			? std::format(" snapshot {} {}", shape.snapshot_bytes, shape.snapshot_position_bytes)
+			: "";
 		std::string &line = lines.emplace_back(
-			std::format("stage {} weights {} tables {} history {} handoff {} {} handed {} allreduces",
+			std::format("stage {} weights {} tables {} history {} handoff {} {} handed {}{} allreduces",
 				stage, shape.weights_bytes, shape.tables_bytes, shape.row_history_tokens,
-				shape.handoff.own, shape.handoff.added, shape.output_bytes_per_token));
+				shape.handoff.own, shape.handoff.added, shape.output_bytes_per_token, snapshot));
 		for (const AllreduceBytes &allreduce : shape.allreduces)
 			line += std::format(" {} {}", allreduce.own, allreduce.added);
 	}

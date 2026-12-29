@@ -23,6 +23,7 @@
 #include "protocol/membership/vacant_shards.h"
 #include "protocol/node/state.h"
 #include "protocol/optimize/kept_asks.h"
+#include "protocol/optimize/snapshots.h"
 #include "protocol/serving/hosted_shard.h"
 #include "protocol/serving/lane.h"
 #include "protocol/serving/log.h"
@@ -130,15 +131,17 @@ public:
 	// The bytes of values in memory, by the items of MemoryBudget. The node's tables are in none of them.
 	struct HeldBytes {
 		// The values that the node itself holds.
-		// run_values: those of its own steps, those of them arriving in pieces, and what its logs have not written
-		// unless the run holds the same bytes.
+		// run_values: those of its own steps, those of them arriving in pieces, and what its logs have not
+		// written unless the run holds the same bytes.
 		uint64_t run_values = 0;
 		uint64_t for_peers = 0;        // what it produced or read for other nodes
 		uint64_t request_headers = 0;  // the requests' headers, held and arriving
-		uint64_t arriving_ranges = 0;  // the ranges of weights and tables arriving in pieces
+		// What it pulls into its storage, arriving in pieces: ranges, and the partial sums of a snapshot.
+		uint64_t arriving_ranges = 0;
 		uint64_t values() const { return run_values + for_peers + request_headers + arriving_ranges; }
-		// What it has handed on. unwritten_ranges: the ranges that its storage has yet to write. uplink_queues: the
-		// pieces that wait for the uplink, whose bytes are those of values above or of values dropped since.
+		// What it has handed on. unwritten_ranges: what it pulled that its storage has yet to write.
+		// uplink_queues: the pieces that wait for the uplink, whose bytes are those of values above or of
+		// values dropped since.
 		uint64_t unwritten_ranges = 0, uplink_queues = 0;
 	};
 	HeldBytes held_bytes() const;
@@ -159,9 +162,9 @@ public:
 			f("most_values_bytes", values_at_once);
 		}
 	};
-	// The bytes of the weights and of the tables that its storage holds.
+	// The bytes of the weights, of the tables and of the snapshots that its storage holds.
 	struct StoredBytes {
-		uint64_t weights = 0, tables = 0;
+		uint64_t weights = 0, tables = 0, snapshots = 0;
 	};
 	StoredBytes stored_bytes() const;
 	const Membership &membership() const { return membership_; }
@@ -266,6 +269,7 @@ private:
 	Counts counts_;
 	uint64_t now_ = 0;
 	NodeRecord node_record_;  // what it says of itself, as of its last reconcile
+	StoredObjects stored_objects_;
 	HostedShard hosted_shard_;
 	Logs logs_;
 	RequestHeaders request_headers_;
@@ -282,6 +286,7 @@ private:
 	// keeps for others, and those that others keep for it.
 	std::optional<KeptAskProvider> kept_ask_provider_;
 	std::optional<KeptAskFetcher> kept_ask_fetcher_;
+	Snapshots snapshots_;
 
 	// ---- what it remembers from one reconcile to the next
 	CacheKey<OwnEntryKey> own_entry_key_;  // of the entry as last computed

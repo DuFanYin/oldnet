@@ -37,7 +37,7 @@ TEST(on_demand_values_adds_jobs_only_for_what_the_run_does_when_asked)
 	// Table rows: only once the storage holds the tables, and only if a token is missing. The others are read.
 	on_demand_values.record_ask(rows, 3, 300);
 	CHECK(!on_demand_values.is_missing_row_tokens(rows) && !on_demand_values.all().contains(rows));
-	fixture.hosted_shard.restore({}, { 0 });
+	fixture.stored_objects.restore({}, { 0 });
 	on_demand_values.record_ask(rows, 3, 300);
 	on_demand_values.record_ask(prompt_rows, 3, 300);
 	on_demand_values.record_ask(table_rows_name(fixture.request, 1, 1), 3, 300);
@@ -57,7 +57,7 @@ TEST(on_demand_values_says_which_table_rows_can_be_read)
 	const auto says_neither = [&](const ValueName &name) {
 		return !on_demand_values.can_read_rows(name) && !on_demand_values.is_missing_row_tokens(name);
 	};
-	fixture.hosted_shard.restore({}, { 0 });
+	fixture.stored_objects.restore({}, { 0 });
 	CHECK(says_neither(rows(0)));  // the request itself is not here
 	fixture.put_request();
 	CHECK(on_demand_values.can_read_rows(rows(0)) && !on_demand_values.is_missing_row_tokens(rows(0)));
@@ -118,7 +118,7 @@ TEST(on_demand_values_hands_over_table_rows_when_their_last_token_is_here)
 	const ValueName rows = table_rows_name(fixture.request, 0, 1),
 			next_rows = table_rows_name(fixture.request, 0, 2);
 	fixture.put_request();
-	fixture.hosted_shard.restore({}, { 0 });
+	fixture.stored_objects.restore({}, { 0 });
 	on_demand_values.record_ask(rows, 3, 100);
 	on_demand_values.record_ask(next_rows, 3, 100);
 	on_demand_values.start_ready_jobs();  // nothing is computed for them
@@ -156,7 +156,7 @@ TEST(on_demand_values_job_expires_a_timeout_after_the_last_ask)
 	const ValueName head = partial_sum_name(fixture.request, 0, head_allreduce, 1),
 			rows = table_rows_name(fixture.request, 0, 1);  // of a token that does not come
 	fixture.put_request();
-	fixture.hosted_shard.restore({}, { 0 });
+	fixture.stored_objects.restore({}, { 0 });
 	const uint64_t timeout = 1000;
 	on_demand_values.record_ask(head, 3, 100);
 	on_demand_values.record_ask(rows, 3, 100);

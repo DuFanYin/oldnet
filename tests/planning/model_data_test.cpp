@@ -27,6 +27,8 @@ static ModelData full()
 	data.allreduces_layer = 5;
 	data.ple_layers = { 1, 2 };
 	data.layer[2].attention = true;
+	data.layer[2].kv_saved = 0;
+	data.layer[2].kv_saved_position = 1344;
 	data.layer[0].experts = 3;
 	data.layer[1].load_gather = 9;
 	data.layer[1].allreduces = { { 512, 32 }, { 0, 8192 }, { 16, 0 } };
@@ -78,9 +80,9 @@ TEST(model_data_reads_back_its_own_text_and_refuses_a_faulty_one)
 	CHECK_THROWS(model_data_of(twice(text, "layer 2")), std::invalid_argument);
 	CHECK_THROWS(model_data_of(text + "rows_embd x\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(text + "speeds 1\n"), std::invalid_argument);
-	CHECK_THROWS(model_data_of(text + "layer 3 1 1 1 1 0 0 0\n"), std::invalid_argument);
+	CHECK_THROWS(model_data_of(text + "layer 3 1 1 1 1 1 1 0 0 0\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(text + "graphs 0 0 0 1 0 1 1 1 1 1 1 1 1 1\n"), std::invalid_argument);
-	CHECK_THROWS(model_data_of(without(text, "head_rows") + "head_rows 1 2 3 4 0 5 6 7\n"), std::invalid_argument);
+	CHECK_THROWS(model_data_of(without(text, "head_rows") + "head_rows 1 2 3 4 5 6 0 7 8 9\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(without(text, "n_ctx") + "n_ctx 64 1\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(without(text, "n_ctx") + "n_ctx -64\n"), std::invalid_argument);
 	// the message gives the text's name and the line

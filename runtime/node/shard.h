@@ -42,7 +42,7 @@ public:
 	~ShardSlot();  // stops a load under way, and waits for it
 
 	// A load under way stops within one read of the weights, and gives its CPU back. No more loads begin. Called
-	// before the requests' threads are waited for: they may wait for that CPU.
+	// before the thread of the steps is waited for: it may wait for that CPU.
 	void stop();
 
 	// Reads the shard, once may_begin, asked now and then, says so. It fails if the node's storage does not hold

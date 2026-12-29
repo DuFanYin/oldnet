@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <memory>
@@ -26,8 +27,10 @@
 
 #include "device/clock.h"
 #include "device/spec.h"
+#include "protocol/serving/stored_objects.h"
 #include "runtime/node/storage_thread.h"
 #include "tests/check.h"
+#include "tests/protocol/serving/lane_fixture.h"
 #include "tests/runtime/harness.h"
 #include "tests/waiting.h"
 
@@ -96,6 +99,16 @@ bool is_gone(const std::string &path)
 {
 	struct stat about;
 	return stat(path.c_str(), &about) != 0;
+}
+
+// A snapshot's file of so many bytes with this state: the state's length, the state, zeros.
+std::vector<char> snapshot_file(const std::vector<char> &state, uint64_t file_bytes)
+{
+	std::vector<char> file(file_bytes);
+	const uint64_t state_bytes = state.size();
+	memcpy(file.data(), &state_bytes, sizeof state_bytes);
+	std::ranges::copy(state, file.begin() + sizeof state_bytes);
+	return file;
 }
 
 }  // namespace
@@ -193,11 +206,11 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 			c = partial_sum_name(request, 4, handoff_allreduce, 1);
 	const std::vector<char> va = bytes(5000, 'a'), vb = bytes(10, 'b'), vc = bytes(70000, 'c');
 	HeldStorage held(run.host_speed);
-	storage.append_log(log, a, shared(std::vector<char>(va)));
-	storage.append_log(log, b, shared(std::vector<char>(vb)));
-	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);  // from memory
-	storage.append_log(log, a, shared(bytes(5000, 'x')));                  // put again: not written again
-	storage.append_log(log, c, shared(std::vector<char>(vc)));
+	storage.append_log(log, a, shared(std::vector<char>(va)), StorageTier::log);
+	storage.append_log(log, b, shared(std::vector<char>(vb)), StorageTier::log);
+	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);    // from memory
+	storage.append_log(log, a, shared(bytes(5000, 'x')), StorageTier::log);  // put again: not written again
+	storage.append_log(log, c, shared(std::vector<char>(vc)), StorageTier::log);
 	held.release();
 	told.wait_for_written(3);
 	CHECK(told.written == (std::vector<ValueName>{ a, b, c }));
@@ -225,7 +238,7 @@ TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 	const std::vector<char> want = bytes(2000000, 'r');
 	HeldStorage held(slow);
 	const uint64_t put = device_ns();
-	storage.append_log(log, a, shared(std::vector<char>(want)));
+	storage.append_log(log, a, shared(std::vector<char>(want)), StorageTier::log);
 	CHECK(told.read(storage, log, a) == want && told.written_count() == 0);
 	held.release();
 	told.wait_for_written(1);
@@ -248,7 +261,7 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 		ToldAnswers told;
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
-		storage.append_log(log, a, shared(std::vector<char>(want)));
+		storage.append_log(log, a, shared(std::vector<char>(want)), StorageTier::log);
 		told.wait_for_written(1);
 	}
 	StorageThread slow(StorageSpec{ 0.005, 0 });
@@ -279,16 +292,16 @@ TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 	storage.start(told.hooks());
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 0 }, other{ RequestId{ 9, 3 }, 0 };
-	storage.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')));
+	storage.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')), StorageTier::log);
 	told.wait_for_written(1);
 	CHECK(!is_gone(run.path + "/n0/logs/9_2_0"));
 	HeldStorage held(run.host_speed);
-	storage.append_log(other, stage_output_name(other.request, 0, 0), shared(bytes(100, 'o')));
-	storage.append_log(log, stage_output_name(request, 0, 1), shared(bytes(100, 'b')));
+	storage.append_log(other, stage_output_name(other.request, 0, 0), shared(bytes(100, 'o')), StorageTier::log);
+	storage.append_log(log, stage_output_name(request, 0, 1), shared(bytes(100, 'b')), StorageTier::log);
 	storage.drop_log(log);
 	storage.read_log(log, stage_output_name(request, 0, 1), false);
-	storage.append_log(other, stage_output_name(other.request, 0, 1),
-		shared(bytes(100, 'p')));  // written once the delete is done
+	storage.append_log(other, stage_output_name(other.request, 0, 1), shared(bytes(100, 'p')),
+		StorageTier::log);  // written once the delete is done
 	held.release();
 	CHECK(!told.wait_for_read(1));
 	told.wait_for_written(3);
@@ -319,13 +332,13 @@ TEST(disk_storage_is_wiped_as_the_process_restarts)
 		storage.start(std::move(hooks));
 		CHECK(storage.incarnation() == 2 && storage.shards() == std::set<int>{ 1 } &&
 			storage.tables() == std::set<int>{ 0 });
-		storage.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')));
+		storage.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')), StorageTier::log);
 		told.wait_for_written(1);
 		storage.wipe_and_restart();
 		storage.wipe_and_restart();  // (as when a write fails too, before the process has gone)
 		CHECK(restarts == 1 && !is_gone(run.path + "/n0/emptied"));
-		storage.append_log(log, stage_output_name(request, 0, 1),
-			shared(bytes(100, 'b')));  // (what it still writes goes with the rest)
+		storage.append_log(log, stage_output_name(request, 0, 1), shared(bytes(100, 'b')),
+			StorageTier::log);  // (what it still writes goes with the rest)
 	}
 	CHECK(!is_gone(run.path + "/n0/emptied") && !is_gone(run.path + "/n0/logs/9_2_1"));
 	{
@@ -339,21 +352,44 @@ TEST(disk_storage_is_wiped_as_the_process_restarts)
 }
 
 // A write that fails wipes the storage and starts the process again, once, from the storage's thread. It may be of a
-// log's value, a mark, the shards or the tables held, or the incarnation: here each fails since something else is in
-// its file's place. From then on nothing is written and the node is told of nothing.
+// log's value, a mark, the shards or the tables held, the incarnation, or a snapshot, saved here or fetched: its bytes,
+// beside its name, or the name that the file gets. Here each fails since something else is in its file's place. From
+// then on nothing is written and the node is told of nothing.
 TEST(disk_storage_is_wiped_when_a_write_fails)
 {
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 0), b = stage_output_name(request, 0, 1);
-	const std::vector<std::pair<const char *, std::function<void(DiskStorage &)>>> writes = {
-		{ "logs", [&](DiskStorage &storage) { storage.append_log(log, b, shared(bytes(100, 'b'))); } },
-		{ "requests", [&](DiskStorage &storage) { storage.write_mark({ request, 0, 1 }); } },
-		{ "stores", [&](DiskStorage &storage) { storage.record_object_stored(weights_name(2, 0)); } },
-		{ "tables", [&](DiskStorage &storage) { storage.record_object_stored(tables_name(1, 0)); } },
-		{ "incarnation", [&](DiskStorage &storage) { storage.raise_incarnation(7); } },
+	const ValueName snapshot = snapshot_name(request, 1, 5, 0);
+	std::atomic<bool> is_saved{ false };
+	const auto save_snapshot = [&](DiskStorage &storage) {
+		storage.write_snapshot(snapshot, bytes(100, 's'), 200, [&] { is_saved = true; });
 	};
-	for (const auto &[file, write] : writes) {
+	const auto fetch_range = [&](DiskStorage &storage) { storage.write_range(snapshot, 0, bytes(200, 's'), 1); };
+	struct FailedWrite {
+		const char *file;
+		bool is_there;  // before the write
+		std::function<void(DiskStorage &)> write;
+	};
+	const std::vector<FailedWrite> writes = {
+		{ "logs", true,
+			[&](DiskStorage &storage) {
+		storage.append_log(log, b, shared(bytes(100, 'b')), StorageTier::log);
+	} },
+		{ "requests", false, [&](DiskStorage &storage) { storage.write_mark({ request, 0, 1 }); } },
+		{ "stores", true, [&](DiskStorage &storage) { storage.record_object_stored(weights_name(2, 0)); } },
+		{ "tables", true, [&](DiskStorage &storage) { storage.record_object_stored(tables_name(1, 0)); } },
+		{ "incarnation", true, [&](DiskStorage &storage) { storage.raise_incarnation(7); } },
+		{ "snapshots/9_2_1_5.saving", false, save_snapshot },
+		{ "snapshots/9_2_1_5", false, save_snapshot },
+		{ "snapshots/9_2_1_5.part", false, fetch_range },
+		{ "snapshots/9_2_1_5", false,
+			[&](DiskStorage &storage) {
+		fetch_range(storage);
+		storage.record_object_stored(snapshot);
+	} },
+	};
+	for (const auto &[file, is_there, write] : writes) {
 		const Run run;
 		const std::string path = run.path + "/n0/" + file, aside = path + ".aside";
 		ToldAnswers told;
@@ -367,10 +403,10 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 				restarts++;
 			};
 			storage.start(std::move(hooks));
-			storage.append_log(log, a, shared(bytes(100, 'a')));
+			storage.append_log(log, a, shared(bytes(100, 'a')), StorageTier::log);
 			told.wait_for_written(1);
 			const bool there = rename(path.c_str(), aside.c_str()) == 0;
-			CHECK(there == (std::string(file) != "requests"));
+			CHECK(there == is_there);
 			if (std::string(file) == "logs")  // (a file in the directory's place)
 				close(open(path.c_str(), O_WRONLY | O_CREAT, 0644));
 			else  // (a directory in the file's)
@@ -386,13 +422,16 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 				CHECK(rmdir((path + "/x").c_str()) == 0 && rmdir(path.c_str()) == 0);
 			if (there)
 				CHECK(rename(aside.c_str(), path.c_str()) == 0);
-			storage.append_log(log, b, shared(bytes(100, 'c')));  // (it could be written now)
+			storage.append_log(
+				log, b, shared(bytes(100, 'c')), StorageTier::log);  // (it could be written now)
 			storage.write_mark({ request, 0, 2 });
 		}
-		CHECK(told.written == std::vector<ValueName>{ a } && told.marks.empty() && restarts == 1, file);
+		CHECK(told.written == std::vector<ValueName>{ a } && told.marks.empty() && !is_saved && restarts == 1,
+			file);
 		DiskStorage storage = open_storage(run);
 		CHECK(storage.incarnation() == 1 && storage.shards().empty() && storage.tables().empty() &&
-				storage.stored_logs().empty() && storage.stored_marks().empty(),
+				storage.stored_logs().empty() && storage.stored_marks().empty() &&
+				storage.stored_snapshots().empty(),
 			file);
 	}
 }
@@ -411,9 +450,9 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
 		const HeldStorage held(run.host_speed);
-		storage.append_log(log, a, shared(bytes(3000, 'a')));
-		storage.append_log(log, b, shared(bytes(4000, 'b')));
-		storage.append_log(other, c, shared(bytes(10, 'c')));
+		storage.append_log(log, a, shared(bytes(3000, 'a')), StorageTier::log);
+		storage.append_log(log, b, shared(bytes(4000, 'b')), StorageTier::log);
+		storage.append_log(other, c, shared(bytes(10, 'c')), StorageTier::log);
 		CHECK(told.written_count() == 0);
 	}  // the storage ends: what was put is written first
 	{
@@ -427,8 +466,8 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 			stored_logs[0].names == std::vector<ValueName>{ c } && stored_logs[1].id == log &&
 			stored_logs[1].names == (std::vector<ValueName>{ a, b }));
 		CHECK(told.read(storage, log, b) == bytes(4000, 'b'));
-		storage.append_log(log, a, shared(bytes(3000, 'x')));  // written already: not again
-		storage.append_log(log, c, shared(bytes(500, 'c')));
+		storage.append_log(log, a, shared(bytes(3000, 'x')), StorageTier::log);  // written already: not again
+		storage.append_log(log, c, shared(bytes(500, 'c')), StorageTier::log);
 		told.wait_for_written(1);
 		CHECK(told.written == std::vector<ValueName>{ c });
 	}
@@ -460,12 +499,12 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 		ToldAnswers told;
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
-		storage.append_log(log, a, shared(bytes(30, 'a')));
-		storage.append_log(log, b, shared(bytes(40, 'b')));
+		storage.append_log(log, a, shared(bytes(30, 'a')), StorageTier::log);
+		storage.append_log(log, b, shared(bytes(40, 'b')), StorageTier::log);
 		told.wait_for_written(2);
 		HeldStorage held(run.host_speed);
 		storage.drop_log(log);
-		storage.append_log(log, a, shared(bytes(50, 'x')));
+		storage.append_log(log, a, shared(bytes(50, 'x')), StorageTier::log);
 		CHECK(told.read(storage, log, a) == bytes(50, 'x'));  // from memory: the file is still there
 		held.release();
 		told.wait_for_written(3);
@@ -504,9 +543,11 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 		};
 		storage.start(std::move(hooks));
 		HeldStorage held(run.host_speed);
-		storage.append_log(header_log_id(request), request_name(request), shared(bytes(30, 'r')));
+		storage.append_log(
+			header_log_id(request), request_name(request), shared(bytes(30, 'r')), StorageTier::log);
 		storage.write_mark(m1);
-		storage.append_log(header_log_id(request), token_name(request, 4), shared(bytes(4, 't')));
+		storage.append_log(
+			header_log_id(request), token_name(request, 4), shared(bytes(4, 't')), StorageTier::log);
 		storage.write_mark(m2);
 		held.release();
 		told.wait_for_written(2);
@@ -630,8 +671,8 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 		};
 		storage.start(std::move(hooks));
 		const uint64_t t0 = device_ns();
-		storage.write_range(weights_name(2, 0), 0, bytes(100000, 'w'));
-		storage.write_range(weights_name(2, 1), 100000, bytes(50000, 'w'));
+		storage.write_range(weights_name(2, 0), 0, bytes(100000, 'w'), 0);
+		storage.write_range(weights_name(2, 1), 100000, bytes(50000, 'w'), 0);
 		storage.read_range(weights_name(1, 3), 300000, 100000);
 		storage.read_range(weights_name(1, 3), 300000, 100000);
 		CHECK(wait_until([&] { return written.size() == 2 && read.size() == 2; }));
@@ -655,4 +696,188 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 	DiskStorage storage = open_storage(run);  // a restart: the shards and the tables it held
 	CHECK(storage.shards() == (std::set<int>{ 1, 2 }));
 	CHECK(storage.tables() == (std::set<int>{ 0, 1 }));
+}
+
+// A snapshot is in the storage whole or not at all: one that the compute side saves from when it is written, one that
+// the node fetches from when the node says that every range is written. Both are the same file under the name. A
+// restart finds the whole ones and removes the rest.
+TEST(disk_storage_holds_a_snapshot_once_it_is_whole)
+{
+	const Run run;
+	const RequestId request{ 7, 3 };
+	const ValueName saved = snapshot_name(request, 1, 3, 0), fetched = snapshot_name(request, 1, 5, 0),
+			given_up = snapshot_name(request, 1, 7, 0), cut_short = snapshot_name(request, 1, 9, 0);
+	const std::string dir = run.path + "/n0/snapshots/";
+	const std::vector<char> state = bytes(5000, 's');
+	constexpr uint64_t range_bytes = 4096, snapshot_bytes = 2 * range_bytes;
+	std::mutex mutex;
+	std::condition_variable changed;
+	std::vector<std::pair<bool, std::vector<char>>> read;
+	size_t written = 0;
+	bool is_saved = false;
+	const auto wait_until = [&](const std::function<bool()> &is_so) {
+		std::unique_lock<std::mutex> lock(mutex);
+		return changed.wait_for(lock, give_up, is_so);
+	};
+	{
+		DiskStorage storage = open_storage(run);
+		DiskStorage::Hooks hooks;
+		hooks.answer = [&](StorageAnswer &&answer) {
+			const std::lock_guard<std::mutex> lock(mutex);
+			if (RangeRead *range_read = std::get_if<RangeRead>(&answer))
+				read.emplace_back(range_read->ok, std::move(range_read->data));
+			else if (std::holds_alternative<RangeWritten>(answer))
+				written++;
+			changed.notify_all();
+		};
+		storage.start(std::move(hooks));
+		CHECK(storage.stored_snapshots().empty() && !storage.read_snapshot(saved));
+		// saved by the compute side: the state, in a file of the size that the protocol reckons with
+		CHECK(DiskStorage::fits_snapshot(4992, 5000) && !DiskStorage::fits_snapshot(4993, 5000));
+		storage.write_snapshot(saved, std::vector<char>(state), snapshot_bytes, [&] {
+			const std::lock_guard<std::mutex> lock(mutex);
+			is_saved = true;
+			changed.notify_all();
+		});
+		CHECK(wait_until([&] { return is_saved; }));
+		CHECK(storage.read_snapshot(saved) == state && is_gone(dir + "7_3_1_3.saving"));
+		// its ranges are read for other nodes as the file has them: the length, the state, zeros
+		storage.read_range(saved, 0, range_bytes);
+		CHECK(wait_until([&] { return read.size() == 1; }));
+		storage.read_range(snapshot_name(request, 1, 3, 1), range_bytes, range_bytes);
+		CHECK(wait_until([&] { return read.size() == 2; }) && read[0].first && read[1].first);
+		std::vector<char> second(state.begin() + (range_bytes - sizeof(uint64_t)), state.end());
+		second.resize(range_bytes);
+		CHECK(read[1].second == second);
+		storage.read_range(fetched, 0, range_bytes);
+		CHECK(wait_until([&] { return read.size() == 3; }) && !read[2].first, "it holds no such snapshot");
+		// fetched: the ranges are written beside the name, which the file gets once the node says that it is
+		// whole
+		storage.write_range(snapshot_name(request, 1, 5, 1), range_bytes, std::vector<char>(read[1].second), 0);
+		storage.write_range(fetched, 0, std::vector<char>(read[0].second), 0);
+		CHECK(wait_until([&] { return written == 2; }));
+		CHECK(!storage.read_snapshot(fetched) && !is_gone(dir + "7_3_1_5.part"));
+		storage.record_object_stored(fetched);
+		// given up: what was written of it goes, and one held whole under a name stays
+		storage.write_range(given_up, 0, bytes(100, 'g'), 0);
+		storage.drop_written_ranges(given_up);
+		storage.drop_written_ranges(saved);
+		storage.write_range(cut_short, 0, bytes(100, 'c'), 0);
+		CHECK(wait_until([&] { return written == 4; }));  // the writes are done in the order they were asked
+		CHECK(storage.read_snapshot(fetched) == state && storage.read_snapshot(saved) == state);
+		CHECK(is_gone(dir + "7_3_1_5.part") && is_gone(dir + "7_3_1_7.part") && !is_gone(dir + "7_3_1_9.part"));
+	}
+	{
+		DiskStorage storage = open_storage(run);  // a restart
+		std::vector<StoredSnapshot> stored = storage.stored_snapshots();
+		std::ranges::sort(stored, {}, [](const StoredSnapshot &found) { return found.snapshot.step; });
+		CHECK(stored.size() == 2 && stored[0].snapshot == saved && stored[1].snapshot == fetched &&
+			stored[0].bytes == snapshot_bytes && stored[1].bytes == snapshot_bytes);
+		CHECK(is_gone(dir + "7_3_1_9.part"), "one that was being fetched when the process went is removed");
+		storage.drop_object(saved);
+	}
+	CHECK(is_gone(dir + "7_3_1_3") && !is_gone(dir + "7_3_1_5"));
+}
+
+// A fetched snapshot is read from when the node says that every range of it is written: whole, as the compute side
+// reads it to load it, and in ranges, as for another node. Its name comes later, in the storage's turn, after what is
+// read for others.
+TEST(disk_storage_reads_a_fetched_snapshot_before_it_has_its_name)
+{
+	const Run run;
+	const ValueName fetched = snapshot_name(RequestId{ 7, 3 }, 1, 5, 0);
+	const std::string name = run.path + "/n0/snapshots/7_3_1_5";
+	constexpr uint64_t range_bytes = 4096;
+	const std::vector<char> state = bytes(5000, 's'), file = snapshot_file(state, 2 * range_bytes);
+	const std::vector<char> second(file.begin() + range_bytes, file.end());
+	std::mutex mutex;
+	size_t written = 0;
+	std::optional<RangeRead> read;
+	{
+		DiskStorage storage = open_storage(run);
+		DiskStorage::Hooks hooks;
+		hooks.answer = [&](StorageAnswer &&answer) {
+			const std::lock_guard<std::mutex> lock(mutex);
+			if (RangeRead *range_read = std::get_if<RangeRead>(&answer))
+				read = std::move(*range_read);
+			else if (std::holds_alternative<RangeWritten>(answer))
+				written++;
+		};
+		const auto holds = [&](const std::function<bool()> &is_so) {
+			return tests::wait_until([&] {
+				const std::lock_guard<std::mutex> lock(mutex);
+				return is_so();
+			});
+		};
+		storage.start(std::move(hooks));
+		storage.write_range(fetched, 0, std::vector<char>(file.begin(), file.begin() + range_bytes), 1);
+		storage.write_range(range_name(fetched, 1), range_bytes, std::vector<char>(second), 1);
+		CHECK(holds([&] { return written == 2; }));
+		{
+			HeldStorage held(run.host_speed);  // the name waits for the storage's turn
+			storage.record_object_stored(fetched);
+			CHECK(storage.read_snapshot(fetched) == state && is_gone(name));
+			storage.read_range(range_name(fetched, 1), range_bytes, range_bytes);
+		}
+		CHECK(holds([&] { return read.has_value(); }) && read->ok && read->data == second);
+	}  // what was to be written is written
+	CHECK(!is_gone(name) && is_gone(name + ".part"));
+	DiskStorage storage = open_storage(run);  // a restart
+	CHECK(storage.stored_snapshots().size() == 1 && storage.read_snapshot(fetched) == state);
+}
+
+// A pull that is given up and begun again while a range of it waits to be written: the storage's answer for that range
+// is of the first pull, whose file is dropped, so the second fetches the range again. The snapshot has every range,
+// and loads as it was saved.
+TEST(disk_storage_snapshot_pulled_again_has_every_range)
+{
+	const Run run;
+	const ValueName snapshot = snapshot_name(RequestId{ 7, 3 }, 1, 5, 0);
+	constexpr uint64_t range_bytes = 4096, file_bytes = 3 * range_bytes;
+	const Layout layout = make_block_layout(1, 2, 2, 2);
+	GroupConfig group_config = lane_fixture::with_snapshots(layout);
+	group_config.range_bytes = range_bytes;
+	const Env env(0, layout, group_config, Timing{}, 0);
+	const std::vector<char> state = bytes(12000, 's'), file = snapshot_file(state, file_bytes);
+	std::mutex mutex;
+	std::vector<RangeWritten> answers;
+	DiskStorage storage = open_storage(run);
+	StoredObjects stored_objects(env, storage);
+	DiskStorage::Hooks hooks;
+	hooks.answer = [&](StorageAnswer &&answer) {
+		const std::lock_guard<std::mutex> lock(mutex);
+		if (const RangeWritten *range_written = std::get_if<RangeWritten>(&answer))
+			answers.push_back(*range_written);
+	};
+	const auto answer = [&](size_t number) {  // the storage's answer of that number, once it is there
+		const bool is_there = tests::wait_until([&] {
+			const std::lock_guard<std::mutex> lock(mutex);
+			return answers.size() > number;
+		});
+		CHECK(is_there);
+		const std::lock_guard<std::mutex> lock(mutex);
+		return answers[number];
+	};
+	const auto fetch = [&](int32_t range) {
+		const auto begin = file.begin() + range * (ptrdiff_t)range_bytes;
+		stored_objects.write_range(range_name(snapshot, range), std::vector<char>(begin, begin + range_bytes));
+	};
+	const auto missing = [&] {
+		return stored_objects.ranges_to_fetch(*stored_objects.find_pull(snapshot), 8);
+	};
+	storage.start(std::move(hooks));
+	{
+		HeldStorage held(run.host_speed);  // the first pull's range waits to be written
+		stored_objects.start_pull(snapshot, file_bytes);
+		fetch(1);
+		stored_objects.give_up_pull(snapshot);
+		stored_objects.start_pull(snapshot, file_bytes);
+	}
+	stored_objects.record_range_written(answer(0));
+	CHECK(missing().size() == 3);
+	for (int32_t range : { 0, 1, 2 })
+		fetch(range);
+	for (size_t number : { 1, 2, 3 })
+		stored_objects.record_range_written(answer(number));
+	CHECK(stored_objects.holds(snapshot) && storage.read_snapshot(snapshot) == state);
 }

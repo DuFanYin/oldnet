@@ -21,8 +21,8 @@ using namespace provider_fixture;
 TEST(provider_keeps_a_bounded_number_of_asks_and_serves_every_asker)
 {
 	OneProvider fixture(make_config(3 * piece_size, 10 * 3 * piece_size, 1));
-	fixture.hosted_shard.restore({ 0 }, {});
-	const KeptAskTable &table = fixture.provider.promised_asks(LocalPlace::weights);
+	fixture.stored_objects.restore({ 0 }, {});
+	const KeptAskTable &table = fixture.provider.promised_asks(LocalPlace::stored_objects);
 	const size_t max_count = KeptAskTable::max_count_for_uplink(fixture.env.own_link, fixture.env.retry_interval());
 	CHECK(max_count >= 2 && max_count <= 20, std::to_string(max_count));
 	std::vector<ValueName> names;
@@ -42,7 +42,7 @@ TEST(provider_keeps_a_bounded_number_of_asks_and_serves_every_asker)
 					const Answer answer = fixture.receive_ask(asker, name);
 					CHECK(answer.is_held && !answer.is_ask_kept);
 					if (!fixture.local_values.find_bytes(
-						    LocalPlace::weights, name, Priority::step) &&
+						    LocalPlace::stored_objects, name, Priority::step) &&
 						!table.find(name, asker)) {
 						turned_away++;
 						CHECK(before == max_count && !answer.is_preparing &&
@@ -63,7 +63,7 @@ TEST(provider_answers_reading_until_what_leaves_next_is_read)
 {
 	OneProvider fixture(make_config(100 * piece_size, 101 * piece_size));
 	fixture.start_run();
-	fixture.hosted_shard.restore({ 0 }, {});
+	fixture.stored_objects.restore({ 0 }, {});
 	// `one` has a hundred pieces and `two` has one. `in_memory` is in memory.
 	const ValueName one = weights_name(0, 0), two = weights_name(0, 1),
 			in_memory = stage_output_name(fixture.request, 0, 5);
@@ -121,7 +121,7 @@ TEST(provider_produces_the_head_partial_sum_only_for_its_shard_and_request)
 		CHECK(!fixture.receive_ask(3, name).is_held && fixture.on_demand_values->all().empty(), name.str());
 	CHECK(fixture.receive_ask(3, own_partial_sum).is_held &&
 		fixture.on_demand_values->all().contains(own_partial_sum));
-	fixture.hosted_shard.restore({}, { 0 });
+	fixture.stored_objects.restore({}, { 0 });
 	const ValueName rows = table_rows_name(fixture.request, 0, 2);
 	CHECK(!fixture.receive_ask(3, rows).is_held && fixture.on_demand_values->all().contains(rows));
 	fixture.switch_request(next_request);
@@ -233,7 +233,7 @@ TEST(provider_reads_the_next_range_while_one_is_being_sent)
 	const uint32_t window_bytes = count_pieces(timing.window_bytes({})) * piece_size,
 		       range_bytes = 4 * window_bytes;
 	OneProvider fixture(make_config(range_bytes, 8 * (uint64_t)range_bytes), range_bytes);
-	fixture.hosted_shard.restore({ 0 }, {});
+	fixture.stored_objects.restore({ 0 }, {});
 	struct Puller {
 		std::vector<ValueName> asked_for;
 		uint32_t received_bytes = 0, asked_bytes = 0;  // of the first range it wants
@@ -263,7 +263,7 @@ TEST(provider_reads_the_next_range_while_one_is_being_sent)
 				puller.last_active_at = fixture.now;
 			}
 		while (!reads.empty() && reads[0].first <= fixture.now) {
-			fixture.local_values.finish_weights_read(
+			fixture.local_values.finish_range_read(
 				reads[0].second, true, std::vector<char>(range_bytes, 'w'), fixture.now);
 			reads.erase(reads.begin());
 		}

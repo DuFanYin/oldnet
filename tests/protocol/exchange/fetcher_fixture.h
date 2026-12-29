@@ -35,8 +35,8 @@ struct OneFetcher : lane_fixture::OneLane {
 	OneFetcher(int id, const Layout &block_layout, const GroupConfig &group_config)
 		: OneLane(id, group_config, block_layout),
 		  membership(env, changed_nodes),
-		  fetcher(env, verify, membership.peer_records(), membership.placement(), hosted_shard, storage,
-			  headers, lane),
+		  fetcher(env, verify, membership.peer_records(), membership.placement(), stored_objects, hosted_shard,
+			  storage, headers, logs, lane),
 		  kept_ask_fetcher(env, membership.peer_records(), lane, hosted_shard, headers, fetcher)
 	{
 		fetcher.attach(&kept_ask_fetcher);
@@ -94,8 +94,9 @@ struct OneFetcher : lane_fixture::OneLane {
 					   parity_count },
 			node, peers_fixture::incarnation_of(node), now);
 	}
-	// What it asks for at this moment, as in a node's reconcile.
-	OutgoingAsks make_asks()
+	// What it asks for at this moment, as in a node's reconcile. shard_peers: who is with it on its shard.
+	// more_for_storage: what it is to pull into its storage besides the weights.
+	OutgoingAsks make_asks(const ShardPeers &shard_peers = {}, std::vector<MissingValue> more_for_storage = {})
 	{
 		if (lane.run())
 			lane.run()->record_idle_since(now);
@@ -103,7 +104,7 @@ struct OneFetcher : lane_fixture::OneLane {
 		since_last.held_changed.insert(since_last.held_changed.end(), since_last.new_header_values.begin(),
 			since_last.new_header_values.end());
 		since_last.changed_nodes = membership.take_changed_nodes(now);
-		return fetcher.make_asks(since_last, true, now);
+		return fetcher.make_asks(since_last, shard_peers, std::move(more_for_storage), now);
 	}
 };
 

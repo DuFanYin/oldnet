@@ -90,6 +90,14 @@ class Record(unittest.TestCase):
         run = run_of(RUN + START + ASKED + cut)
         self.assertEqual(dict(run.steps), {})
 
+    def test_a_kv_cache_made_from_a_snapshot_is_kept_and_is_no_step(self):
+        installed = [(1.2, "node 0", "installed", dict(step=7)),
+                     (1.3, "node 0", "step_started", dict(step=8)),
+                     (1.6, "node 0", "step_done", dict(step=8))]
+        run = run_of(RUN + START + ASKED + installed)
+        self.assertEqual(run.installed, [(1.2, 0, 7)])
+        self.assertEqual([step for _, step in run.steps], [8])
+
     def test_a_stage_goes_by_its_first_nodes_or_by_all(self):
         run = run_of(RUN + START + ASKED + STEPS)
         (request,) = run.requests.values()

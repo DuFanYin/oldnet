@@ -80,6 +80,10 @@ row_embd_bytes 2176
 rows_ple 16
 row_ple_bytes 72
 rows_history 2
+# A snapshot of a shard's KV cache, by stage, in bytes: what it has at any position, and what each position adds
+# (planning/stage.h). Only a run that takes snapshots goes by them.
+snapshot_bytes 569384,137256,274472,137256,274472,137256,274472,137256,274472,137256,274472,137256,274472,137256,274472,137256,274472,137256,274472,137256
+snapshot_position_bytes 4,1348,4,1348,4,1348,4,1348,4,1348,4,1348,4,1348,4,1348,4,1348,4,1348
 # By stage, in ms: what the ops of a step take beyond the reading of its weights (stage_ms), and what each further token of
 # a prompt's step adds. Measured, not from the model's rule: with pad-bench on the emulated device (duo256m, with the costs
 # of a real run of 321 nodes), one shard alone, steps of 1 to 8 tokens, no protocol beside it. Each number is the mean of

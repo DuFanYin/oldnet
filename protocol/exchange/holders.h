@@ -103,12 +103,13 @@ public:
 		return placement_.counterpart(missing_value.name, hosted_shard_.current_shard(), env_.id,
 			       Placement::Present::alive_and_failed) != counterpart;
 	}
-	// At most max_candidates_looked_at candidates from this node's starting point on (Placement::start_key_for), in
-	// the candidates' own order, which is the same for every asker. The requester and the likely holder are added.
+	// The candidates that choose_holder looks at: at most max_candidates_looked_at from this node's starting point
+	// on (Placement::start_key_for), in the candidates' own order, which is the same for every asker; of a snapshot
+	// and the partial sums pulled with it, the nodes on the shard. The requester and the likely holder are added.
 	// A candidate that is left out is still reached by next_candidate.
 	std::vector<int32_t> candidates_from_own_offset(const MissingValue &missing_value) const;
 	// How many nearby nodes (candidates_from_own_offset) say they store the object this node is pulling
-	// (HostedShard::pull_progress; 0: it is pulling nothing).
+	// (HostedShard::pull_progress; 0: it is pulling none).
 	int count_nodes_to_pull_from(uint64_t now) const;
 	// A node that can provide the value, by its record (no_node: none was found).
 	int32_t choose_holder(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;

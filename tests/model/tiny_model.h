@@ -1,9 +1,10 @@
-// A made-up model small enough to be written here and computed in milliseconds.
+// Made-up models small enough to be written here and computed in milliseconds.
 #pragma once
 #include <unistd.h>
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <map>
@@ -104,4 +105,93 @@ struct TinyModel {
 	~TinyModel() { unlink(path.c_str()); }
 	TinyModel(const TinyModel &) = delete;
 	TinyModel &operator=(const TinyModel &) = delete;
+};
+
+// The tiny model's weights in six layers of the kinds of the real one's: layer 1 reads the n-gram table, layer 3 is an
+// attention layer with an indexer, the others are Gated DeltaNets. Two layers a stage: a stage of each kind.
+struct TinyModelOfAllKinds {
+	std::string path;
+	static constexpr int layer_count = 6, ple_layer = 1, attention_layer = 3;
+
+	TinyModelOfAllKinds()
+	{
+		const TinyModel tiny;
+		ggml_context *source = nullptr;
+		gguf_context *from = gguf_init_from_file(tiny.path.c_str(), { false, &source });
+		CHECK(from && source);
+		gguf_context *to = gguf_init_empty();
+		gguf_set_kv(to, from);
+		gguf_set_val_u32(to, "qwen4exp.block_count", layer_count);
+		const int32_t recurrent[] = { 1, 1, 1, 0, 1, 1 }, block_sizes[] = { 0, 0, 0, 4, 0, 0 },
+			      ple_layers[] = { ple_layer };
+		gguf_set_arr_data(to, "qwen4exp.attention.recurrent_layers", GGUF_TYPE_INT32, recurrent, layer_count);
+		gguf_set_arr_data(to, "qwen4exp.attention.compress_ratios", GGUF_TYPE_INT32, block_sizes, layer_count);
+		gguf_set_arr_data(to, "qwen4exp.ple.layers", GGUF_TYPE_INT32, ple_layers, 1);
+		ggml_context *made = ggml_init({ 16 << 20, nullptr, false });
+		auto add_copy = [&](const ggml_tensor *t, const std::string &name) {
+			ggml_tensor *copy = ggml_dup_tensor(made, t);
+			memcpy(copy->data, t->data, ggml_nbytes(t));
+			ggml_set_name(copy, name.c_str());
+			gguf_add_tensor(to, copy);
+		};
+		for (int64_t i = 0; i < gguf_get_n_tensors(from); i++) {
+			const std::string name = gguf_get_tensor_name(from, i);
+			const ggml_tensor *t = ggml_get_tensor(source, name.c_str());
+			if (!name.starts_with("blk."))
+				add_copy(t, name);
+			for (int layer = 0; layer < layer_count; layer++) {
+				const std::string prefix = std::format("blk.{}.", layer % 3);
+				if (!name.starts_with(prefix))
+					continue;
+				const std::string suffix = name.substr(prefix.size());
+				const bool is_deltanet =
+					suffix.starts_with("attn_qkv_gate") || suffix.starts_with("ssm_");
+				if (layer != attention_layer || !is_deltanet)
+					add_copy(t, std::format("blk.{}.{}", layer, suffix));
+			}
+		}
+		constexpr int64_t E = TinyModel::E, streams = E * TinyModel::hc, D = 32, H = 2;
+		uint32_t x = 54321;
+		auto add = [&](int layer, const char *suffix, std::vector<int64_t> ne, ggml_type type = GGML_TYPE_F32) {
+			ggml_tensor *t = ggml_new_tensor(made, type, common::narrow<int>(ne.size()), ne.data());
+			std::vector<float> values(common::narrow<size_t>(ggml_nelements(t)));
+			for (float &value : values) {
+				x = x * 1664525u + 1013904223u;
+				value = (static_cast<float>(x >> 8) / 16777216.0f - 0.4f) * 0.5f;
+			}
+			if (type == GGML_TYPE_BF16)
+				ggml_fp32_to_bf16_row(values.data(), model::data_at<ggml_bf16_t>(t), ggml_nelements(t));
+			else
+				memcpy(t->data, values.data(), ggml_nbytes(t));
+			ggml_set_name(t, std::format("blk.{}.{}.weight", layer, suffix).c_str());
+			gguf_add_tensor(to, t);
+		};
+		add(attention_layer, "attn_q", { E, 2 * D * H });
+		add(attention_layer, "attn_k", { E, D });
+		add(attention_layer, "attn_v", { E, D });
+		add(attention_layer, "attn_output", { D * H, E });
+		for (const char *of_one_head : { "attn_q_norm", "attn_k_norm", "indexer.q_norm", "indexer.k_norm" })
+			add(attention_layer, of_one_head, { D });
+		add(attention_layer, "indexer.q_proj", { E, D });
+		add(attention_layer, "indexer.k_proj", { E, D });
+		add(ple_layer, "ple_key", { 32, streams });
+		add(ple_layer, "ple_value", { 32, E });
+		for (const char *norm : { "ple_norm_key", "ple_norm_query", "ple_norm_conv" })
+			add(ple_layer, norm, { streams });
+		add(ple_layer, "ple_conv1d", { 4, streams }, GGML_TYPE_BF16);
+		char name[] = "/tmp/tiny-model-XXXXXX";
+		const int fd = mkstemp(name);
+		CHECK(fd >= 0);
+		close(fd);
+		path = name;
+		const bool written = gguf_write_to_file(to, path.c_str(), false);
+		ggml_free(made);
+		gguf_free(to);
+		ggml_free(source);
+		gguf_free(from);
+		CHECK(written);
+	}
+	~TinyModelOfAllKinds() { unlink(path.c_str()); }
+	TinyModelOfAllKinds(const TinyModelOfAllKinds &) = delete;
+	TinyModelOfAllKinds &operator=(const TinyModelOfAllKinds &) = delete;
 };

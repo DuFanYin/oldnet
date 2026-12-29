@@ -21,6 +21,7 @@
 #include "protocol/io/storage.h"
 #include "protocol/membership/peer_records.h"
 #include "protocol/membership/placement.h"
+#include "protocol/membership/vacant_shards.h"
 #include "protocol/serving/hosted_shard.h"
 #include "protocol/serving/lane.h"
 #include "protocol/serving/on_demand_values.h"
@@ -90,14 +91,18 @@ public:
 	};
 
 	Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-		HostedShard &hosted_shard, NodeStorage &storage, RequestHeaders &headers, Lane &lane);
+		StoredObjects &stored_objects, const HostedShard &hosted_shard, NodeStorage &storage,
+		RequestHeaders &headers, Logs &logs, Lane &lane);
 	void attach(FetchHook *hook) { hook_ = hook; }
 	// The lane's run was replaced or ended: everything about its fetches is dropped. on_demand_values: what the run
 	// that takes its place produces for other nodes (nullptr: there is no run).
 	void on_run_changed(const OnDemandValues *on_demand_values);
-	// Updates what is missing and returns the asks that are due: for the weights, then the run, then the headers.
-	// changes: what changed since the last call. should_pull_first_copy: ShardPeers::should_pull_first_copy.
-	OutgoingAsks make_asks(const ChangeList &changes, bool should_pull_first_copy, uint64_t now);
+	// Updates what is missing and returns the asks that are due: for what the node pulls into its storage, then
+	// the run, then the headers. changes: what changed since the last call. shard_peers: the other nodes on this
+	// node's shard. more_for_storage: what it pulls into its storage behind the weights and tables, in this order;
+	// one that only adds a copy is not begun while the run fetches in the background or weights are to be fetched.
+	OutgoingAsks make_asks(const ChangeList &changes, const ShardPeers &shard_peers,
+		std::vector<MissingValue> &&more_for_storage, uint64_t now);
 	// A piece arrived from this node in this incarnation. It goes to every local place that accepts the name and is
 	// fetching it. is_used: at least one of them took it. needs_reconcile: the node must reconcile, because the
 	// value is complete, more of it is due at once, or a loss deadline has passed.
@@ -119,15 +124,18 @@ public:
 	// The bytes of the values arriving in pieces, over all local places.
 	uint64_t memory_bytes() const;
 	// How many values are being fetched over all local places, and the most there can be (missing_values.h).
+	// more_for_storage_names: the most that make_asks is given in more_for_storage.
 	size_t asked_name_count() const;
-	static uint64_t max_asked_names(const Layout &layout, const GroupConfig &group_config, int tokens)
+	static uint64_t max_asked_names(
+		const Layout &layout, const GroupConfig &group_config, int tokens, uint64_t more_for_storage_names)
 	{
-		return max_weights_names(group_config) + max_request_names(group_config) +
+		return max_weights_names(group_config) + more_for_storage_names + max_request_names(group_config) +
 			max_run_names(layout, group_config, tokens);
 	}
 	// Memory budget: the fetches of that many values, and the pieces of the requests arriving, one from each
 	// requester. The pieces of run values and of weights are in the budgets of the run and of the weights.
-	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config, int tokens);
+	static uint64_t max_memory_bytes(
+		const Layout &layout, const GroupConfig &group_config, int tokens, uint64_t more_for_storage_names);
 	// As text: what this local place is fetching, and from whom (empty: nothing).
 	std::string describe_waiting(LocalPlace local_place, uint64_t now) const;
 
@@ -202,9 +210,11 @@ private:
 	const Env &env_;
 	const Verifier &verify_;
 	const PeerRecords &peer_records_;
-	HostedShard &hosted_shard_;  // takes complete ranges
+	StoredObjects &stored_objects_;  // takes complete ranges
+	const HostedShard &hosted_shard_;
 	NodeStorage &storage_;
 	RequestHeaders &request_headers_;                   // takes requests and tokens
+	Logs &logs_;                                        // take the partial sums pulled with a snapshot
 	Lane &lane_;                                        // takes the run's values
 	const OnDemandValues *on_demand_values_ = nullptr;  // nullptr: there is no run
 	// nullptr: a value without a known holder is asked from one candidate after another.
@@ -215,7 +225,9 @@ private:
 	// still arrive.
 	ProviderSlots slots_{ env_.max_providers() };
 	Holders holders_;
-	FetchTable weights_table_{ &slots_ };  // weights and tables
+	// What the node pulls into its storage with no step waiting: ranges of weights, of tables and of a snapshot,
+	// and the partial sums that the snapshot is kept with.
+	FetchTable stored_objects_table_{ &slots_ };
 	FetchTable headers_table_{ &slots_ };  // requests and tokens
 	HeaderSources header_sources_;
 	std::optional<RunFetch> run_fetch_;                     // nullopt: there is no run

@@ -143,7 +143,7 @@ bool RequestHeaders::put_value(const ValueName &name, std::vector<char> &&bytes)
 		name.kind == ValueKind::request ? fill_entry_from(*entry, *value) : put_token(*entry, name, *value);
 	if (!is_taken)
 		return false;
-	storage_.append_log(header_log_id(name.request), name, value);
+	storage_.append_log(header_log_id(name.request), name, value, StorageTier::log);
 	keep_in_memory(name, value);
 	if (name.kind == ValueKind::request) {
 		add_to_queue(*entry);
@@ -292,6 +292,14 @@ std::optional<int32_t> RequestHeaders::first_missing_token_step(const RequestId 
 	if (!entry || !entry->has_request())
 		return std::nullopt;
 	return entry->first_token_step + entry->held_tokens.consecutive_count;
+}
+
+int32_t RequestHeaders::last_token_step(const RequestId &request) const
+{
+	const RequesterEntry *entry = find_latest(request);
+	if (!entry || !entry->has_request() || entry->held_tokens.consecutive_count == 0)
+		return before_first_step;
+	return entry->first_token_step + entry->held_tokens.consecutive_count - 1;
 }
 
 bool RequestHeaders::is_behind(const RequestReport &report) const

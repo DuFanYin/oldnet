@@ -308,6 +308,28 @@ TEST(compute_produces_the_values_written_down)
 
 // ---- how long it takes
 
+// As on a real node. The storage is in the first of the snapshot's turns, of 26 ms, when the run ends. The job after it
+// takes 200 ms, and would take turns with a read that goes on.
+TEST(compute_gives_up_the_read_of_a_snapshot_for_a_run_that_is_over)
+{
+	DrivenCompute driven;
+	SimulatedNode &node = driven.node(0);
+	const ValueName snapshot = snapshot_name(driven.run.request, 0, 0, 0);
+	node.storage.snapshots[snapshot] = { .bytes = 100 << 20 };
+	node.compute.load_kv_cache(driven.run, 1, snapshot);
+	driven.run_for_ms(1);
+	node.compute.end_run(DrivenCompute::run_number);
+	const uint64_t over_at = driven.cluster->env.queue.now;
+	uint64_t done_at = 0;
+	node.device.add_storage_job(
+		StorageTier::others, [] { return ms_to_ns(200); }, [&] { done_at = driven.cluster->env.queue.now; });
+	driven.run_until([&] { return done_at != 0; });
+	CHECK(done_at - over_at < ms_to_ns(230), std::format("{:.1f} ms", (done_at - over_at) / 1e6));
+	driven.run_for_ms(6000);
+	CHECK(node.compute.kv_caches.empty());
+	CHECK(driven.reported().empty());
+}
+
 // So a shard asked for while another is read is there after its own read, and at most a turn of the one before.
 TEST(compute_gives_up_a_load_for_a_later_one)
 {
@@ -326,7 +348,7 @@ TEST(compute_gives_up_a_load_for_a_later_one)
 	CHECK(node.compute.is_loaded);
 	CHECK(took_ns >= alone_ns && took_ns < alone_ns + ms_to_ns(30),
 		std::format("{:.1f} ms, alone {:.1f}", took_ns / 1e6, alone_ns / 1e6));
-	CHECK(driven.cluster->env.record.failed_checks.empty());
+	CHECK(driven.reported().empty());
 }
 
 // The last stage computes its head rows at the same time as the other shards do, not before them. So with head rows of

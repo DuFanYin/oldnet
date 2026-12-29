@@ -8,6 +8,8 @@
 #include "protocol/exchange/holders.h"
 #include "protocol/membership/membership.h"
 #include "protocol/serving/hosted_shard.h"
+#include "protocol/serving/stored_objects.h"
+#include "tests/protocol/null_storage.h"
 
 namespace peers_fixture {
 
@@ -44,6 +46,7 @@ inline void receive_record(Membership &membership, const RequestId &request, int
 	lane.request = request;
 	lane.record.kv_cache_step = kv_cache_step;
 	lane.record.log_progress.shared_through = log_step;
+	lane.record.log_progress.partial_sums_through = log_step;
 	// its own roster entry: where it is and what it stores
 	datagram.roster_entries = { RosterEntry{
 		node, datagram.stamp.incarnation, (uint32_t)now, shard, datagram.node_record.storage_diff, {} } };
@@ -65,8 +68,8 @@ struct World {
 	LaneRecord lane_record;
 	const RequestId request;               // the one the lane computes
 	int32_t log_step = before_first_step;  // the log step a node reports in receive_record
-	explicit World(int nodes = 4, int shards_per_stage = 1, int32_t id = 1)
-		: layout(make_block_layout(2, shards_per_stage, nodes, 1)),
+	explicit World(int nodes = 4, int shards_per_stage = 1, int32_t id = 1, int shards_per_node = 1)
+		: layout(make_block_layout(2, shards_per_stage, nodes, shards_per_node)),
 		  group_config(make_group_config()),
 		  env(id, layout, group_config, timing, 0),
 		  membership(env, changed_nodes),
@@ -94,13 +97,16 @@ struct World {
 struct AskerAt {
 	const World &world;
 	const uint64_t now;
+	tests::NullStorage storage;
+	StoredObjects stored_objects;
 	HostedShard hosted_shard;
 	ProviderSlots slots;  // all free, unless the test takes some
 	Holders holders;
 	AskerAt(const World &world, uint64_t now, int32_t shard = 1, const Verifier &verify = verify_off)
 		: world(world),
 		  now(now),
-		  hosted_shard(world.env),
+		  stored_objects(world.env, storage),
+		  hosted_shard(world.env, stored_objects),
 		  slots(world.env.max_providers()),
 		  holders(world.env, verify, world.membership.peer_records(), world.membership.placement(),
 			  hosted_shard, slots)
@@ -119,7 +125,8 @@ struct AskerAt {
 	FetchTarget choose_target(const MissingValue &missing_value, FetchState &fetch)
 	{
 		start_run();
-		fetch.start_attempt(holders.counterpart(missing_value), holders.is_paired_first(missing_value), false, now);
+		fetch.start_attempt(
+			holders.counterpart(missing_value), holders.is_paired_first(missing_value), false, now);
 		const FetchTarget target = choose_provider(holders, missing_value, fetch,
 			holders.will_counterpart_produce_soon(missing_value, fetch, now), now);
 		if (target.node != no_node || missing_value.only_from_likely_holder)

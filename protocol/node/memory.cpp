@@ -8,10 +8,12 @@
 #include "protocol/membership/membership.h"
 #include "protocol/membership/placement.h"
 #include "protocol/optimize/kept_asks.h"
+#include "protocol/optimize/snapshots.h"
 #include "protocol/serving/hosted_shard.h"
 #include "protocol/serving/on_demand_values.h"
 #include "protocol/serving/request_headers.h"
 #include "protocol/serving/request_reporter.h"
+#include "protocol/serving/stored_objects.h"
 #include "protocol/transport/uplink.h"
 
 namespace protocol {
@@ -36,8 +38,9 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	budget.bookkeeping += Placement::expected_memory_bytes(layout);
 	budget.bookkeeping += PeerLogProgress::max_memory_bytes(layout.G, layout.N);
 	budget.bookkeeping += RequestReporter::max_memory_bytes(layout.N, group_config.max_requesters);
-	budget.bookkeeping += Fetcher::max_memory_bytes(layout, group_config, tokens);
-	const uint64_t asked_names = Fetcher::max_asked_names(layout, group_config, tokens);
+	const uint64_t snapshot_names = Snapshots::max_fetched_names(group_config);
+	budget.bookkeeping += Fetcher::max_memory_bytes(layout, group_config, tokens, snapshot_names);
+	const uint64_t asked_names = Fetcher::max_asked_names(layout, group_config, tokens, snapshot_names);
 	budget.bookkeeping += KeptAskFetcher::max_memory_bytes(layout, asked_names);
 	budget.bookkeeping += ProviderSlots::max_memory_bytes(group_config.link.max_providers(), asked_names);
 	const size_t max_stored =
@@ -48,8 +51,13 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	budget.bookkeeping += KeptAskProvider::max_memory_bytes(layout, group_config);
 	budget.bookkeeping += Uplink::max_sent_record_bytes(timing, group_config.link);
 	budget.bookkeeping += RequestHeaders::max_memory_bytes(group_config.n_ctx, group_config.max_requesters);
+	// One more than are kept: a snapshot is dropped once two later ones are whole.
+	budget.bookkeeping += StoredObjects::max_memory_bytes(
+		layout, group_config.snapshot_every > 0 ? Snapshots::kept_count + 1 : 0);
 
-	budget.pulled_ranges = HostedShard::max_memory_bytes(group_config);
+	budget.to_storage = HostedShard::max_memory_bytes(group_config);
+	budget.to_storage +=
+		Snapshots::max_to_storage_bytes(group_config, (uint64_t)tokens * bytes_per_token.max_partial_sum);
 	return budget;
 }
 

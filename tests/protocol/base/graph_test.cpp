@@ -701,7 +701,7 @@ TEST(graph_says_where_a_value_is)
 		const bool is_sum = name.kind == ValueKind::sum;
 		const bool is_partial_sum = name.kind == ValueKind::partial_sum;
 		const bool is_steps = is_stage_output || is_sum || is_partial_sum || name.kind == ValueKind::table_rows;
-		CHECK(is_request_or_token(name) + is_stored_object(name) + is_steps == 1);
+		CHECK(is_request_or_token(name) + is_range(name) + is_steps == 1);
 		CHECK(is_request_or_token(name) == (name.kind == ValueKind::request || name.kind == ValueKind::token));
 		CHECK(can_be_sliced(name) == ((is_sum || is_partial_sum) && name.slice == -1));
 		CHECK(graph.is_head_input(name) == (name == stage_output_name(r1, 2, 4)));
@@ -748,4 +748,42 @@ TEST(graph_head_partial_sums_stay_until_the_heads_sum_is_held)
 	CHECK(stays(of_earlier_stage) && stays(of_own_stage) && stays(own));
 	held_values = { sum_name(r1, graph.last_stage(), head_allreduce, 6) };
 	CHECK(!stays(of_earlier_stage) && !stays(of_own_stage) && stays(own));
+}
+
+TEST(graph_names_a_snapshot_of_each_step_that_one_is_taken_after)
+{
+	const Layout layout = make_block_layout(2, 2, 8, 2);
+	GroupConfig with_snapshots = make_config(layout);
+	with_snapshots.snapshot_every = 2;  // one after every second step, of two ranges
+	for (ModelShape::StageShape &stage_shape : with_snapshots.model.stages)
+		stage_shape.snapshot_bytes = with_snapshots.range_bytes + 1;
+	const Graph graph(layout, with_snapshots);
+	const RequestId request{ 9, 1 };
+	CHECK(graph.is_valid_name(snapshot_name(request, 3, 1, 0)) &&
+		graph.is_valid_name(snapshot_name(request, 3, 5, 1)));
+	CHECK(!graph.is_valid_name(snapshot_name(request, 3, 2, 0)), "no snapshot is taken after step 2");
+	CHECK(!graph.is_valid_name(snapshot_name(request, 4, 1, 0)), "the layout has four shards");
+	CHECK(!graph.is_valid_name(snapshot_name(request, 3, 1, 2)), "a snapshot has two ranges");
+	CHECK(!graph.is_valid_name(snapshot_name(RequestId{}, 3, 1, 0)), "a snapshot is of a request");
+	const Graph without(layout, make_config(layout));
+	CHECK(!without.is_valid_name(snapshot_name(request, 3, 1, 0)), "no snapshots are taken");
+	CHECK_EQ(snapshot_name(request, 3, 5, 1).str(), "K(3,5,1)");
+	CHECK(stored_object_name(snapshot_name(request, 3, 5, 1)) == snapshot_name(request, 3, 5, 0) &&
+		range_name(snapshot_name(request, 3, 5, 0), 1) == snapshot_name(request, 3, 5, 1));
+	CHECK(stored_object_name(weights_name(3, 5)) == weights_name(3, 0) &&
+		range_name(tables_name(1, 0), 5) == tables_name(1, 5));
+	// the nodes that store the shard, with those on it, may hold it; one on the shard holds it by its record once
+	// its KV cache is at the step
+	CHECK(graph.candidates(snapshot_name(request, 3, 1, 0)) == Candidates{ .weights_of_shard = 3 });
+	NodeRecord on_shard, on_another;
+	on_shard.shard = 3;
+	on_another.shard = 2;
+	CHECK(graph.holds(3, on_shard, LaneRecord{ .kv_cache_step = 1 }, snapshot_name(request, 3, 1, 0)));
+	CHECK(!graph.holds(3, on_shard, LaneRecord{ .kv_cache_step = 0 }, snapshot_name(request, 3, 1, 0)));
+	CHECK(!graph.holds(3, on_another, LaneRecord{ .kv_cache_step = 1 }, snapshot_name(request, 3, 1, 0)));
+	// a name says a range in one byte: a group whose snapshot would have more ranges is refused
+	with_snapshots.model.stages[0].snapshot_bytes = (uint64_t)max_snapshot_ranges * with_snapshots.range_bytes;
+	const Graph largest(layout, with_snapshots);
+	with_snapshots.model.stages[0].snapshot_position_bytes = 1;
+	CHECK_THROWS(Graph(layout, with_snapshots), std::invalid_argument);
 }

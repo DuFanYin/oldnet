@@ -8,7 +8,8 @@
 //
 // A node's budget is the larger of two sums:
 // - running: its weights; the KV cache, the kept graphs and the values of the request it computes; the socket buffers;
-//   what the protocol keeps (max_memory_bytes); a step's scratch; the rest of the process; the page tables;
+//   what the protocol keeps (max_memory_bytes); a step's scratch; a snapshot being installed; the rest of the
+//   process; the page tables;
 // - loading: its weights, the loader's buffers, the socket buffers, the protocol's tables, the ranges it pulls into its
 //   storage, the rest of a loading process, the page tables.
 //
@@ -48,19 +49,20 @@ struct NodeBudget {
 	// arrive in pieces and the partial sums (max_run_values). network: network_bound.
 	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0;
 	// From MemoryBudget. for_peers: what the node makes and reads for others, and what waits for its uplink.
-	// tables: the tables that grow with the number of nodes, and the request headers. pulling: the ranges on their
-	// way into its storage, while it runs and while it loads.
-	uint64_t for_peers = 0, bookkeeping = 0, pulling = 0;
+	// tables: the tables that grow with the number of nodes, and the request headers. to_storage: the ranges that
+	// it pulls and a snapshot that it saved, on their way into its storage, while it runs and while it loads.
+	uint64_t for_peers = 0, bookkeeping = 0, to_storage = 0;
+	uint64_t snapshot_install = 0;  // snapshot_install_bytes; none while it loads
 	uint64_t mapped() const  // running, without the page tables
 	{
 		return stage.weights + stage.kv_cache + values_kept + values_in_flight + graphs + network + for_peers +
-			bookkeeping + pulling + stage.scratch + fixed_running;
+			bookkeeping + to_storage + snapshot_install + stage.scratch + fixed_running;
 	}
 	uint64_t page_tables_bytes() const { return page_tables(mapped()); }
 	uint64_t running() const { return mapped() + page_tables_bytes(); }
 	uint64_t mapped_loading() const  // the same while it loads
 	{
-		return stage.weights + stage.load_bytes() + network + bookkeeping + pulling + fixed_loading;
+		return stage.weights + stage.load_bytes() + network + bookkeeping + to_storage + fixed_loading;
 	}
 	uint64_t loading_page_tables_bytes() const { return page_tables(mapped_loading()); }
 	uint64_t loading() const { return mapped_loading() + loading_page_tables_bytes(); }
@@ -70,12 +72,18 @@ struct NodeBudget {
 // The most a node's storage holds: the weights of the shards the layout assigns to it, the tables of their stages
 // (Layout::assigned_shards_by_node, assigned_tables), and the logs of one longest request. That request has n_ctx steps
 // of one token each (step_values_budget), logged at the stage whose log is the largest.
+// With snapshots also, for each of those shards, that request's snapshots kept (Snapshots::kept_count), each as the
+// largest stage's with n_ctx positions, and the shard's partial sums of the handoff; and two that are not whole yet.
 struct NodeStored {
 	int node = -1;   // the first of the nodes whose storage holds the most
 	int shards = 0;  // how many shards are assigned to it
 	uint64_t weights = 0, tables = 0, logs = 0;
 	uint64_t logs_token = 0;  // bytes of logs per token: logs is n_ctx times this
-	uint64_t all() const { return weights + tables + logs; }
+	uint64_t snapshots = 0;   // with the partial sums pulled with them (0: the group takes no snapshots)
+	// No request's snapshots take more than snapshots_fixed and snapshots_token for each of its tokens.
+	uint64_t snapshots_fixed = 0, snapshots_token = 0;
+	uint64_t all() const { return weights + tables + logs + snapshots; }
+	std::string snapshots_text() const;  // ", snapshots GB" for a sentence; empty if there are none
 };
 
 // One kind of device among the plan's nodes, and what a node of this kind must hold.
@@ -137,8 +145,9 @@ struct Budget {
 	// heaviest node, the storage and the sockets fit; and the numbers against their conditions, in sentences. Then
 	// what programs read, and they read nothing else of it:
 	// - print_stage_bytes' lines;
-	// - "figures: name value name value ..": the numbers (Numbers::figures), and logs_token_bytes, the most bytes
-	//   that a token of a request takes in a node's logs;
+	// - "figures: name value name value ..": the numbers (Numbers::figures); logs_token_bytes, the most bytes that
+	//   a token of a request takes in a node's logs; with snapshots, snapshots_bytes, snapshots_fixed_bytes and
+	//   snapshots_token_bytes (NodeStored's);
 	// - "recovery: name value name value ..": how long a recovery may take (RecoveryBound), in seconds;
 	// - "refused: WHY", if the plan is refused.
 	void print(FILE *file) const;

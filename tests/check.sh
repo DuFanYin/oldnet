@@ -19,7 +19,10 @@
 #             oracle must say that a request stands still; and with nothing lost, that a node is idle with all its
 #             next step takes. The protocol's unit tests built with broken_resources.patch: the test of what a
 #             downlink is asked for at once, the one of what a datagram has room for, and the two of what is read for
-#             others class by class, must fail
+#             others class by class, must fail. The same tests and the simulator built with
+#             broken_snapshot_log.patch, the tests with broken_snapshot_partial_sums.patch: the test of each half of
+#             what a node waits for before it installs a snapshot must fail, and where every node of a stage is
+#             killed (the suite's s5) the oracle must say that a KV cache includes a step its log is not whole through
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it; and each import along the Python's packages
 #             (tests/layers.py)
@@ -45,11 +48,14 @@
 #             placement and plans), into runs/check/<name>/emu/: with <base dir>, each the same as the emu/ beside
 #             it, byte for byte
 #   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
-#   --local:  four runs of the runtime's processes on this host (local-a to -d), each giving the
+#   --local:  five runs of the runtime's processes on this host (local-a to -e), each giving the
 #             reference's tokens; local-a's nodes with the least memory the plan fits (--node-mem fits); in local-d
 #             shard 0's nodes die and so do those that would go to it holding the tables, so a node without them goes, and a
 #             node's log must say it read the tables' rows from the nodes that hold them (11 nodes, 6 killed: the
 #             five that live on are one a shard and one more; one request);
+#             in local-e, with a snapshot of the KV cache after every eighth step, both of shard 0's nodes die, and a
+#             node's log must say it made its KV cache from a snapshot: the one node to spare, which stores shard 0
+#             too and pulled its snapshots from the two;
 #             and local-wrong: the nodes built with broken_sums.patch, and that run must fail, its tokens not the
 #             reference's
 ulimit -c 0
@@ -228,8 +234,26 @@ else
 			grep -q "^FAILED $t\$" "$O/mutant-resources.out" || missed="$missed $t"
 		done
 	fi
+	# a snapshot installed where the log is not whole: each half of what it waits for broken apart
+	if ! mutant mutant-snapshot-log tests/mutations/broken_snapshot_log.patch protocol-tests simulate; then
+		missed="$missed snapshot-log-not-built"
+	else
+		"$O/mutant-snapshot-log/bin/protocol-tests" > "$O/mutant-snapshot-log.out" 2>&1
+		grep -q "^FAILED lane_installs_no_snapshot_past_the_shared_values_of_its_log\$" "$O/mutant-snapshot-log.out" ||
+			missed="$missed lane_installs_no_snapshot_past_the_shared_values_of_its_log"
+		"$O/mutant-snapshot-log/bin/simulate" --suite --only s5 > "$O/mutant-snapshot-stage.out" 2>&1
+		grep -q "1 scenarios, 1 not as predicted" "$O/mutant-snapshot-stage.out" &&
+			grep -q "its KV cache includes step" "$O/mutant-snapshot-stage.out" || missed="$missed snapshot-stage"
+	fi
+	if ! mutant mutant-snapshot-partial-sums tests/mutations/broken_snapshot_partial_sums.patch protocol-tests; then
+		missed="$missed snapshot-partial-sums-not-built"
+	else
+		"$O/mutant-snapshot-partial-sums/bin/protocol-tests" > "$O/mutant-snapshot-partial-sums.out" 2>&1
+		grep -q "^FAILED lane_installs_no_snapshot_past_its_partial_sums_of_the_handoff\$" "$O/mutant-snapshot-partial-sums.out" ||
+			missed="$missed lane_installs_no_snapshot_past_its_partial_sums_of_the_handoff"
+	fi
 	if [ -z "$missed" ]; then
-		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places, a datagram filled past its room, and what is read for others with one room or one copy for every class, reported"
+		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places, a datagram filled past its room, what is read for others with one room or one copy for every class, and a snapshot installed past the log, reported"
 	else
 		say mutants FAIL "not reported:$missed ($O/mutant-*.out)"
 	fi
@@ -366,6 +390,11 @@ if [ $local -eq 1 ]; then
 	local_run local-d "loaded rows=remote" "--prompt p0" --nodes 11 --shards-per-node 2 \
 		--up-mbit 700 --down-mbit 700 \
 		--fault kill:0@2 --fault kill:4@2 --fault kill:8@2 --fault kill:5@2 --fault kill:9@2 --fault kill:7@2
+	# local-e: nodes 0, 1, 4 and 5 store shards 0 and 1, nodes 2 and 3 the last stage's two. With 0 and 4 gone, node 5
+	# alone has another node on its shard, so it goes to shard 0. A token takes some 0.2 s at local-d's links: at 6 s
+	# node 5 has long pulled the snapshot of step 7, and the 64 tokens are not all out
+	local_run local-e "installed" "--prompt p0" --nodes 6 --shards-per-node 2 --n-gen 64 --set snapshot_every=8 \
+		--up-mbit 700 --down-mbit 700 --fault kill:0@6 --fault kill:4@6
 	if [ $built -ne 1 ]; then
 		say local-wrong FAIL "not built"
 	elif ! mutant mutant-sums tests/mutations/broken_sums.patch compute-node; then

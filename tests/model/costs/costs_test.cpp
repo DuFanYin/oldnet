@@ -1,13 +1,18 @@
 // Tests of what a layout's layers cost a node (model/costs/), on the tiny model.
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <optional>
 #include <vector>
 
 #include "model/costs/graph_sizes.h"
 #include "model/costs/layer_costs.h"
 #include "model/gguf_model.h"
+#include "model/shard.h"
 #include "planning/model_data.h"
+#include "planning/stage.h"
 #include "tests/check.h"
+#include "tests/model/logged_steps.h"
 #include "tests/model/tiny_model.h"
 
 using namespace model;
@@ -39,6 +44,28 @@ TEST(model_costs_are_of_a_nodes_share_of_each_layer)
 	CHECK(half.stage_output_bytes_per_token == streams + TinyModel::hc * sizeof(float) &&
 		half.handoff_bytes_per_token > 0);
 	CHECK(whole.graphs.size() == 1 && half.graphs.size() == 1 && whole.head_graph > 0);
+}
+
+// A snapshot as the planning reckons it (planning/stage.h) is the saved state and the 8 bytes that a storage puts
+// before it, to the byte: but for the attention layer's pooled keys, which get a row of 64 bytes for every 4 positions
+// and are reckoned 16 a position.
+TEST(model_costs_of_a_snapshot_are_what_a_kv_cache_saves_at_every_position)
+{
+	const TinyModelOfAllKinds tiny;
+	GgufModel gguf;
+	gguf.open(tiny.path);
+	constexpr int P = 2, positions = 64;
+	const Stages stages{ { 0, 2, 4, 6 }, { .ple = true } };
+	const planning::ModelData data = model_costs(gguf, P, stages.G() * P, positions, chunk, stages.splits);
+	for (int stage = 0; stage < stages.G(); stage++) {
+		const ShardNode node(tiny.path, shard_spec(stages, P, stage, 1, TinyModel::vocab), positions);
+		const planning::SnapshotBytes planned = planning::snapshot_bytes(
+			planning::stage_cost(data, stages.begin(stage), stages.end(stage), std::nullopt));
+		for (int n = 0; n <= positions; n++)
+			CHECK_EQ(planned.at(n) - (sizeof(planning::SavedStateLength) + node.kv_cache.saved_bytes(n)),
+				stage == 1 ? 16u * static_cast<unsigned>(n % 4) : 0u,
+				std::format("stage {} at {}", stage, n));
+	}
 }
 
 // Every tensor of the tiny model divides evenly over two nodes, so their graphs are one table; it has a prompt's

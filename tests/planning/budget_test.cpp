@@ -6,6 +6,7 @@
 
 #include "planning/budget.h"
 #include "planning/step_time.h"
+#include "protocol/optimize/snapshots.h"
 #include "protocol/transport/datagram.h"
 #include "tests/check.h"
 #include "tests/planning/harness.h"
@@ -365,22 +366,25 @@ TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 			.starts_with("device other (nodes 5): a UDP socket's"));
 }
 
+// What Budget::print writes.
+std::string printed(const Budget &budget)
+{
+	std::FILE *file = std::tmpfile();
+	budget.print(file);
+	std::rewind(file);
+	std::string text;
+	for (int c; (c = std::fgetc(file)) != EOF;)
+		text += (char)c;
+	std::fclose(file);
+	return text;
+}
+
 // What programs read of a budget: a line a stage with its items in bytes, the log bytes of a token among the figures,
 // and the refusal of one that is refused.
 TEST(budget_prints_for_programs_its_bytes_its_figures_and_its_refusal)
 {
-	const auto printed = [](const Budget &budget) {
-		std::FILE *file = std::tmpfile();
-		budget.print(file);
-		std::rewind(file);
-		std::string text;
-		for (int c; (c = std::fgetc(file)) != EOF;)
-			text += (char)c;
-		std::fclose(file);
-		return text;
-	};
 	const Layout layout = make_block_layout(2, 2, 8, 2);
-	const Settings settings;
+	const Settings settings{ .snapshot_every = 0 };
 	const ModelData data = make_data(settings);
 	device::DeviceSpec device;
 	const Budget budget = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
@@ -443,4 +447,54 @@ TEST(budget_gives_every_node_the_same_division_and_group_id)
 	}
 	// With the other device as the nominal one the group is another: the test would see a node that takes its own.
 	CHECK(group_id_with(device::Devices(other)) != nominal_group_id);
+}
+
+// A group that takes snapshots plans for them: on their way into a node's storage the one that it saved, of whichever
+// stage, and the ranges of one that it pulls; the one that its compute side makes a KV cache from; and in the storage
+// those kept of each shard assigned to it with the partial sums pulled with them. A group that takes none plans for
+// none of it.
+TEST(budget_of_a_group_that_takes_snapshots_has_them_in_memory_and_in_the_storage)
+{
+	const Layout layout = make_block_layout(2, 2, 8, 2);
+	Settings settings{ .snapshot_every = 0 };
+	const ModelData data = make_data(settings);
+	const device::DeviceSpec device;
+	const Budget without = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
+	settings.snapshot_every = 32;
+	const Budget with = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
+	CHECK(without.kinds[0].stored.snapshots == 0 && without.kinds[0].stored.snapshots_text().empty());
+	uint64_t largest_snapshot = 0;
+	for (const NodeBudget &node : with.node)
+		largest_snapshot = std::max(largest_snapshot, snapshot_bytes(node.stage).at(settings.n_ctx));
+	for (size_t stage = 0; stage < with.node.size(); stage++) {
+		const NodeBudget &node = with.node[stage];
+		const uint64_t snapshot = snapshot_bytes(node.stage).at(settings.n_ctx);
+		CHECK(without.node[stage].snapshot_install == 0 && node.snapshot_install == snapshot);
+		CHECK(snapshot > node.stage.kv_cache);
+		CHECK(node.to_storage > without.node[stage].to_storage + largest_snapshot);
+		if (node.first == without.node[stage].first && node.last == without.node[stage].last) {
+			CHECK(node.running() > without.node[stage].running() + largest_snapshot + snapshot);
+			CHECK(node.loading() > without.node[stage].loading() + largest_snapshot);
+		}
+	}
+	const NodeStored &stored = with.kinds[0].stored;
+	CHECK(stored.shards == 2 && stored.all() == stored.weights + stored.tables + stored.logs + stored.snapshots);
+	CHECK(stored.snapshots ==
+		2 *
+				(protocol::Snapshots::kept_count * largest_snapshot +
+					(uint64_t)settings.n_ctx * data.max_partial_sum_bytes_per_token) +
+			2 * largest_snapshot);
+	// a shorter request's are bounded by its tokens: the longest one's so, and one of a token far below it
+	CHECK(stored.snapshots_fixed + (uint64_t)settings.n_ctx * stored.snapshots_token >= stored.snapshots);
+	CHECK(stored.snapshots_fixed > 0 && stored.snapshots_fixed + stored.snapshots_token < stored.snapshots / 2);
+	CHECK(stored.snapshots_text().starts_with(", snapshots "));
+	for (const NodeBudget &node : with.node)
+		CHECK(printed(with).contains(
+			std::format(" to_storage {} snapshot_install {} ", node.to_storage, node.snapshot_install)));
+	// what programs read of it: a group that takes none says nothing of those in the storage
+	CHECK(printed(with).contains(
+		std::format(
+			" logs_token_bytes {} snapshots_bytes {} snapshots_fixed_bytes {} snapshots_token_bytes {}\n",
+			stored.logs_token, stored.snapshots, stored.snapshots_fixed, stored.snapshots_token)));
+	CHECK(!printed(without).contains("snapshots_bytes"));
 }

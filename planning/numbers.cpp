@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <print>
 
 #include "device/network.h"
@@ -19,7 +20,7 @@ double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_
 Chosen chosen_in(const protocol::Settings &settings)
 {
 	return { settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
-		settings.gossip_interval_ms / 1e3 };
+		settings.gossip_interval_ms / 1e3, settings.snapshot_every };
 }
 
 // in ms, rounded up to a whole number, as a timeout is set
@@ -59,6 +60,13 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 	result.find_s = failure_timeout_s - result.last_news_age_s + chosen.gossip_interval_s / 2;
 	result.min_pause_s = result.find_s + conditions.load_s + conditions.G * conditions.step_s;
 	result.pull_s = conditions.pull_s;
+	// A token goes through every stage.
+	const double spare_s = conditions.G * conditions.step_s - conditions.step_uplink_s -
+		conditions.copied_shards * conditions.partial_sum_s;
+	const double snapshots_s = conditions.copied_shards * conditions.snapshot_s;
+	result.least_snapshot_every = snapshots_s == 0 ? 0
+		: spare_s > 0                          ? std::ceil(snapshots_s / spare_s)
+						       : std::numeric_limits<double>::infinity();
 	// Per piece of a group, a parity saves the repair of a lost piece (loss times the time a repair takes). It
 	// costs one more piece on the link.
 	protocol::Timing timing;
@@ -99,6 +107,12 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 				"node alive is taken as failed",
 				refresh_interval_s * 1e3, result.refresh_interval_s.max * 1e3,
 				result.gossip_spread_s * 1e3) });
+	if (chosen.snapshot_every > 0 && chosen.snapshot_every < result.least_snapshot_every)
+		result.costs.push_back({ "snapshot_every",
+			std::format(
+				"a snapshot every {} steps is more than an uplink sends: of the {} other shards that a node stores, "
+				"it gets them late or not at all with fewer than {} steps between them",
+				chosen.snapshot_every, conditions.copied_shards, result.least_snapshot_every) });
 	return result;
 }
 
@@ -136,6 +150,10 @@ void Numbers::print(FILE *file, const Chosen &chosen) const
 		"numbers:   so a shard lost is found in {:.2f} s on average, and the request pauses {:.1f} s at least from the fault to its next "
 		"token (and as long as its steps so far take to replay), {:.1f} s more where the replacement's storage does not hold the shard",
 		find_s, min_pause_s, pull_s);
+	if (chosen.snapshot_every > 0)
+		std::println(file,
+			"numbers: snapshot_every {}, of {} at the least (in fewer steps an uplink does not send what the others pull of a node)",
+			chosen.snapshot_every, least_snapshot_every);
 	std::println(file,
 		"numbers: a parity for every {} pieces at most, none worth it for a run of fewer than {:.1f}",
 		parity_group, parity_from);

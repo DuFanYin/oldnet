@@ -115,6 +115,7 @@ class Run:
     moves          [(time, node, shard, the shard it left)]
     ready          [(time, node, shard)]: a shard's weights loaded
     pulled         [(time, node, shard)]: a shard's weights whole in a node's storage after a pull
+    installed      [(time, node, step)]: a node's KV cache made from the snapshot of this step
     faults         [(time, kind, values)], FAULTS and what ends them
     off            {node: time}: its process ended and none started since
     counts         {node: [(time, kind, values)]}
@@ -132,6 +133,7 @@ class Run:
         self.requests, self.steps = {}, defaultdict(list)
         self.is_asked_for_certain = {}  # by request: its requester's own line named it
         self.shards_of, self.moves, self.ready, self.pulled = defaultdict(list), [], [], []
+        self.installed = []
         self.faults, self.off, self.counts, self.counts_after_end = [], {}, defaultdict(list), defaultdict(dict)
         self.expected, self.bound, self.problems, self.parts, self.wrong = {}, {}, [], [], []
         asks = self.asks = defaultdict(list)
@@ -197,6 +199,8 @@ class Run:
                     self.request_of(state[1], asks)
             elif kind == "dropped":
                 state[2] = None
+            elif kind == "installed":
+                self.installed.append((time, node, values["step"]))
             elif kind == "step_started":
                 state[2] = Step(node, state[0], state[1], values["step"], time)
             elif state[2] is None or values.get("step") != state[2].step:

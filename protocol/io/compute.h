@@ -103,6 +103,14 @@ struct ComputeSide {
 	// work is dropped, compute_head() work too, because it used other weights. Answers `loaded` once. Not ok: the
 	// storage does not hold the shard after all or could not read it.
 	virtual void load_shard(int shard, uint32_t load_epoch) = 0;
+	// Saves the run's KV cache, as it is after the last step answered `done`, as this snapshot (its range 0) in the
+	// node's storage, filled up to `bytes`; the state is copied before a later step changes it. Answers
+	// `snapshot_saved` once the storage holds it whole. One is saved at a time: nothing is saved, and there is no
+	// answer, while an earlier one is not whole, if the KV cache is dropped first, or if the state does not fit.
+	virtual void save_kv_cache(uint32_t run_number, const ValueName &snapshot, uint64_t bytes) = 0;
+	// Makes the run's KV cache the one of the snapshot in this node's storage. The protocol asks for no step until
+	// the answer `kv_cache_loaded`. Not ok: the snapshot could not be read, and the KV cache is as it was.
+	virtual void load_kv_cache(const RunId &run, uint32_t kv_cache_version, const ValueName &snapshot) = 0;
 };
 
 // The order of the ready work on a node's CPU, one job at a time, lowest first. Fewer tokens go first, so the head that
@@ -154,7 +162,18 @@ struct ShardLoaded {
 	uint32_t load_epoch = 0;
 	bool ok = true;
 };
+// save_kv_cache is done: the storage holds the snapshot whole. No ticket: the name says what it is.
+struct SnapshotSaved {
+	ValueName snapshot;
+	uint64_t bytes = 0;
+};
+// load_kv_cache is done. The ticket's step is the snapshot's.
+struct KvCacheLoaded {
+	Ticket ticket;
+	ValueName snapshot;
+	bool ok = true;
+};
 using ComputeAnswer = std::variant<PartialSumComputed, SumComputed, StageOutputComputed, StepDone,
-	HeadPartialSumComputed, KvCacheLost, ShardLoaded>;
+	HeadPartialSumComputed, KvCacheLost, ShardLoaded, SnapshotSaved, KvCacheLoaded>;
 
 }  // namespace protocol

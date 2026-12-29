@@ -28,8 +28,8 @@ Demands demands_of(const ModelData &data, const Layout &layout, const std::vecto
 		}
 		stage_shape.output_bytes_per_token =
 			stage + 1 < layout.G ? data.stage_output_bytes_per_token : data.embd_bytes_per_token;
-		stage_shape.weights_bytes = cost.weights;
-		stage_shape.tables_bytes = cost.tables;
+		// The model's, under any settings: conditions() asks whether snapshots are taken.
+		set_stored_sizes(stage_shape, cost, true);
 		demands.reads_s.push_back(read_ms(speeds,
 						  cost.read - data.head_rows.read -
 							  (end_layer == data.n_layer() ? data.head_mix.read : 0)) /
@@ -67,6 +67,9 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 	result.tick_s = settings.tick_ms / 1e3;
 	result.up_mbit = network.up_mbit;
 	result.loss = settings.loss;
+	const bool takes_snapshots = settings.snapshot_every > 0;
+	if (takes_snapshots)
+		result.copied_shards = std::max(layout.shards_per_node - 1, 0);
 	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
 	for (int stage = 0; stage < layout.G; stage++) {
 		const ModelShape::StageShape &stage_shape = demands.shape.stages[(size_t)stage];
@@ -77,9 +80,12 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 			const device::DeviceSlowdown device_slowdown = devices.slowdown_of(kind);
 			const double compute_s = device_slowdown.read_ratio * demands.reads_s[(size_t)stage] +
 				(demands.ops_s.empty() ? 0 : device_slowdown.op_ratio * demands.ops_s[(size_t)stage]);
-			result.step_s = std::max(result.step_s,
-				stage_step(demands.shape, stage, compute_s, 1, layout.P, own_network, settings)
-					.duration_s);
+			const StageStep step =
+				stage_step(demands.shape, stage, compute_s, 1, layout.P, own_network, settings);
+			result.step_s = std::max(result.step_s, step.duration_s);
+			if (takes_snapshots)
+				result.step_uplink_s =
+					std::max(result.step_uplink_s, step.uplink_bytes * 8 / (network.up_mbit * 1e6));
 			result.chunk_step_s = std::max(result.chunk_step_s,
 				stage_step(demands.shape, stage, settings.chunk_len * compute_s, settings.chunk_len,
 					layout.P, own_network, settings)
@@ -88,6 +94,12 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 				result.load_s, (double)device.storage.duration_ns(1, stage_shape.weights_bytes) / 1e9);
 		}
 		result.pull_s = std::max(result.pull_s, pull_s((double)stage_shape.weights_bytes, network.up_mbit));
+		if (takes_snapshots) {
+			result.snapshot_s = std::max(result.snapshot_s,
+				pull_s((double)stage_shape.snapshot_bytes_at(settings.n_ctx), network.up_mbit));
+			result.partial_sum_s = std::max(result.partial_sum_s,
+				pull_s((double)(stage_shape.handoff.own + stage_shape.handoff.added), network.up_mbit));
+		}
 	}
 	return result;
 }

@@ -37,14 +37,16 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	  uplink_(env.timing, env.own_link,
 		  make_optimizations(settings).parity ? env.timing.max_parity_group(env.own_link) : 0,
 		  env.config.range_bytes),
-	  hosted_shard_(env),
+	  stored_objects_(env, storage_),
+	  hosted_shard_(env, stored_objects_),
 	  request_headers_(logs_, storage_, env.config.n_ctx, changes_.new_header_values),
 	  request_reporter_(layout.N),
-	  lane_(env, verifier_, hosted_shard_, compute_, storage_, logs_, request_headers_, changes_),
-	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, storage_, changes_),
+	  lane_(env, verifier_, hosted_shard_, compute_, storage_, logs_, request_headers_, stored_objects_, changes_),
+	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, stored_objects_, storage_, changes_),
 	  provider_(env, verifier_, uplink_, local_values_),
-	  fetcher_(env, verifier_, membership_.peer_records(), membership_.placement(), hosted_shard_, storage_,
-		  request_headers_, lane_)
+	  fetcher_(env, verifier_, membership_.peer_records(), membership_.placement(), stored_objects_, hosted_shard_,
+		  storage_, request_headers_, logs_, lane_),
+	  snapshots_(env, verifier_, stored_objects_, hosted_shard_, request_headers_, lane_)
 {
 	if (make_optimizations(settings).kept_asks) {
 		provider_.attach(&kept_ask_provider_.emplace(env, verifier_, local_values_));
@@ -58,7 +60,7 @@ void Node::start(
 {
 	now_ = now;
 	membership_.start_process(now, incarnation);
-	hosted_shard_.restore(stored_shards, stored_tables);
+	stored_objects_.restore(stored_shards, stored_tables, storage_.stored_snapshots());
 	const std::vector<StoredLog> stored_logs = storage_.stored_logs();
 	logs_.restore(stored_logs);
 	request_headers_.restore(storage_.stored_marks(), stored_logs);
@@ -113,8 +115,10 @@ void Node::input(uint64_t now, ComputeAnswer &&answer)
 	},
 			[&](StepDone &done) {
 		RequestRun *run = current_run(done.ticket, AnswerScope::step);
-		if (run)
+		if (run) {
 			run->on_step_done(done.ticket.step, std::move(done.result));
+			snapshots_.take_after(*run, done.ticket.step, compute_);
+		}
 		return run != nullptr;
 	},
 			[&](HeadPartialSumComputed &head) {
@@ -140,6 +144,22 @@ void Node::input(uint64_t now, ComputeAnswer &&answer)
 			storage_.wipe_and_restart();
 		return false;
 	},
+			[&](SnapshotSaved &saved) {
+		stored_objects_.record_stored(saved.snapshot, saved.bytes);
+		return true;
+	},
+			// A snapshot that is held and cannot be read is a read that fails, too.
+			[&](KvCacheLoaded &loaded) {
+		RequestRun *run = current_run(loaded.ticket, AnswerScope::kv_cache);
+		if (!run || run->kv_cache().installing_step != loaded.ticket.step)
+			return false;
+		if (!loaded.ok && stored_objects_.holds(loaded.snapshot)) {
+			storage_.wipe_and_restart();
+			return false;
+		}
+		run->on_kv_cache_loaded(loaded.ticket.step, loaded.ok);
+		return true;
+	},
 		},
 		answer);
 	if (is_taken)
@@ -154,15 +174,16 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 	now_ = std::max(now_, now);
 	std::visit(Overloaded{
 			   [&](RangeRead &read) {
-		if (!read.ok && hosted_shard_.stores_object(read.range)) {
+		// One dropped before its turn to be read came was not there to be read.
+		if (!read.ok && stored_objects_.holds(read.range)) {
 			storage_.wipe_and_restart();
 			return;
 		}
-		local_values_.finish_weights_read(read.range, read.ok, std::move(read.data), now_);
+		local_values_.finish_range_read(read.range, read.ok, std::move(read.data), now_);
 		reconcile();
 	},
 			   [&](RangeWritten &written) {
-		hosted_shard_.record_range_written(written.range, storage_);
+		stored_objects_.record_range_written(written);
 		reconcile();
 	},
 			   [&](RowsRead &read) {
@@ -230,6 +251,7 @@ void Node::tick()
 
 void Node::reconcile()
 {
+	snapshots_.drop_unneeded(stored_objects_);
 	while (take_next_action()) {
 	}
 	if (RequestRun *run = lane_.run()) {
@@ -238,6 +260,7 @@ void Node::reconcile()
 		drop_unneeded_values(*run);
 		on_demand_values_->start_ready_jobs();
 	}
+	snapshots_.update_pull(stored_objects_);
 	update_own_entry();
 	node_record_ = NodeRecord{ .shard = hosted_shard_.current_shard(),
 		.is_loaded = hosted_shard_.is_loaded(),
@@ -260,7 +283,7 @@ void Node::reconcile()
 			provider_.answer_kept_asks(LocalPlace::run, taken_changes.held_changed, node_record_, now_));
 	}
 	tell_value_will_not_come(provider_.answer_kept_asks(
-		LocalPlace::weights, ChangeList::take(changes_.weights_read_for_peers), node_record_, now_));
+		LocalPlace::stored_objects, ChangeList::take(changes_.ranges_read_for_peers), node_record_, now_));
 	tell_value_will_not_come(provider_.answer_kept_asks(
 		LocalPlace::logs, ChangeList::take(changes_.logs_read_for_peers), node_record_, now_));
 	taken_changes.changed_nodes = membership_.take_changed_nodes(now_);
@@ -269,7 +292,8 @@ void Node::reconcile()
 			membership_.find_liveness_mismatch(now_));
 	});
 	taken_changes.run_value_puts = ChangeList::take(changes_.run_value_puts);
-	send_asks(fetcher_.make_asks(taken_changes, shard_peers_.should_pull_first_copy(), now_));
+	send_asks(fetcher_.make_asks(taken_changes, shard_peers_,
+		snapshots_.values_to_fetch(logs_, shard_peers_, fetcher_.holders(), now_), now_));
 	use_free_uplink();
 }
 
@@ -397,15 +421,16 @@ NodeState Node::state() const
 	NodeState state;
 	state.shard = node_record_.shard;
 	state.is_loaded = node_record_.is_loaded;
-	state.stored_shards.assign(hosted_shard_.stored_shards().begin(), hosted_shard_.stored_shards().end());
-	state.stored_tables.assign(hosted_shard_.stored_tables().begin(), hosted_shard_.stored_tables().end());
-	const auto &pulled = hosted_shard_.pull_progress();
+	state.stored_shards.append_range(hosted_shard_.stored_shards());
+	state.stored_tables.append_range(hosted_shard_.stored_tables());
+	const StoredObjects::PullProgress *pulled = hosted_shard_.pull_progress();
 	if (pulled && pulled->object.kind == ValueKind::weights)
 		state.pull = NodeState::PullState{ .shard = pulled->object.shard(),
 			.written_count = pulled->written_count,
 			.range_count = pulled->range_count };
 	state.request = lane_.request();
 	state.kv_cache_version = lane_.run() ? lane_.run()->kv_cache().version : 0;
+	state.installed_step = lane_.run() ? lane_.run()->kv_cache().installed_step : no_step;
 	state.lane_record = lane_.record();
 	if (lane_.run() && lane_.run()->kv_cache().step && lane_.run()->kv_cache().step->waiting_allreduce)
 		state.waiting_allreduce = *lane_.run()->kv_cache().step->waiting_allreduce;
@@ -432,7 +457,7 @@ std::string Node::describe_waiting() const
 	const bool is_loaded = hosted_shard_.loaded_shard() == hosted_shard_.current_shard();
 	std::string line = std::format(
 		"node {}: shard {}{}", env.id, hosted_shard_.current_shard(), is_loaded ? "" : " (not loaded)");
-	line += fetcher_.describe_waiting(LocalPlace::weights, now_);
+	line += fetcher_.describe_waiting(LocalPlace::stored_objects, now_);
 	if (const RequestRun *run = lane_.run())
 		line += run->describe_waiting() + fetcher_.describe_waiting(LocalPlace::run, now_);
 	return line;
@@ -447,19 +472,21 @@ Node::HeldBytes Node::held_bytes() const
 	HeldBytes held{ .run_values = arriving_bytes(LocalPlace::run),
 		.for_peers = local_values_.memory_bytes(),
 		.request_headers = request_headers_.memory_bytes() + arriving_bytes(LocalPlace::logs),
-		.arriving_ranges = arriving_bytes(LocalPlace::weights),
+		.arriving_ranges = arriving_bytes(LocalPlace::stored_objects),
 		.uplink_queues = uplink_.waiting_bytes() };
 	if (lane_.run())
 		for (const auto &[name, value] : lane_.run()->values().all())
 			(value.reason == RunValues::RetainReason::step ? held.run_values : held.for_peers) +=
 				value.bytes().size();
 	// What the storage has not written yet, unless the run's memory shares its bytes.
-	for (const auto &[id, log] : logs_.all())
+	for (const auto &[id, log] : logs_.all()) {
 		for (const auto &[name, bytes] : log.unwritten_values())
 			if (!lane_.run() || !lane_.run()->values().find(name))
 				held.run_values += bytes;
-	if (const auto &pull = hosted_shard_.pull_progress())
-		held.unwritten_ranges = pull->writing_ranges.size() * env.config.range_bytes;
+		for (const auto &[name, bytes] : log.unwritten_pulled_values())
+			held.unwritten_ranges += bytes;
+	}
+	held.unwritten_ranges += stored_objects_.unwritten_bytes();
 	return held;
 }
 
@@ -477,10 +504,12 @@ void Node::MostHeld::note(const HeldBytes &held)
 Node::StoredBytes Node::stored_bytes() const
 {
 	StoredBytes stored;
-	for (const int32_t shard : hosted_shard_.stored_shards())
-		stored.weights += env.config.model.stages[(size_t)env.layout.stage(shard)].weights_bytes;
-	for (const int32_t stage : hosted_shard_.stored_tables())
-		stored.tables += env.config.model.stages[(size_t)stage].tables_bytes;
+	for (const auto &[object, bytes] : stored_objects_.held()) {
+		uint64_t &of_kind = is_snapshot(object)     ? stored.snapshots
+			: object.kind == ValueKind::weights ? stored.weights
+							    : stored.tables;
+		of_kind += bytes;
+	}
 	return stored;
 }
 

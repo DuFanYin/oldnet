@@ -68,6 +68,10 @@ struct Settings {
 	// 1: cached results are checked against their rules, and the process aborts on a difference (Verifier). For
 	// tests: it costs what caching saves. 0: off.
 	int verify = 0;
+	// A node on a shard saves its KV cache as a snapshot after every so many steps (0: never): whoever comes on the
+	// shard goes on from the latest. 128: with 32 shards a node and requests of up to 2048 tokens, about as fast as
+	// the fastest interval, whether a node leaves every two hours or once a week (formulas/churn.py, closed).
+	int snapshot_every = 128;
 };
 
 // Sets a setting by its field name. False, and nothing is set: there is no such setting, or the value is not a number
@@ -125,6 +129,12 @@ struct ModelShape {
 		uint64_t weights_bytes = 0;
 		// size of the tables the stage reads (0: none)
 		uint64_t tables_bytes = 0;
+		// a snapshot of one shard's KV cache: with no position filled, and more for each position
+		uint64_t snapshot_bytes = 0, snapshot_position_bytes = 0;
+		uint64_t snapshot_bytes_at(int positions) const
+		{
+			return snapshot_bytes + (uint64_t)positions * snapshot_position_bytes;
+		}
 		bool operator==(const StageShape &) const = default;
 	};
 	std::vector<StageShape> stages;
@@ -152,8 +162,18 @@ struct GroupConfig {
 	// The threads a node computes with: with another number, a value of the same name has other bytes.
 	int compute_threads = 1;
 	ModelShape model;  // one entry per stage of the layout
+	// A snapshot is taken after each step whose number, counted from 1, is a multiple of this (0: none). It changes
+	// which values exist.
+	int snapshot_every = 0;
 
 	int32_t count_ranges(uint64_t bytes) const { return (int32_t)((bytes + range_bytes - 1) / range_bytes); }
+	bool is_snapshot_step(int32_t step) const { return snapshot_every > 0 && (step + 1) % snapshot_every == 0; }
+	// The last step at or before `step` that a snapshot is taken after (no_step: none).
+	int32_t last_snapshot_step(int32_t step) const
+	{
+		const bool has_one = snapshot_every > 0 && step + 1 >= snapshot_every;
+		return has_one ? (step + 1) / snapshot_every * snapshot_every - 1 : no_step;
+	}
 };
 
 // The optimizations a node switches on for itself. They change no result, only the time. Where

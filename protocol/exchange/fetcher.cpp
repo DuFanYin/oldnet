@@ -11,13 +11,16 @@
 namespace protocol {
 
 Fetcher::Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-	HostedShard &hosted_shard, NodeStorage &storage, RequestHeaders &headers, Lane &lane)
+	StoredObjects &stored_objects, const HostedShard &hosted_shard, NodeStorage &storage, RequestHeaders &headers,
+	Logs &logs, Lane &lane)
 	: env_(env),
 	  verify_(verify),
 	  peer_records_(peer_records),
+	  stored_objects_(stored_objects),
 	  hosted_shard_(hosted_shard),
 	  storage_(storage),
 	  request_headers_(headers),
+	  logs_(logs),
 	  lane_(lane),
 	  holders_(env, verify, peer_records, placement, hosted_shard, slots_)
 {
@@ -41,8 +44,8 @@ void Fetcher::on_run_changed(const OnDemandValues *on_demand_values)
 const FetchTable *Fetcher::find_table(LocalPlace local_place) const
 {
 	switch (local_place) {
-	case LocalPlace::weights:
-		return &weights_table_;
+	case LocalPlace::stored_objects:
+		return &stored_objects_table_;
 	case LocalPlace::logs:
 		return &headers_table_;
 	case LocalPlace::run:
@@ -72,14 +75,15 @@ size_t Fetcher::asked_name_count() const
 uint64_t Fetcher::memory_bytes() const
 {
 	const uint64_t run_bytes = run_fetch_ ? run_fetch_->table.memory_bytes() : 0;
-	return weights_table_.memory_bytes() + headers_table_.memory_bytes() + run_bytes;
+	return stored_objects_table_.memory_bytes() + headers_table_.memory_bytes() + run_bytes;
 }
 
-uint64_t Fetcher::max_memory_bytes(const Layout &layout, const GroupConfig &group_config, int tokens)
+uint64_t Fetcher::max_memory_bytes(
+	const Layout &layout, const GroupConfig &group_config, int tokens, uint64_t more_for_storage_names)
 {
 	const uint64_t kept_parity_bytes = piece_bytes;
 	const uint64_t request_bytes = max_request_bytes(group_config.n_ctx) + kept_parity_bytes;
-	const uint64_t names = max_asked_names(layout, group_config, tokens);
+	const uint64_t names = max_asked_names(layout, group_config, tokens, more_for_storage_names);
 	return FetchTable::max_memory_bytes(names, group_config.range_bytes) +
 		(uint64_t)group_config.max_requesters * request_bytes;
 }
@@ -104,19 +108,26 @@ std::string Fetcher::describe_waiting(LocalPlace local_place, uint64_t now) cons
 
 // The order matters: the run's log backfill gets the provider slots that the weights leave, and the headers leave out
 // what the run is fetching. So has_more_urgent_fetch sees what the run asked for at the previous reconcile.
-OutgoingAsks Fetcher::make_asks(const ChangeList &changes, bool should_pull_first_copy, uint64_t now)
+OutgoingAsks Fetcher::make_asks(const ChangeList &changes, const ShardPeers &shard_peers,
+	std::vector<MissingValue> &&more_for_storage, uint64_t now)
 {
-	const HostedShard &hosted_shard = hosted_shard_;
 	OutgoingAsks out;
 
-	const Priority weights_priority = pull_priority(hosted_shard, should_pull_first_copy);
-	const bool has_more_urgent_fetch = weights_priority == Priority::extra_copy && run_fetch_ &&
-		run_fetch_->table.is_fetching(Priority::background);
+	const Priority weights_priority = pull_priority(hosted_shard_, shard_peers.should_pull_first_copy());
+	const bool is_run_fetching_background = run_fetch_ && run_fetch_->table.is_fetching(Priority::background);
+	const bool has_more_urgent_fetch = weights_priority == Priority::extra_copy && is_run_fetching_background;
 	const int provider_count = std::clamp(holders_.count_nodes_to_pull_from(now), 1, env_.max_providers());
 	const WeightsToFetch weights = find_weights_to_fetch(
-		hosted_shard, weights_table_, provider_count, weights_priority, has_more_urgent_fetch);
-	weights_table_.replace_all(weights.missing_values);
-	ask_due_values(out, LocalPlace::weights, changes.changed_nodes, now);
+		hosted_shard_, stored_objects_table_, provider_count, weights_priority, has_more_urgent_fetch);
+	// What only adds a copy waits for the run, as an extra copy of weights does, and for the weights too.
+	const bool may_start_extra_copy = !is_run_fetching_background && weights.missing_values.empty();
+	std::vector<MissingValue> missing_values = weights.missing_values;
+	for (MissingValue &missing_value : more_for_storage)
+		if (missing_value.priority != Priority::extra_copy || may_start_extra_copy ||
+			stored_objects_table_.find(missing_value.name))
+			missing_values.push_back(std::move(missing_value));
+	stored_objects_table_.replace_all(missing_values);
+	ask_due_values(out, LocalPlace::stored_objects, changes.changed_nodes, now);
 
 	if (run_fetch_) {
 		update_run_missing(changes, weights.slot_count, now);
@@ -228,7 +239,7 @@ void Fetcher::probe_other_nodes(const Attempt &attempt, int32_t asked_node) cons
 {
 	// Ranges are pulled from as many nodes as are known to hold them. So every nearby candidate that is silent is
 	// asked whether it is there, not only the node the range is asked from.
-	if (is_stored_object(attempt.missing_value.name))
+	if (is_range(attempt.missing_value.name))
 		probe_nodes(attempt.out, holders_.candidates_from_own_offset(attempt.missing_value), asked_node,
 			attempt.now);
 	// The counterpart is asked too while another node is asked for the value: once it answers, the next value can
@@ -388,8 +399,13 @@ Fetcher::PieceResult Fetcher::take_piece_for(
 void Fetcher::put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes)
 {
 	switch (local_place) {
-	case LocalPlace::weights:
-		hosted_shard_.write_range(name, std::move(bytes), storage_);
+	case LocalPlace::stored_objects:
+		if (is_range(name))
+			stored_objects_.write_range(name, std::move(bytes));
+		else
+			logs_.put(LogId{ name.request, env_.layout.stage(name.shard()) }, name,
+				std::make_shared<const std::vector<char>>(std::move(bytes)), storage_,
+				StorageTier::write);
 		break;
 	case LocalPlace::logs:
 		request_headers_.put_value(name, std::move(bytes));

@@ -4,6 +4,7 @@
 #include <numeric>
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace protocol {
 
@@ -13,14 +14,15 @@ WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const Fetc
 	Priority priority, bool has_more_urgent_fetch)
 {
 	WeightsToFetch out;
-	if (!hosted_shard.pull_progress())
+	const StoredObjects::PullProgress *pull = hosted_shard.pull_progress();
+	if (!pull)
 		return out;
 	const bool is_extra = priority == Priority::extra_copy;
 	const bool may_start_range = !(is_extra && has_more_urgent_fetch);
-	for (const ValueName &range : hosted_shard.ranges_to_fetch(provider_count * HostedShard::ranges_per_provider))
+	for (const ValueName &range : hosted_shard.ranges_to_fetch(provider_count * StoredObjects::ranges_per_provider))
 		if (may_start_range || fetch_table.find(range))
 			out.missing_values.push_back(MissingValue{ .name = range, .priority = priority });
-	out.slot_count = is_extra ? 0 : std::min(provider_count, hosted_shard.pull_progress()->remaining_count());
+	out.slot_count = is_extra ? 0 : std::min(provider_count, pull->remaining_count());
 	return out;
 }
 
@@ -83,7 +85,9 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 	const uint64_t on_demand_names = std::min(max_tokens, askers) +
 		std::min(max_tokens, (uint64_t)layout.table_stages.size() * askers * chunk_tokens);
 	constexpr uint64_t input = 1, handoff_sum = 1, head_sum = 1;
-	const uint64_t logged_per_step = input + handoff_sum + max_own_allreduces + head_sum;
+	// With snapshots, a step's output is backfilled too (RequestRun::log_values_to_fetch).
+	const uint64_t output = group_config.snapshot_every > 0 ? 1 : 0;
+	const uint64_t logged_per_step = input + handoff_sum + max_own_allreduces + head_sum + output;
 	constexpr uint64_t request_itself = 1;
 	return step_names + ahead_names + on_demand_names + request_itself +
 		(uint64_t)group_config.link.max_providers() * logged_per_step;
@@ -117,7 +121,7 @@ void add_missing(const RunContext &run_context, std::vector<MissingValue> &out, 
 	BlockedSince blocked_since, int32_t likely_holder = no_node)
 {
 	const bool is_in_own_tables =
-		name.kind == ValueKind::table_rows && run_context.hosted_shard.stored_tables().contains(name.stage());
+		name.kind == ValueKind::table_rows && run_context.hosted_shard.stores_tables(name.stage());
 	if (!run_context.run.has_locally(name) && !is_in_own_tables)
 		out.push_back(MissingValue{ .name = name,
 			.likely_holder = likely_holder,

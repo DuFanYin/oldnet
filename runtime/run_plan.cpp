@@ -239,8 +239,12 @@ void PlanReader::read_stage_line(const std::string &line, std::istringstream &wo
 		read_named(words, "tables", shape.tables_bytes) &&
 		read_named(words, "history", shape.row_history_tokens) &&
 		read_named(words, "handoff", shape.handoff.own, shape.handoff.added) &&
-		read_named(words, "handed", shape.output_bytes_per_token) && read_named(words, "allreduces") &&
-		stage >= 0 && shape.row_history_tokens >= 0;
+		read_named(words, "handed", shape.output_bytes_per_token);
+	std::string next;
+	ok = ok && words >> next;
+	if (ok && next == "snapshot")
+		ok = static_cast<bool>(words >> shape.snapshot_bytes >> shape.snapshot_position_bytes >> next);
+	ok = ok && next == "allreduces" && stage >= 0 && shape.row_history_tokens >= 0;
 	while (ok && !(words >> std::ws).eof()) {
 		AllreduceBytes &allreduce = shape.allreduces.emplace_back();
 		ok = static_cast<bool>(words >> allreduce.own >> allreduce.added);

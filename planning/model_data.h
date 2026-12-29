@@ -64,6 +64,8 @@ struct ModelData {
 		// token's experts.
 		uint64_t read = 0;
 		uint64_t kv_cache = 0;   // one request's, for n_ctx positions
+		// What a snapshot has of it: at any position, and more for each position (model::saved_bytes).
+		uint64_t kv_saved = 0, kv_saved_position = 0;
 		bool attention = false;  // not recurrent: its graphs vary with how much of the KV cache they read
 		// The all-reduces that a step waits at, in order, by the bytes a token of a node's partial sum. None if
 		// P is 1: the partial sum is the value.
@@ -126,7 +128,8 @@ struct SplitEffect {
 //   step T K S V TOTALS TOTALS            (the last graph without and with the head's input) then for each layer:
 //   graphs T K S V IL TOTALS TOTALS TOTALS   (open_first, open_inner, rest)
 //
-//   ITEM: held experts read kv_cache attention load_read load_gather, then own and added of each all-reduce
+//   ITEM: held experts read kv_cache kv_saved kv_saved_position attention load_read load_gather, then own and added
+//         of each all-reduce
 //   TOTALS: kept max_kept max_scratch
 std::string model_data_text(const ModelData &data);
 // Reads such a text. Every item must be there once, after the lines that say how many there are. A line that is

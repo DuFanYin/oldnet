@@ -45,6 +45,12 @@ void Oracle::on_input_handled(int node, const NodeState &before)
 	const bool is_same_request = request == before.request;
 
 	check_one_kv_cache(node);
+	if (request && lane_record.kv_cache_step != before.lane_record.kv_cache_step) {
+		check_kv_cache_within_log(node);
+		const RequestRun *run = process_of(node).lane().run();
+		installed_snapshot_count += run && lane_record.kv_cache_step >= 0 &&
+			run->kv_cache().installed_step == lane_record.kv_cache_step;
+	}
 	if (request && is_same_request && !has_restarted)
 		check_rollback(node, before);
 	const bool computes = request && shard != no_shard && lane_record.computing_step != no_step;
@@ -70,6 +76,21 @@ void Oracle::check_one_kv_cache(int node)
 	const size_t kv_caches = cluster.nodes[(size_t)node].compute.kv_caches.size();
 	if (kv_caches > 1)
 		violated_rules.push_back(std::format("{}: {} KV caches on its compute side", at_node(node), kv_caches));
+}
+
+void Oracle::check_kv_cache_within_log(int node)
+{
+	const LaneRecord &lane_record = process_of(node).lane().record();
+	const int32_t shard = process_of(node).node_record().shard;
+	const int32_t step = lane_record.kv_cache_step;
+	if (step < 0 || shard == no_shard || violated_rules.size() > max_false_records)
+		return;
+	const LogProgress &progress = lane_record.log_progress;
+	const bool has_handoff = graph.has_handoff(cluster.env.layout.stage(shard));
+	if (progress.shared_through < step || (has_handoff && progress.partial_sums_through < step))
+		violated_rules.push_back(std::format(
+			"{}: its KV cache includes step {}, and its log is whole through step {}, its partial sums through {}",
+			at_node_on_request(node), step, progress.shared_through, progress.partial_sums_through));
 }
 
 void Oracle::check_rollback(int node, const NodeState &before)
@@ -114,16 +135,14 @@ bool Oracle::is_replayed_step(int node) const
 	const Node &process = process_of(node);
 	const RequestId &request = process.lane().request();
 	const int32_t shard = process.node_record().shard;
-	const Layout &layout = cluster.env.layout;
-	const Log *log = process.logs().find(LogId{ request, layout.stage(shard) });
-	if (!log)
-		return false;
 	const RequestSteps &steps = cluster.env.references.at(request_of(node)).steps;
 	const StorageDiff loaded = cluster.nodes[(size_t)node].storage_diff_at_load();
 	std::vector<ValueName> names = inputs_from_peers(
 		graph.step_inputs_outputs(request, steps, shard, node, loaded, process.lane().record().computing_step));
-	std::erase_if(names, [&](const ValueName &name) { return !is_logged(layout, shard, name); });
-	return !names.empty() && std::ranges::all_of(names, [&](const ValueName &name) { return log->contains(name); });
+	std::erase_if(names, [&](const ValueName &name) { return !is_logged(cluster.env.layout, shard, name); });
+	return !names.empty() && std::ranges::all_of(names, [&](const ValueName &name) {
+		return process.logs().find_log_with(name) != nullptr;
+	});
 }
 
 void Oracle::record_last_token_time(int node)
@@ -181,7 +200,7 @@ bool Oracle::is_in_any_log(int node, const ValueName &name) const
 }
 
 // The storage must have every value of this part of the stage's log, written or being written, from step `from` to the
-// step the record claims (LaneRecord::log_progress). The record claims no table rows.
+// step the record claims (LaneRecord::log_progress), in any of the request's logs. The record claims no table rows.
 void Oracle::check_log(int node, LogPart part, int32_t from)
 {
 	if (false_records.size() > max_false_records)
@@ -203,8 +222,9 @@ void Oracle::check_log(int node, LogPart part, int32_t from)
 				continue;
 			const LogPart part_of_name =
 				name.kind == ValueKind::partial_sum ? LogPart::handoff_partial_sums : LogPart::shared;
-			if (part_of_name == part && !cluster.nodes[(size_t)node].storage.any_value(log, name))
-				false_records.push_back(std::format("{} says it has {} in its log, and has not",
+			if (part_of_name == part && !cluster.nodes[(size_t)node].storage.any_value(log, name) &&
+				!is_in_any_log(node, name))
+				false_records.push_back(std::format("{} says it has {} in its logs, and has not",
 					at_node_on_request(node), name.str()));
 		}
 	}
@@ -300,7 +320,7 @@ bool Oracle::is_excused_by_failure(const Move &move, int shard) const
 // ---- every second: idle nodes
 
 // The node could begin its next step and does not: its shard is loaded, its core is free, it computes no step, and its
-// memory has the next step's input and table rows.
+// memory has the next step's input and table rows. A node that loads a snapshot is not idle.
 void Oracle::check_not_idle(int node)
 {
 	const SimulatedNode &simulated_node = cluster.nodes[(size_t)node];
@@ -310,8 +330,9 @@ void Oracle::check_not_idle(int node)
 	const Lane &lane = process_of(node).lane();
 	const LaneRecord &lane_record = lane.record();
 	const bool has_kv_cache = lane.run() && lane_record.has_request && lane_record.kv_cache_step != no_step;
-	const bool computes =
-		lane_record.computing_step != no_step || simulated_node.compute.steps.contains(lane.run_number());
+	const bool computes = lane_record.computing_step != no_step ||
+		simulated_node.compute.steps.contains(lane.run_number()) ||
+		(lane.run() && lane.run()->kv_cache().installing_step);
 	if (!has_kv_cache || computes)
 		return;
 	const uint32_t request = request_of(node);

@@ -1,6 +1,9 @@
 #include "simulator/node/storage.h"
 
 #include <algorithm>
+#include <cstring>
+#include <format>
+#include <optional>
 #include <utility>
 
 using namespace protocol;
@@ -77,6 +80,8 @@ void FakeStorage::drop_unwritten()
 	unwritten_weights.clear();
 	unwritten_tables.clear();
 	unwritten_logs.clear();
+	std::erase_if(snapshots, [](const auto &snapshot) { return !snapshot.second.is_written; });
+	arriving_snapshots.clear();
 	lost_log_version++;
 	// The deletes that the process asked for go with it: the next process finds these logs.
 	for (auto &[id, values] : dropping_logs)
@@ -92,6 +97,8 @@ void FakeStorage::wipe()
 	lost_log_version++;
 	shards.clear();
 	tables.clear();
+	snapshots.clear();
+	arriving_snapshots.clear();
 	will_fail_next_log_read_ = false;
 	unreadable_step_.reset();
 }
@@ -113,7 +120,7 @@ uint64_t FakeStorage::add_access_job(StorageTier tier, uint64_t bytes, std::func
 // ---- the requests' logs and marks
 
 // A name that is written or being written is not written again.
-void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes)
+void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes, StorageTier tier)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	if (any_value(id, name))
@@ -122,7 +129,7 @@ void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes
 	UnwrittenValue &put = unwritten_logs[id][name];
 	put.bytes = env_.log_value_pool.share(id, name, std::move(bytes));
 	put.put_at = env_.queue.now;
-	put.job_id = add_access_job(StorageTier::log, size, [this, id, name] { on_log_written(id, name); });
+	put.job_id = add_access_job(tier, size, [this, id, name] { on_log_written(id, name); });
 }
 
 void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
@@ -243,26 +250,117 @@ void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	add_access_job(StorageTier::others, bytes, [this, range, bytes] {
-		const bool is_held = holds(range);
-		std::vector<char> data(
-			is_held ? bytes : 0, (char)(range.stage_or_shard * 31 + range.step + (int)range.kind));
+		const bool is_held = is_snapshot(range) ? snapshots.contains(stored_object_name(range)) : holds(range);
+		std::vector<char> data = is_held && is_snapshot(range)
+			? make_snapshot_range(range, bytes)
+			: std::vector<char>(is_held ? bytes : 0,
+				  (char)(range.stage_or_shard * 31 + range.step + (int)range.kind));
 		device_.give_answer([this, range, is_held, data = std::move(data)]() mutable {
 			device_.node->input(device_.local_time(), RangeRead(range, is_held, std::move(data)));
 		});
 	});
 }
 
-void FakeStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data)
+void FakeStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data, uint64_t pull)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	add_access_job(StorageTier::write, data.size(), [this, range] {
-		device_.give_answer([this, range] { device_.node->input(device_.local_time(), RangeWritten(range)); });
+	if (is_snapshot(range))
+		take_snapshot_range(range, data);
+	add_access_job(StorageTier::write, data.size(), [this, range, pull] {
+		device_.give_answer(
+			[this, range, pull] { device_.node->input(device_.local_time(), RangeWritten(range, pull)); });
 	});
+}
+
+// ---- the snapshots
+
+static char snapshot_filler(uint64_t hash, int32_t range)
+{
+	return (char)((hash >> 8 * (range % 8)) + (uint64_t)range);
+}
+
+std::vector<char> FakeStorage::make_snapshot_range(const ValueName &range, size_t bytes) const
+{
+	const FakeSnapshot &snapshot = snapshots.at(stored_object_name(range));
+	std::vector<char> data(bytes, snapshot_filler(snapshot.hash, range.range()));
+	if (range.range() == 0 && bytes >= sizeof snapshot.hash + sizeof snapshot.position_count) {
+		memcpy(data.data(), &snapshot.hash, sizeof snapshot.hash);
+		memcpy(data.data() + sizeof snapshot.hash, &snapshot.position_count, sizeof snapshot.position_count);
+	}
+	return data;
+}
+
+void FakeStorage::take_snapshot_range(const ValueName &range, const std::vector<char> &data)
+{
+	ArrivingSnapshot &arriving = arriving_snapshots[stored_object_name(range)];
+	FakeSnapshot &snapshot = arriving.snapshot;
+	if (range.range() == 0 && data.size() >= sizeof snapshot.hash + sizeof snapshot.position_count) {
+		memcpy(&snapshot.hash, data.data(), sizeof snapshot.hash);
+		memcpy(&snapshot.position_count, data.data() + sizeof snapshot.hash, sizeof snapshot.position_count);
+	}
+	if (!data.empty())
+		arriving.fillers[range.range()] = data.back();
+}
+
+std::optional<FakeStorage::FakeSnapshot> FakeStorage::fetched_snapshot(
+	const ValueName &object, const ArrivingSnapshot &arriving) const
+{
+	if (!arriving.fillers.contains(0))
+		return std::nullopt;
+	FakeSnapshot fetched = arriving.snapshot;
+	fetched.bytes = env_.graph.snapshot_bytes(object.shard(), fetched.position_count);
+	const int32_t range_count = env_.graph.config.count_ranges(fetched.bytes);
+	for (int32_t range = 0; range < range_count; range++) {
+		const auto filler = arriving.fillers.find(range);
+		if (filler == arriving.fillers.end() || filler->second != snapshot_filler(fetched.hash, range))
+			return std::nullopt;
+	}
+	return fetched;
+}
+
+std::vector<StoredSnapshot> FakeStorage::stored_snapshots() const
+{
+	std::vector<StoredSnapshot> stored;
+	for (const auto &[name, snapshot] : snapshots)
+		if (snapshot.is_written)
+			stored.push_back(StoredSnapshot{ .snapshot = name, .bytes = snapshot.bytes });
+	return stored;
+}
+
+void FakeStorage::drop_object(const ValueName &object)
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	snapshots.erase(object);
+}
+
+// Of weights and tables no range is kept (write_range).
+void FakeStorage::drop_written_ranges(const ValueName &object)
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	arriving_snapshots.erase(object);
 }
 
 void FakeStorage::record_object_stored(const ValueName &object)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
+	if (is_snapshot(object)) {
+		const auto arriving = arriving_snapshots.extract(object);
+		std::optional<FakeSnapshot> fetched =
+			arriving ? fetched_snapshot(object, arriving.mapped()) : std::nullopt;
+		if (!fetched) {
+			env_.record.record_failed_check(device_.name(),
+				std::format("the snapshot {} said to be whole without every range of it written",
+					object.str()));
+			return;
+		}
+		fetched->is_written = false;
+		snapshots.try_emplace(object, *fetched);  // one that the compute side saved meanwhile is the same
+		add_access_job(StorageTier::write, 0, [this, object] {
+			if (const auto held = snapshots.find(object); held != snapshots.end())
+				held->second.is_written = true;
+		});
+		return;
+	}
 	const bool is_shard = object.kind == ValueKind::weights;
 	std::set<int> &stored = is_shard ? shards : tables;
 	std::set<int> &unwritten = is_shard ? unwritten_weights : unwritten_tables;

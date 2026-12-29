@@ -30,8 +30,8 @@ import statistics as st
 import sys
 from multiprocessing import Pool
 
-from . import facts, link, replay, shard_lost, token_time
-from .churn_drawn import HOUR, TOKENS, drawn, snapshot_s
+from . import facts, link, replay, shard_lost, snapshot_cost, token_time
+from .churn_drawn import HOUR, TOKENS, drawn, installed_s
 
 MINUTE = 60
 PULL_S = 8.0  # what the pulls add to a stop on average where nodes to spare are few: of the runs drawn
@@ -93,15 +93,18 @@ def pace_of(k, X, A, B, token_s, n, redone_s, back_s):
 
 
 def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
-    """pace_of the protocol as it is, the log replayed a step at a time. snapshot: had whoever comes on a shard a
-    snapshot of its KV cache every so many steps, it would replay half as many on average, however long the request"""
+    """pace_of the protocol, the log replayed a step at a time. snapshot: with a snapshot of the KV cache every so many
+    steps. Whoever comes on a shard installs the latest that has come to its storage: it replays half as many steps on
+    average, and those that the copies' way takes, however long the request. A token is slower by the upkeep
+    (snapshot_cost)"""
     t_r, R = replay.mean_step_s(), link.load_s()
-    replayed_s = lambda p: (snapshot / 2 + snapshot_s() / t_r if snapshot and p > snapshot else p) * t_r
+    way = snapshot_cost.upkeep(facts.SHARDS_PER_NODE, snapshot, n)[1] if snapshot else 0  # of an interval
+    from_snapshot_s = installed_s() + (0.5 + way) * snapshot * t_r
+    replayed_s = lambda p: from_snapshot_s if snapshot and p > snapshot else p * t_r
     back_s = lambda p, t: (R + replayed_s(p)) / (1 - t_r / t)
     *rest, pace = pace_of(k, X, A, B, token_s, n, replayed_s, back_s)
     if snapshot:
-        t = among(k, X, A, B, token_s)
-        pace *= t / (t + snapshot_s() / snapshot)
+        pace /= 1 + snapshot_cost.slower_over(facts.SHARDS_PER_NODE, snapshot, n)
     return *rest, pace
 
 

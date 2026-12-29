@@ -20,7 +20,7 @@ Yith builds on that:
 - **Values are kept, so no node steps back.** Each node logs what its steps took and produced until the request ends. A node that lost its state, or that takes over a shard, replays from the logs. No other node computes anything again.
 - **No node decides for another.** Every node keeps a roster of who is on which shard and what each storage holds, passed on by gossip. A shard left with no node is filled by a spare one, and each node works out for itself, from its own roster, whether it is the one to go. Nodes that work it out differently for a while cause extra moves and nothing worse.
 - **Values are pulled by name.** A node asks whoever may hold what it lacks, and asks another when one does not deliver. There are no sessions, sequence numbers or acknowledgements, because a value is the same whoever sends it and a value that arrives twice is stored once.
-- **Three optimizations, each with a switch.** With all of them off, every request still completes with the same tokens.
+- **Three optimizations, each with a switch, and snapshots of the KV cache, which the group sets.** With all of them off, every request still completes with the same tokens.
 
 [`protocol/README.md`](protocol/README.md) describes the rules as the code has them.
 
@@ -44,7 +44,7 @@ It does not cover several requests computed at once (requests wait their turn), 
 
 The model is about a hundred times a node's memory, and no node holds one layer. The node is sized after a small single-board computer, but no such board was used: every node is an emulated process.
 
-What this instance shows so far. The measurements were made on 2026-12-28 on a program that is still being changed, and will be made again on the final one.
+What this instance shows so far. The measurements were made on 2026-12-28, with no snapshots of the KV cache taken, on a program that is still being changed, and will be made again on the final one.
 
 - **How much may be destroyed** (computed exactly, `survival-odds`). Of 1600 nodes, 320 serve the model and 1280 are spare. With 1200 destroyed at random, the survivors can still serve every shard with probability 99.97%; with 800 destroyed, they cannot about once in 44 billion times. At 99% odds up to 1280 may be destroyed, 80.0%, which leaves one node a shard. For comparison, a scheme that needs a majority among each shard's five nodes would allow 24, 1.5%.
 - **What the protocol costs** (simulation). A token takes about 6.5 s at every size from 320 to 1600 nodes, against about 5.6 s for the same cut with a protocol that costs nothing (computed, `formulas/ideal_time.py`). Most of a token's time is the network's delay from stage to stage.
@@ -69,7 +69,7 @@ The protocol's code does no input or output and reads no clock, so the simulator
 - **One instance.** One model, one kind of node, one layout. Another shape was tried in simulation only.
 - **The same bits everywhere.** Processors that compute different bits are not supported.
 - **Fixed membership.** Destroyed nodes are not replaced and lost copies are not made again.
-- **Long requests.** A node that takes over a shard replays the request from its start, so a shard lost late pauses a long request for minutes. Snapshots are not built.
+- **Long requests.** A shard that loses all its nodes pauses the request until another node has replayed the steps since the last snapshot of its KV cache: 128 at the most, twice as many where the latest had not been copied yet. A stage that loses all its nodes is computed again from the request's start.
 - **Every node knows every node.** The roster and the liveness that nodes pass on grow with the number of nodes.
 
 ## Layout

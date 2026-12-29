@@ -14,7 +14,10 @@ using namespace protocol;
 namespace {
 
 struct Storage : tests::NullStorage {  // a storage that ignores everything
-	void append_log(const LogId &, const ValueName &, std::shared_ptr<const std::vector<char>>) override {}
+	void append_log(
+		const LogId &, const ValueName &, std::shared_ptr<const std::vector<char>>, StorageTier) override
+	{
+	}
 	void drop_log(const LogId &) override {}
 	void write_mark(const RequestMark &) override {}
 	void read_log(const LogId &, const ValueName &, bool) override {}

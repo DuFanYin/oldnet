@@ -7,7 +7,7 @@ import heapq
 import math
 import random
 
-from . import facts, link, recovery, replay, snapshot
+from . import facts, link, recovery, replay, snapshot, snapshot_cost
 
 HOUR = 3600
 TOKENS = 2048
@@ -17,8 +17,14 @@ GIVEN_UP = 6  # a request not done in so many times what it takes with nobody go
 
 @facts.cached
 def snapshot_s():
-    """a snapshot got of another node, as much for one more taken"""
+    """a KV cache got of another node"""
     return link.value_s(snapshot.max_bytes(TOKENS))
+
+
+@facts.cached
+def installed_s():
+    """a snapshot in the own storage installed"""
+    return snapshot_cost.install_s(snapshot.max_bytes(TOKENS))
 
 
 def schedule(nodes, A, B, horizon, rng, start=0.0, steady=False):
@@ -189,7 +195,7 @@ class Run:
     def computes(self, n, at):
         """n's weights in at `at`: it replays from there, the request going on or not"""
         if self.snapshot and self.step >= self.snapshot:
-            at += snapshot_s()
+            at += installed_s()
         self.weights[n] = at
         self.push(max(at, self.now), self.replays, n, self.version[n])
 

@@ -476,7 +476,7 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 {
 	OneProvider fixture(make_config(GroupConfig{}.range_bytes, 0, 0.5));
 	fixture.start_run();
-	fixture.hosted_shard.restore({}, { 0, 1 });
+	fixture.stored_objects.restore({}, { 0, 1 });
 	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
 	const Env &env = fixture.env;
 	const int32_t max_run_asks = (int32_t)KeptAskProvider::max_count(env.layout, env.config);
@@ -551,7 +551,7 @@ TEST(kept_ask_provider_an_ask_is_kept_in_one_table_only)
 {
 	OneProvider fixture;
 	fixture.start_run();
-	fixture.hosted_shard.restore({}, { 0 });
+	fixture.stored_objects.restore({}, { 0 });
 	const ValueName rows = table_rows_name(fixture.request, 0, 1);  // of the first token generated
 	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
 	CHECK(fixture.receive_ask(1, rows).is_ask_kept && !stored_asks.find(rows, 1) &&
@@ -576,7 +576,7 @@ TEST(kept_ask_provider_a_refresh_extends_all_asks_of_its_sender)
 {
 	OneProvider fixture;
 	fixture.start_run();
-	fixture.hosted_shard.restore({}, { 0 });
+	fixture.stored_objects.restore({}, { 0 });
 	const ValueName first = stage_output_name(fixture.request, 0, 3),
 			second = stage_output_name(fixture.request, 0, 4),
 			third = stage_output_name(fixture.request, 0, 5),

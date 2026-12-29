@@ -18,43 +18,46 @@
 #include "protocol/serving/on_demand_values.h"
 #include "protocol/serving/request_headers.h"
 #include "protocol/serving/run_values.h"
+#include "protocol/serving/stored_objects.h"
 
 namespace protocol {
 
 // The parts of a node that hold values. Each provides its values to other nodes, and has a FetchTable of its own for
 // what it lacks (Fetcher).
 enum class LocalPlace : uint8_t {
-	weights,  // the ranges of weights and tables in its storage
-	logs,     // the requests' logs and headers in its storage
-	run,      // the values of the lane's run: held in memory, produced on demand, or table rows read by its tokens
+	// the ranges in its storage; its table has all that the node pulls into its storage with no step waiting
+	stored_objects,
+	logs,  // the requests' logs and headers in its storage
+	run,   // the values of the lane's run: held in memory, produced on demand, or table rows read by its tokens
 };
-constexpr std::array all_local_places{ LocalPlace::weights, LocalPlace::logs, LocalPlace::run };
+constexpr std::array all_local_places{ LocalPlace::stored_objects, LocalPlace::logs, LocalPlace::run };
 constexpr size_t local_place_count = all_local_places.size();
 
-// Whether the local place takes a piece of this value or an answer about it, if it asked for it. weights: a value of no
-// request. logs: a request or a token that the stored headers lack. run: a value of the lane's request that neither the
-// run nor the stored headers have.
+// Whether the local place takes a piece of this value or an answer about it, if it asked for it. stored_objects: a
+// range (is_range), or a partial sum of the handoff, which it pulls with a snapshot. logs: a request or a token that
+// the stored headers lack. run: a value of the lane's request that neither the run nor the stored headers have.
 bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, const RequestHeaders &headers);
 
 class LocalValues {
 public:
 	// changes: the node's change list, which gets the name of each value read from storage for others.
 	LocalValues(const Env &env, const Lane &lane, RequestHeaders &headers, Logs &logs,
-		const HostedShard &hosted_shard, NodeStorage &storage, ChangeList &changes);
+		const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage,
+		ChangeList &changes);
 	// The lane's run was replaced (nullptr: it ended).
 	void on_run_changed(OnDemandValues *on_demand_values) { on_demand_values_ = on_demand_values; }
 
-	// The local place to ask for a name (nullopt: none has the value or will have it). Weights and tables have a
-	// store of their own. For a value of a request, in this order: the run, if it has the value or can have it
-	// read; the logs, if the value is in storage or already read from it; the run, if the lane computes this
-	// request.
+	// The local place to ask for a name (nullopt: none has the value or will have it). Weights, tables and
+	// snapshots have a store of their own. For a value of a request, in this order: the run, if it has the value or
+	// can have it read; the logs, if the value is in storage or already read from it; the run, if the lane computes
+	// this request.
 	std::optional<LocalPlace> find_local_place(const ValueName &name) const;
 	// The value's bytes, shared with its pieces on the uplink (nullptr: they are not in memory). Of what was read
 	// from storage, only what was read for this priority.
 	SharedBytes find_bytes(LocalPlace local_place, const ValueName &name, Priority priority) const;
-	// Whether the value can be read from storage when asked for. weights: the storage holds the whole object. logs:
-	// the value, or for a slice the whole value, was given to the storage, written or not. run: the value is table
-	// rows, the storage holds the tables, and the tokens of the rows are here.
+	// Whether the value can be read from storage when asked for. stored_objects: the storage holds the whole
+	// object. logs: the value, or for a slice the whole value, was given to the storage, written or not. run: the
+	// value is table rows, the storage holds the tables, and the tokens of the rows are here.
 	bool is_in_storage(LocalPlace local_place, const ValueName &name) const;
 	// Whether the run produces the value once it is asked for, so that this node can answer that it holds it. This
 	// is so for the head's partial sum of this node's shard and of the lane's request, with the weights loaded.
@@ -81,15 +84,15 @@ public:
 	void record_provided(
 		LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
 	// Queues the table rows asked for whose last token has come, drops what was read and is not needed any more,
-	// then starts the queued reads: of the logs' values and the table rows first, then of the weights.
+	// then starts the queued reads: of the logs' values and the table rows first, then of the ranges.
 	void start_reads(uint64_t now);
 	// The storage finished a read. ok is false: it could not read the value.
-	void finish_weights_read(const ValueName &range, bool ok, std::vector<char> &&data, uint64_t now);
+	void finish_range_read(const ValueName &range, bool ok, std::vector<char> &&data, uint64_t now);
 	void finish_log_read(const ValueName &name, bool ok, std::vector<char> &&data, uint64_t now);
 	void finish_rows_read(const ValueName &rows, std::vector<char> &&data, uint64_t now);
 
 	// What is held in memory for others.
-	uint64_t memory_bytes() const { return weight_reads_.memory_bytes() + log_reads_.memory_bytes(); }
+	uint64_t memory_bytes() const { return range_reads_.memory_bytes() + log_reads_.memory_bytes(); }
 	// Memory budget (max_memory_bytes) of what is read for others. A slice cut from such a value is not counted
 	// here: it lives only while its pieces are on the uplink, and is counted there
 	// (Uplink::max_queue_bytes_per_asker).
@@ -98,16 +101,17 @@ public:
 private:
 	SharedBytes find_run_bytes(const ValueName &name) const;
 	SharedBytes find_log_bytes(const ValueName &name, Priority priority) const;
-	bool start_weights_read(const ValueName &range);  // false: it is not in storage
+	bool start_range_read(const ValueName &range);  // false: it is not in storage
 
 	const Env &env_;
 	const Lane &lane_;
 	RequestHeaders &request_headers_;  // used to read stored requests and tokens
 	Logs &logs_;
 	const HostedShard &hosted_shard_;
+	const StoredObjects &stored_objects_;
 	NodeStorage &storage_;
 	OnDemandValues *on_demand_values_ = nullptr;  // nullptr: no run
-	ReadsForPeers weight_reads_;                  // ranges of weights and tables
+	ReadsForPeers range_reads_;                   // ranges of weights, tables and snapshots
 	ReadsForPeers log_reads_;                     // values of logs and headers, each whole, and table rows
 };
 

@@ -61,7 +61,7 @@ TEST(storage_keeps_the_logged_values_it_has_written_until_a_wipe)
 	const ValueName &output = driven.output;
 	CHECK_EQ(driven.node.device.spec.storage.rate_mbs, 20);
 	CHECK_EQ(driven.node.device.spec.storage.latency_ms, 0.5);
-	storage.append_log(log, output, value(100000, 'a'));
+	storage.append_log(log, output, value(100000, 'a'), StorageTier::log);
 	CHECK(!storage.written_value(log, output));
 	CHECK(storage.any_value(log, output));
 	CHECK_EQ(*storage.any_value(log, output), std::vector<char>(100000, 'a'));
@@ -74,8 +74,8 @@ TEST(storage_keeps_the_logged_values_it_has_written_until_a_wipe)
 	CHECK_EQ(storage.written_value(log, output)->size(), 100000);
 
 	// A name that is written is not written again. The sum is not written yet when the process goes.
-	storage.append_log(log, output, value(100000, 'x'));
-	storage.append_log(log, driven.sum, value(10, 'b'));
+	storage.append_log(log, output, value(100000, 'x'), StorageTier::log);
+	storage.append_log(log, driven.sum, value(10, 'b'), StorageTier::log);
 	driven.node.power_off();
 	driven.wait(s_to_ns(1));
 	CHECK(driven.holds({ output }));
@@ -91,7 +91,7 @@ TEST(storage_has_a_dropped_log_again_if_the_process_goes_before_the_delete)
 {
 	DrivenStorage driven;
 	FakeStorage &storage = driven.storage;
-	storage.append_log(driven.log, driven.output, value(100000, 'a'));
+	storage.append_log(driven.log, driven.output, value(100000, 'a'), StorageTier::log);
 	driven.wait(s_to_ns(1));
 	CHECK(driven.holds({ driven.output }));
 	storage.drop_log(driven.log);
@@ -116,7 +116,7 @@ TEST(storage_writes_and_deletes_a_log_while_a_shard_loads)
 	FakeStorage &storage = driven.storage;
 	driven.node.power_off();
 	driven.node.start();
-	storage.append_log(driven.log, driven.sum, value(10, 'b'));
+	storage.append_log(driven.log, driven.sum, value(10, 'b'), StorageTier::log);
 	driven.wait(ms_to_ns(30));
 	CHECK(driven.holds({ driven.sum }));
 	storage.drop_log(driven.log);
@@ -136,7 +136,7 @@ TEST(storage_keeps_the_last_written_mark_of_each_requester)
 	const RequestId &request = driven.request;
 	const RequestId other_request{ 78, 4 };
 	// 5.5 ms; then 0.5 ms a mark.
-	storage.append_log(header_log_id(request), request_name(request), value(100000, 'r'));
+	storage.append_log(header_log_id(request), request_name(request), value(100000, 'r'), StorageTier::log);
 	storage.write_mark({ request, 0, 4 });
 	storage.write_mark({ other_request, 0, 0 });
 	driven.wait(5600000);
@@ -170,10 +170,10 @@ TEST(storage_writes_logged_values_before_weights)
 	FakeStorage &storage = driven.storage;
 	const auto is_output_written = [&] { return storage.written_value(driven.log, driven.output) != nullptr; };
 	for (int32_t range = 0; range < 4; range++)
-		storage.write_range(weights_name(1, range), 0, std::vector<char>(1 << 20));
+		storage.write_range(weights_name(1, range), 0, std::vector<char>(1 << 20), 0);
 	driven.wait(ms_to_ns(1));
 	const uint64_t put_at = cluster.env.queue.now;
-	storage.append_log(driven.log, driven.output, value(1000, 'a'));
+	storage.append_log(driven.log, driven.output, value(1000, 'a'), StorageTier::log);
 	storage.write_mark({ driven.request, 0, 1 });
 	cluster.run_until(put_at + ms_to_ns(60), is_output_written);
 	CHECK(is_output_written());
@@ -323,7 +323,7 @@ TEST(storage_has_the_speed_of_its_own_device)
 		return sim->nodes[(size_t)node].storage.written_value(id, output) != nullptr;
 	};
 	for (int node : { 0, 1 })
-		sim->nodes[(size_t)node].storage.append_log(id, output, value(100000, 'a'));
+		sim->nodes[(size_t)node].storage.append_log(id, output, value(100000, 'a'), StorageTier::log);
 	sim->run_until(sim->env.queue.now + 5600000);
 	CHECK(held(0));
 	CHECK(!held(1));
@@ -343,4 +343,37 @@ TEST(storage_shares_logged_values_of_the_same_bytes)
 	CHECK_EQ(logged.share(id, output, value(10, 'a')), first);
 	CHECK_EQ(logged.share(id, output, other), other);
 	CHECK_EQ((*first)[0], 'a');
+}
+
+// A fetched snapshot is whole with every range of it written, each of that snapshot. If the node says that one is whole
+// and a range is missing, the storage tells, and does not hold it.
+TEST(storage_tells_a_snapshot_said_to_be_whole_with_a_range_missing)
+{
+	DrivenStorage driven;
+	FakeStorage &storage = driven.storage;
+	const Graph &graph = driven.cluster->env.graph;
+	const std::vector<std::string> &failed_checks = driven.cluster->env.record.failed_checks;
+	const ValueName held = snapshot_name(driven.request, 0, 3, 0), fetched = snapshot_name(driven.request, 0, 7, 0);
+	const FakeStorage::FakeSnapshot snapshot{ .bytes = graph.snapshot_bytes(0, 400),
+		.position_count = 400,
+		.hash = 0x1234567890abcdef };
+	const uint64_t range_bytes = graph.config.range_bytes;
+	const int32_t range_count = graph.config.count_ranges(snapshot.bytes);
+	CHECK(range_count >= 2);
+	storage.snapshots[held] = snapshot;
+	const auto fetch = [&](int32_t range) {  // the range as a node that holds the snapshot gives it
+		const uint64_t offset = (uint64_t)range * range_bytes;
+		storage.write_range(range_name(fetched, range), offset,
+			storage.make_snapshot_range(range_name(held, range), std::min(range_bytes, snapshot.bytes - offset)),
+			1);
+	};
+	fetch(0);
+	storage.record_object_stored(fetched);
+	CHECK(failed_checks.size() == 1 && !storage.snapshots.contains(fetched));
+	for (int32_t range = 0; range < range_count; range++)
+		fetch(range);
+	storage.record_object_stored(fetched);
+	CHECK(failed_checks.size() == 1 && storage.snapshots.contains(fetched));
+	const FakeStorage::FakeSnapshot &got = storage.snapshots.at(fetched);
+	CHECK(got.bytes == snapshot.bytes && got.position_count == 400 && got.hash == snapshot.hash);
 }

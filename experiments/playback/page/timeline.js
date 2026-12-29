@@ -280,6 +280,7 @@ const Timeline = (() => {
           if (this.computing[n] || this.shard[n] < 0) break;
           this.computing[n] = 1; this.working[Math.floor(this.shard[n] / P)]++;
           break;
+        case 'installed':
         case 'step_done': {
           this.rest(n, e.t);
           this.through[n] = e.step; this.throughAt[n] = e.t;

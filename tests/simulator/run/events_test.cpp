@@ -90,7 +90,8 @@ TEST(events_match_the_counts_when_a_shard_is_lost)
 	// After the run each node that is left says what it still holds: nothing.
 	CHECK(ran.last_line(0, "counts held").ends_with(" held_requests=0 held_kv_caches=0"),
 		ran.last_line(0, "counts held"));
-	CHECK(ran.last_line(0, "counts storage").ends_with(" stored_log_bytes=0"), ran.last_line(0, "counts storage"));
+	CHECK(ran.last_line(0, "counts storage").ends_with(" stored_snapshots_bytes=0 stored_log_bytes=0"),
+		ran.last_line(0, "counts storage"));
 	// ... and no other count, which would be of a time that the record does not have.
 	CHECK_EQ(ran.count("counts held", "node 0"), ran.count("counts steps", "node 0") + 1);
 	CHECK_EQ(ran.count("counts storage", "node 0"), ran.count("counts steps", "node 0") + 1);

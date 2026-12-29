@@ -188,6 +188,10 @@ void FakeCompute::drop_kv_cache(uint32_t run_number)
 		maybe_answer_dropped_step(step->second);
 	kv_caches.erase(run_number);
 	steps.erase(run_number);
+	if (const auto load = kv_cache_loads.find(run_number); load != kv_cache_loads.end()) {
+		device_.cancel_storage_job(load->second.storage_job);
+		kv_cache_loads.erase(load);
+	}
 }
 
 void FakeCompute::end_run(uint32_t run_number)
@@ -207,6 +211,9 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	kv_caches.clear();
 	steps.clear();
 	heads.clear();
+	for (const auto &[run_number, load] : kv_cache_loads)
+		device_.cancel_storage_job(load.storage_job);
+	kv_cache_loads.clear();
 	is_loading = true;
 	is_loaded = false;
 	shard = loaded_shard;
@@ -238,6 +245,83 @@ void FakeCompute::on_load_end(uint64_t number, int loaded_shard, uint32_t epoch)
 	schedule();
 	device_.give_compute_answer_later([this, epoch, has_weights](Node &node) {
 		node.input(device_.local_time(), ShardLoaded(epoch, has_weights));
+	});
+}
+
+// ---- snapshots of its KV caches
+
+uint64_t FakeCompute::copy_ns(uint64_t bytes) const
+{
+	return (uint64_t)(2 * (double)bytes / env_.config.model.snapshot_copy_gb_s);
+}
+
+void FakeCompute::save_kv_cache(uint32_t run_number, const ValueName &snapshot, uint64_t bytes)
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	const auto kv_cache = kv_caches.find(run_number);
+	if (kv_cache == kv_caches.end() || steps.count(run_number)) {
+		env_.record.record_failed_check(device_.name(),
+			std::format("the snapshot {} asked of the compute side {}", snapshot.str(),
+				steps.count(run_number) ? "while a step is being computed" : "without a KV cache"));
+		return;
+	}
+	if (is_saving_snapshot)
+		return;
+	is_saving_snapshot = true;
+	const FakeStorage::FakeSnapshot saved{
+		.bytes = bytes, .position_count = kv_cache->second.position_count, .hash = kv_cache->second.hash
+	};
+	copy_ns_due += copy_ns(bytes);
+	device_.add_storage_job(StorageTier::write,
+		[this, bytes] { return device_.spec.storage.duration_ns(1, bytes); }, [this, snapshot, saved] {
+		is_saving_snapshot = false;
+		storage_.snapshots[snapshot] = saved;
+		device_.give_compute_answer_later([this, snapshot, bytes = saved.bytes](Node &node) {
+			node.input(device_.local_time(), SnapshotSaved(snapshot, bytes));
+		});
+	});
+}
+
+void FakeCompute::load_kv_cache(const RunId &run, uint32_t kv_cache_version, const ValueName &snapshot)
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	if (is_loading || !is_loaded || steps.count(run.number))
+		env_.record.record_failed_check(device_.name(),
+			std::format("the snapshot {} to be loaded {}", snapshot.str(),
+				steps.count(run.number) ? "while a step is being computed"
+							: "without its shard loaded"));
+	const Ticket ticket{ .load_epoch = load_epoch,
+		.run_number = run.number,
+		.kv_cache_version = kv_cache_version,
+		.step = snapshot.step };
+	const uint64_t number = ++serial_;
+	const auto read_ns = [this, snapshot] {
+		const auto held = storage_.snapshots.find(snapshot);
+		return device_.spec.storage.duration_ns(1, held != storage_.snapshots.end() ? held->second.bytes : 0);
+	};
+	const uint64_t storage_job = device_.add_storage_job(StorageTier::others, read_ns,
+		[this, run, ticket, snapshot, number] { on_kv_cache_read(run, ticket, snapshot, number); });
+	kv_cache_loads[run.number] = KvCacheLoad{ number, storage_job };
+}
+
+void FakeCompute::on_kv_cache_read(const RunId &run, const Ticket &ticket, const ValueName &snapshot, uint64_t number)
+{
+	const auto load = kv_cache_loads.find(run.number);
+	// The KV cache was dropped during the read's last turn, or the shard loaded again.
+	if (load == kv_cache_loads.end() || load->second.number != number)
+		return;
+	kv_cache_loads.erase(load);
+	const auto held = storage_.snapshots.find(snapshot);
+	const bool ok = held != storage_.snapshots.end() && snapshot.shard() == shard;
+	if (ok) {
+		kv_caches[run.number] = FakeKvCache{
+			.position_count = held->second.position_count, .hash = held->second.hash, .request = run.request
+		};
+		copy_ns_due += copy_ns(held->second.bytes);
+		check_kv_cache(env_.number_in_run(run.request), snapshot.step, held->second.hash);
+	}
+	device_.give_compute_answer_later([this, ticket, snapshot, ok](Node &node) {
+		node.input(device_.local_time(), KvCacheLoaded(ticket, snapshot, ok));
 	});
 }
 
@@ -321,7 +405,7 @@ void FakeCompute::begin_stretch(FakeStep &step)
 	running_step = step.job.step;
 	stretch_number = ++serial_;
 	running_since = env_.queue.now;
-	running_ns = stretch_ns(step);
+	running_ns = stretch_ns(step) + std::exchange(copy_ns_due, 0);
 	step.remaining_ns.reset();
 	device_.core.begin_low_work(running_since);
 	end_stretch_at(device_.core.low_work_ends_at(running_since, running_ns));

@@ -38,6 +38,7 @@ struct RunPlan {
 	// stage <g> weights <bytes> tables <bytes> history <tokens> handoff <own> <added> handed <bytes> allreduces
 	// [<own> <added>]..: the model's shape at stage g (StageShape; all 0). It follows from the model, which a
 	// requester does not open (budget_lines).
+	// With snapshots, `snapshot <bytes> <bytes a position>` comes before `allreduces`.
 	protocol::ModelShape shape;
 	// vocab <n>: how many tokens the model has, numbered from 0 (0: the plan does not say)
 	int n_vocab = 0;

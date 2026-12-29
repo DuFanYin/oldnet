@@ -118,7 +118,7 @@ ValueName Reader::name()
 	name.stage_or_shard = get<int32_t>();
 	name.step = get<int32_t>();
 	name.slice = get<int16_t>();
-	if (name.kind < ValueKind::request || name.kind > ValueKind::tables)
+	if (name.kind < ValueKind::request || name.kind > ValueKind::snapshot)
 		ok = false;
 	return name;
 }
@@ -710,6 +710,14 @@ uint32_t make_group_id(const Layout &layout, const GroupConfig &group_config, co
 		digest.add_number((uint64_t)stage_shape.row_history_tokens);
 		digest.add_number(stage_shape.weights_bytes);
 		digest.add_number(stage_shape.tables_bytes);
+	}
+	// What only a group that takes snapshots goes by.
+	if (group_config.snapshot_every > 0) {
+		digest.add_number((uint64_t)group_config.snapshot_every);
+		for (const ModelShape::StageShape &stage_shape : group_config.model.stages) {
+			digest.add_number(stage_shape.snapshot_bytes);
+			digest.add_number(stage_shape.snapshot_position_bytes);
+		}
 	}
 	return (uint32_t)(digest.value ^ digest.value >> 32);
 }

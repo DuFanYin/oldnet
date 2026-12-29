@@ -77,7 +77,7 @@ std::optional<StepJob> RequestRun::make_step_job(int32_t step, const StepInputsO
 std::optional<int32_t> RequestRun::next_step_to_start() const
 {
 	const KvCacheState &kv_cache = kv_cache_;
-	if (kv_cache.step || kv_cache.last_step == no_step || !hosted_shard_.is_loaded())
+	if (kv_cache.step || kv_cache.installing_step || kv_cache.last_step == no_step || !hosted_shard_.is_loaded())
 		return std::nullopt;
 	const int32_t step = kv_cache.last_step + 1;
 	return step < loaded_request()->steps.step_count() ? std::optional(step) : std::nullopt;
@@ -260,6 +260,55 @@ void RequestRun::on_step_done(int32_t step, StepResult &&result)
 	kv_cache_.step.reset();
 	if (result.has_token && result.token != no_token)
 		put_value(token_name(id_.request, step), encode_token(result.token));
+}
+
+// ---- snapshots of the KV cache
+
+int32_t RequestRun::install_target() const
+{
+	const int32_t shard = hosted_shard_.current_shard();
+	const std::vector<int32_t> held_steps = stored_objects_.held_snapshot_steps(id_.request, shard);
+	const int32_t step = std::max(
+		held_steps.empty() ? no_step : held_steps.back(), stored_objects_.pulled_snapshot_step(id_.request, shard));
+	return step > kv_cache_.last_step ? step : no_step;
+}
+
+bool RequestRun::install_snapshot()
+{
+	KvCacheState &kv_cache = kv_cache_;
+	if (kv_cache.step)
+		return false;
+	const int32_t shard = hosted_shard_.current_shard();
+	std::vector<int32_t> steps = stored_objects_.held_snapshot_steps(id_.request, shard);
+	// The last stage alone yields tokens. A node of it that goes on from a snapshot yields none of the steps up to
+	// there, so its header must have them.
+	const bool yields_tokens = stage() == env_.graph.last_stage();
+	const int32_t first_missing_token_step = request_headers_.first_missing_token_step(id_.request).value_or(0);
+	std::erase_if(steps, [&](int32_t step) {
+		return step <= kv_cache.last_step || (yields_tokens && step >= first_missing_token_step);
+	});
+	if (steps.empty())
+		return false;
+	const LogProgress progress = log_progress();
+	const bool has_handoff = env_.graph.has_handoff(stage());
+	const auto is_log_whole_through = [&](int32_t step) {
+		return progress.shared_through >= step && (!has_handoff || progress.partial_sums_through >= step);
+	};
+	const auto latest = std::find_if(steps.rbegin(), steps.rend(), is_log_whole_through);
+	if (latest == steps.rend())
+		return false;
+	kv_cache.installing_step = *latest;
+	compute_.load_kv_cache(id_, kv_cache.version, snapshot_name(id_.request, shard, *latest, 0));
+	return true;
+}
+
+void RequestRun::on_kv_cache_loaded(int32_t step, bool ok)
+{
+	kv_cache_.installing_step.reset();
+	if (!ok)
+		return;
+	kv_cache_.last_step = step;
+	kv_cache_.installed_step = step;
 }
 
 }  // namespace protocol

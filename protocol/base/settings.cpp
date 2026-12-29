@@ -36,6 +36,7 @@ bool set_setting(Settings &settings, const std::string &name, const std::string 
 		{ "required_writers", &Settings::required_writers },
 		{ "range_kb", &Settings::range_kb },
 		{ "verify", &Settings::verify },
+		{ "snapshot_every", &Settings::snapshot_every },
 	};
 	const std::optional<double> number = parse_number<double>(value);
 	const auto found = fields.find(name);
@@ -78,6 +79,7 @@ GroupConfig make_group_config(const Settings &settings, const ModelShape &model)
 		.allreduce_slices = settings.allreduce_slices != 0 && settings.kept_asks != 0,
 		.compute_threads = settings.compute_threads,
 		.model = model,
+		.snapshot_every = std::max(0, settings.snapshot_every),
 	};
 }
 

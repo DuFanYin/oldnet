@@ -17,13 +17,22 @@ using namespace protocol;
 namespace {
 
 const RequestId r1{ 9, 1 }, r2{ 9, 2 };
+const GroupConfig no_snapshots;
+const GroupConfig with_snapshots = [] {
+	GroupConfig group_config;
+	group_config.snapshot_every = 2;
+	return group_config;
+}();
 
 struct Storage : tests::NullStorage {
 	std::vector<std::pair<LogId, ValueName>> put, read;
 	std::vector<LogId> dropped;
-	void append_log(const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>>) override
+	std::vector<StorageTier> put_tiers;  // of each value put
+	void append_log(const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>>,
+		StorageTier tier) override
 	{
 		put.emplace_back(id, name);
+		put_tiers.push_back(tier);
 	}
 	void read_log(const LogId &id, const ValueName &name, bool) override { read.emplace_back(id, name); }
 	void drop_log(const LogId &id) override { dropped.push_back(id); }
@@ -365,6 +374,42 @@ TEST(logs_are_restored_found_read_and_dropped_by_request)
 	CHECK(logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), false));
 }
 
+// A node came from stage 0 to stage 1, which takes stage 0's outputs. They are in the log of stage 0: they count for
+// stage 1 and are not written again. Then the node goes back, and an output that it got at stage 1 counts for stage 0.
+TEST(logs_have_a_value_once_and_it_counts_at_both_stages_that_log_it)
+{
+	Storage storage;
+	Logs logs;
+	const LogId first{ r1, 0 }, second{ r1, 1 };
+	const auto output = [](int32_t step) { return stage_output_name(r1, 0, step); };
+	const auto sum = [](int stage, int32_t step) { return sum_name(r1, stage, 0, step); };
+	const auto shared_through = [&](const LogId &log) {
+		const auto names = [&](int32_t step) -> LoggedNamesByStep::Names {
+			if (step >= 4)
+				return std::nullopt;
+			return std::vector{ output(step), sum(log.stage, step) };
+		};
+		return logs.update_progress(log, log.stage, { { .shard = log.stage }, names }, checks).shared_through;
+	};
+	CHECK(shared_through(first) == before_first_step, "there is no log");
+	for (int32_t step = 0; step < 2; step++) {
+		logs.put(first, output(step), bytes('x'), storage);
+		logs.put(first, sum(0, step), bytes('s'), storage);
+	}
+	logs.put(first, sum(0, 2), bytes('s'), storage);
+	CHECK(shared_through(first) == 1);
+	const uint64_t written_before = putting_bytes(logs);
+	logs.put(second, output(0), bytes('x'), storage);
+	CHECK(putting_bytes(logs) == written_before && logs.find_log_with(output(0)) == logs.find(first));
+	logs.put(second, sum(1, 0), bytes('s'), storage);
+	logs.put(second, sum(1, 1), bytes('s'), storage);
+	CHECK(shared_through(second) == 1);
+	CHECK(logs.find_log_with(output(1)) == logs.find(first),
+		"a step passed by another log's value leaves it there");
+	logs.put(second, output(2), bytes('x'), storage);
+	CHECK(shared_through(second) == 1 && shared_through(first) == 2);
+}
+
 TEST(log_counts_a_step_as_unwritten_until_all_its_values_are_written)
 {
 	Storage storage;
@@ -392,25 +437,65 @@ TEST(logs_give_the_former_shards_a_node_is_asked_for)
 	const int32_t shard = layout.shard(stage_a, 1);
 	Storage storage;
 	Logs logs;
-	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs).empty() &&
+	CHECK(shards_with_logged_values(layout, no_snapshots, node, layout.home_shard(node), logs).empty() &&
 		logs.count_unwritten_steps() == 0);
 	logs.put(LogId{ r1, own_stage }, stage_output_name(r1, 0, 0), bytes('a'), storage);
-	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs).empty());
-	logs.put(LogId{ r1, stage_b }, stage_output_name(r1, 0, 0), bytes('b'), storage);
-	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs) ==
+	CHECK(shards_with_logged_values(layout, no_snapshots, node, layout.home_shard(node), logs).empty());
+	logs.put(LogId{ r1, stage_b }, stage_output_name(r1, stage_b, 0), bytes('b'), storage);
+	CHECK(shards_with_logged_values(layout, no_snapshots, node, layout.home_shard(node), logs) ==
 		std::vector<int32_t>{ layout.shard(stage_b, 0) });
 	logs.put(LogId{ r1, stage_a }, partial_sum_name(r1, shard, handoff_allreduce, 1), bytes('c'), storage);
-	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs) ==
+	CHECK(shards_with_logged_values(layout, no_snapshots, node, layout.home_shard(node), logs) ==
 		(std::vector<int32_t>{ shard, layout.shard(stage_b, 0) }));
 	logs.put(LogId{ r1, stage_b }, stage_output_name(r1, 0, 1), bytes('d'), storage);  // now the last used
-	CHECK(shards_with_logged_values(layout, node, layout.home_shard(node), logs) ==
+	CHECK(shards_with_logged_values(layout, no_snapshots, node, layout.home_shard(node), logs) ==
 		(std::vector<int32_t>{ layout.shard(stage_b, 0), shard }));
 	// the node is on that stage now
-	CHECK(shards_with_logged_values(layout, node, layout.shard(stage_b, 1), logs) == std::vector<int32_t>{ shard });
-	CHECK(shards_with_logged_values(layout, node, -1, logs) ==
+	CHECK(shards_with_logged_values(layout, no_snapshots, node, layout.shard(stage_b, 1), logs) ==
+		std::vector<int32_t>{ shard });
+	CHECK(shards_with_logged_values(layout, no_snapshots, node, -1, logs) ==
 		(std::vector<int32_t>{ layout.shard(stage_b, 0), shard }));
 	logs.restore({ StoredLog{ LogId{ r2, stage_b }, {} } });  // an empty log gives nothing
-	CHECK(shards_with_logged_values(layout, node, -1, logs) ==
+	CHECK(shards_with_logged_values(layout, no_snapshots, node, -1, logs) ==
 		(std::vector<int32_t>{ layout.shard(stage_b, 0), shard }));
 	CHECK(logs.count_unwritten_steps() == 4);  // one step of the first log, two of the second, one of the third
+}
+
+// A partial sum pulled with a snapshot is in the log like any other: found, read, counted by its shard. It is no value
+// of a step this node made: it is written with no step waiting and counts in no step that waits to be written. Of a
+// shard that the layout has the node store, in a group that takes snapshots, the node does not say that its log holds
+// it: whoever wants it asks the nodes that store the shard anyway. Of its home shard it says so: there it computed
+// them, and a step that waits for one finds a node that left by this.
+TEST(log_keeps_a_pulled_partial_sum_beside_the_values_of_its_steps)
+{
+	const Layout layout = make_block_layout(3, 2, 12, 2);
+	CHECK(layout.assigned_shards_by_node[0] == (std::set<int>{ 0, 1 }));
+	Storage storage;
+	Logs logs;
+	const ValueName pulled = partial_sum_name(r1, 1, handoff_allreduce, 0);
+	logs.put(LogId{ r1, 0 }, pulled, bytes('a'), storage, StorageTier::write);
+	CHECK(storage.put_tiers == std::vector{ StorageTier::write });
+	Log &log = *logs.find(LogId{ r1, 0 });
+	CHECK(log.contains(pulled) && log.is_unwritten(pulled) && log.unwritten_values().empty());
+	CHECK(log.unwritten_pulled_values().size() == 1 && logs.count_unwritten_steps() == 0);
+	CHECK_EQ(log.partial_sums_through(1, 4, checks), 0);
+	CHECK_EQ(log.partial_sums_through(0, 4, checks), before_first_step);
+	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs).empty());
+	CHECK(shards_with_logged_values(layout, no_snapshots, 0, 0, logs) == std::vector<int32_t>{ 1 });
+	logs.put(LogId{ r1, 0 }, pulled, bytes('a'), storage, StorageTier::write);  // put before: not handed on again
+	CHECK_EQ(storage.put.size(), 1u);
+	log.record_written(pulled);
+	CHECK(log.contains(pulled) && !log.is_unwritten(pulled) && log.unwritten_pulled_values().empty());
+	// of a shard that the layout does not have it store, it says so as before
+	const int32_t other = layout.shard(1, 1);
+	logs.put(LogId{ r1, 1 }, partial_sum_name(r1, other, handoff_allreduce, 0), bytes('b'), storage);
+	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs) == std::vector<int32_t>{ other });
+	CHECK(logs.count_unwritten_steps() == 1 && logs.count_unwritten_pulled_values() == 0);
+	// those pulled that wait to be written are counted over the logs
+	logs.put(LogId{ r1, 0 }, partial_sum_name(r1, 1, handoff_allreduce, 1), bytes('c'), storage, StorageTier::write);
+	logs.put(LogId{ r1, 1 }, partial_sum_name(r1, other, handoff_allreduce, 1), bytes('d'), storage,
+		StorageTier::write);
+	CHECK(logs.count_unwritten_steps() == 1 && logs.count_unwritten_pulled_values() == 2);
+	logs.put(LogId{ r1, 0 }, partial_sum_name(r1, 0, handoff_allreduce, 0), bytes('e'), storage);
+	CHECK(shards_with_logged_values(layout, with_snapshots, 0, other, logs) == (std::vector<int32_t>{ 0, other }));
 }

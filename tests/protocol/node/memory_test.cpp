@@ -7,6 +7,7 @@
 #include "protocol/membership/placement.h"
 #include "protocol/node/memory.h"
 #include "protocol/optimize/kept_asks.h"
+#include "protocol/optimize/snapshots.h"
 #include "protocol/serving/hosted_shard.h"
 #include "protocol/serving/request_headers.h"
 #include "protocol/transport/datagram.h"
@@ -101,33 +102,51 @@ TEST(memory_counts_what_is_held_for_other_nodes)
 }
 
 // What it pulls: two ranges from each of five providers (its downlink is five times its uplink), and one that waits
-// while another is written (HostedShard::max_unwritten_ranges). With twice the downlink, ten more.
-TEST(memory_counts_the_ranges_being_pulled)
+// while another is written (StoredObjects::max_unwritten_ranges). With twice the downlink, ten more.
+TEST(memory_counts_what_is_on_its_way_into_the_storage)
 {
-	CHECK(budget().pulled_ranges == 11 * (range + value_overhead_bytes));
-	CHECK(budget({ .down_mbit = 200 }).pulled_ranges == 21 * (range + value_overhead_bytes));
+	const uint64_t ranges = 11 * (range + value_overhead_bytes);
+	CHECK(budget({ .snapshot_every = 0 }).to_storage == ranges);
+	CHECK(budget({ .down_mbit = 200, .snapshot_every = 0 }).to_storage == 21 * (range + value_overhead_bytes));
+	// Where snapshots are taken: the one that it saved, as large as the largest stage's with every position filled,
+	// the ranges of the one that it pulls, three if the largest has no more, and ten partial sums of a chunk.
+	const Settings settings;
+	ModelShape model(2);
+	model.stages[0].snapshot_bytes = range;
+	model.stages[1].snapshot_bytes = 2 * range;
+	model.stages[1].snapshot_position_bytes = 1;
+	const uint64_t largest_snapshot = 2 * range + (uint64_t)settings.n_ctx;
+	CHECK(max_memory_bytes(layout, make_group_config(settings, model), make_timing(settings), chunk, value_bytes())
+			.to_storage ==
+		ranges + largest_snapshot + 3 * (range + value_overhead_bytes) +
+			10 * (chunk * value_bytes().max_partial_sum + value_overhead_bytes));
 	// And which ranges are written, one bit each, of the largest stored object: 3 GiB of tables are 6144 ranges.
 	ModelShape big_model(1);
 	big_model.stages[0].tables_bytes = 3ull << 30;
-	CHECK(HostedShard::max_memory_bytes(make_group_config({}, big_model)) ==
+	CHECK(HostedShard::max_memory_bytes(make_group_config({ .snapshot_every = 0 }, big_model)) ==
 		11 * (range + value_overhead_bytes) + 6144 / 8);
 }
 
 // A downlink with room for five more providers fetches ten more ranges of weights, and five more steps to backfill the
-// log. Each step is its input and four sums: the handoff's, two of its stage, the head's.
+// log. Each step is its input and four sums: the handoff's, two of its stage, the head's. Where snapshots are taken, a
+// step's output is one more, and as many ranges of a snapshot are fetched as of weights.
 TEST(memory_counts_the_names_of_the_steps_being_backfilled)
 {
 	ModelShape model(2);
 	for (ModelShape::StageShape &stage : model.stages)
 		stage.allreduces.resize(2);
-	const auto names = [&](double down_mbit) {
-		return Fetcher::max_asked_names(layout, make_group_config({ .down_mbit = down_mbit }, model), 8);
+	const auto names = [&](double down_mbit, int snapshot_every) {
+		const Settings settings{ .down_mbit = down_mbit, .snapshot_every = snapshot_every };
+		const GroupConfig group_config = make_group_config(settings, model);
+		return Fetcher::max_asked_names(layout, group_config, 8, Snapshots::max_fetched_names(group_config));
 	};
-	CHECK(names(200) - names(100) == 5 * 5 + 5 * 2);
+	CHECK(names(200, 0) - names(100, 0) == 5 * 5 + 5 * 2);
+	CHECK(names(200, 128) - names(100, 128) == 5 * 6 + 5 * 2 + 5 * 2);
 	// Without all-reduces a step's sums are the handoff's and the head's. For each name there is a fetch, what is
 	// known of a kept ask, and at most one node more whose values are counted. Each provider has a slot.
 	const uint64_t more_names = 5 * 3 + 5 * 2, bytes_per_slot = 16;
-	CHECK(budget({ .down_mbit = 200 }).bookkeeping - budget({ .down_mbit = 100 }).bookkeeping ==
+	CHECK(budget({ .down_mbit = 200, .snapshot_every = 0 }).bookkeeping -
+			budget({ .down_mbit = 100, .snapshot_every = 0 }).bookkeeping ==
 		more_names *
 				(FetchTable::bytes_per_name(GroupConfig{}.range_bytes) +
 					KeptAskFetcher::bytes_per_name() + 48) +

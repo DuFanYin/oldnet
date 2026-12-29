@@ -103,6 +103,10 @@ class Memory(unittest.TestCase):
               "cg_peak": [[0, 151 * MIB]], "cg_stall": [], "cgroups": True}
         self.assertTrue(memory_lines(st, 1, 1, b)[-1].endswith(
             "; the cgroup's peak against the peak, -1.0 MiB (node 0, stage 0: 151.0 of 150.0)"))
+        # an emulated node's storage is in memory, and its pages are in the cgroup's peak
+        self.assertTrue(memory_lines(st | {"storage": 4 * MIB}, 1, 1, b)[-1].endswith(
+            "; the cgroup's peak against the peak and its storage, whose pages are the cgroup's (4 MiB at the most), "
+            "3.0 MiB (node 0, stage 0: 151.0 of 154.0)"))
 
     def test_cgroups(self):
         st = {"most": [[0, 100, [MIB] * 8]], "first": [[0, 100, MIB]], "reset": [100],

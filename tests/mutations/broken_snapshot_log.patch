@@ -1,0 +1,21 @@
+# A node that installs a snapshot broken on purpose; tests/check.sh builds the protocol's unit tests and the simulator
+# with it.
+# A node's KV cache is made from a snapshot only where its stage's log is whole up to the snapshot's step, in the values
+# that every node of the stage logs and in its own shard's partial sums of the handoff: it is asked for the values of
+# every step that its KV cache includes, and can compute none of them again. Broken, it does not wait for the values
+# that every node of the stage logs: its test must fail (lane_installs_no_snapshot_past_the_shared_values_of_its_log),
+# and where every node of a stage is killed (the suite's s5) the nodes that come install the snapshots they hold, and
+# the oracle must say that a KV cache includes a step its log is not whole through.
+diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
+--- a/protocol/serving/lane_steps.cpp
++++ b/protocol/serving/lane_steps.cpp
+@@ -300,7 +300,8 @@
+ 	const LogProgress progress = log_progress();
+ 	const bool has_handoff = env_.graph.has_handoff(stage());
+ 	const auto is_log_whole_through = [&](int32_t step) {
+-		return progress.shared_through >= step && (!has_handoff || progress.partial_sums_through >= step);
++		(void)progress.shared_through;  // broken: the values that every node of the stage logs are not waited for
++		return !has_handoff || progress.partial_sums_through >= step;
+ 	};
+ 	const auto latest = std::find_if(steps.rbegin(), steps.rend(), is_log_whole_through);
+ 	if (latest == steps.rend())

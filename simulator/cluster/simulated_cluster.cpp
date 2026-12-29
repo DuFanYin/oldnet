@@ -455,6 +455,7 @@ static common::Line storage_counts(const SimulatedNode &simulated_node)
 		const Node::StoredBytes stored = device.node->stored_bytes();
 		storage.put("stored_weights_bytes", stored.weights)
 			.put("stored_tables_bytes", stored.tables)
+			.put("stored_snapshots_bytes", stored.snapshots)
 			.put("stored_log_bytes", simulated_node.storage.log_bytes());
 	}
 	return storage;

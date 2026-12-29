@@ -29,6 +29,8 @@ struct NodeState {
 	// Which KV cache the lane record is about: the number changes when that KV cache is dropped (0: it computes no
 	// request).
 	uint32_t kv_cache_version = 0;
+	// The step of the last snapshot that this KV cache was made from (no_step: none).
+	int32_t installed_step = no_step;
 	LaneRecord lane_record;  // the lane's record of that request
 	// The all-reduce that the step it is computing waits at: one of its stage's own, numbered from 0, or
 	// handoff_allreduce, the handoff of the stage before, or head_allreduce (names.h). no_allreduce: the compute
@@ -59,6 +61,8 @@ struct NodeEvent {
 //                                        the steps up to this one (-1: no step yet)
 //   allreduce_done     step, allreduce   the step has the sum of this all-reduce and goes on
 //   step_done          step              its KV cache includes this step
+//   installed          step              its KV cache was made from a snapshot and includes the steps up to this
+//                                        one, in place of `step_done`
 //   step_started       step              it begins to compute this step
 //   allreduce_started  step, allreduce   the step has given its partial sum of this all-reduce and waits for the sum
 //                                        (NodeState::waiting_allreduce says how an all-reduce is numbered)

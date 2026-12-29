@@ -63,6 +63,11 @@ struct FakeModel {
 	int embd_rows_per_token = 1, ple_rows_per_token = 16;
 	double embd_row_bytes = 2176, ple_row_bytes = 72;
 	int row_history_tokens = 2;  // how many earlier tokens a token's n-gram rows depend on
+	// A snapshot of a shard's KV cache: its bytes with no position filled, and those of each position.
+	double snapshot_bytes = 274472, snapshot_position_bytes = 1348;
+	std::vector<double> stage_snapshot_bytes, stage_snapshot_position_bytes;  // by stage (empty: those on each)
+	// A KV cache saved or loaded is copied on the node's core: its bytes are read, and written, at this rate.
+	double snapshot_copy_gb_s = 0.5;
 	// Reading the weights takes the same time for any number of tokens.
 	double step_duration_ms(
 		int stage, int token_count = 1, const device::DeviceSlowdown &device_slowdown = {}) const

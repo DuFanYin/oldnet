@@ -146,9 +146,11 @@ class Rules(unittest.TestCase):
         self.assertEqual((for_others.state, for_others.count), (BROKEN, 1))
 
     def test_released(self):
-        def held(node, time, requests=0, caches=0, log=0):
+        def held(node, time, requests=0, caches=0, log=0, snapshots=0):
             return [(time, f"node {node}", "counts held", dict(held_requests=requests, held_kv_caches=caches)),
-                    (time, f"node {node}", "counts storage", dict(storage_waited_ns=0, stored_log_bytes=log))]
+                    (time, f"node {node}", "counts storage", dict(storage_waited_ns=0, stored_weights_bytes=4096,
+                                                                  stored_snapshots_bytes=snapshots,
+                                                                  stored_log_bytes=log))]
 
         self.assertEqual(rule("released", WHOLE).state, UNKNOWN)        # no node said what it held afterwards
         # ... one said it as the requests ended, before the run's `end`; said after it, in the same millisecond, it
@@ -159,6 +161,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(rule("released", WHOLE + held(0, 12.0) + held(0, 14.0, 1)).state, BROKEN)
         kept = rule("released", WHOLE + held(0, 14.0) + held(1, 14.0, caches=1, log=64))
         self.assertEqual(kept.first, "node 1 still holds held_kv_caches 1, stored_log_bytes 64")
+        kept = rule("released", WHOLE + held(0, 14.0, snapshots=512))
+        self.assertEqual(kept.first, "node 0 still holds stored_snapshots_bytes 512")
         # a node whose process ended is not asked, nor one that a cut never healed keeps from the others
         self.assertEqual(rule("released", WHOLE + held(2, 14.0, 1) + held(0, 14.0)).state, OK)
         for_good = [(9.2, "run", "cut", dict(id=0, a=[1], b=[0, 3, 4, 5, 7, 8], oneway=0, for_good=1))]

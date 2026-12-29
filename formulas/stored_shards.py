@@ -9,7 +9,8 @@ A node stores its home's block: the S homes cut into ceil(S / c) blocks of conse
                (Layout::memory_bytes). All else a node keeps of another's storage is a bit a shard, whatever c is: so
                many bytes a node and shard stored, (entry + 8) N c in all
   storage      the block's shards' weights, the whole tables of each stage that the block has a shard of and that reads
-               tables (Layout::assigned_tables), a longest request's logs
+               tables (Layout::assigned_tables), a longest request's logs, and of each shard its snapshots with the
+               partial sums pulled with them
   handed out   the same of every node, but the logs: what has to be brought to the nodes before the first request. The
                weights grow as c; the tables as the nodes whose block touches the stage: while the blocks part where
                the stages do, the stage's own nodes, whatever c is; past it, every node of the block
@@ -31,8 +32,9 @@ from . import facts, link, memory, recovery, survival
 
 VALUES = (8, 16, 32)
 MOST = 32  # shards a node may store (make_block_layout)
-# glibc on 64 bits: a std::set and a std::vector themselves, a set's entry of an int
-SET_BYTES, VECTOR_BYTES, ENTRY_BYTES = 48, 24, 48
+# glibc on 64 bits: a std::set and a std::vector themselves, a set's entry of an int, an entry of what a storage holds
+SET_BYTES, VECTOR_BYTES, ENTRY_BYTES, OBJECT_ENTRY_BYTES = 48, 24, 48, 80
+SNAPSHOTS = 3  # of a shard in a storage: those kept (Snapshots::kept_count) and one on its way
 
 
 def allocated_bytes(n):
@@ -50,9 +52,13 @@ def blocks(c):
 
 
 def tables_bytes(N, c):
-    """The layout's two tables of who stores what, on each node (Layout::memory_bytes)."""
+    """On each node: the layout's two tables of who stores what (Layout::memory_bytes), and the node's own of what its
+    storage holds (StoredObjects::max_memory_bytes)."""
     S = facts.layout()[2]
     total = N * SET_BYTES + S * VECTOR_BYTES
+    # of the most shards and of one more that the node is on, the weights and the snapshots; and the tables
+    tables = sum(stage["tables"] > 0 for stage in facts.plan().stages)
+    total += ((max(map(len, blocks(c))) + 1) * (1 + SNAPSHOTS) + tables) * OBJECT_ENTRY_BYTES
     for block, nodes in zip(blocks(c), survival.block_sizes(N, S, c), strict=True):
         total += len(block) * (nodes * ENTRY_BYTES + allocated_bytes(2 * 4 * nodes))
     return total
@@ -74,9 +80,14 @@ def logs_bytes():
     return p.settings["n_ctx"] * p.numbers["logs_token_bytes"]
 
 
+def snapshots_bytes(c):
+    """a longest request's snapshots in a storage of c shards, as the plan leaves room for them"""
+    return facts.plan(shards_per_node=c).numbers["snapshots_bytes"]
+
+
 def fullest(c=facts.SHARDS_PER_NODE):
-    """(weights, tables, logs) of the storage that holds the most"""
-    return *max((block_bytes(b) for b in blocks(c)), key=sum), logs_bytes()
+    """(weights, tables, logs, snapshots) of the storage that holds the most"""
+    return *max((block_bytes(b) for b in blocks(c)), key=sum), logs_bytes(), snapshots_bytes(c)
 
 
 def handed_out(N, c):
@@ -143,7 +154,7 @@ def main():
         say("nodes_most", memory.max_nodes(c=c), "with which the heaviest node still fits")
         parts = [x / 1e9 for x in fullest(c)]
         say("stored_gb", f"{sum(parts):.2f}", "the fullest storage")
-        say("stored_parts_gb", ",".join(f"{x:.2f}" for x in parts), "its weights, its tables, a longest request's log")
+        say("stored_parts_gb", ",".join(f"{x:.2f}" for x in parts), "weights, tables, a request's log, its snapshots")
         weights, tables, holders = handed_out(N, c)
         plain = min(sum(block_bytes(b)) for b in blocks(c)) / 1e9
         say("stored_plain_gb", f"{plain:.2f}", "the emptiest storage: weights alone")

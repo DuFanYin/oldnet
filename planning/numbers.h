@@ -38,11 +38,17 @@ struct Conditions {
 	double step_s = 0;
 	// ... of a prompt's chunk (Settings::chunk_len tokens), taken to compute no longer than its tokens one by one.
 	double chunk_step_s = 0;
+	// ---- the snapshots of KV caches (all 0: the group takes none)
+	int copied_shards = 0;     // whose snapshots a node pulls: those it stores but the one it is on
+	double snapshot_s = 0;     // a largest snapshot sent, by an uplink that is never idle (pull_s)
+	double partial_sum_s = 0;  // ... and with it, for each step, a shard's partial sum of the handoff
+	double step_uplink_s = 0;  // what a token's own step takes of an uplink, at the busiest stage
 };
 
 // The numbers chosen (from protocol::Settings).
 struct Chosen {
 	double timeout_s = 0, refresh_interval_s = 0, gossip_interval_s = 0;
+	int snapshot_every = 0;  // steps (0: no snapshots)
 };
 Chosen chosen_in(const protocol::Settings &settings);
 
@@ -64,6 +70,9 @@ struct Numbers {
 	// min: what an answer takes. max: the longest interval for which the chosen timeout is still at least
 	// timeout_s.min.
 	Bounds refresh_interval_s;
+	// The fewest steps between snapshots in which a node's uplink, beside the steps, sends what the others pull of
+	// it, as much as it pulls itself. Infinite: the steps and partial sums alone fill the uplink. 0: no snapshots.
+	double least_snapshot_every = 0;
 	// ---- what follows from the numbers chosen
 	double gossip_spread_s = 0;  // the age of the oldest news that any node has of a live one
 	double outage_s = 0;         // a node cut off or stopped for less than this is taken as failed by none

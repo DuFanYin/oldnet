@@ -38,7 +38,7 @@ inline Priority pull_priority(const HostedShard &hosted_shard, bool should_pull_
 	return is_first_copy ? Priority::background : Priority::extra_copy;
 }
 // fetch_table: the ranges it is already fetching go on even if has_more_urgent_fetch. provider_count: how many nodes to
-// pull from at once, HostedShard::ranges_per_provider ranges from each. priority: pull_priority.
+// pull from at once, StoredObjects::ranges_per_provider ranges from each. priority: pull_priority.
 WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const FetchTable &fetch_table, int provider_count,
 	Priority priority, bool has_more_urgent_fetch);
 
@@ -80,7 +80,7 @@ std::vector<MissingValue> find_header_values_to_fetch(const PeerRecords &peer_re
 // max_header_names limits the tokens alone: the headers may lack the request itself of every requester besides.
 inline uint64_t max_weights_names(const GroupConfig &group_config)
 {
-	return (uint64_t)group_config.link.max_providers() * HostedShard::ranges_per_provider;
+	return (uint64_t)group_config.link.max_providers() * StoredObjects::ranges_per_provider;
 }
 inline uint64_t max_request_names(const GroupConfig &group_config)
 {

@@ -207,7 +207,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 	: dir_(std::format("{}/n{}", run_dir, id)),
 	  storage_thread_(storage_thread)
 {
-	for (const std::string &dir : { run_dir, dir_, dir_ + "/logs" })
+	for (const std::string &dir : { run_dir, dir_, dir_ + "/logs", dir_ + "/snapshots" })
 		mkdir(dir.c_str(), 0755);
 	if (access((dir_ + "/emptied").c_str(), F_OK) == 0 && !wipe_files())
 		throw std::runtime_error(std::format("cannot empty {}", dir_));
@@ -225,6 +225,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 	}
 	load_log_index();
 	load_marks();
+	load_snapshots();
 }
 
 DiskStorage::~DiskStorage() { storage_thread_.finish_writes(); }
@@ -239,6 +240,8 @@ bool DiskStorage::wipe_files()
 	std::error_code error;
 	for (const auto &log : std::filesystem::directory_iterator(dir_ + "/logs", error))
 		unlink(log.path().c_str());
+	for (const auto &snapshot : std::filesystem::directory_iterator(dir_ + "/snapshots", error))
+		unlink(snapshot.path().c_str());
 	for (const char *name : { "/requests", "/incarnation", "/tables" })
 		unlink((dir_ + name).c_str());
 	return write_numbers(dir_ + "/stores", {}) && unlink((dir_ + "/emptied").c_str()) == 0;
@@ -381,9 +384,162 @@ bool DiskStorage::holds_tables(int tables_stage) const
 	return stored_tables_.count(tables_stage) > 0;
 }
 
-// The bytes given stand for the range's: they are the same for each read of it.
-void DiskStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
+// ---- snapshots of KV caches
+
+std::string DiskStorage::snapshot_path(const ValueName &snapshot) const
 {
+	return std::format("{}/snapshots/{}_{}_{}_{}", dir_, snapshot.request.requester, snapshot.request.number,
+		snapshot.stage_or_shard, snapshot.step);
+}
+
+// What was being fetched or saved when the process went is not whole, and is removed.
+void DiskStorage::load_snapshots()
+{
+	std::error_code error;
+	for (const auto &entry : std::filesystem::directory_iterator(dir_ + "/snapshots", error)) {
+		const std::string name = entry.path().filename().string();
+		int32_t requester = 0, shard = 0, step = 0;
+		uint32_t number = 0;
+		char rest = 0;
+		if (sscanf(name.c_str(), "%d_%u_%d_%d%c", &requester, &number, &shard, &step, &rest) != 4) {
+			unlink(entry.path().c_str());
+			continue;
+		}
+		found_snapshots_.push_back({ .snapshot = snapshot_name(RequestId{ requester, number }, shard, step, 0),
+			.bytes = (uint64_t)entry.file_size(error) });
+	}
+}
+
+void DiskStorage::drop_object(const ValueName &object)
+{
+	add_job(StorageTier::write, [this, object] {
+		unlink(snapshot_path(object).c_str());
+		return StorageWork{ .accesses = 1 };
+	}, [] {});
+}
+
+// Of weights and tables no range is in a file (write_range).
+void DiskStorage::drop_written_ranges(const ValueName &object)
+{
+	if (!is_snapshot(object))
+		return;
+	add_job(StorageTier::write, [this, object] {
+		unlink((snapshot_path(object) + ".part").c_str());
+		return StorageWork{ .accesses = 1 };
+	}, [] {});
+}
+
+void DiskStorage::write_snapshot(
+	const ValueName &snapshot, std::vector<char> &&state, uint64_t bytes, std::function<void()> done)
+{
+	const auto kept = std::make_shared<const std::vector<char>>(std::move(state));
+	const auto is_written = std::make_shared<bool>(false);
+	add_job(StorageTier::write, [this, snapshot, kept, bytes, is_written] {
+		const std::string path = snapshot_path(snapshot), saving = path + ".saving";
+		const planning::SavedStateLength state_bytes = kept->size();
+		const common::FileDescriptor file(open(saving.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
+		*is_written = file.is_open() &&
+			write_all(file.number(), { (const char *)&state_bytes, sizeof state_bytes }) &&
+			write_all(file.number(), *kept) && ftruncate(file.number(), (off_t)bytes) == 0 &&
+			fdatasync(file.number()) == 0 && rename(saving.c_str(), path.c_str()) == 0;
+		if (*is_written)
+			posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
+		else
+			on_write_failed(std::format("{} ({} bytes)", path, bytes));
+		return StorageWork{ .accesses = 1, .bytes = bytes };
+	}, [is_written, done = std::move(done)] {
+		if (*is_written)
+			done();
+	});
+}
+
+// The name and the file change together for whoever reads: a thread that is told where the file is finds it there.
+common::FileDescriptor DiskStorage::open_snapshot(const ValueName &snapshot) const
+{
+	const std::lock_guard<std::mutex> lock(stored_mutex_);
+	const bool is_unnamed = unnamed_snapshots_.contains(stored_object_name(snapshot));
+	const std::string path = snapshot_path(snapshot) + (is_unnamed ? ".part" : "");
+	return common::FileDescriptor(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+}
+
+std::optional<std::vector<char>> DiskStorage::read_snapshot(
+	const ValueName &snapshot, const std::function<bool()> &still_wanted) const
+{
+	const uint64_t began_at = device_ns();
+	const common::FileDescriptor file = open_snapshot(snapshot);
+	struct stat about;
+	planning::SavedStateLength state_bytes = 0;
+	if (!file.is_open() || fstat(file.number(), &about) != 0 ||
+		!read_all(file.number(), 0, { (char *)&state_bytes, sizeof state_bytes }) ||
+		!fits_snapshot(state_bytes, (uint64_t)about.st_size))
+		return std::nullopt;
+	std::vector<char> state(state_bytes);
+	const bool is_read = read_all(file.number(), sizeof state_bytes, state);
+	posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
+	const uint64_t now = device_ns();
+	const std::optional<uint64_t> ended_at = storage_thread_.wait(StorageTier::others, now,
+		StorageWork{ .accesses = 1, .bytes = (uint64_t)about.st_size, .spent_ns = now - began_at },
+		still_wanted);
+	return is_read && ended_at ? std::optional(std::move(state)) : std::nullopt;
+}
+
+void DiskStorage::read_snapshot_range(const ValueName &range, uint64_t offset, size_t bytes)
+{
+	const auto data = std::make_shared<std::vector<char>>(bytes);
+	const auto is_read = std::make_shared<bool>(false);
+	add_job(StorageTier::others, [this, range, offset, data, is_read] {
+		const common::FileDescriptor file = open_snapshot(range);
+		*is_read = file.is_open() && read_all(file.number(), offset, *data);
+		if (*is_read)
+			posix_fadvise(file.number(), (off_t)offset, (off_t)data->size(), POSIX_FADV_DONTNEED);
+		return StorageWork{ .accesses = 1, .bytes = data->size() };
+	}, [this, range, data, is_read] {
+		hooks_.answer(RangeRead(range, *is_read, *is_read ? std::move(*data) : std::vector<char>{}));
+	});
+}
+
+void DiskStorage::write_snapshot_range(const ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull)
+{
+	const auto kept = std::make_shared<const std::vector<char>>(std::move(data));
+	add_job(StorageTier::write, [this, range, offset, kept] {
+		const std::string part = snapshot_path(range) + ".part";
+		const common::FileDescriptor file(open(part.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644));
+		const bool is_written = file.is_open() &&
+			pwrite(file.number(), kept->data(), kept->size(), (off_t)offset) == (ssize_t)kept->size();
+		if (!is_written)
+			on_write_failed(std::format("{} ({} bytes)", part, kept->size()));
+		return StorageWork{ .accesses = 1, .bytes = kept->size() };
+	}, [this, range, pull] { hooks_.answer(RangeWritten(range, pull)); });
+}
+
+// Synced before it gets its name: a file of that name is whole whenever the machine stops.
+void DiskStorage::name_fetched_snapshot(const ValueName &snapshot)
+{
+	{
+		const std::lock_guard<std::mutex> lock(stored_mutex_);
+		unnamed_snapshots_.insert(snapshot);
+	}
+	add_job(StorageTier::write, [this, snapshot] {
+		const std::string path = snapshot_path(snapshot), part = path + ".part";
+		const common::FileDescriptor file(open(part.c_str(), O_WRONLY | O_CLOEXEC));
+		bool is_named = file.is_open() && fdatasync(file.number()) == 0;
+		if (is_named) {
+			posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
+			const std::lock_guard<std::mutex> lock(stored_mutex_);
+			is_named = rename(part.c_str(), path.c_str()) == 0;
+			unnamed_snapshots_.erase(snapshot);
+		}
+		if (!is_named)
+			on_write_failed(std::format("{} (renamed)", path));
+		return StorageWork{ .accesses = 1 };
+	}, [] {});
+}
+
+// The bytes given for weights and tables stand for the range's: they are the same for each read of it.
+void DiskStorage::read_range(const ValueName &range, uint64_t offset, size_t bytes)
+{
+	if (is_snapshot(range))
+		return read_snapshot_range(range, offset, bytes);
 	add_job(StorageTier::others, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
 		[this, range, bytes] {
 		const bool ok = range.kind == ValueKind::weights ? holds(range.stage_or_shard)
@@ -393,16 +549,20 @@ void DiskStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 	});
 }
 
-void DiskStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data)
+void DiskStorage::write_range(const ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull)
 {
+	if (is_snapshot(range))
+		return write_snapshot_range(range, offset, std::move(data), pull);
 	const uint64_t bytes = data.size();
 	add_job(StorageTier::write, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
-		[this, range] { hooks_.answer(RangeWritten(range)); });
+		[this, range, pull] { hooks_.answer(RangeWritten(range, pull)); });
 }
 
 // The object is held from now on. The file that says so is written in its turn, with all that is held then.
 void DiskStorage::record_object_stored(const ValueName &object)
 {
+	if (is_snapshot(object))
+		return name_fetched_snapshot(object);
 	const bool is_weights = object.kind == ValueKind::weights;
 	{
 		const std::lock_guard<std::mutex> lock(stored_mutex_);
@@ -457,14 +617,15 @@ std::optional<DiskStorage::Extent> DiskStorage::find_extent(const LogId &log, co
 	return value != values->second.end() ? std::optional(value->second) : std::nullopt;
 }
 
-void DiskStorage::append_log(const LogId &log, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes)
+void DiskStorage::append_log(
+	const LogId &log, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, StorageTier tier)
 {
 	const std::lock_guard<std::mutex> lock(logs_mutex_);
 	const auto unwritten = unwritten_.find(log);
 	if (find_extent(log, name) || (unwritten != unwritten_.end() && unwritten->second.count(name)))
 		return;
-	const uint64_t job = add_job(StorageTier::log,
-		[this, log, name, bytes] { return write_log_value(log, name, *bytes); }, [this, log, name, bytes] {
+	const uint64_t job = add_job(tier, [this, log, name, bytes] { return write_log_value(log, name, *bytes); },
+		[this, log, name, bytes] {
 		if (take_unwritten(log, name, bytes))
 			hooks_.answer(LogWritten(log, name));
 	});

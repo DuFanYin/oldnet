@@ -1,11 +1,12 @@
 #include "runtime/node/compute.h"
 
-#include <algorithm>
 #include <cstring>
 #include <expected>
+#include <type_traits>
 
 #include "device/clock.h"
 #include "model/step/inputs.h"
+#include "protocol/base/overloaded.h"
 #include "protocol/base/reduce.h"
 
 using namespace device;
@@ -19,6 +20,9 @@ static std::vector<char> bytes_of(const std::vector<float> &values)
 	const char *begin = reinterpret_cast<const char *>(values.data());
 	return { begin, begin + values.size() * sizeof(float) };
 }
+
+// What copying a KV cache's state goes over: its bytes are read, and written.
+static uint64_t copied_bytes(const std::vector<char> &state) { return 2 * (uint64_t)state.size(); }
 
 // An event as the holder of the CPU changes: the step that is computed, this node's or, with the head's rows, another's
 // (-1: none). A slice added while its step waits is not said.
@@ -73,7 +77,7 @@ public:
 		if (sum.size() != floats * sizeof(float)) {
 			if (!sum.empty())  // else logged, as it could not be produced
 				compute_.log_wrong("request {} step {}: a sum of {} bytes for {}",
-					step_.request.run.request.str(), step_.job.step, sum.size(),
+					step_.job.run.request.str(), step_.job.step, sum.size(),
 					floats * sizeof(float));
 			is_sum_wrong_ = true;
 			return false;
@@ -112,11 +116,11 @@ private:
 // Between two ops of a graph the CPU goes to a step that is to go first.
 class RealCompute::MidGraphYield final : public CpuTurn {
 public:
-	MidGraphYield(Step &step, const CoreEvents &events)
+	MidGraphYield(Step &step, const CoreEvents &events, ggml_backend_t step_backend)
 		: step_(step),
 		  events_(events)
 	{
-		backend = step.request.backend;
+		backend = step_backend;
 	}
 	bool is_wanted() override { return step_.shard.is_outranked(); }
 	void yield() override
@@ -147,21 +151,28 @@ RealCompute::RealCompute(const RunPlan &plan, int id, InputGate &gate, DiskStora
 			   log_own(line);
 		   }, .loaded = [this](uint32_t load_epoch, bool is_ok) { answer(ShardLoaded(load_epoch, is_ok)); } })
 {
+	if (plan.threads == 1)
+		step_backend_.emplace(1);
+	ops_thread_ = std::thread([this] { do_ops(); });
 	head_thread_ = std::thread([this] { compute_heads(); });
 }
 
 RealCompute::~RealCompute()
 {
-	slot_.stop();  // a load under way yields the CPU, which the requests' threads may wait for
+	slot_.stop();  // a load under way yields the CPU, which the ops' thread may wait for
 	{
 		const std::lock_guard<std::mutex> lock(head_mutex_);
 		is_stopping_ = true;
 	}
 	head_changed_.notify_all();
 	head_thread_.join();
-	end_requests();
-	for (const auto &request : ending_)
-		request->thread.join();
+	push(DropKvCache{});
+	{
+		const std::lock_guard<std::mutex> lock(ops_mutex_);
+		has_all_ops_ = true;
+	}
+	ops_changed_.notify_all();
+	ops_thread_.join();
 }
 
 void RealCompute::start(Node &node) { node_ = &node; }
@@ -171,54 +182,81 @@ void RealCompute::answer(ComputeAnswer &&answer)
 	gate_.post([this, answer = std::move(answer)]() mutable { node_->input(device_ns(), std::move(answer)); });
 }
 
-std::shared_ptr<RealCompute::RequestThread> RealCompute::request_of(const RunId &run)
+template <class Work> void RealCompute::push(Work &&work)
 {
-	std::shared_ptr<RequestThread> &request = requests_[run.number];
-	if (!request) {
-		request = std::make_shared<RequestThread>();
-		request->run = run;
-		request->thread = std::thread([this, request] { this->run(*request); });
-	}
-	return request;
-}
-
-// With no step, what the request was asked before is left.
-void RealCompute::push(RequestThread &request, std::optional<StepJob> &&job)
-{
-	const uint64_t number = ++op_count_;
 	{
-		const std::lock_guard<std::mutex> lock(request.mutex);
-		if (!job)
-			request.first_wanted_op = number;
-		request.ops.push_back({ number, std::move(job) });
+		const std::lock_guard<std::mutex> lock(ops_mutex_);
+		const uint64_t number = ++op_count_;
+		if constexpr (std::is_same_v<Work, DropKvCache>)
+			first_wanted_op_ = number;
+		ops_.push_back({ number, std::forward<Work>(work) });
 	}
-	request.changed.notify_all();
-}
-
-void RealCompute::end_requests()
-{
-	for (auto &[number, request] : requests_) {
-		push(*request, std::nullopt);
-		ending_.push_back(request);
-	}
-	requests_.clear();
-}
-
-void RealCompute::join_finished()
-{
-	std::erase_if(ending_, [](const std::shared_ptr<RequestThread> &request) {
-		if (!request->is_finished)
-			return false;
-		request->thread.join();
-		return true;
-	});
+	ops_changed_.notify_all();
 }
 
 void RealCompute::compute_step(StepJob &&job)
 {
-	join_finished();
-	const std::shared_ptr<RequestThread> request = request_of(job.run);
-	push(*request, std::move(job));
+	run_number_ = job.run.number;
+	push(std::move(job));
+}
+
+void RealCompute::save_kv_cache(uint32_t run_number, const ValueName &snapshot, uint64_t bytes)
+{
+	if (run_number_ == run_number)
+		push(SnapshotSave{ snapshot, bytes });
+}
+
+void RealCompute::load_kv_cache(const RunId &run, uint32_t kv_cache_version, const ValueName &snapshot)
+{
+	run_number_ = run.number;
+	push(SnapshotLoad{ run.number, kv_cache_version, snapshot });
+}
+
+void RealCompute::make_kv_cache(ShardSlot::ShardOnCpu &shard)
+{
+	if (kv_cache_)
+		return;
+	kv_cache_ = std::make_unique<model::KvCache>();
+	kv_cache_->init(*shard.model(), backend_.backend, plan_.settings.n_ctx);
+}
+
+// The storage may write it after this compute side has gone, so the answer goes by the gate, which is there longer.
+void RealCompute::save_snapshot(const SnapshotSave &save, ShardSlot::ShardOnCpu &shard)
+{
+	if (!shard.runner() || !kv_cache_ || is_saving_snapshot_.exchange(true))
+		return;
+	std::vector<char> state;
+	shard.runner()->work_outside_step([&] {
+		state = kv_cache_->save();
+		return copied_bytes(state);
+	});
+	if (!DiskStorage::fits_snapshot(state.size(), save.bytes)) {
+		log_wrong("a snapshot of {} bytes does not fit the {} that {} is to have", state.size(), save.bytes,
+			save.snapshot.str());
+		is_saving_snapshot_ = false;
+		return;
+	}
+	storage_.write_snapshot(save.snapshot, std::move(state), save.bytes, [this, &gate = gate_, save] {
+		gate.post([this, save] {
+			is_saving_snapshot_ = false;
+			node_->input(device_ns(), SnapshotSaved(save.snapshot, save.bytes));
+		});
+	});
+}
+
+void RealCompute::load_snapshot(
+	const SnapshotLoad &load, const std::optional<std::vector<char>> &state, ShardSlot::ShardOnCpu &shard)
+{
+	const Ticket ticket{ shard.load_epoch(), load.run_number, load.kv_cache_version, load.snapshot.step };
+	bool ok = false;
+	if (state && shard.runner()) {
+		make_kv_cache(shard);
+		shard.runner()->work_outside_step([&] {
+			ok = kv_cache_->load(*state);
+			return copied_bytes(*state);
+		});
+	}
+	answer(KvCacheLoaded(ticket, load.snapshot, ok));
 }
 
 void RealCompute::compute_head(const RunId &run, int32_t step, std::vector<char> &&input)
@@ -233,19 +271,16 @@ void RealCompute::compute_head(const RunId &run, int32_t step, std::vector<char>
 void RealCompute::give_allreduce_input(
 	uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&input)
 {
-	if (const auto it = requests_.find(run_number); it != requests_.end())
-		it->second->allreduce_wait.give({ kv_cache_version, allreduce, step }, std::move(input));
+	if (run_number_ == run_number)
+		allreduce_wait_.give({ kv_cache_version, allreduce, step }, std::move(input));
 }
 
 void RealCompute::drop_kv_cache(uint32_t run_number)
 {
-	join_finished();
-	const auto it = requests_.find(run_number);
-	if (it == requests_.end())
+	if (run_number_ != run_number)
 		return;
-	push(*it->second, std::nullopt);
-	ending_.push_back(it->second);
-	requests_.erase(it);
+	push(DropKvCache{});
+	run_number_.reset();
 }
 
 void RealCompute::end_run(uint32_t run_number)
@@ -259,13 +294,12 @@ void RealCompute::end_run(uint32_t run_number)
 
 void RealCompute::load_shard(int shard, uint32_t load_epoch)
 {
-	join_finished();
 	asked_load_epoch_ = load_epoch;
-	end_requests();
-	slot_.load(shard, load_epoch, storage_.holds(shard), storage_.holds_tables(plan_.layout.stage(shard)),
-		[requests = ending_] {
-		return std::all_of(requests.begin(), requests.end(),
-			[](const auto &request) { return request->is_finished.load(); });
+	if (run_number_)
+		drop_kv_cache(*run_number_);
+	slot_.load(shard, load_epoch, storage_.holds(shard), storage_.holds_tables(plan_.layout.stage(shard)), [this] {
+		const std::lock_guard<std::mutex> lock(ops_mutex_);
+		return last_drop_done_ == first_wanted_op_;
 	});
 }
 
@@ -341,70 +375,81 @@ void RealCompute::record_graphs(const ShardSlot::ShardOnCpu &shard)
 	graphs_ = graphs;
 }
 
-// ---------------------------------------------------------------- a request's thread
+// ---------------------------------------------------------------- the ops' thread
 
 // The next op that is not left.
-RealCompute::ComputeOp RealCompute::take_op(RequestThread &request)
+std::optional<RealCompute::ComputeOp> RealCompute::take_op()
 {
-	std::unique_lock<std::mutex> lock(request.mutex);
+	std::unique_lock<std::mutex> lock(ops_mutex_);
 	for (;;) {
-		request.changed.wait(lock, [&] { return !request.ops.empty(); });
-		ComputeOp op = std::move(request.ops.front());
-		request.ops.pop_front();
-		if (op.number >= request.first_wanted_op)
+		ops_changed_.wait(lock, [&] { return !ops_.empty() || has_all_ops_; });
+		if (ops_.empty())
+			return std::nullopt;
+		ComputeOp op = std::move(ops_.front());
+		ops_.pop_front();
+		if (op.number >= first_wanted_op_)
 			return op;
 	}
 }
 
-void RealCompute::run(RequestThread &request)
+bool RealCompute::is_left(const ComputeOp &op)
 {
-	std::optional<CpuBackend> backend;
-	if (plan_.threads == 1)
-		request.backend = backend.emplace(1).backend;
-	bool is_over = false;
-	while (!is_over) {
-		const ComputeOp op = take_op(request);
-		slot_.with_cpu(cpu_turn_order(op.job ? op.job->token_count : 1), [&](ShardSlot::ShardOnCpu &shard) {
-			{
-				const std::lock_guard<std::mutex> lock(request.mutex);
-				if (op.number < request.first_wanted_op)  // left while it waited for the CPU
-					return;
-			}
-			if (!op.job) {
-				request.kv_cache.reset();  // its graphs go with it (KvCacheWatch)
-				is_over = true;
-			} else if (shard.runner()) {
-				if (!request.kv_cache) {
-					request.kv_cache = std::make_unique<model::KvCache>();
-					request.kv_cache->init(*shard.model(), backend_.backend, plan_.settings.n_ctx);
-				}
-				const Ticket ticket{ shard.load_epoch(), request.run.number, op.job->kv_cache_version,
-					op.job->step };
-				do_step({ request, op.number, *op.job, shard, ticket });
-			}
+	const std::lock_guard<std::mutex> lock(ops_mutex_);
+	return op.number < first_wanted_op_;
+}
+
+void RealCompute::do_ops()
+{
+	while (const std::optional<ComputeOp> op = take_op()) {
+		// The storage reads a snapshot before the CPU is taken: its time is not the core's.
+		std::optional<std::vector<char>> snapshot_state;
+		if (const SnapshotLoad *load = std::get_if<SnapshotLoad>(&op->work))
+			snapshot_state = storage_.read_snapshot(load->snapshot, [&] { return !is_left(*op); });
+		const StepJob *step = std::get_if<StepJob>(&op->work);
+		slot_.with_cpu(cpu_turn_order(step ? step->token_count : 1), [&](ShardSlot::ShardOnCpu &shard) {
+			if (is_left(*op))  // while it waited for the CPU
+				return;
+			std::visit(
+				Overloaded{
+					[&](const StepJob &job) { do_step(op->number, job, shard); },
+					[&](const SnapshotSave &save) { save_snapshot(save, shard); },
+					[&](const SnapshotLoad &load) { load_snapshot(load, snapshot_state, shard); },
+					[&](const DropKvCache &) { finish_drop(op->number); },
+				},
+				op->work);
 			record_graphs(shard);
 		});
 	}
-	request.is_finished = true;
 }
 
-void RealCompute::do_step(Step &&step)
+void RealCompute::finish_drop(uint64_t op_number)
 {
+	kv_cache_.reset();  // its graphs go with it (KvCacheWatch)
+	const std::lock_guard<std::mutex> lock(ops_mutex_);
+	last_drop_done_ = op_number;
+}
+
+void RealCompute::do_step(uint64_t op_number, const StepJob &job, ShardSlot::ShardOnCpu &shard)
+{
+	if (!shard.runner())
+		return;
+	make_kv_cache(shard);
+	Step step{ op_number, job, shard, { shard.load_epoch(), job.run.number, job.kv_cache_version, job.step } };
 	std::optional<StepInput> input = take_input(step);
 	if (!input)
 		return;
 	const CoreEvents events(step.job.step);
 	StepExchange exchange(*this, step);
-	MidGraphYield yield(step, events);
+	MidGraphYield yield(step, events, step_backend_ ? step_backend_->backend : nullptr);
 	const bool is_last_stage = step.shard.model()->shard().has_head_mix;
 	const bool yields_token = is_last_stage && step.job.yields_token;
 	input->skips_head = !yields_token;
-	input->cpu_turn = step.request.backend ? &yield : nullptr;
+	input->cpu_turn = step_backend_ ? &yield : nullptr;
 	StepOutput output;
 	step.began_at = device_ns();
-	step.shard.runner()->run_step(*step.request.kv_cache, *input, output, plan_.layout.P > 1 ? &exchange : nullptr);
+	step.shard.runner()->run_step(*kv_cache_, *input, output, plan_.layout.P > 1 ? &exchange : nullptr);
 	if (output.is_left) {  // at an all-reduce: the KV cache is half written
-		step.request.kv_cache.reset();
+		kv_cache_.reset();
 		if (exchange.is_sum_wrong())  // else the protocol dropped it itself
 			lose_kv_cache(step);
 		return;
@@ -430,11 +475,11 @@ std::optional<StepInput> RealCompute::take_input(const Step &step)
 {
 	const StepJob &job = step.job;
 	const Hparams &hparams = step.shard.model()->hp;
-	const model::KvCache &kv_cache = *step.request.kv_cache;
+	const model::KvCache &kv_cache = *kv_cache_;
 	const bool has_stage_before = step.shard.model()->shard().first > 0;
 	if (kv_cache.n_past != job.first_position) {
-		log_wrong("request {} step {} given at {}, the KV cache is at {}", step.request.run.request.str(),
-			job.step, job.first_position, kv_cache.n_past);
+		log_wrong("request {} step {} given at {}, the KV cache is at {}", step.job.run.request.str(), job.step,
+			job.first_position, kv_cache.n_past);
 		lose_kv_cache(step);
 		return std::nullopt;
 	}
@@ -447,7 +492,7 @@ std::optional<StepInput> RealCompute::take_input(const Step &step)
 		(has_stage_before && job.hidden_state.size() != hidden_state_bytes) ||
 		job.table_rows.size() != rows_bytes) {
 		log_wrong("request {} step {}: {} tokens for {}, {} bytes of input, {} bytes of rows for {}",
-			step.request.run.request.str(), job.step, job.tokens.size(), job.token_count,
+			step.job.run.request.str(), job.step, job.tokens.size(), job.token_count,
 			job.hidden_state.size(), job.table_rows.size(), rows_bytes);
 		lose_kv_cache(step);
 		return std::nullopt;
@@ -468,7 +513,7 @@ std::optional<StepInput> RealCompute::take_input(const Step &step)
 std::optional<int32_t> RealCompute::choose_token(Step &step, const std::vector<float> &head_input)
 {
 	std::vector<char> best =
-		best_of_head(step.shard, head_input.data(), head_input.size(), step.request.run.request, step.job.step);
+		best_of_head(step.shard, head_input.data(), head_input.size(), step.job.run.request, step.job.step);
 	if (best.empty()) {
 		lose_kv_cache(step);
 		return std::nullopt;
@@ -481,9 +526,9 @@ std::optional<int32_t> RealCompute::choose_token(Step &step, const std::vector<f
 			return std::nullopt;
 		if (best_of_all->size() != 8) {
 			if (!best_of_all->empty())
-				log_wrong("request {} step {}: the head's sum of {} bytes",
-					step.request.run.request.str(), step.job.step, best_of_all->size());
-			step.request.kv_cache.reset();
+				log_wrong("request {} step {}: the head's sum of {} bytes", step.job.run.request.str(),
+					step.job.step, best_of_all->size());
+			kv_cache_.reset();
 			lose_kv_cache(step);
 			return std::nullopt;
 		}
@@ -499,15 +544,14 @@ std::optional<int32_t> RealCompute::choose_token(Step &step, const std::vector<f
 std::optional<std::vector<char>> RealCompute::wait_for_sum(
 	Step &step, uint32_t allreduce, std::vector<char> &&partial_sum, size_t added_bytes)
 {
-	AllreduceWait &wait = step.request.allreduce_wait;
-	if (!wait.begin(step.op_number, { step.ticket.kv_cache_version, allreduce, step.job.step }))
+	if (!allreduce_wait_.begin(step.op_number, { step.ticket.kv_cache_version, allreduce, step.job.step }))
 		return std::nullopt;
 	answer(PartialSumComputed(step.ticket, allreduce, std::move(partial_sum)));
 	std::optional<AllreduceInput> input;
 	CoreEvents::log_idle();
 	step.cpu_wait_ns += step.shard.with_cpu_released([&](auto with_cpu) {
 		for (;;) {
-			std::optional<AllreduceInput> came = wait.wait();
+			std::optional<AllreduceInput> came = allreduce_wait_.wait();
 			if (!came || !AllreduceWait::is_slice(*came)) {
 				input = std::move(came);
 				return;
@@ -541,8 +585,8 @@ std::vector<char> RealCompute::add_partial_sums(
 		return (uint64_t)(partial_sums.size() + 1) * sum_bytes;  // read, and written
 	});
 	if (!sum || sum->empty()) {
-		log_wrong("request {} step {} all-reduce {}: {}", step.request.run.request.str(), step.job.step,
-			allreduce, sum.error_or(""));
+		log_wrong("request {} step {} all-reduce {}: {}", step.job.run.request.str(), step.job.step, allreduce,
+			sum.error_or(""));
 		return {};
 	}
 	answer(SumComputed(step.ticket, allreduce, std::vector<char>(*sum)));

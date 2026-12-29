@@ -48,7 +48,7 @@ struct OneProvider : lane_fixture::OneLane {
 		uint64_t max_value_bytes = 100 * piece_size, Layout layout = make_block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(group_config), std::move(layout)),
 		  uplink(env.timing, env.config.link, 0, max_value_bytes),
-		  local_values(env, lane, headers, logs, hosted_shard, storage, changes),
+		  local_values(env, lane, headers, logs, hosted_shard, stored_objects, storage, changes),
 		  provider(env, verify, uplink, local_values),
 		  kept_ask_provider(env, verify, local_values)
 	{
@@ -124,7 +124,7 @@ struct OneProvider : lane_fixture::OneLane {
 		if (lane.run())
 			unavailable_askers = provider.answer_kept_asks(LocalPlace::run, held_changed, node_record, now);
 		provider.answer_kept_asks(
-			LocalPlace::weights, ChangeList::take(changes.weights_read_for_peers), node_record, now);
+			LocalPlace::stored_objects, ChangeList::take(changes.ranges_read_for_peers), node_record, now);
 		provider.answer_kept_asks(
 			LocalPlace::logs, ChangeList::take(changes.logs_read_for_peers), node_record, now);
 		return unavailable_askers;
@@ -140,7 +140,7 @@ struct OneProvider : lane_fixture::OneLane {
 		}
 		for (const ValueName &name : std::exchange(storage.ranges, {})) {
 			const uint64_t offset = (uint64_t)name.step * env.config.range_bytes;
-			local_values.finish_weights_read(name, true,
+			local_values.finish_range_read(name, true,
 				std::vector<char>((size_t)std::min(env.config.range_bytes,
 							  env.graph.stored_object_bytes(name) - offset),
 					'a'),

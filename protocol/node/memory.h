@@ -21,8 +21,8 @@ struct MemoryBudget {
 	// Its tables: what it knows of the other nodes, what it asks for, which asks it keeps, which pieces it sent,
 	// and the request headers. Some grow with the number of nodes.
 	uint64_t bookkeeping = 0;
-	// What it pulls into its storage: the ranges on their way and those not yet written.
-	uint64_t pulled_ranges = 0;
+	// On its way into its storage: the ranges it pulls, arriving or not yet written, and the snapshot it saved.
+	uint64_t to_storage = 0;
 };
 
 // tokens: the most in one step. bytes_per_token: for each kind of value.

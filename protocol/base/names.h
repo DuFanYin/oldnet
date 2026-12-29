@@ -59,6 +59,7 @@ enum class ValueKind : uint8_t {
 	weights,       // W(q, r): range r of shard q's weights; belongs to no request
 	table_rows,    // R(g, i): the rows of stage g's tables that step i reads
 	tables,        // T(g, r): range r of stage g's tables; belongs to no request
+	snapshot,      // K(q, i, r): range r of the snapshot of shard q's KV cache as it is after step i
 };
 
 // A value's name. It determines every bit of the value, whichever node computes or sends it. So a node may store a
@@ -69,9 +70,9 @@ enum class ValueKind : uint8_t {
 // of them.
 struct ValueName {
 	ValueKind kind = ValueKind::request;
-	uint8_t allreduce_number = 0;  // partial_sum, sum: which all-reduce
+	uint8_t allreduce_number = 0;  // partial_sum, sum: which all-reduce; snapshot: the range
 	int16_t slice = no_slice;      // partial_sum, sum: the slice's rank (no_slice: the whole value)
-	int32_t stage_or_shard = 0;    // partial_sum, weights: the shard; other kinds: the stage
+	int32_t stage_or_shard = 0;    // partial_sum, weights, snapshot: the shard; other kinds: the stage
 	int32_t step = 0;              // weights, tables: the range; other kinds: the step
 	RequestId request;             // weights, tables: none
 
@@ -85,15 +86,16 @@ struct ValueName {
 			kind == ValueKind::table_rows || kind == ValueKind::tables);
 		return stage_or_shard;
 	}
-	int32_t shard() const  // partial_sum, weights
+	int32_t shard() const  // partial_sum, weights, snapshot
 	{
-		PROTOCOL_EXPECT(kind == ValueKind::partial_sum || kind == ValueKind::weights);
+		PROTOCOL_EXPECT(
+			kind == ValueKind::partial_sum || kind == ValueKind::weights || kind == ValueKind::snapshot);
 		return stage_or_shard;
 	}
-	int32_t range() const  // weights, tables
+	int32_t range() const  // weights, tables, snapshot
 	{
-		PROTOCOL_EXPECT(kind == ValueKind::weights || kind == ValueKind::tables);
-		return step;
+		PROTOCOL_EXPECT(kind == ValueKind::weights || kind == ValueKind::tables || kind == ValueKind::snapshot);
+		return kind == ValueKind::snapshot ? allreduce_number : step;
 	}
 
 	std::strong_ordering operator<=>(const ValueName &other) const
@@ -171,18 +173,31 @@ inline ValueName tables_name(int32_t stage, int32_t range)
 {
 	return make_name(RequestId{}, ValueKind::tables, 0, stage, range);
 }
-// Weights and tables. A storage holds them from the start of the run; a node whose storage lacks some fetches them
-// range by range. They belong to no request.
-inline bool is_stored_object(const ValueName &name)
+// A snapshot is a shard's KV cache between two steps of a request. Its range is one byte of the name, so it has at most
+// max_snapshot_ranges ranges: a group whose largest would have more is refused (Graph).
+constexpr int max_snapshot_ranges = 256;
+inline ValueName snapshot_name(const RequestId &request, int32_t shard, int32_t step, int32_t range)
 {
-	return name.kind == ValueKind::weights || name.kind == ValueKind::tables;
+	return make_name(request, ValueKind::snapshot, (uint8_t)range, shard, step);
 }
-// The whole object that a range belongs to, named by its range 0.
-inline ValueName stored_object_name(ValueName range)
+inline bool is_snapshot(const ValueName &name) { return name.kind == ValueKind::snapshot; }
+// A range of an object that a storage holds whole or not at all (StoredObjects): weights and tables, which belong to no
+// request, and snapshots.
+inline bool is_range(ValueKind kind)
 {
-	range.step = 0;
-	return range;
+	return kind == ValueKind::weights || kind == ValueKind::tables || kind == ValueKind::snapshot;
 }
+inline bool is_range(const ValueName &name) { return is_range(name.kind); }
+inline ValueName range_name(ValueName name, int32_t range)  // another range of the same object
+{
+	if (is_snapshot(name))
+		name.allreduce_number = (uint8_t)range;
+	else
+		name.step = range;
+	return name;
+}
+// The object that a range belongs to, named by its range 0.
+inline ValueName stored_object_name(const ValueName &range) { return range_name(range, 0); }
 // The request itself and its tokens, which the request's headers hold (RequestHeaders).
 inline bool is_request_or_token(const ValueName &name)
 {
@@ -234,8 +249,8 @@ struct NodeRecord {
 // How far a node's log of a request is complete, at the stage of the shard it is on. Each number is the last step up to
 // which every step from 0 is logged (before_first_step: none is). `shared_through` counts the values that every node of
 // the stage logs alike. `partial_sums_through` counts the shard's own partial sums of the handoff, and stays
-// before_first_step at a stage without a handoff. Backfilling moves only the first, because a node has these partial
-// sums only from computing the steps.
+// before_first_step at a stage without a handoff. Backfilling moves only the first: a node has these partial sums from
+// computing the steps or from pulling them with a snapshot of the shard.
 struct LogProgress {
 	int32_t shared_through = before_first_step, partial_sums_through = before_first_step;
 	bool operator==(const LogProgress &) const = default;

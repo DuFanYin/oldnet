@@ -46,8 +46,8 @@ constexpr Bytes bytes[] = {
 // ITEM in model_data_text
 std::string item_text(const ModelData::Item &item)
 {
-	std::string text = std::format("{} {} {} {} {:d} {} {}", item.weights, item.experts, item.read, item.kv_cache,
-		item.attention, item.load_read, item.load_gather);
+	std::string text = std::format("{} {} {} {} {} {} {:d} {} {}", item.weights, item.experts, item.read,
+		item.kv_cache, item.kv_saved, item.kv_saved_position, item.attention, item.load_read, item.load_gather);
 	for (const protocol::AllreduceBytes &allreduce : item.allreduces)
 		text += std::format(" {} {}", allreduce.own, allreduce.added);
 	return text;
@@ -79,17 +79,19 @@ bool numbers(std::istringstream &in, std::vector<uint64_t> &values)
 
 bool item_of(const std::vector<uint64_t> &values, size_t start, ModelData::Item &item)
 {
-	if (values.size() < start + 7 || (values.size() - start - 7) % 2 || values[start + 4] > 1)
+	if (values.size() < start + 9 || (values.size() - start - 9) % 2 || values[start + 6] > 1)
 		return false;
 	item.weights = values[start];
 	item.experts = values[start + 1];
 	item.read = values[start + 2];
 	item.kv_cache = values[start + 3];
-	item.attention = values[start + 4] != 0;
-	item.load_read = values[start + 5];
-	item.load_gather = values[start + 6];
+	item.kv_saved = values[start + 4];
+	item.kv_saved_position = values[start + 5];
+	item.attention = values[start + 6] != 0;
+	item.load_read = values[start + 7];
+	item.load_gather = values[start + 8];
 	item.allreduces.clear();
-	for (size_t i = start + 7; i < values.size(); i += 2)
+	for (size_t i = start + 9; i < values.size(); i += 2)
 		item.allreduces.push_back({ values[i], values[i + 1] });
 	return true;
 }

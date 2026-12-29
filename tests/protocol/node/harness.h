@@ -114,6 +114,21 @@ struct Compute : ComputeSide {
 	void give_allreduce_input(uint32_t, uint32_t, int32_t, uint32_t, AllreduceInput &&) override {}
 	void drop_kv_cache(uint32_t run_number) override { dropped_kv_caches.push_back(run_number); }
 	void end_run(uint32_t run_number) override { ended_runs.push_back(run_number); }
+	// The snapshots it was asked to save, each with its size, and to load, each with the ticket of its answer.
+	std::vector<std::pair<ValueName, uint64_t>> saved_snapshots;
+	std::vector<std::pair<ValueName, Ticket>> loaded_snapshots;
+	void save_kv_cache(uint32_t, const ValueName &snapshot, uint64_t bytes) override
+	{
+		saved_snapshots.emplace_back(snapshot, bytes);
+	}
+	void load_kv_cache(const RunId &run, uint32_t kv_cache_version, const ValueName &snapshot) override
+	{
+		loaded_snapshots.emplace_back(snapshot,
+			Ticket{ .load_epoch = epoch,
+				.run_number = run.number,
+				.kv_cache_version = kv_cache_version,
+				.step = snapshot.step });
+	}
 };
 
 // A value written to a log or read from one.
@@ -131,13 +146,20 @@ struct Storage : tests::NullStorage {
 	std::vector<StoredLog> stored_logs() const override { return found_logs; }
 	std::vector<RequestMark> stored_marks() const override { return found_marks; }
 
-	// Weights and tables: the ranges to read, the ranges to write, the objects stored whole since the start, and
-	// the table rows to read.
-	std::vector<ValueName> range_reads, range_writes, stored_objects;
+	// Weights and tables: the ranges to read, the ranges to write, each as the storage answers it, the objects
+	// stored whole since the start, and the table rows to read.
+	std::vector<ValueName> range_reads, stored_objects;
+	std::vector<RangeWritten> range_writes;
 	std::vector<ValueName> row_reads;
 	void read_range(const ValueName &range, uint64_t, size_t) override { range_reads.push_back(range); }
-	void write_range(const ValueName &range, uint64_t, Bytes &&) override { range_writes.push_back(range); }
+	void write_range(const ValueName &range, uint64_t, Bytes &&, uint64_t pull) override
+	{
+		range_writes.emplace_back(range, pull);
+	}
+	RangeWritten written(const ValueName &range) const { return tests::last_written(range_writes, range); }
 	void record_object_stored(const ValueName &object) override { stored_objects.push_back(object); }
+	std::vector<ValueName> dropped_objects;
+	void drop_object(const ValueName &object) override { dropped_objects.push_back(object); }
 	void read_table_rows(const ValueName &rows, int, std::vector<int32_t> &&) override
 	{
 		row_reads.push_back(rows);
@@ -151,7 +173,8 @@ struct Storage : tests::NullStorage {
 	std::map<ValueName, Bytes> header_bytes;
 	std::vector<RequestId> headers_dropped;
 	std::vector<RequestMark> mark_writes;
-	void append_log(const LogId &log, const ValueName &name, std::shared_ptr<const Bytes> bytes) override
+	void append_log(
+		const LogId &log, const ValueName &name, std::shared_ptr<const Bytes> bytes, StorageTier) override
 	{
 		if (is_header_log(log)) {
 			header_writes.push_back(name);
@@ -286,7 +309,8 @@ struct NodeOptions {
 };
 
 // The model's shape on the layout. A step waits at the all-reduces of the handoff and of the head, whose partial sums
-// have no bytes a token, and at own_allreduces more. A stage's tables take one byte.
+// have no bytes a token, and at own_allreduces more. A stage's tables take one byte, and a snapshot eight whatever its
+// positions.
 inline ModelShape make_shape(const NodeOptions &options)
 {
 	ModelShape shape(options.layout.G);
@@ -294,6 +318,7 @@ inline ModelShape make_shape(const NodeOptions &options)
 		ModelShape::StageShape &stage_shape = shape.stages[(size_t)stage];
 		stage_shape.weights_bytes = options.shard_bytes;
 		stage_shape.tables_bytes = options.layout.reads_tables(stage) ? 1 : 0;
+		stage_shape.snapshot_bytes = 8;
 		stage_shape.allreduces.assign((size_t)options.own_allreduces, AllreduceBytes{ .own = 0, .added = 8 });
 	}
 	return shape;
@@ -513,7 +538,7 @@ struct OneNode {
 	void receive_range(const ValueName &range)
 	{
 		receive_value(range, Bytes(1, 'w'));
-		node.input(now, RangeWritten(range));
+		node.input(now, storage.written(range));
 	}
 
 	uint64_t unused_pieces() const { return node.counts().pieces_unused; }

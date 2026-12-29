@@ -64,7 +64,7 @@ TEST(node_pulls_its_weights_and_then_its_tables_when_its_storage_is_empty)
 	CHECK(fixture.network.asked_any(weights) && !fixture.network.asked_any(tables));
 	CHECK(storage_diff().missing_weights == 1 && storage_diff().missing_tables);
 	fixture.receive_range(weights);
-	CHECK(fixture.storage.range_writes == std::vector<ValueName>{ weights });
+	CHECK(fixture.storage.range_writes.size() == 1 && fixture.storage.range_writes[0].range == weights);
 	CHECK(fixture.storage.stored_objects == std::vector<ValueName>{ weights } && fixture.compute.epoch == 1);
 	fixture.finish_load();
 	fixture.hear_last_node();
@@ -145,7 +145,7 @@ TEST(node_pulls_everything_its_storage_is_to_hold)
 	const auto receive_range = [&](const ValueName &range, int sender) {
 		hear(sender);
 		fixture.receive_piece(sender, make_piece(range, Bytes(1, 'w'), 0));
-		fixture.node.input(fixture.now, RangeWritten(range));
+		fixture.node.input(fixture.now, fixture.storage.written(range));
 	};
 	const ValueName weights_0 = weights_name(0, 0), weights_1 = weights_name(1, 0);
 	const ValueName tables_0 = tables_name(0, 0), tables_1 = tables_name(1, 0);
@@ -413,7 +413,7 @@ TEST(node_begins_no_range_of_an_extra_copy_while_other_background_values_are_mis
 	};
 	const auto receive_range = [&](int32_t range) {
 		fixture.receive_value(weights_name(other, range), Bytes(4, 'w'));
-		fixture.node.input(fixture.now, RangeWritten(weights_name(other, range)));
+		fixture.node.input(fixture.now, fixture.storage.written(weights_name(other, range)));
 	};
 	// Node 6 is on shard 2 too, and its storage holds the same. Its log goes through that step.
 	const auto hear_stage_peer = [&](int32_t step) {

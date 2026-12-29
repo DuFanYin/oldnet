@@ -192,9 +192,9 @@ void Node::update_own_entry()
 	const bool is_same_key = own_entry_key_.matches(key);
 	if (is_same_key && !verifier_.is_on())
 		return;
-	const bool has_changed =
-		membership_.update_own_entry(hosted_shard_.current_shard(), hosted_shard_.storage_diff(),
-			shards_with_logged_values(env.layout, env.id, hosted_shard_.current_shard(), logs_));
+	const bool has_changed = membership_.update_own_entry(hosted_shard_.current_shard(),
+		hosted_shard_.storage_diff(),
+		shards_with_logged_values(env.layout, env.config, env.id, hosted_shard_.current_shard(), logs_));
 	verifier_.check([&] { return !(has_changed && is_same_key); },
 		"its roster entry changed, though nothing it is computed from did");
 	own_entry_key_.set(key);

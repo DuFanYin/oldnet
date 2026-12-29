@@ -70,7 +70,8 @@ not either, and `node` does not include `requester`.
 | | membership | part | owns the four above; which node to gossip with next |
 | | vacant_shards | rule | which spare node goes to a shard with no node on it, and whether this node should leave its own |
 | `serving/` | run_values | state | the values a run holds whole in memory |
-| | hosted_shard | state | the shard the node is on, which weights are loaded, and the weights and tables in its storage |
+| | stored_objects | state | what the storage holds whole and gives in ranges: weights, tables, snapshots of KV caches; and what is being pulled into it |
+| | hosted_shard | state | the shard the node is on, and which weights are loaded; which weights and tables its storage is to hold |
 | | log | state | for each request and stage, the values its steps took and produced, in the storage |
 | | request_headers | state | for each requester, its latest request and the tokens made of it; which request to compute |
 | | request_reporter | state | which requests this node reports on, and to whom |
@@ -90,6 +91,7 @@ not either, and `node` does not include `requester`.
 | | provider | part | answers each ask, and queues the value on the uplink |
 | | fetcher | part | sends each ask that is due, and takes each piece that arrives |
 | `optimize/` | kept_asks | optimization | an ask waits at the node that will produce the value: the asks this node leaves with others, and those they leave with it |
+| | snapshots | optimization | after which steps a snapshot of a KV cache is taken, which stay in the storage, which one the node pulls and what it asks for to get it |
 | `requester/` | requester | state + rule | one request: its number, the tokens received, when it ends |
 | `node/` | memory | rule | the most memory the protocol may use on a node: the bounds its units state, added up |
 | | state | value | a node's state as whoever runs it reads it, and the events between two such states |
@@ -118,6 +120,9 @@ One function judges each decision. The step that cannot be taken back happens in
 | leave to fill a vacant shard | vacant_shards | `HostedShard::move_to_shard`, called by `Node::move_to_shard` and, for the first shard, `Node::start` |
 | which request to compute | request_headers | `Lane::switch_request` |
 | drop the KV cache | lane, node | `Lane::drop_kv_cache` |
+| make the KV cache from a snapshot | lane | `RequestRun::install_snapshot` |
+| take a snapshot | snapshots | `ComputeSide::save_kv_cache`, called by `Snapshots::take_after` |
+| drop a snapshot | snapshots | `StoredObjects::drop`, called by `Snapshots::drop_unneeded` |
 | drop a request's logs | request_headers | `Logs::drop_logs_through`, through `Log::drop` |
 | drop a header | request_headers | `RequestHeaders::drop_header` |
 | start over after a storage failure | node | `NodeStorage::wipe_and_restart`, called by `Node::input` |
@@ -160,6 +165,20 @@ A third one, **slicing an all-reduce** (`GroupConfig::allreduce_slices`), is the
 so all nodes must decide it alike, and it is part of what the graph says a step takes and gives. It is on only if asks
 are kept too.
 
+A fourth, **snapshots of the KV cache** (`GroupConfig::snapshot_every`, 0: none), is the group's too: it says which
+values exist. After every so many steps the nodes on a shard have their compute side save the KV cache as a named value
+in the storage. Every node that the layout has store the shard's weights pulls the latest one, and the shard's partial
+sums of the handoff up to it, which go into its log of the shard's stage. A node that comes to a shard, or comes back,
+makes its KV cache from the latest snapshot that its log is whole up to, and replays only the steps after it. One thing
+of it is the core's and no optimization: a snapshot is installed only where the stage's log is whole up to its step, in
+the values that every node of the stage logs and in the shard's own partial sums, and at the last stage only where the
+request's header has the tokens up to it (`RequestRun::install_snapshot`). Without that a node would hold a KV cache
+past steps whose values, or tokens, it can neither read nor compute again. All the rest only saves the replay, and is
+in `optimize/snapshots`: which steps a snapshot is kept of, when one is taken, who pulls it and when, and when it is
+dropped. It is behind no hook. The node calls it where it acts: when a step is done, and in `Node::reconcile` to drop
+what is not to stay, to choose the one to pull, and to give the fetcher the values to ask for it. In a group that takes
+none, each of these does nothing.
+
 ## Where a new thing goes
 
 | To add | Where |
@@ -169,7 +188,7 @@ are kept too.
 | a wait | run_inputs or missing_values |
 | a decision | a function that judges, one call in `Node::reconcile`, and a row in the table above and in `tests/units.tsv` |
 | something computed from state and kept | a pure function for the rule, and one of the two cache forms; inside the unit, if it reads only that unit |
-| an optimization | a file in `optimize/`, attached to a hook (`exchange/hooks.h`) in the node's constructor, by a switch of its own. Off means that nothing is attached and the core's rule holds |
+| an optimization | a file in `optimize/`. One node's own is attached to a hook (`exchange/hooks.h`) in the node's constructor, by a switch of its own: off means that nothing is attached and the core's rule holds. The group's is called by the node and keeps the core's state to read only: what it changes, the node hands it at the call |
 
 ## The checks
 

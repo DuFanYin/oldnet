@@ -139,7 +139,7 @@ inline int run(const std::string &program, std::span<const std::string_view> nam
 		tests::check_count++; \
 		if (const auto check_eq_difference = tests::find_difference(a, b)) \
 			tests::fail(__FILE__, __LINE__, #a " == " #b, \
-				*check_eq_difference __VA_OPT__(+": " + std::string(__VA_ARGS__))); \
+				*check_eq_difference __VA_OPT__(+std::string(": ").append(__VA_ARGS__))); \
 	} while (0)
 
 #define CHECK_THROWS(expr, Type) \

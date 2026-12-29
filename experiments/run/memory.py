@@ -101,14 +101,15 @@ class MemoryWatch:
                 "reset": sorted(self.reset_pids),
                 "cg_peak": [[i, v] for i, v in self.cg_peak.items()],
                 "cg_stall": [[i, *v] for i, v in self.cg_stall.items()],
-                "cgroups": any(self.run.launcher.cgroup(i) for i in self.run.nodes)}
+                "cgroups": any(self.run.launcher.cgroup(i) for i in self.run.nodes),
+                "storage": self.run.launcher.storage_each()}
 
 
 def memory_lines(state: dict, stages: int, P: int, budget: list[dict[str, float]] | None = None) -> list[str]:
     """the summary's memory lines from a MemoryWatch's state: the most of every node reset when all were
     ready, the stage it is in, and the processes started during the run; with a budget (stage_bytes_of()), the
     node nearest its stage's: what it held at one look against the budget's running, the cgroup's peak
-    against its peak"""
+    against its peak and, where the storage's pages are the cgroup's, the storage's size"""
     out = []
     max_memory = {(i, pid): v for i, pid, v in state["most"]}
     first = {(i, pid): v for i, pid, v in state["first"]}
@@ -142,15 +143,19 @@ def memory_lines(state: dict, stages: int, P: int, budget: list[dict[str, float]
                    f"(memory.pressure, full, since made): the most {v[1] / 1e6:.1f} s (node {i}, stage "
                    f"{stage_of(i, stages, P)}), {over} nodes 1 s or more")
     if budget and ready and state["cgroups"]:
-        def min_margin(items, name):
-            (i, have), b = min(((e, budget[stage_of(e[0], stages, P)][name]) for e in items),
+        def min_margin(items, name, besides=0):
+            (i, have), b = min(((e, budget[stage_of(e[0], stages, P)][name] + besides) for e in items),
                                key=lambda x: x[1] - x[0][1])
             return (f"{(b - have) / MIB:.1f} MiB (node {i}, stage {stage_of(i, stages, P)}: {have / MIB:.1f} of "
                     f"{b / MIB:.1f})")
         line = (f"  memory against the budget (budget.txt), the least margin: anonymous + socket + kernel at one "
                 f"look against running, {min_margin([(i, v[5]) for (i, _), v in ready.items()], 'running')}")
         if peaks:
-            line += f"; the cgroup's peak against the peak, {min_margin(list(peaks.items()), 'peak')}"
+            # 0: no page of a storage is counted in the cgroup.
+            stored = state.get("storage", 0)
+            also = f" and its storage, whose pages are the cgroup's ({stored / MIB:g} MiB at the most)"
+            line += (f"; the cgroup's peak against the peak{also if stored else ''}, "
+                     f"{min_margin(list(peaks.items()), 'peak', stored)}")
         out.append(line)
     for (i, pid), v in sorted(max_memory.items()):
         if pid not in reset:

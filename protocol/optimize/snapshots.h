@@ -1,0 +1,122 @@
+// Snapshots of KV caches (GroupConfig::snapshot_every; 0: none). After every so many steps the nodes on a shard save
+// the KV cache into the storage, and the nodes that store the shard's weights pull it: whoever comes on the shard goes
+// on from one instead of from the request's first step. Here is what only saves that replay; going on from one is the
+// core's (RequestRun::install_snapshot). This unit changes the core's state only through what the node hands it.
+#pragma once
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "protocol/base/cached.h"
+#include "protocol/base/env.h"
+#include "protocol/base/names.h"
+#include "protocol/base/settings.h"
+#include "protocol/exchange/fetch_table.h"
+#include "protocol/exchange/holders.h"
+#include "protocol/exchange/missing_values.h"
+#include "protocol/io/compute.h"
+#include "protocol/membership/vacant_shards.h"
+#include "protocol/serving/hosted_shard.h"
+#include "protocol/serving/lane.h"
+#include "protocol/serving/log.h"
+#include "protocol/serving/request_headers.h"
+#include "protocol/serving/stored_objects.h"
+
+namespace protocol {
+
+class Snapshots {
+public:
+	// Of one request on one shard the storage keeps the latest two: while the latest is being written or pulled,
+	// the one before it is whole everywhere.
+	static constexpr size_t kept_count = 2;
+
+	Snapshots(const Env &env, const Verifier &verify, const StoredObjects &stored_objects,
+		const HostedShard &hosted_shard, const RequestHeaders &headers, const Lane &lane)
+		: env_(env),
+		  verify_(verify),
+		  stored_objects_(stored_objects),
+		  hosted_shard_(hosted_shard),
+		  request_headers_(headers),
+		  lane_(lane)
+	{
+	}
+
+	// ---- the steps a snapshot is kept of
+	// The latest of them once the request's tokens are here through `last_token_step` (no_step: none): every stage
+	// has done that step, so every node counts alike.
+	int32_t latest_kept_step(int32_t last_token_step) const
+	{
+		return env_.config.last_snapshot_step(last_token_step);
+	}
+	// The one before it (no_step: none).
+	int32_t earlier_kept_step(int32_t last_token_step) const
+	{
+		const int32_t latest = latest_kept_step(last_token_step);
+		return latest >= env_.config.snapshot_every ? latest - env_.config.snapshot_every : no_step;
+	}
+	// Whether a node on a shard takes a snapshot after this step: one of those two, or a later one.
+	bool is_taken_after(int32_t step, int32_t last_token_step) const
+	{
+		const int32_t earlier = earlier_kept_step(last_token_step);
+		return env_.config.is_snapshot_step(step) && (earlier == no_step || step >= earlier);
+	}
+
+	// ---- taking one
+	// Has the compute side save the run's KV cache after this step, if is_taken_after and the storage holds none.
+	// Called when the step is done and before the next one starts.
+	void take_after(const RequestRun &run, int32_t step, ComputeSide &compute) const;
+
+	// ---- which stay
+	// Drops all but the latest kept_count of a request on a shard, and all of a request that has ended or has every
+	// token, with the pull of one.
+	void drop_unneeded(StoredObjects &stored_objects);
+
+	// ---- pulling one into the storage
+	// The snapshot to pull now for the request that the lane computes (nullopt: none; the name is of its range 0),
+	// of the two kept steps alone: no node pulls one that the others have dropped.
+	// - Of its own shard, once it stores the weights: one past what its storage has and past its KV cache's next
+	//   step, the earlier first: it goes on from that while the later comes. Its next step's it takes itself.
+	// - Of each other shard that the layout has it store: the latest. One being pulled goes on while it is one of
+	//   the two: given up for the latest each time, a slow pull would never end. The shards come in turn from the
+	//   one after its own on, so that the nodes that store the same shards do not all ask one shard's nodes.
+	// None while it pulls its own shard's weights.
+	std::optional<ValueName> choose_pull() const;
+	// Sets the snapshot to pull (nullopt: none) and its size, and gives up any other pull.
+	void set_pull(StoredObjects &stored_objects, const std::optional<ValueName> &snapshot, uint64_t bytes);
+	void update_pull(StoredObjects &stored_objects);  // set_pull of what choose_pull names
+	const StoredObjects::PullProgress *pull_progress() const  // nullptr: none is being pulled
+	{
+		return pulled_snapshot_ ? stored_objects_.find_pull(*pulled_snapshot_) : nullptr;
+	}
+	// What to fetch now for the snapshot being pulled: first the shard's partial sums of the handoff up to its step
+	// that the stage's log lacks, then its ranges; at most max_fetched_names with those that wait to be written.
+	// So a node that holds a snapshot holds the partial sums that installing it needs. In the background only where
+	// the node's own shard waits for it: it is the first there and no other is past that step. Else, as a copy.
+	std::vector<MissingValue> values_to_fetch(
+		Logs &logs, const ShardPeers &shard_peers, const Holders &holders, uint64_t now) const;
+
+	// ---- memory budget
+	// The most values fetched at once for the snapshot being pulled: as many as ranges of weights.
+	static uint64_t max_fetched_names(const GroupConfig &group_config)
+	{
+		return group_config.snapshot_every > 0 ? max_weights_names(group_config) : 0;
+	}
+	// The most bytes of snapshots on their way into the storage (0 with no snapshots). The one that the node saved,
+	// as the largest stage's with every position filled: its write waits behind all else, and the node may be on
+	// another stage by then. And of the one that it pulls, the ranges in memory and max_fetched_names partial sums.
+	static uint64_t max_to_storage_bytes(const GroupConfig &group_config, uint64_t partial_sum_bytes);
+
+private:
+	Priority pull_priority(
+		const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders, uint64_t now) const;
+
+	const Env &env_;
+	const Verifier &verify_;
+	const StoredObjects &stored_objects_;
+	const HostedShard &hosted_shard_;
+	const RequestHeaders &request_headers_;
+	const Lane &lane_;
+	std::optional<ValueName> pulled_snapshot_;  // the one set last; its pull may be over (pull_progress)
+};
+
+}  // namespace protocol

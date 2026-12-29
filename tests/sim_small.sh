@@ -3,11 +3,13 @@
 #
 # The simulation's runs on small layouts, each judged by what it wrote: one to three minutes. On three stages of three
 # shards (22 nodes): requests without a fault, four with known faults and every node's log (one of them on 19 nodes,
-# down to the fewest a request can end with), random faults from 240 seeds, twenty of them with every optimization off,
-# and the scenarios with their predictions (all but the one on the target layout, which tests/sim_outputs.sh runs). On two
-# and three stages of one shard: a request each. Random faults from twenty seeds each on four stages of one shard, two of
-# four, and two of two with five nodes a shard. On two stages of one shard with 40 and 64 nodes a shard, more than a node
-# looks at for a value: a request each, half of the nodes killed and one wiped, or one wiped.
+# down to the fewest a request can end with), random faults from 260 seeds, twenty of them with every optimization off
+# and twenty with a snapshot of the KV cache after every fourth step, twenty more with such snapshots in ranges of 64 KB
+# (several a snapshot, where the others have one), and the scenarios with their predictions (all but
+# the one on the target layout, which tests/sim_outputs.sh runs). On two and three stages of one shard: a request each.
+# Random faults from twenty seeds each on four stages of one shard, two of four, and two of two with five nodes a shard.
+# On two stages of one shard with 40 and 64 nodes a shard, more than a node looks at for a value: a request each, half
+# of the nodes killed and one wiped, or one wiped.
 #
 #   a request       its program ends with 0, its last line says ok=1, and no line says PROBLEM
 #   random faults   0 of the seeds with a problem
@@ -27,8 +29,8 @@
 ulimit -c 0
 set -u
 
-# the optimizations' switches (protocol/base/settings.h: each 1 by default, 0 switches it off)
-SWITCHES="kept_asks allreduce_slices parity"
+# the optimizations' switches (protocol/base/settings.h: each on by default, 0 switches it off)
+SWITCHES="kept_asks allreduce_slices parity snapshot_every"
 
 OFF=
 for s in $SWITCHES; do OFF="$OFF --set $s=0"; done
@@ -85,11 +87,13 @@ batch() {
 		job "plain-$f" random "--random 20 --first $f --each"
 	done
 	# ... on other layouts: two requests through a chain of four shards, four shards summing at once, five nodes a shard;
-	# and with every optimization off
+	# with every optimization off; and with snapshots taken
 	job four-stages random "--random 20 --first 4000 --stages 4 --shards-per-stage 1 --requests 2 --every 5 --each"
 	job four-shards random "--random 20 --first 5000 --stages 2 --shards-per-stage 4 --each"
 	job five-nodes random "--random 20 --first 6000 --stages 2 --shards-per-stage 2 --replication 5 --extra-nodes 2 --each"
 	job all-off random "--random 20 --first 7000 --hard --each$OFF"
+	job snapshots random "--random 20 --first 8000 --hard --each --set snapshot_every=4"
+	job snapshot-ranges random "--random 20 --first 9000 --hard --each --set snapshot_every=4 --set range_kb=64"
 	for g in $GROUPS_; do
 		job "scenarios-$g" scenarios "--suite --only $g"
 	done

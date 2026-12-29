@@ -26,10 +26,18 @@ def release_timeout_s(text: str) -> float:
     return (2 * figures["F_ms"] + 4 * figures["T_ms"]) / 1e3
 
 
+def stored_of(tokens: int, text: str) -> float:
+    """what an emulated node's storage comes to hold at the most, MiB: by the plan's budget, the logs of requests of so
+    many tokens in all and, if the group takes snapshots, what bounds those of a request of so many"""
+    figures = figures_of(text)
+    snapshots = figures.get("snapshots_fixed_bytes", 0) + tokens * figures.get("snapshots_token_bytes", 0)
+    return tokens * logged_of(text) + snapshots / MIB
+
+
 def storage_each(tokens: int, text: str) -> int:
-    """an emulated node's storage, MiB: twice what the logs of requests of so many tokens in all can come to by the
-    plan's budget, 8 MiB at least (its stores, tables and marks are a few KiB)"""
-    return max(8, math.ceil(2 * tokens * logged_of(text)))
+    """an emulated node's storage, MiB: what it comes to hold (stored_of) and its logs once more; 8 MiB at least (its
+    stores, tables and marks are a few KiB)"""
+    return max(8, math.ceil(stored_of(tokens, text) + tokens * logged_of(text)))
 
 
 @dataclass(frozen=True)

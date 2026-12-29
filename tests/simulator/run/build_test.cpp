@@ -205,7 +205,7 @@ TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
 }
 
 // For the target layout.
-TEST(build_plans_the_same_allreduces_as_the_profile)
+TEST(build_plans_the_allreduces_and_the_snapshots_of_the_profile)
 {
 	const std::filesystem::path profiles =
 		std::filesystem::path(__FILE__).parent_path() / "../../../simulator/profiles";
@@ -224,6 +224,11 @@ TEST(build_plans_the_same_allreduces_as_the_profile)
 		CHECK(planned.allreduces == profiled.allreduces && planned.handoff == profiled.handoff,
 			std::format("stage {}: {} all-reduces, {} by the profile", stage, planned.allreduces.size(),
 				profiled.allreduces.size()));
+		CHECK(planned.snapshot_bytes > 0 && planned.snapshot_bytes == profiled.snapshot_bytes &&
+				planned.snapshot_position_bytes == profiled.snapshot_position_bytes,
+			std::format("stage {}: a snapshot of {} + {} a position, {} + {} by the profile", stage,
+				planned.snapshot_bytes, planned.snapshot_position_bytes, profiled.snapshot_bytes,
+				profiled.snapshot_position_bytes));
 	}
 }
 

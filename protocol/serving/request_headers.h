@@ -79,6 +79,8 @@ public:
 		const RequestId &request) const;  // how many tokens it holds, consecutive from the first
 	// The first step whose token is missing (nullopt: the request itself is not here).
 	std::optional<int32_t> first_missing_token_step(const RequestId &request) const;
+	// The step of the last token here without a gap from the first (before_first_step: none).
+	int32_t last_token_step(const RequestId &request) const;
 	// Whether the sender of the report has something that is missing here: the request itself, or more tokens.
 	// False for a request that is not the requester's latest here.
 	bool is_behind(const RequestReport &report) const;

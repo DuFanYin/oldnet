@@ -2,6 +2,7 @@
 layout's items add up, the layers are divided as they must be, and a plan that does not fit is refused before anything
 starts. Needs build/model-info and the model (skipped otherwise)."""
 import functools
+import math
 import re
 import subprocess
 import tempfile
@@ -10,10 +11,11 @@ from pathlib import Path
 
 from common.budget import figures_of, numbers_in, said_of, stage_bytes_of
 from experiments import BUILD, MODEL
-from experiments.run import options
-from experiments.run.budget import check_budget, logged_of, storage_each
+from experiments.run import MIB, options
+from experiments.run.budget import RunBudget, check_budget, logged_of, storage_each, stored_of
+from experiments.run.cli import share_of
+from experiments.run.host import NodeCpus
 
-MIB = 1 << 20
 PLE_LAYER = 1                   # the model's PLE layer (its table: 10.7 GiB, in its stage's storage)
 DATAGRAM = 2304                 # what the kernel charges a UDP socket for a datagram (runtime/udp_socket.h)
 
@@ -59,9 +61,10 @@ class Layouts(unittest.TestCase):
                 self.assertLessEqual(s["first"], s["last"])
                 self.assertEqual(s["running"], sum(s[k] for k in ("weights", "kv_cache", "kept", "flight", "graphs",
                                                                   "network", "serving", "nodes",
-                                                                  "pulled", "scratch", "fixed", "pages")))
+                                                                  "to_storage", "snapshot_install", "scratch", "fixed",
+                                                                  "pages")))
                 self.assertEqual(s["loading"], s["weights"] + s["load_buffers"] + s["network"] + s["nodes"] +
-                                 s["pulled"] + s["fixed_loading"] + s["load_pages"])
+                                 s["to_storage"] + s["fixed_loading"] + s["load_pages"])
                 # the page tables: a 512th of what the rest maps, and 72 KiB
                 self.assertEqual(s["pages"], (s["running"] - s["pages"]) // 512 + (72 << 10))
                 self.assertEqual(s["load_pages"], (s["loading"] - s["load_pages"]) // 512 + (72 << 10))
@@ -73,45 +76,54 @@ class Layouts(unittest.TestCase):
     def test_known(self):
         """every node holds each layer's hyper-connection mixes and router whole (the network's spec splits only the PLE
         layer's products: planning/step_time.h), so a stage of three layers takes a little over 200 MiB: 14 x 16 needs
-        200.97 MiB, 24 x 8 206.58 and 13 x 16 246.54 (its stage of four layers), a memory given or none. The network
+        210.43 MiB, 24 x 8 216.04 and 13 x 16 256.76 (its stage of four layers), a memory given or none. The network
         item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in datagrams, what the link carries each way
         in two ticks of 25 ms (488 at 100 Mbit/s down, 97 at 20 up), one more, and the messages of that time
         (max_messages_at_once: 241 on 14 x 16 of a node a shard, whatever the nodes), the datagrams going out twice
         (that wait until the core has sent them). What a node pulls into its storage (HostedShard::max_memory_bytes):
         two ranges on their way of each of as many nodes as its downlink takes uplinks at once (100 / 20: 5), and one
         more come and waiting to be written while one is written, 512 KiB each and what a value held costs, 224 bytes;
-        and a bit a range of the largest whole it may pull, stage 0's tables of 12.06 GB, 23004 ranges, 2876 bytes"""
+        and a bit a range of the largest whole it may pull, stage 0's tables of 12.06 GB, 23004 ranges, 2876 bytes.
+        And of snapshots (Snapshots::max_to_storage_bytes) the one that the node saved, which waits to be written and is
+        the largest stage's at the most; of the one that it pulls the ranges, the largest's 6 being fewer than those 11,
+        and ten partial sums of the handoff, of 8 tokens and 8192 bytes a token each. The compute side holds the
+        snapshot that it makes a KV cache from: the stage's KV cache, a header of 40 bytes and a number a position"""
         max_peak_mib = {k: max(s["peak"] for s in self.layout[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
-        self.assertAlmostEqual(max_peak_mib[14, 16], 200.97, places=2)
-        self.assertAlmostEqual(max_peak_mib[24, 8], 206.58, places=2)
-        self.assertAlmostEqual(max_peak_mib[13, 16], 246.54, places=2)
+        self.assertAlmostEqual(max_peak_mib[14, 16], 210.43, places=2)
+        self.assertAlmostEqual(max_peak_mib[24, 8], 216.04, places=2)
+        self.assertAlmostEqual(max_peak_mib[13, 16], 256.76, places=2)
         self.assertEqual(self.layout[14, 16][0]["network"], ((488 + 1 + 241) + 2 * (97 + 1 + 241)) * DATAGRAM)
         a_range = 512 << 10
         max_ranges = max(-(-s[k] // a_range) for s in self.layout[14, 16] for k in ("weights", "tables"))  # 23004
-        self.assertEqual(self.layout[14, 16][0]["pulled"], (2 * 5 + 2 - 1) * (a_range + 224) + (max_ranges + 7) // 8)
+        snapshots = [s["kv_cache"] + 40 + 4 * 2048 for s in self.layout[14, 16]]
+        of_snapshot = -(-max(snapshots) // a_range)  # 6
+        self.assertEqual(self.layout[14, 16][0]["to_storage"],
+                         (2 * 5 + 2 - 1 + of_snapshot) * (a_range + 224) + (max_ranges + 7) // 8 +
+                         max(snapshots) + 2 * 5 * (8 * 8192 + 224))
+        self.assertEqual([s["snapshot_install"] for s in self.layout[14, 16]], snapshots)
         fit = budgets(memory_mib=200)
         for k in ((14, 16), (24, 8), (13, 16)):
             self.assertEqual(max(s["peak"] for s in fit[k]), max(s["peak"] for s in self.layout[k]))
 
     def test_fits_200(self):
-        """of at most 256 nodes one layout fits 200 MiB: 40 x 4 (a layer a stage), 11.74 MiB to spare. Those of 16 nodes
-        a stage whose stages are of three layers at most, 16, 15 and 14 of them, take 0.77, 0.86 and 0.97 MiB more than
-        there is, and 32 x 8 1.35"""
+        """of at most 256 nodes one layout fits 200 MiB: 40 x 4 (a layer a stage), 2.81 MiB to spare. 32 x 8 and
+        31 x 8 take 8.18 and 8.22 MiB more than there is, and those of 16 nodes a stage whose stages are of three layers
+        at most, 16, 15 and 14 of them, 10.22, 10.32 and 10.43"""
         max_peak_mib = {k: max(s["peak"] for s in st) / MIB for k, st in budgets(memory_mib=200).items()}
         self.assertEqual(sorted(max_peak_mib, key=max_peak_mib.get)[:5],
-                         [(40, 4), (16, 16), (15, 16), (14, 16), (32, 8)])
-        self.assertAlmostEqual(max_peak_mib[40, 4], 188.26, delta=0.006)
-        self.assertAlmostEqual(max_peak_mib[16, 16], 200.77, delta=0.006)
+                         [(40, 4), (32, 8), (31, 8), (16, 16), (15, 16)])
+        self.assertAlmostEqual(max_peak_mib[40, 4], 197.19, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[16, 16], 210.22, delta=0.006)
         self.assertEqual({k for k in max_peak_mib if max_peak_mib[k] < 200}, {(40, 4)})
-        self.assertAlmostEqual(max_peak_mib[14, 16], 200.97, delta=0.006)
-        self.assertAlmostEqual(max_peak_mib[32, 8], 201.35, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[14, 16], 210.43, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[32, 8], 208.18, delta=0.006)
 
     def test_division(self):
-        """14 x 16 with 202 MiB: the fastest at a prompt that fits, 2, 3 x 12, 2 (stage 0's PLE layer waits at an
+        """14 x 16 with 212 MiB: the fastest at a prompt that fits, 2, 3 x 12, 2 (stage 0's PLE layer waits at an
         all-reduce more than a layer's two, so a stage of three would pace the prompt; the last stage the lighter with
         the head's mix); with no memory given, the lightest, the same (every stage holds its rows of the head); 24 x
         8's PLE layer in a stage of its own, which reads its table"""
-        fit = budgets(memory_mib=202)
+        fit = budgets(memory_mib=212)
         self.assertEqual([s["last"] - s["first"] + 1 for s in fit[14, 16]], [2] + [3] * 12 + [2])
         self.assertEqual([s["last"] - s["first"] + 1 for s in self.layout[14, 16]], [2] + [3] * 12 + [2])
         ple = [s for s in self.layout[24, 8] if s["first"] <= PLE_LAYER <= s["last"]]
@@ -149,34 +161,69 @@ class Refused(unittest.TestCase):
         self.assertIsNone(refused)
         self.assertIn("splits: ple", budget)
         self.assertIn("graphs: what they need, at most the cap (16.00 MiB): the heaviest stage's 14.57 MiB", budget)
-        self.assertIn("heaviest stage 19: 161.83 MiB of 200.00: fits by 38.17 MiB", budget)
+        self.assertIn("heaviest stage 19: 171.02 MiB of 200.00: fits by 28.98 MiB", budget)
 
     def test_storage(self):
-        """an emulated node's storage holds twice what its logs come to, by the budget: on 2 x 2, whose stages are of
+        """an emulated node's storage, of a group that takes no snapshots, holds twice what its logs come to, by the
+        budget: on 2 x 2, whose stages are of
         20 layers, 0.41 MiB a token at most; on 20 x 16 less than the least it is given does for a short request"""
-        _, budget = self.check(2, 2, "--node-mem", "6144")
+        none = ("--set", "snapshot_every=0")
+        _, budget = self.check(2, 2, "--node-mem", "6144", *none)
         self.assertAlmostEqual(logged_of(budget), 0.4, delta=0.01)
         self.assertEqual(storage_each(31, budget), 26)
-        _, budget = self.check(20, 16)
+        _, budget = self.check(20, 16, *none)
         self.assertEqual([storage_each(n, budget) for n in (23, 182)], [8, 45])
+
+    def test_storage_with_snapshots(self):
+        """a group that takes snapshots: the storage holds besides the logs what the budget says bounds the snapshots
+        of a request of so many tokens, less than those of a longest one, which are more than one snapshot of a
+        stage's whole KV cache for each shard a node stores"""
+        _, without = self.check(2, 2, "--node-mem", "6144", "--shards-per-node", "4", "--set", "snapshot_every=0")
+        _, budget = self.check(2, 2, "--node-mem", "6144", "--shards-per-node", "4")
+        self.assertNotIn("snapshots_bytes", without)
+        snapshots = figures_of(budget)["snapshots_bytes"] / MIB
+        kv_cache = max(stage["kv_cache"] for stage in stage_bytes_of(budget)) / MIB
+        self.assertGreater(snapshots, 4 * kv_cache)
+        of_31 = (figures_of(budget)["snapshots_fixed_bytes"] + 31 * figures_of(budget)["snapshots_token_bytes"]) / MIB
+        self.assertLess(of_31, snapshots)
+        self.assertEqual(storage_each(31, budget), math.ceil(2 * 31 * logged_of(budget) + of_31))
+        self.assertEqual(storage_each(31, without), math.ceil(2 * 31 * logged_of(without)))
+        self.assertAlmostEqual(stored_of(31, budget), 31 * logged_of(budget) + of_31)
+
+    def test_the_host_is_told_of_the_snapshots_in_the_storages(self):
+        """what a run holds of the host at the most has, of each node, its stage's peak and what its storage comes to
+        hold: the snapshots too, in a group that takes them"""
+        sized = ("--stages", "2", "--shards-per-stage", "2", "--node-mem", "6144", "--shards-per-node", "4")
+        holds = {}
+        for name, more in (("with", ()), ("without", ("--set", "snapshot_every=0"))):
+            _, budget = self.check(2, 2, *sized[4:], *more)
+            o = options.parse(["--emulate", "duo256m", *sized, *more])
+            share = share_of(o, NodeCpus("1-4", "given"), RunBudget(budget, 6144, (), ""), 31)
+            peaks = sum(stage["peak"] for stage in stage_bytes_of(budget)) * o.P * o.N // (o.stages * o.P)
+            figures = figures_of(budget)
+            snapshots = figures.get("snapshots_fixed_bytes", 0) + 31 * figures.get("snapshots_token_bytes", 0)
+            holds[name] = share.holds - peaks, o.N * snapshots, share.storage
+        self.assertGreater(holds["with"][1], 0)
+        self.assertAlmostEqual(holds["with"][0] - holds["without"][0], holds["with"][1], delta=2)
+        self.assertGreater(holds["with"][2], holds["without"][2])
 
     def test_same_with_less(self):
         """20 x 16 storing five shards: what a node takes is the same whatever its memory, down to the least it fits;
         with less it is refused"""
-        for mem, says in ((203, "161.89 MiB of 203.00: fits by 41.11"), (162, "161.89 MiB of 162.00: fits by 0.11")):
+        for mem, says in ((203, "171.09 MiB of 203.00: fits by 31.91"), (172, "171.09 MiB of 172.00: fits by 0.91")):
             refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn(says, budget)
             self.assertEqual([ln.split()[2] for ln in budget.splitlines() if ln.startswith("stage ")],
                              [f"{2 * g}-{2 * g + 1}" for g in range(20)], mem)
-        refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", "161")
-        self.why(refused, budget, "the plan's heaviest node takes 161.89 MiB, more than its memory, 161.00 MiB")
+        refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", "171")
+        self.why(refused, budget, "the plan's heaviest node takes 171.09 MiB, more than its memory, 171.00 MiB")
 
     def test_refused(self):
-        """9 x 16, a stage of five layers, does not fit, by 98.43 MiB"""
+        """9 x 16, a stage of five layers, does not fit, by 115.91 MiB"""
         refused, budget = self.check(9, 16)
-        self.why(refused, budget, "the plan's heaviest node takes 298.43 MiB, more than its memory, 200.00 MiB")
-        self.assertIn("DOES NOT FIT by 98.43 MiB", budget)
+        self.why(refused, budget, "the plan's heaviest node takes 315.91 MiB, more than its memory, 200.00 MiB")
+        self.assertIn("DOES NOT FIT by 115.91 MiB", budget)
 
     def test_refused_for(self):
         """a reason of each sort, as the budget says it: a number chosen out of its range, a storage too small, on one

@@ -7,14 +7,15 @@
 namespace protocol {
 
 LocalValues::LocalValues(const Env &env, const Lane &lane, RequestHeaders &headers, Logs &logs,
-	const HostedShard &hosted_shard, NodeStorage &storage, ChangeList &changes)
+	const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage, ChangeList &changes)
 	: env_(env),
 	  lane_(lane),
 	  request_headers_(headers),
 	  logs_(logs),
 	  hosted_shard_(hosted_shard),
+	  stored_objects_(stored_objects),
 	  storage_(storage),
-	  weight_reads_(env.config.range_bytes, changes.weights_read_for_peers),
+	  range_reads_(env.config.range_bytes, changes.ranges_read_for_peers),
 	  log_reads_(env.config.range_bytes, changes.logs_read_for_peers)
 {
 }
@@ -24,8 +25,9 @@ LocalValues::LocalValues(const Env &env, const Lane &lane, RequestHeaders &heade
 bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, const RequestHeaders &headers)
 {
 	switch (local_place) {
-	case LocalPlace::weights:
-		return !name.request;
+	case LocalPlace::stored_objects:
+		return is_range(name) ||
+			(name.kind == ValueKind::partial_sum && name.allreduce_number == handoff_allreduce);
 	case LocalPlace::logs:
 		return is_request_or_token(name) && !headers.is_in_storage(name);
 	case LocalPlace::run: {
@@ -40,8 +42,10 @@ bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, co
 
 std::optional<LocalPlace> LocalValues::find_local_place(const ValueName &name) const
 {
+	if (is_range(name))
+		return LocalPlace::stored_objects;
 	if (!name.request)
-		return is_stored_object(name) ? std::optional(LocalPlace::weights) : std::nullopt;
+		return std::nullopt;
 	const bool is_lane_request = lane_.run() && lane_.request() == name.request;
 	if (is_lane_request && (find_run_bytes(name) || is_in_storage(LocalPlace::run, name)))
 		return LocalPlace::run;
@@ -54,8 +58,8 @@ std::optional<LocalPlace> LocalValues::find_local_place(const ValueName &name) c
 SharedBytes LocalValues::find_bytes(LocalPlace local_place, const ValueName &name, Priority priority) const
 {
 	switch (local_place) {
-	case LocalPlace::weights:
-		return weight_reads_.find_bytes(name, priority);
+	case LocalPlace::stored_objects:
+		return range_reads_.find_bytes(name, priority);
 	case LocalPlace::logs:
 		return find_log_bytes(name, priority);
 	case LocalPlace::run:
@@ -99,8 +103,8 @@ SharedBytes LocalValues::find_log_bytes(const ValueName &name, Priority priority
 bool LocalValues::is_in_storage(LocalPlace local_place, const ValueName &name) const
 {
 	switch (local_place) {
-	case LocalPlace::weights:
-		return hosted_shard_.stores_object(name);
+	case LocalPlace::stored_objects:
+		return is_range(name) && stored_objects_.holds(name);
 	case LocalPlace::logs:
 		return logs_.find_log_with(whole_name(name)) != nullptr || request_headers_.is_in_storage(name);
 	case LocalPlace::run:
@@ -127,8 +131,8 @@ bool LocalValues::will_hold(LocalPlace local_place, const NodeRecord &node_recor
 LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const
 {
 	switch (local_place) {
-	case LocalPlace::weights:
-		return WillHoldKey{ .storage_version = hosted_shard_.storage_version() };
+	case LocalPlace::stored_objects:
+		return WillHoldKey{ .storage_version = stored_objects_.version() };
 	case LocalPlace::logs:
 		return WillHoldKey{ .storage_version = logs_.drop_version() + request_headers_.drop_version() };
 	case LocalPlace::run:
@@ -146,8 +150,8 @@ void LocalValues::record_ask(
 	LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now)
 {
 	switch (local_place) {
-	case LocalPlace::weights:
-		weight_reads_.queue_read(name, priority, now);
+	case LocalPlace::stored_objects:
+		range_reads_.queue_read(name, priority, now);
 		break;
 	case LocalPlace::logs:
 		log_reads_.queue_read(whole_name(name), priority, now);
@@ -165,8 +169,8 @@ void LocalValues::record_provided(
 	LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now)
 {
 	switch (local_place) {
-	case LocalPlace::weights:
-		weight_reads_.record_provided(name, priority, now);
+	case LocalPlace::stored_objects:
+		range_reads_.record_provided(name, priority, now);
 		break;
 	case LocalPlace::logs:
 		log_reads_.record_provided(whole_name(name), priority, now);
@@ -192,27 +196,27 @@ void LocalValues::start_reads(uint64_t now)
 			logs_.start_read(name, /*is_for_step=*/false, storage_) ||
 			request_headers_.start_read(name, /*is_for_step=*/false);
 	});
-	weight_reads_.start_reads(
-		now, env_.timing, env_.config.link, [&](const ValueName &range) { return start_weights_read(range); });
+	range_reads_.start_reads(
+		now, env_.timing, env_.config.link, [&](const ValueName &range) { return start_range_read(range); });
 }
 
-bool LocalValues::start_weights_read(const ValueName &range)
+bool LocalValues::start_range_read(const ValueName &range)
 {
 	const uint64_t range_bytes = env_.config.range_bytes;
-	const uint64_t offset = (uint64_t)range.step * range_bytes;
-	const uint64_t object_bytes = env_.graph.stored_object_bytes(range);
-	if (!hosted_shard_.stores_object(range) || offset >= object_bytes)
+	const uint64_t offset = (uint64_t)range.range() * range_bytes;
+	const uint64_t object_bytes = stored_objects_.bytes_of(range);
+	if (offset >= object_bytes)
 		return false;
 	storage_.read_range(range, offset, (size_t)std::min(range_bytes, object_bytes - offset));
 	return true;
 }
 
-void LocalValues::finish_weights_read(const ValueName &range, bool ok, std::vector<char> &&data, uint64_t now)
+void LocalValues::finish_range_read(const ValueName &range, bool ok, std::vector<char> &&data, uint64_t now)
 {
 	if (ok)
-		weight_reads_.finish_read(range, std::make_shared<const std::vector<char>>(std::move(data)), now);
+		range_reads_.finish_read(range, std::make_shared<const std::vector<char>>(std::move(data)), now);
 	else
-		weight_reads_.fail_read(range);
+		range_reads_.fail_read(range);
 }
 
 void LocalValues::finish_log_read(const ValueName &name, bool ok, std::vector<char> &&data, uint64_t now)

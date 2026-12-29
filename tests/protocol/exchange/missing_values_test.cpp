@@ -2,6 +2,7 @@
 // lack, and what the run's missing inputs need.
 #include <cstdint>
 #include <format>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -55,13 +56,13 @@ TEST(missing_values_have_two_ranges_for_each_provider)
 		find_weights_to_fetch(node.hosted_shard, empty_table, 2, Priority::background, false);
 	const WeightsToFetch from_many =
 		find_weights_to_fetch(node.hosted_shard, empty_table, max_providers, Priority::background, false);
-	CHECK(from_one.missing_values.size() == (size_t)HostedShard::ranges_per_provider && from_one.slot_count == 1 &&
-		from_one.missing_values[0].name == weights_name(0, 0) &&
+	CHECK(from_one.missing_values.size() == (size_t)StoredObjects::ranges_per_provider &&
+		from_one.slot_count == 1 && from_one.missing_values[0].name == weights_name(0, 0) &&
 		from_one.missing_values[0].priority == Priority::background);
-	CHECK(max_providers >= 2 && from_two.missing_values.size() == 2 * (size_t)HostedShard::ranges_per_provider &&
+	CHECK(max_providers >= 2 && from_two.missing_values.size() == 2 * (size_t)StoredObjects::ranges_per_provider &&
 		from_two.slot_count == 2);
 	CHECK(from_many.missing_values.size() ==
-			std::min<size_t>(8, (size_t)(max_providers * HostedShard::ranges_per_provider)) &&
+			std::min<size_t>(8, (size_t)(max_providers * StoredObjects::ranges_per_provider)) &&
 		from_many.slot_count == std::min(max_providers, 8));
 	// an extra copy
 	const WeightsToFetch extra_copy =

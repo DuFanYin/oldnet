@@ -42,6 +42,7 @@ struct RunResult {
 	uint64_t move_count = 0;
 	uint64_t put_off_count = 0;               // Decision::put_off
 	uint64_t replayed_step_count = 0;         // Oracle
+	uint64_t installed_snapshot_count = 0;    // Oracle
 	uint64_t kv_cache_rollback_count = 0;     // Oracle
 	uint64_t remote_row_count = 0;            // steps with table rows from another node
 	uint64_t self_emptied_storage_count = 0;  // wiped because their own process asked for it

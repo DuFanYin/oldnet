@@ -38,7 +38,7 @@ int RequestRun::count_unwritten_steps(int32_t own_log_before) const
 
 // ---- backfill
 
-std::vector<ValueName> RequestRun::shared_log_values(const StepInputsOutputs &inputs_outputs) const
+std::vector<ValueName> RequestRun::shared_log_values(const StepInputsOutputs &inputs_outputs, bool with_output) const
 {
 	std::vector<ValueName> names;
 	const int own_stage = stage();
@@ -47,18 +47,24 @@ std::vector<ValueName> RequestRun::shared_log_values(const StepInputsOutputs &in
 	for (const Allreduce &allreduce : inputs_outputs.allreduces)
 		if (Graph::is_shared_input(allreduce.sum, own_stage))
 			names.push_back(allreduce.sum);
+	if (with_output)
+		for (const ValueName &output : inputs_outputs.outputs)
+			if (output.kind == ValueKind::stage_output)
+				names.push_back(output);
 	return names;
 }
 
 int32_t RequestRun::first_incomplete_step() const
 {
-	int32_t step = backfill_start_.stage == stage() ? backfill_start_.first_step : 0;
+	const int32_t target = install_target();
+	const bool is_start_noted = backfill_start_.stage == stage() && backfill_start_.install_target == target;
+	int32_t step = is_start_noted ? backfill_start_.first_step : 0;
 	const auto is_written = [&](const ValueName &name) {
 		const Log *log = logs_.find_log_with(name);
 		return log && !log->is_unwritten(name);
 	};
 	for (; step < loaded_request()->steps.step_count(); step++) {
-		const std::vector<ValueName> names = shared_log_values(step_inputs_outputs(step));
+		const std::vector<ValueName> names = shared_log_values(step_inputs_outputs(step), step <= target);
 		if (!std::all_of(names.begin(), names.end(), is_written))
 			break;
 	}
@@ -79,7 +85,7 @@ bool RequestRun::should_backfill(int32_t peers_logged_through) const
 void RequestRun::record_backfill_start(int32_t peers_logged_through)
 {
 	if (should_backfill(peers_logged_through))
-		backfill_start_ = BackfillStart{ stage(), first_incomplete_step() };
+		backfill_start_ = BackfillStart{ stage(), first_incomplete_step(), install_target() };
 }
 
 std::vector<ValueName> RequestRun::log_values_to_fetch(int32_t peers_logged_through, int max_steps) const
@@ -91,10 +97,16 @@ std::vector<ValueName> RequestRun::log_values_to_fetch(int32_t peers_logged_thro
 	const int step_room = max_steps - count_unwritten_steps(0);
 	const int32_t last_step = std::min(
 		{ peers_logged_through, loaded_request()->steps.step_count() - 1, first_step + step_room - 1 });
-	for (int32_t step = std::max(first_step, last_fetch_ahead_step() + 1); step <= last_step; step++)
-		for (const ValueName &name : shared_log_values(step_inputs_outputs(step)))
-			if (!logs_.find_log_with(name))
+	const int32_t target = install_target();
+	for (int32_t step = first_step; step <= last_step; step++) {
+		// Of a step whose inputs the run asks for anyway, only the output is left to backfill.
+		const bool is_asked_anyway = step <= last_fetch_ahead_step();
+		for (const ValueName &name : shared_log_values(step_inputs_outputs(step), step <= target)) {
+			const bool is_own_output = name.kind == ValueKind::stage_output && name.stage() == stage();
+			if ((!is_asked_anyway || is_own_output) && !logs_.find_log_with(name))
 				names.push_back(name);
+		}
+	}
 	return names;
 }
 

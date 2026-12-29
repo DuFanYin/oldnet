@@ -67,8 +67,8 @@ TEST(fetcher_gives_a_piece_to_the_local_places_that_are_missing_it)
 		return out;
 	};
 	const ValueName output = stage_output_name(node.request, 0, 1), token = token_name(node.request, 1);
-	CHECK(accepting_local_places(weights_name(0, 0)) == std::vector<LocalPlace>{ LocalPlace::weights } &&
-		accepting_local_places(tables_name(0, 0)) == std::vector<LocalPlace>{ LocalPlace::weights });
+	CHECK(accepting_local_places(weights_name(0, 0)) == std::vector<LocalPlace>{ LocalPlace::stored_objects } &&
+		accepting_local_places(tables_name(0, 0)) == std::vector<LocalPlace>{ LocalPlace::stored_objects });
 	// there is no run yet
 	CHECK(accepting_local_places(output).empty() &&
 		accepting_local_places(request_name(node.request)) == std::vector<LocalPlace>{ LocalPlace::logs });
@@ -215,8 +215,8 @@ TEST(fetcher_pulls_from_as_many_nodes_as_store_the_weights)
 	const int max_providers = group_config.link.max_providers();
 	const auto count_providers = [&] {
 		asker.make_asks();
-		return (int)std::as_const(asker.fetcher).find_table(LocalPlace::weights)->size() /
-			HostedShard::ranges_per_provider;
+		return (int)std::as_const(asker.fetcher).find_table(LocalPlace::stored_objects)->size() /
+			StoredObjects::ranges_per_provider;
 	};
 	CHECK(count_providers() == 1);
 	int storing_count = 0;
@@ -308,7 +308,7 @@ TEST(fetcher_counts_the_memory_of_an_arriving_request)
 	one_requester.max_requesters = 1;
 	two_requesters.max_requesters = 2;
 	const auto budget = [&](const GroupConfig &config) {
-		return Fetcher::max_memory_bytes(asker.layout, config, 1);
+		return Fetcher::max_memory_bytes(asker.layout, config, 1, 0);
 	};
 	CHECK(budget(two_requesters) - budget(one_requester) >= request_bytes + piece_bytes);
 }
@@ -327,4 +327,26 @@ TEST(fetcher_tells_the_hook_which_fetches_ended)
 	asker.lane.run()->put_value(name, encode_stage_output({ 11 }, std::vector<char>(8, 'h')));
 	asker.make_asks();
 	CHECK(hook.ended_values == std::set<ValueName>{ name });
+}
+
+// What the node is to pull into its storage besides the weights comes behind them. One that only adds a copy is not
+// begun while a range of weights is to be fetched; one that is being fetched goes on, and so does one that something
+// waits for.
+TEST(fetcher_begins_no_extra_copy_for_the_storage_while_weights_are_fetched)
+{
+	const Layout layout = make_block_layout(2, 1, 8, 1);
+	GroupConfig group_config = OneLane::make_group_config(layout);
+	for (ModelShape::StageShape &stage_shape : group_config.model.stages)
+		stage_shape.weights_bytes = 64 * group_config.range_bytes;
+	OneFetcher asker(0, layout, group_config);
+	const MissingValue begun{ .name = snapshot_name(asker.request, 1, 1, 0), .priority = Priority::extra_copy },
+		later{ .name = snapshot_name(asker.request, 1, 1, 1), .priority = Priority::extra_copy },
+		waited_for{ .name = snapshot_name(asker.request, 0, 1, 0), .priority = Priority::background };
+	const FetchTable &table = *std::as_const(asker.fetcher).find_table(LocalPlace::stored_objects);
+	asker.make_asks({}, { begun });
+	CHECK(table.find(begun.name), "nothing more urgent is fetched: it is begun");
+	CHECK(asker.hosted_shard.start_pull());
+	asker.make_asks({}, { begun, later, waited_for });
+	CHECK(table.find(weights_name(0, 0)) && table.find(begun.name) && !table.find(later.name) &&
+		table.find(waited_for.name));
 }

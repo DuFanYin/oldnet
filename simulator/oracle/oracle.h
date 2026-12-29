@@ -118,6 +118,7 @@ struct Oracle final : ClusterWatcher {
 	// ---- counted, not judged
 	// Steps begun when the node's log of the stage already held everything they take from other nodes.
 	uint64_t replayed_step_count = 0;
+	uint64_t installed_snapshot_count = 0;  // times a node's KV cache was made from a snapshot
 	// How often a KV cache went back to an earlier step, or to none, within one process and one request.
 	uint64_t kv_cache_rollback_count = 0;
 	// By request: whether or not its requester was there to take it.
@@ -133,6 +134,9 @@ private:
 
 	// ---- after an input: its KV cache, and the step it begins
 	void check_one_kv_cache(int node);
+	// A node's KV cache includes no step that its stage's log is not whole through, in both counts
+	// (protocol::LogProgress): it is asked for the values of every step up to there, and can compute none again.
+	void check_kv_cache_within_log(int node);
 	void check_rollback(int node, const protocol::NodeState &before);
 	void check_step_start(int node);
 	bool is_replayed_step(int node) const;

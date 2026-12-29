@@ -204,7 +204,7 @@ ggml_tensor *ModelOps::deltanet_recur(const LayerWeights &l, KvCache &kv, int il
 	ggml_tensor *beta, std::vector<ggml_tensor *> &stores)
 {
 	const int64_t S = hp.ssm_state, Hk = hp.ssm_kheads, Hv = hp.ssm_vheads;
-	ggml_tensor *conv_in = with_history(kv.conv[static_cast<size_t>(il)], qkv3, stores);
+	ggml_tensor *conv_in = with_history(kv.conv[il], qkv3, stores);
 	ggml_tensor *co = watch(ggml_silu(ctx, ggml_ssm_conv(ctx, conv_in, l.conv1d)), "conv_output_silu", il);
 	const size_t nb1 = co->nb[1], nb2 = co->nb[2];  // co: [hp.qkv_dim(), T, 1]
 	ggml_tensor *q = ggml_view_4d(ctx, co, S, Hk, T, 1, ggml_row_size(co->type, S), nb1, nb2, 0);
@@ -214,7 +214,7 @@ ggml_tensor *ModelOps::deltanet_recur(const LayerWeights &l, KvCache &kv, int il
 		ctx, co, S, Hv, T, 1, ggml_row_size(co->type, S), nb1, nb2, ggml_row_size(co->type, 2 * S * Hk));
 	q = watch(l2norm(q), "q_conv_predelta", il);
 	k = watch(l2norm(k), "k_conv_predelta", il);
-	ggml_tensor *s4 = ggml_reshape_4d(ctx, kv.ssm[static_cast<size_t>(il)], S, S, Hv, 1);
+	ggml_tensor *s4 = ggml_reshape_4d(ctx, kv.ssm[il], S, S, Hv, 1);
 	ggml_tensor *r = ggml_gated_delta_net_ext(ctx, q, k, v, g, beta, s4, nullptr, nullptr, nullptr, nullptr, false);
 	ggml_tensor *o = ggml_view_4d(ctx, r, S, Hv, T, 1, ggml_row_size(r->type, S), ggml_row_size(r->type, S * Hv),
 		ggml_row_size(r->type, S * Hv * T), 0);
@@ -249,10 +249,9 @@ ggml_tensor *ModelOps::qsa_mask(ggml_cgraph *gf, const LayerWeights &l, KvCache 
 {
 	const int D = hp.idx_dim, H = hp.idx_heads, kp = hp.kpool;
 	ggml_tensor *k_raw = watch(ggml_mul_mat(ctx, l.idx_k, x), "indexer_k_raw", il);  // [D, T]
-	ggml_tensor *raw =
-		ggml_set_rows(ctx, kv.idx_raw[static_cast<size_t>(il)], k_raw, qi.k_idxs);  // reads below go through it
+	ggml_tensor *raw = ggml_set_rows(ctx, kv.idx_raw[il], k_raw, qi.k_idxs);         // reads below go through it
 	ggml_build_forward_expand(gf, raw);
-	ggml_tensor *pool = kv.idx_pool[static_cast<size_t>(il)];
+	ggml_tensor *pool = kv.idx_pool[il];
 	if (qi.n_new > 0) {  // pool the blocks this step completes: mean, norm, rope at the first member
 		ggml_tensor *rows = ggml_reshape_3d(ctx, ggml_get_rows(ctx, raw, qi.new_cells), D, kp, qi.n_new);
 		ggml_tensor *sum = nullptr;
@@ -294,7 +293,7 @@ ggml_tensor *ModelOps::attention(ggml_cgraph *gf, const LayerWeights &l, KvCache
 	q = watch(rope(q, pos), "Qcur", il);
 	k = watch(rope(k, pos), "Kcur", il);
 	watch(v, "Vcur", il);
-	ggml_tensor *kc = kv.k[static_cast<size_t>(il)], *vc = kv.v[static_cast<size_t>(il)];
+	ggml_tensor *kc = kv.k[il], *vc = kv.v[il];
 	// store this step's keys and values first: the attention below reads the cache
 	ggml_build_forward_expand(gf, ggml_set_rows(ctx, kc, ggml_reshape_2d(ctx, k, D * Hkv, T), kv_idx));
 	ggml_build_forward_expand(gf, ggml_set_rows(ctx, vc, ggml_reshape_2d(ctx, v, D * Hkv, T), kv_idx));

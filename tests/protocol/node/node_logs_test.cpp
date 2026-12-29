@@ -1,5 +1,6 @@
-// Tests of one node (protocol/node/node.h): what goes into the logs of its requests, how steps are replayed from a log,
-// how a log is backfilled, and how its values are provided to others. Also the tokens that a request's header lacks.
+// Tests of one node (protocol/node/node.h): what goes into the logs of its requests, how steps are replayed from a log
+// or a run is made from a snapshot instead, how a log is backfilled, and how its values are provided to others. Also
+// the tokens that a request's header lacks.
 #include <cstdint>
 #include <cstdlib>
 #include <format>
@@ -27,7 +28,8 @@ struct AtStep0 : OneNode {
 			head_sum = sum_name(request_a, 1, head_allreduce, 0),
 			output = stage_output_name(request_a, 1, 0);
 
-	AtStep0()
+	explicit AtStep0(const NodeOptions &options = {})
+		: OneNode(options)
 	{
 		begin_request(short_request(request_a));
 		receive_value(input, stage_output_bytes(11, 'a'));
@@ -109,6 +111,104 @@ TEST(node_replays_the_logged_steps_in_a_run_without_a_kv_cache)
 		!fixture.lane.is_in_memory(fixture.head_sum));
 	CHECK(fixture.storage.log_writes.size() == 3 && fixture.storage.log_reads.size() == 2);
 	CHECK(!fixture.network.asked_any(fixture.input) && !fixture.network.asked_any(fixture.head_sum));
+}
+
+// ---- a run made from a snapshot
+
+namespace {
+
+// Node 1 takes a snapshot after every step. It made step 0, and its compute side was asked to save the snapshot of it.
+// Then the node went to another request and came back: the run that it begins has no KV cache.
+struct BackAfterStep0 : AtStep0 {
+	const ValueName snapshot = snapshot_name(request_a, 1, 0, 0);
+	const LogValues replayed{ { log, input }, { log, head_sum } };  // what a run reads to compute step 0 again
+
+	// is_saved: the compute side has said that the storage holds the snapshot.
+	explicit BackAfterStep0(bool is_saved)
+		: AtStep0({ .settings = with_a_snapshot_every_step() })
+	{
+		compute_step(33);
+		finish_log_writes(storage.log_writes.size());
+		CHECK(compute.saved_snapshots.size() == 1 && compute.saved_snapshots[0].first == snapshot);
+		if (is_saved)
+			node.input(now, SnapshotSaved(snapshot, compute.saved_snapshots[0].second));
+		const RequestId request_b{ 6, 1 };
+		switch_to_request(short_request(request_b, 22));
+		set_computed_request(last_node_message, request_a);
+		last_node_message.request_reports.push_back(ended_report(request_b));
+		hear_last_node();
+		CHECK(lane.record().kv_cache_step == before_first_step);
+	}
+	static Settings with_a_snapshot_every_step()
+	{
+		Settings settings;
+		settings.snapshot_every = 1;
+		return settings;
+	}
+};
+
+}  // namespace
+
+// The node holds the snapshot of step 0, and the run is made from it: no logged value is read, no step is computed
+// again, and the node goes on to step 1.
+TEST(node_makes_a_run_without_a_kv_cache_from_the_snapshot_it_holds)
+{
+	BackAfterStep0 fixture(/*is_saved=*/true);
+	CHECK(fixture.compute.loaded_snapshots.size() == 1 && fixture.storage.log_reads.empty());
+	const auto &[loaded, ticket] = fixture.compute.loaded_snapshots[0];
+	CHECK(loaded == fixture.snapshot);
+	fixture.node.input(fixture.now, KvCacheLoaded(ticket, loaded, true));
+	CHECK(fixture.lane.record().kv_cache_step == 0 && fixture.lane.record().first_missing_token_step == 1);
+	CHECK(fixture.storage.log_reads.empty() && fixture.compute.jobs.size() == 1 &&
+		fixture.storage.dropped_objects.empty());
+}
+
+// The compute side never said that the snapshot is saved: the node holds none, and replays its log.
+TEST(node_replays_its_log_where_it_has_no_snapshot_to_go_on_from)
+{
+	BackAfterStep0 unsaved(/*is_saved=*/false);
+	CHECK(unsaved.compute.loaded_snapshots.empty() && unsaved.storage.log_reads == unsaved.replayed);
+}
+
+// A snapshot that the node holds and that cannot be read is no different from weights or a logged value that cannot:
+// the storage counts as lost. It is not held any more once its request is over, and then a read that fails says nothing
+// of the storage. An answer with the ticket of another KV cache says nothing either.
+TEST(node_wipes_its_storage_and_restarts_when_a_snapshot_it_holds_cannot_be_read)
+{
+	for (const bool is_held : { true, false }) {
+		BackAfterStep0 fixture(/*is_saved=*/true);
+		const auto [loaded, ticket] = fixture.compute.loaded_snapshots.at(0);
+		Ticket of_earlier_kv_cache = ticket;
+		of_earlier_kv_cache.kv_cache_version--;
+		fixture.node.input(fixture.now, KvCacheLoaded(of_earlier_kv_cache, loaded, false));
+		CHECK_EQ(fixture.storage.restarts, 0);
+		if (!is_held) {
+			fixture.last_node_message.request_reports = { ended_report(fixture.request_a) };
+			fixture.hear_last_node();
+			CHECK(fixture.storage.dropped_objects == std::vector<ValueName>{ fixture.snapshot });
+		}
+		fixture.node.input(fixture.now, RangeRead(fixture.snapshot, false, {}));
+		CHECK_EQ(fixture.storage.restarts, is_held ? 1 : 0);
+	}
+	BackAfterStep0 fixture(/*is_saved=*/true);
+	const auto [loaded, ticket] = fixture.compute.loaded_snapshots.at(0);
+	fixture.node.input(fixture.now, KvCacheLoaded(ticket, loaded, false));
+	CHECK_EQ(fixture.storage.restarts, 1);
+}
+
+// An answer with the ticket of another KV cache says nothing of the one the node has now: the run is made from the
+// snapshot only when the answer with its own ticket comes, and nothing is replayed before.
+TEST(node_ignores_a_snapshot_loaded_for_another_kv_cache)
+{
+	BackAfterStep0 fixture(/*is_saved=*/true);
+	const auto [loaded, ticket] = fixture.compute.loaded_snapshots.at(0);
+	Ticket of_earlier_kv_cache = ticket;
+	of_earlier_kv_cache.kv_cache_version--;
+	fixture.node.input(fixture.now, KvCacheLoaded(of_earlier_kv_cache, loaded, true));
+	CHECK(fixture.lane.record().kv_cache_step == before_first_step);
+	CHECK(fixture.compute.loaded_snapshots.size() == 1 && fixture.storage.log_reads.empty());
+	fixture.node.input(fixture.now, KvCacheLoaded(ticket, loaded, true));
+	CHECK(fixture.lane.record().kv_cache_step == 0);
 }
 
 // Node 6, on stage 2 of four, has made step 0 and loses its KV cache: it reads the step's input from its log again.
@@ -335,7 +435,7 @@ TEST(node_backfills_its_log_with_the_provider_slots_its_weights_leave)
 	check_asked(own, 1, 4);
 	for (int32_t range = 0; range < 4; range++) {
 		receive_range(range);
-		fixture.node.input(fixture.now, RangeWritten(weights_name(own, range)));
+		fixture.node.input(fixture.now, fixture.storage.written(weights_name(own, range)));
 	}
 	fixture.finish_load();
 	CHECK(fixture.node.node_record().is_loaded);

@@ -181,8 +181,9 @@ Placement::AskerPlace Holders::place_in_stage() const
 
 uint32_t Holders::places_after(const MissingValue &missing_value) const
 {
-	const bool one_of_several = missing_value.is_for_log || is_stored_object(missing_value.name);
-	return one_of_several ? (uint32_t)missing_value.name.step : 0;
+	if (is_range(missing_value.name))
+		return (uint32_t)missing_value.name.range();
+	return missing_value.is_for_log ? (uint32_t)missing_value.name.step : 0;
 }
 
 uint32_t Holders::rotation_offset(const MissingValue &missing_value) const
@@ -214,8 +215,13 @@ bool Holders::is_paired_first(const MissingValue &missing_value) const
 
 Candidates Holders::candidates_of(const MissingValue &missing_value) const
 {
+	const ValueName &name = missing_value.name;
 	if (!missing_value.is_for_log)
-		return env_.graph.candidates(missing_value.name);
+		return env_.graph.candidates(name);
+	// A shard's partial sum of the handoff is in no log but those of the shard's own nodes and of the nodes that
+	// pull its snapshots.
+	if (name.kind == ValueKind::partial_sum)
+		return env_.graph.snapshot_candidates(name.shard());
 	return own_stage() != no_stage ? env_.graph.stage_log_candidates(own_stage()) : Candidates{};
 }
 
@@ -225,9 +231,15 @@ void Holders::add_if_new(std::vector<int32_t> &nodes, int32_t endpoint) const
 		nodes.push_back(endpoint);
 }
 
+// Of a snapshot and the partial sums pulled with it, the nodes on the shard: of the many that store its weights only
+// those hold them by their records, and askers that looked near their own places would see none, or all the same one.
 std::vector<int32_t> Holders::candidates_from_own_offset(const MissingValue &missing_value) const
 {
-	const Candidates candidates = candidates_of(missing_value);
+	const ValueName &name = missing_value.name;
+	const bool is_kept_with_snapshot =
+		is_snapshot(name) || (missing_value.is_for_log && name.kind == ValueKind::partial_sum);
+	const Candidates candidates = is_kept_with_snapshot ? env_.graph.snapshot_taker_candidates(name.shard())
+							   : candidates_of(missing_value);
 	const uint64_t begin = placement_.start_key_for(candidates, place_in_stage(), places_after(missing_value));
 	std::vector<int32_t> nodes;
 	size_t before_wrap = 0;  // how many of them come before the wrap
@@ -251,9 +263,10 @@ std::vector<int32_t> Holders::candidates_from_own_offset(const MissingValue &mis
 
 int Holders::count_nodes_to_pull_from(uint64_t now) const
 {
-	if (!hosted_shard_.pull_progress())
+	const StoredObjects::PullProgress *pull = hosted_shard_.pull_progress();
+	if (!pull)
 		return 0;
-	const ValueName &object = hosted_shard_.pull_progress()->object;
+	const ValueName &object = pull->object;
 	const std::vector<int32_t> nodes = candidates_from_own_offset(MissingValue{ object });
 	return (int)std::count_if(nodes.begin(), nodes.end(), [&](int32_t node) { return holds(node, object, now); });
 }

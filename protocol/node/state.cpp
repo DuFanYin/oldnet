@@ -63,8 +63,11 @@ std::vector<NodeEvent> events_between(const NodeState &before, const NodeState &
 	if (waited_at != NodeState::no_allreduce && after.waiting_allreduce != waited_at)
 		events.push_back(
 			{ "allreduce_done", { { "step", after.lane_record.computing_step }, { "allreduce", waited_at } } });
-	if (after.lane_record.kv_cache_step >= 0 && after.lane_record.kv_cache_step > record_before.kv_cache_step)
-		events.push_back({ "step_done", { { "step", after.lane_record.kv_cache_step } } });
+	if (after.lane_record.kv_cache_step >= 0 && after.lane_record.kv_cache_step > record_before.kv_cache_step) {
+		const bool is_installed = after.installed_step == after.lane_record.kv_cache_step;
+		events.push_back(
+			{ is_installed ? "installed" : "step_done", { { "step", after.lane_record.kv_cache_step } } });
+	}
 	if (after.lane_record.computing_step != no_step &&
 		after.lane_record.computing_step != record_before.computing_step)
 		events.push_back({ "step_started", { { "step", after.lane_record.computing_step } } });

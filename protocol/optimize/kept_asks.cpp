@@ -204,13 +204,9 @@ int32_t KeptAskFetcher::last_produced_step(int stage) const
 {
 	if (stage == no_stage)
 		return before_first_step;
-	const RequestHeaders::LoadedRequest *loaded_request = lane_.loaded_request();
-	const std::optional<int32_t> first_missing_token_step =
-		request_headers_.first_missing_token_step(lane_.request());
-	const bool is_token_produced = loaded_request && first_missing_token_step &&
-		*first_missing_token_step >= loaded_request->steps.prompt_step_count();
-	return std::max(produced_through_[(size_t)stage],
-		is_token_produced ? *first_missing_token_step - 1 : before_first_step);
+	const int32_t last_token_step =
+		lane_.loaded_request() ? request_headers_.last_token_step(lane_.request()) : before_first_step;
+	return std::max(produced_through_[(size_t)stage], last_token_step);
 }
 
 // Whether the node that the ask is left with is behind its stage by more than one step (its record may be one step

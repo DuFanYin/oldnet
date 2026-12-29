@@ -49,7 +49,7 @@ TEST(allreduce_wait_takes_only_what_it_waits_for)
 	CHECK(!wait.give(value, WholeSum{}) && !wait.give(value, PartialSumSlices{ 1, {} }));
 }
 
-// An op asked for later that leaves the step (cut) ends its wait with nothing, from another thread, and the wait of an
+// An op asked for later that leaves the step ends its wait with nothing, from another thread, and the wait of an
 // op that is left does not begin.
 TEST(allreduce_wait_ends_with_nothing_if_its_step_is_left)
 {

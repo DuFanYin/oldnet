@@ -13,8 +13,8 @@
   steps        of each process, at each of its counts: the steps its events say it was through by then are no more
                than those its compute side counted, and those no more than the steps its events say it had begun
   released     once the requests are over, no node that runs and can be reached holds anything of a request: by its
-               last counts after the run's `end`, no request, no KV cache, no byte of a log. Unknown when a
-               requester's process ended with its request under way: the nodes hold that one on
+               last counts after the run's `end`, no request, no KV cache, no byte of a log or of a snapshot.
+               Unknown when a requester's process ended with its request under way: the nodes hold that one on
   recoveries   no stall of a recovery (experiments/record/recoveries.py) lasted longer than the run's `bound` allows
   problems     the run's own judges found nothing wrong (`problem`)
 
@@ -108,7 +108,7 @@ def checks(run):
 # The order in which a node says what one input did to it (protocol/node/state.h; tests/experiments/record/
 # test_verdict.py holds this copy to it). `pulled` is said before `storage` or after it.
 EVENT_ORDER = {"assigned": 0, "pulled": 1, "storage": 1, "ready": 2, "request_started": 3, "dropped": 4,
-               "allreduce_done": 5, "step_done": 6, "step_started": 7, "allreduce_started": 8}
+               "allreduce_done": 5, "step_done": 6, "installed": 6, "step_started": 7, "allreduce_started": 8}
 
 
 @dataclass
@@ -133,7 +133,8 @@ class InputEffects:
             self.moved = True
         elif event.kind == "dropped" and event.values["cache"] >= 0:
             self.dropped = event.values["cache"]
-        elif event.kind == "step_done" and self.dropped is not None and event.values["step"] >= self.dropped:
+        elif (event.kind in ("step_done", "installed") and self.dropped is not None
+              and event.values["step"] >= self.dropped):
             self.dropped = None     # it did not go back: it has another as far
 
 
@@ -231,8 +232,8 @@ def released(run):
             continue
         looked += 1
         kept = {name: value for name, value in last["counts held"].items() if value}
-        if last.get("counts storage", {}).get("stored_log_bytes"):
-            kept["stored_log_bytes"] = last["counts storage"]["stored_log_bytes"]
+        kept |= {name: value for name, value in last.get("counts storage", {}).items()
+                 if name in ("stored_log_bytes", "stored_snapshots_bytes") and value}
         if kept:
             held.append(f"node {node} still holds " + ", ".join(f"{name} {value}" for name, value in kept.items()))
     if not looked:

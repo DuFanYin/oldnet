@@ -52,6 +52,14 @@ Graph::Graph(const Layout &layout, const GroupConfig &group_config)
 	if ((int)stages != layout.G)
 		throw std::invalid_argument(
 			std::format("the model's shape is of {} stages, the layout has {}", stages, layout.G));
+	if (config.snapshot_every == 0)
+		return;
+	for (const ModelShape::StageShape &stage_shape : config.model.stages) {
+		const int32_t ranges = config.count_ranges(stage_shape.snapshot_bytes_at(config.n_ctx));
+		if (ranges > max_snapshot_ranges)
+			throw std::invalid_argument(std::format("a snapshot of {} ranges of {} bytes: {} at most",
+				ranges, config.range_bytes, max_snapshot_ranges));
+	}
 }
 
 // ---- a stage, and what a storage holds of it
@@ -330,6 +338,8 @@ Candidates Graph::candidates(const ValueName &name) const
 	case ValueKind::tables:
 		candidates.tables_of_stage = layout.is_stage(name.stage()) ? name.stage() : no_stage;
 		return candidates;
+	case ValueKind::snapshot:
+		return snapshot_candidates(name.shard());
 	}
 	return candidates;
 }
@@ -377,6 +387,9 @@ bool Graph::holds(
 	case ValueKind::table_rows:
 		return layout.holds_tables(node, node_record.storage_diff, name.stage()) && lane_record.has_request &&
 			name.step <= lane_record.first_missing_token_step;
+	case ValueKind::snapshot:
+		return node_record.shard == name.shard() && lane_record.kv_cache_step != no_step &&
+			lane_record.kv_cache_step >= name.step;
 	// The log alone has these, and it was checked above.
 	case ValueKind::stage_output:
 	case ValueKind::partial_sum:
@@ -435,6 +448,9 @@ bool Graph::is_valid_name(const ValueName &name) const
 	case ValueKind::tables:
 		return is_plain && has_stage && layout.reads_tables(name.stage()) && !name.request && has_step &&
 			name.range() < range_count(name);
+	case ValueKind::snapshot:
+		return name.slice == no_slice && has_shard && name.request && config.is_snapshot_step(name.step) &&
+			name.range() < config.count_ranges(snapshot_bytes(name.shard(), config.n_ctx));
 	}
 	return false;
 }

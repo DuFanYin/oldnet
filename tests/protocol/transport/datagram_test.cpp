@@ -282,6 +282,18 @@ TEST(datagram_group_id_changes_with_what_all_nodes_agree_on)
 			stage_shape.output_bytes_per_token = 8;
 		check_differs(layout, other_config, timing);
 	}
+	// Snapshots: how often one is taken, and their bytes at a stage. Where none is taken their bytes say nothing.
+	GroupConfig no_snapshots = group_config;
+	no_snapshots.model = ModelShape(layout.G);
+	GroupConfig snapshots = no_snapshots;
+	snapshots.model.stages[3].snapshot_bytes = 8;
+	CHECK(make_group_id(layout, snapshots, timing) == make_group_id(layout, no_snapshots, timing));
+	snapshots.snapshot_every = 128;
+	check_differs(layout, snapshots, timing);
+	snapshots.snapshot_every = 64;
+	check_differs(layout, snapshots, timing);
+	snapshots.model.stages[3].snapshot_position_bytes = 4;
+	check_differs(layout, snapshots, timing);
 	Timing other_timing = timing;
 	other_timing.refresh_interval += 1;
 	check_differs(layout, group_config, other_timing);

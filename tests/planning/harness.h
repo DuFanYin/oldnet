@@ -17,6 +17,7 @@ inline planning::ModelData make_made_up_data(int layer_count, unsigned seed)
 		item.weights = 10 + (seed >> 16) % 4 * 5;
 		item.read = item.weights / 2 + (seed >> 20) % 3;
 		item.kv_cache = (seed >> 24) % 2;
+		item.kv_saved = item.kv_cache;
 		item.load_read = (seed >> 26) % 3;
 		item.allreduces.assign(layer == 1 ? 3 : 2, protocol::AllreduceBytes{ 0, 4 });
 	}

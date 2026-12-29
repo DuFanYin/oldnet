@@ -26,6 +26,8 @@ std::string ValueName::str() const
 		return std::format("R({},{})", stage_or_shard, step);
 	case ValueKind::tables:
 		return std::format("T({},{})", stage_or_shard, step);
+	case ValueKind::snapshot:
+		return std::format("K({},{},{})", stage_or_shard, step, (int)allreduce_number);
 	}
 	return "?";
 }

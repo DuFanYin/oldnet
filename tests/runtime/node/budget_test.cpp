@@ -64,4 +64,18 @@ TEST(budget_lines_in_a_plan_leave_no_difference)
 	other_timeout.budget.settings.failure_timeout_ms = 4000;
 	CHECK(difference_from_plan(plan, other_tables) && difference_from_plan(plan, other_tokens) &&
 		difference_from_plan(plan, other_shape) && difference_from_plan(plan, other_timeout));
+
+	// a shape with snapshots says their bytes in the stage's line, and a plan without them differs from it
+	ModelBudget with_snapshots = model_budget;
+	with_snapshots.shape.stages[0].snapshot_bytes = 600;
+	with_snapshots.shape.stages[0].snapshot_position_bytes = 4;
+	const std::vector<std::string> snapshot_lines = budget_lines(with_snapshots);
+	CHECK_EQ(snapshot_lines[2],
+		"stage 0 weights 5000000 tables 7000000 history 2 handoff 0 4096 handed 10240 "
+		"snapshot 600 4 allreduces 4096 0 2048 2048");
+	std::string snapshot_text;
+	for (const std::string &line : snapshot_lines)
+		snapshot_text += line + "\n";
+	CHECK(take_plan(plan_with(snapshot_text)).shape == with_snapshots.shape);
+	CHECK(difference_from_plan(plan, with_snapshots));
 }

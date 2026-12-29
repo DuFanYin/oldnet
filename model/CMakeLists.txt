@@ -7,8 +7,8 @@ add_library(model STATIC gguf_model.cpp tables.cpp tensor_table.cpp hparams.cpp 
             step/inputs.cpp step/unfused_kernels.cpp step/graph.cpp step/subgraph.cpp run/compute_device.cpp run/row_reader.cpp
             run/graph_cache.cpp run/runner.cpp costs/graph_sizes.cpp costs/layer_costs.cpp costs/splits.cpp)
 target_compile_options(model PRIVATE ${PART_WARNINGS})
-# Not yet kv_cache.cpp, nor costs/, which includes headers of the planning and the protocol.
-set_source_files_properties(kv_cache.cpp costs/graph_sizes.cpp costs/layer_costs.cpp costs/splits.cpp
+# Not yet costs/, which includes headers of the planning and the protocol.
+set_source_files_properties(costs/graph_sizes.cpp costs/layer_costs.cpp costs/splits.cpp
                             PROPERTIES COMPILE_OPTIONS "${NO_PART_WARNINGS}")
 # the ops whose products are rounded before they are added, as llama.cpp's are (step/unfused_kernels.h)
 set_source_files_properties(step/unfused_kernels.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")

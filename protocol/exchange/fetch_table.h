@@ -32,22 +32,19 @@ struct MissingValue {
 	// are missing are on their way, the sum is asked only from a node known to hold it.
 	bool can_be_summed_here = false;
 	BlockedSince blocked_since = BlockedSince::first_asked;
-	// The value fills a gap in the log of this node's stage (RunInput::Kind::log). While no holder is known, only
-	// the nodes that may have this stage's log are asked (Graph::stage_log_candidates).
+	// The value fills a gap in a log: of this node's stage or, for a shard's partial sum of the handoff, of that
+	// shard's. While no holder is known, only the nodes that may have it in a log are asked.
 	bool is_for_log = false;
 	Priority priority = Priority::step;    // sent with the ask
 	bool only_from_likely_holder = false;  // likely_holder said it has the value: nobody else is asked
 	bool operator==(const MissingValue &) const = default;
 };
 
-// Whether asking for the value takes a provider slot (ProviderSlots): true for ranges of weights or tables and for
-// values that fill a log, which no step waits for. Such a value is asked from one node at a time, and only from a node
-// that may hold it already: the ask is never left with a producer. The requests and tokens that the headers lack take
-// no slot.
+// Whether asking for the value takes a provider slot (ProviderSlots): a range, or a value that fills a log, with no
+// step waiting. It is asked of one node at a time, which may hold it already; the ask is never left with a producer.
 inline bool needs_slot(const MissingValue &missing_value)
 {
-	return missing_value.priority != Priority::step &&
-		(missing_value.is_for_log || is_stored_object(missing_value.name));
+	return missing_value.priority != Priority::step && (missing_value.is_for_log || is_range(missing_value.name));
 }
 
 // How the node asked was chosen. candidate: it may hold the value. holder: it is known to hold it. producer: it will

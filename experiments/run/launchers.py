@@ -52,6 +52,10 @@ class LocalLauncher:
     def cgroup(self, i: int) -> Path | None:
         return None
 
+    def storage_each(self) -> int:
+        # The storage is a directory of the host's: its pages are in no node's cgroup.
+        return 0
+
     def cut(self, no: int, cut: Cut, begins: bool) -> None:
         raise ValueError("no path is cut on the host")      # (the options refuse it)
 
@@ -77,6 +81,10 @@ class EmulatedLauncher:
 
     def cgroup(self, i: int) -> Path | None:
         return cgroup.NODES / self.at(i).ns
+
+    def storage_each(self) -> int:
+        """the bytes a node's storage holds at the most: its pages are its cgroup's (emulator/kernel/storage.py)"""
+        return self.cluster.storage.each if self.cluster.storage else 0
 
     def cut(self, no: int, cut: Cut, begins: bool) -> None:
         """cut number no (an endpoint is the emulator's node of its number) begins, or ends"""

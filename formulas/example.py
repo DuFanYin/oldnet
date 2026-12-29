@@ -44,7 +44,9 @@ def main():
     facts.say("shard_mb", f"{min(weights):.0f}-{max(weights):.0f}", "a shard's weights, by stage")
     parts = stored_gb()
     facts.say("stored_gb", f"{sum(parts):.2f}", "what the fullest storage holds by the layout")
-    facts.say("stored_parts_gb", ",".join(f"{x:.2f}" for x in parts), "its shards, its tables, a longest request's log")
+    facts.say(
+        "stored_parts_gb", ",".join(f"{x:.2f}" for x in parts), "its shards, tables, a request's log, its snapshots"
+    )
     facts.say("shards_besides", shards_besides(), "the shards it has room for besides")
 
 

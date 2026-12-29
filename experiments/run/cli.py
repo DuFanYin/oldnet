@@ -8,7 +8,7 @@ from common.budget import recovery_of, stage_bytes_of
 from common.record import ExperimentRecord, give_back, new_run_dir
 from common.signals import end_on
 from experiments.run import MIB, PROG, RUNS, stage_of
-from experiments.run.budget import RunBudget, check_budget, logged_of, release_timeout_s, storage_each
+from experiments.run.budget import RunBudget, check_budget, release_timeout_s, storage_each, stored_of
 from experiments.run.host import NodeCpus, check_host, choose_cpus, pin_runner
 from experiments.run.launchers import HostShare, launcher_of
 from experiments.run.options import Options, options_of, parser, refusal
@@ -57,15 +57,15 @@ def main(argv: list[str] | None = None) -> int:
 
 def share_of(o: Options, cpus: NodeCpus, budget: RunBudget, tokens: int) -> HostShare:
     """What an emulated run whose requests have so many tokens in all takes of the host. Held at the most: a node its
-    stage's peak and the logs; a requester and a probe end, of which each of the nodes' threads has one, no more than a
-    node is let"""
+    stage's peak and what its storage comes to hold, which is memory too; a requester and a probe end, of which each of
+    the nodes' threads has one, no more than a node is let"""
     if budget.memory is None:
         raise RuntimeError(f"--emulate {o.emulate}: a device without a memory")
     storage = storage_each(tokens, budget.text) if o.node_storage is None else o.node_storage
     stages = stage_bytes_of(budget.text)
     nodes = sum(stages[stage_of(i, o.stages, o.P)]["peak"] for i in range(o.N))
     others = len(o.prompts) + len(cpus.cpus())
-    holds = nodes + (o.N * tokens * logged_of(budget.text) + others * budget.memory) * MIB
+    holds = nodes + (o.N * stored_of(tokens, budget.text) + others * budget.memory) * MIB
     return HostShare(cpus, budget.memory, storage, round(holds))
 
 

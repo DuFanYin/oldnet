@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "protocol/node/node.h"
+#include "protocol/optimize/snapshots.h"
 #include "simulator/oracle/oracle.h"
 #include "simulator/run/account.h"
 #include "simulator/run/build.h"
@@ -126,9 +127,7 @@ static std::vector<UnsuitableSetting> unsuitable_settings_or_throw(
 	const SimulatedCluster &cluster, const SimulateOptions &options, bool prints)
 {
 	const Settings &settings = cluster.env.settings;
-	const planning::Chosen chosen{ .timeout_s = settings.failure_timeout_ms / 1e3,
-		.refresh_interval_s = settings.refresh_interval_ms / 1e3,
-		.gossip_interval_s = settings.gossip_interval_ms / 1e3 };
+	const planning::Chosen chosen = planning::chosen_in(settings);
 	const planning::Numbers numbers =
 		planning::numbers(conditions_of(options, cluster.env.layout, settings), chosen);
 	if (prints && options.account)
@@ -248,8 +247,9 @@ static std::vector<std::string> budget_problems(const SimulatedCluster &cluster)
 		problems.push_back(std::format(
 			"a node held the values of {} steps its storage had not written, more than the {} its budget counts",
 			cluster.max_unwritten_steps, max_steps));
+	const GroupConfig group_config = make_group_config(settings, cluster.env.model.shape);
 	const uint64_t max_names = Fetcher::max_asked_names(
-		cluster.env.layout, make_group_config(settings, cluster.env.model.shape), settings.chunk_len);
+		cluster.env.layout, group_config, settings.chunk_len, Snapshots::max_fetched_names(group_config));
 	if (cluster.max_asked_names > max_names)
 		problems.push_back(std::format("a node asked for {} names at once, more than the {} its budget counts",
 			cluster.max_asked_names, max_names));
@@ -319,6 +319,7 @@ static void fill_counts(RunResult &result, const SimulatedCluster &cluster, cons
 	result.move_count = counts.moves;
 	result.put_off_count = cluster.moments.count_of(Decision::put_off);
 	result.replayed_step_count = oracle.replayed_step_count;
+	result.installed_snapshot_count = oracle.installed_snapshot_count;
 	result.kv_cache_rollback_count = oracle.kv_cache_rollback_count;
 	result.remote_row_count = node_totals(cluster).remote_row_count;
 	result.self_emptied_storage_count = cluster.self_emptied_storage_count;

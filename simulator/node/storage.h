@@ -1,5 +1,5 @@
 // A node's storage, like the real one (runtime/node/disk_storage.h): the weights of shards, the tables of stages, and
-// the requests' logs, headers and marks. Ranges of weights and tables take their time to read and write, but their
+// the requests' logs, headers and marks; and snapshots. Ranges take their time to read and write, but their
 // bytes are not kept.
 // Every read and write is a job of the device's storage (SimulatedDevice::add_storage_job). For the process a change
 // counts at once; only what was written outlives it.
@@ -30,6 +30,22 @@ struct FakeStorage : protocol::NodeStorage {
 		return (range.kind == protocol::ValueKind::weights ? shards : tables).contains(range.stage_or_shard);
 	}
 	StoredObjects written_objects() const;  // what is left of them if the process goes now
+	// A snapshot of a made-up KV cache. Its range 0 begins with the hash and the position count, and every byte
+	// after them tells the snapshot and the range: a range that is missing, or of another snapshot, shows.
+	struct FakeSnapshot {
+		uint64_t bytes = 0;
+		int32_t position_count = 0;
+		uint64_t hash = 0;
+		bool is_written = true;  // false: it is left out if the process goes now
+	};
+	std::map<protocol::ValueName, FakeSnapshot> snapshots;  // held whole, by range 0
+	std::vector<char> make_snapshot_range(const protocol::ValueName &range, size_t bytes) const;
+	// One being fetched: what its range 0 said, and each range written so far with the byte that fills it.
+	struct ArrivingSnapshot {
+		FakeSnapshot snapshot;
+		std::map<int32_t, char> fillers;  // by range
+	};
+	std::map<protocol::ValueName, ArrivingSnapshot> arriving_snapshots;  // by range 0
 	// The requests' logs. logs: written. unwritten_logs: being written. dropping_logs: dropped by the process, to
 	// be deleted in the storage's turn.
 	using Bytes = LogValuePool::Bytes;
@@ -68,10 +84,15 @@ struct FakeStorage : protocol::NodeStorage {
 
 	void raise_incarnation(uint32_t incarnation) override;
 	void read_range(const protocol::ValueName &range, uint64_t offset, size_t bytes) override;
-	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data) override;
+	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data,
+		uint64_t pull) override;
 	void record_object_stored(const protocol::ValueName &object) override;
 	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens) override;
-	void append_log(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes) override;
+	std::vector<protocol::StoredSnapshot> stored_snapshots() const override;
+	void drop_object(const protocol::ValueName &object) override;
+	void drop_written_ranges(const protocol::ValueName &object) override;
+	void append_log(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes,
+		protocol::StorageTier tier) override;
 	void read_log(const protocol::LogId &id, const protocol::ValueName &name, bool is_for_step) override;
 	void drop_log(const protocol::LogId &id) override;
 	void write_mark(const protocol::RequestMark &mark) override;
@@ -87,6 +108,10 @@ private:
 	void on_log_written(const protocol::LogId &id, const protocol::ValueName &name);
 	// bytes: nullptr if the value could not be read.
 	void give_log_value(const protocol::LogId &id, const protocol::ValueName &name, const Bytes &bytes);
+	void take_snapshot_range(const protocol::ValueName &range, const std::vector<char> &data);
+	// The snapshot that the ranges written make. Nothing: one is missing, or is not of this snapshot.
+	std::optional<FakeSnapshot> fetched_snapshot(
+		const protocol::ValueName &object, const ArrivingSnapshot &arriving) const;
 
 	struct LogStep {
 		protocol::LogId log;

@@ -147,8 +147,10 @@ class _Asked:
     recovery: Recovery | None = None
 
 
-# The events of a node that change what it counts for here.
-_OF_A_NODE = frozenset(("start", "assigned", "ready", "storage", "request_started", "dropped", "step_done"))
+# The events of a node that change what it counts for here. A KV cache made from a snapshot is through the snapshot's
+# step as one that computed it is (`installed`).
+_OF_A_NODE = frozenset(("start", "assigned", "ready", "storage", "request_started", "dropped", "step_done",
+                        "installed"))
 
 
 def recoveries(run):

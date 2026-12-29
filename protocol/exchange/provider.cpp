@@ -16,7 +16,7 @@ Provider::Provider(const Env &env, const Verifier &verify, Uplink &uplink, Local
 	: env_(env),
 	  uplink_(uplink),
 	  local_values_(local_values),
-	  promised_asks_{ make_table(env, verify, local_values, LocalPlace::weights),
+	  promised_asks_{ make_table(env, verify, local_values, LocalPlace::stored_objects),
 		  make_table(env, verify, local_values, LocalPlace::logs),
 		  make_table(env, verify, local_values, LocalPlace::run) }
 {

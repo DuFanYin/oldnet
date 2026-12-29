@@ -53,7 +53,15 @@ struct FakeComputeState {
 	std::map<uint32_t, FakeKvCache> kv_caches;  // by run, as steps and heads
 	std::map<uint32_t, FakeStep> steps;
 	std::map<uint32_t, FakeStep> heads;  // the head jobs
-	bool is_hung = false;                // the `hang` fault: nothing more is computed
+	// A snapshot being loaded for a run's KV cache. The end of a load with another number does nothing.
+	struct KvCacheLoad {
+		uint64_t number = 0;
+		uint64_t storage_job = 0;
+	};
+	std::map<uint32_t, KvCacheLoad> kv_cache_loads;  // by run
+	uint64_t copy_ns_due = 0;  // the core's time for copying KV caches, added to the next stretch
+	bool is_saving_snapshot = false;  // a saved state waits for the storage to write it
+	bool is_hung = false;             // the `hang` fault: nothing more is computed
 	bool is_busy = false, is_loading = false;
 	uint64_t load_storage_job = 0;  // of the last load asked for
 	bool is_loaded = false;
@@ -75,8 +83,8 @@ public:
 	struct Counts {
 		uint64_t remote_row_count = 0;  // steps whose table rows came from another node
 		uint64_t dropped_step_answer_count = 0;
-		// The steps computed to the end, and their tokens: a step of several tokens is the prompt's. The real compute
-		// side counts the same.
+		// The steps computed to the end, and their tokens: a step of several tokens is the prompt's. The real
+		// compute side counts the same.
 		uint64_t decode_steps = 0, decode_tokens = 0, prompt_steps = 0, prompt_tokens = 0;
 		uint64_t step_count() const { return decode_steps + prompt_steps; }
 	};
@@ -94,6 +102,9 @@ public:
 	void drop_kv_cache(uint32_t run_number) override;
 	void end_run(uint32_t run_number) override;
 	void load_shard(int shard, uint32_t load_epoch) override;
+	void save_kv_cache(uint32_t run_number, const protocol::ValueName &snapshot, uint64_t bytes) override;
+	void load_kv_cache(
+		const protocol::RunId &run, uint32_t kv_cache_version, const protocol::ValueName &snapshot) override;
 	// The process goes or starts. This ends the `hang` fault too.
 	void reset() { static_cast<FakeComputeState &>(*this) = FakeComputeState{}; }
 	void corrupt_kv_caches();  // the `corrupt` fault, which the checks must report
@@ -163,6 +174,12 @@ private:
 	// ---- its shard
 
 	void on_load_end(uint64_t number, int loaded_shard, uint32_t epoch);
+
+	// ---- snapshots of its KV caches
+
+	uint64_t copy_ns(uint64_t bytes) const;  // what copying a KV cache of so many bytes takes of the core
+	void on_kv_cache_read(const protocol::RunId &run, const protocol::Ticket &ticket,
+		const protocol::ValueName &snapshot, uint64_t number);
 
 	SimulationEnvironment &env_;
 	SimulatedDevice &device_;
