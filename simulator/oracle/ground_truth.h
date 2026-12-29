@@ -38,7 +38,8 @@ struct GroundTruth {
 	int32_t kv_cache_step(int node, uint32_t request) const;
 	// By shard: the same of its most advanced node (no_step: no node on it computes).
 	std::vector<int32_t> farthest_step_by_shard(uint32_t request) const;
-	// By the marks in its storage: the request ended; it is its requester's latest and has not ended.
+	// By the marks in its storage: the request ended; the node has the request, as its requester's latest, and it has
+	// not ended. A node that was told only the request's number has nothing of it: no rule brings it the end.
 	bool is_ended_on(int node, uint32_t request) const;
 	bool is_open_on(int node, uint32_t request) const;
 	// Its storage has a log of the request, written or being written: the header's or a stage's.

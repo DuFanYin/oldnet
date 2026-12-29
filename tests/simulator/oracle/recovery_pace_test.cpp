@@ -545,6 +545,27 @@ TEST(recovery_pace_times_nothing_during_a_cut_or_after_a_stop)
 
 // ---- set by hand
 
+// Every second it is looked at which nodes run. One that starts and is stopped before the next look was stopped like
+// any other, and the load that it had begun is not timed.
+TEST(recovery_pace_drops_a_load_when_its_node_starts_and_is_stopped_within_a_second)
+{
+	for (const bool is_stopped : { false, true }) {
+		HandSetCluster cluster;
+		cluster.kill({ 4 });
+		cluster.pass(2);
+		cluster.restart(4);
+		if (is_stopped)
+			cluster.sim->stop(4);
+		cluster.pass(10);
+		if (is_stopped)
+			cluster.sim->resume(4);
+		cluster.finish_loading(4);
+		CHECK_EQ(cluster.measured(RecoveryPart::loaded).size(), is_stopped ? 0u : 1u);
+		CHECK(is_stopped ? cluster.pace.find_slow_parts().empty() : cluster.only_slow_is("(loaded)"),
+			cluster.str());
+	}
+}
+
 // A node is due to come in 6.5 s: a failure timeout, twice the spread of news and an answer. The shard is slow after
 // 1.25 times that. If another node fails meanwhile, the time counts from then.
 TEST(recovery_pace_reports_a_vacant_shard_that_no_node_moves_to)

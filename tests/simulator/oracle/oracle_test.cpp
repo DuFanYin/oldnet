@@ -490,6 +490,23 @@ TEST(oracle_reports_everything_kept_after_a_request_ended)
 	CHECK(has_text(watched.oracle.find_unreleased_state(), "node 4's storage still holds something of request 1"));
 }
 
+// A node that was told only the number of a request, and nothing of the request itself, keeps nothing of it. No rule
+// brings it the news that the request ended, and none has to: the latest number says so only to a node that has
+// something to drop.
+TEST(oracle_asks_only_a_node_that_has_the_request_to_know_that_it_ended)
+{
+	WatchedRun watched(with({}));
+	watched.run_to(110);
+	CHECK(watched.is_done());
+	CHECK(watched.oracle.find_unreleased_state().empty());
+	SimulatedNode &node = watched.sim->nodes[4];
+	node.storage.marks.put(RequestMark{ .request = request_1 });
+	CHECK(watched.oracle.find_unreleased_state().empty());
+	node.storage.marks.put(RequestMark{ .request = request_1, .n_gen = 1 });
+	CHECK_EQ(watched.oracle.find_unreleased_state().size(), 1);
+	CHECK(has_text(watched.oracle.find_unreleased_state(), "node 4 does not know that request 1 ended"));
+}
+
 TEST(oracle_verdict_includes_everything_reported)
 {
 	WatchedRun watched(with({}));

@@ -99,7 +99,7 @@ private:
 	StepPace steps_;
 	CorePace cores_;
 
-	std::set<int> running_;  // as of the last second
+	std::set<int> running_;  // as of the last second, and those that came since
 	std::map<int, WatchedNode> watched_nodes_;
 	std::map<int, VacantShard> vacant_shards_;  // by shard
 };

@@ -164,7 +164,7 @@ bool GroundTruth::is_open_on(int node, uint32_t request) const
 {
 	const RequestId &asked = cluster.process_of_request(request)->request_id;
 	const std::optional<RequestMark> latest = find_latest_mark(cluster, node, asked.requester);
-	return latest && latest->request == asked;
+	return latest && latest->request == asked && latest->has_request();
 }
 
 template <class Logs> static bool has_log_of(const SimulatedCluster &cluster, const Logs &logs, uint32_t request)

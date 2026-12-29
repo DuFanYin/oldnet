@@ -146,6 +146,7 @@ void RecoveryPace::record_arrival(int node, WatchedNode &state)
 		.since = now,
 		.shard = facts_.truth.current_shard(node),
 		.read_ahead_s = has_moved ? rest_of_load_s(node) : 0 };
+	running_.insert(node);
 	if (!has_moved)
 		postpone_replacements(now);
 	copies_.on_node_arrived(node);
