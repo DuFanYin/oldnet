@@ -38,7 +38,7 @@ std::vector<MissingValue> find_header_values_to_fetch(const PeerRecords &peer_re
 			out.push_back(MissingValue{ .name = name,
 				.likely_holder = endpoint,
 				.blocked_since = BlockedSince::not_blocking,
-				.priority = Priority::background,
+				.priority = Priority::step,
 				.only_from_likely_holder = true });
 	};
 	for (const auto &[requester, source] : sources) {

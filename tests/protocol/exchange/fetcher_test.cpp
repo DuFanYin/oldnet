@@ -30,10 +30,7 @@ struct Attached : FetchHook {
 		choice_counts[missing_value.name]++;
 		return choice;
 	}
-	ExtraSearch choose_extra_search(LocalPlace, const MissingValue &, const FetchState &, Time) override
-	{
-		return {};
-	}
+	bool is_extra_search_due(LocalPlace, const MissingValue &, const FetchState &, Time) override { return false; }
 	std::vector<Ask> take_asks_to_repeat(LocalPlace, const MissingValue &, const FetchState &, bool, Time) override
 	{
 		return {};

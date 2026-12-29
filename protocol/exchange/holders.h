@@ -13,6 +13,7 @@
 #include "protocol/exchange/fetch_table.h"
 #include "protocol/exchange/peer_log_progress.h"
 #include "protocol/exchange/provider_slots.h"
+#include "protocol/membership/liveness.h"
 #include "protocol/membership/peer_records.h"
 #include "protocol/membership/placement.h"
 #include "protocol/serving/hosted_shard.h"
@@ -37,7 +38,7 @@ public:
 
 	// hosted_shard, slots: this node's own.
 	Holders(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-		const HostedShard &hosted_shard, const ProviderSlots &slots);
+		const Liveness &liveness, const HostedShard &hosted_shard, const ProviderSlots &slots);
 
 	// ---- the lane's request
 	// The lane computes this request (nullptr: none). What was kept about the one before is dropped.
@@ -95,15 +96,12 @@ public:
 	int32_t home_node_after_own_place(const MissingValue &missing_value, int32_t stage, uint32_t places) const;
 	// The producer that this node asks first for the value (Placement::counterpart). no_node: there is none, or
 	// none comes first, as for the log backfill. is_stand_in: with failed nodes counted in, the counterpart would
-	// be another node.
+	// be another node, and one of those left out failed less than a failure timeout ago. Later every asker has
+	// taken it as failed and pairs alike, so the counterpart counts as the layout's own does.
 	int32_t counterpart(const MissingValue &missing_value) const;
 	// Whether that counterpart is this node's for itself (Placement::is_paired_first). False if there is none.
 	bool is_paired_first(const MissingValue &missing_value) const;
-	bool is_stand_in(const MissingValue &missing_value, int32_t counterpart) const
-	{
-		return placement_.counterpart(missing_value.name, hosted_shard_.current_shard(), env_.id,
-			       Placement::Present::alive_and_failed) != counterpart;
-	}
+	bool is_stand_in(const MissingValue &missing_value, int32_t counterpart, Time now) const;
 	// The candidates that choose_holder looks at: at most max_candidates_looked_at from this node's starting point
 	// on (Placement::start_key_for), in the candidates' own order, which is the same for every asker; of a snapshot
 	// and the partial sums pulled with it, the nodes on the shard. The requester and the likely holder are added.
@@ -143,13 +141,8 @@ public:
 	// If the next candidate has no slot and none is free, the round stops before it. If it went on, it would come
 	// back to the nodes that hold the slots and renew them by asking again, so none would ever be free.
 	NextCandidate next_candidate(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
-	// The same while the value is already asked of a node (FetchState::asked_node). It also passes over that node
-	// and over the nodes of this node's own shard, which likely_other_holders returns.
+	// The same while the value is already asked of a node (FetchState::asked_node), which it also passes over.
 	NextCandidate next_extra_candidate(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
-	// The candidates most likely to hold the value besides the node asked: the counterpart, then the nodes of this
-	// node's own shard, which take the same inputs. Only those that can be tried.
-	std::vector<int32_t> likely_other_holders(
-		const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// Every candidate, as a list. Only to verify and for tests.
 	std::vector<int32_t> all_candidates(const MissingValue &missing_value) const;
 
@@ -179,6 +172,7 @@ private:
 	const Verifier &verify_;
 	const PeerRecords &peer_records_;
 	const Placement &placement_;
+	const Liveness &liveness_;
 	const HostedShard &hosted_shard_;
 	const ProviderSlots &slots_;
 

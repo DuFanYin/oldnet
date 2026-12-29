@@ -43,7 +43,9 @@ WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const Fetc
 	Priority priority, bool has_more_urgent_fetch);
 
 // ---- what the stored headers lack: requests and their tokens
-// No step waits for these. A token that a step waits for is fetched for the run.
+// They are asked for as the values that a step waits for: a node without the request itself computes none of its
+// steps, and whether a header has every token decides whether other nodes compute the request again. A token that a
+// step of the run waits for is fetched for the run.
 constexpr int max_header_names = 32;  // as many as fit in a datagram behind the largest header (max_header_bytes)
 // An endpoint, a node or a requester, that said it has more of a request than this node's header.
 struct HeaderSource {

@@ -11,8 +11,8 @@
 namespace protocol {
 
 Fetcher::Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-	StoredObjects &stored_objects, const HostedShard &hosted_shard, NodeStorage &storage, RequestHeaders &headers,
-	Logs &logs, Lane &lane)
+	const Liveness &liveness, StoredObjects &stored_objects, const HostedShard &hosted_shard, NodeStorage &storage,
+	RequestHeaders &headers, Logs &logs, Lane &lane)
 	: env_(env),
 	  verify_(verify),
 	  peer_records_(peer_records),
@@ -22,7 +22,7 @@ Fetcher::Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer
 	  request_headers_(headers),
 	  logs_(logs),
 	  lane_(lane),
-	  holders_(env, verify, peer_records, placement, hosted_shard, slots_)
+	  holders_(env, verify, peer_records, placement, liveness, hosted_shard, slots_)
 {
 }
 
@@ -325,19 +325,14 @@ void Fetcher::ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, ui
 			.priority = missing_value.priority,
 			.is_after_paired = fetch.is_after_paired(node) };
 	};
-	const FetchHook::ExtraSearch search =
-		hook_->choose_extra_search(attempt.local_place, missing_value, fetch, now);
-	if (search.likely_nodes)
-		for (int32_t node : holders_.likely_other_holders(missing_value, fetch, now))
-			attempt.out.add(node, extra_ask_to(node));
-	if (!search.next_candidate)
+	if (!hook_->is_extra_search_due(attempt.local_place, missing_value, fetch, now))
 		return;
-	// One try may only end the round, and one may find the counterpart, which is not asked here.
-	constexpr int max_tries = 3;
+	// One try may only end the round.
+	constexpr int max_tries = 2;
 	for (int i = 0; i < max_tries; i++) {
 		const Holders::NextCandidate next = holders_.next_extra_candidate(missing_value, fetch, now);
 		fetch.set_cursor(next.round_done ? Placement::CandidateCursor{} : next.cursor);
-		if (next.node != no_node && next.node != fetch.counterpart()) {
+		if (next.node != no_node) {
 			attempt.out.add(next.node, extra_ask_to(next.node));
 			return;
 		}

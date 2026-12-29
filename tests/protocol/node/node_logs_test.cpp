@@ -778,13 +778,13 @@ TEST(node_fetches_the_tokens_missing_from_a_request_header)
 		hear_token_count(token_count);
 		fixture.receive_piece(message.node, token(step));
 	};
-	// The tokens asked for since. They are all asked of the other node, and as background.
+	// The tokens asked for since. They are all asked of the other node, and as values that a step waits for.
 	const auto asked = [&] {
 		std::set<int32_t> steps;
 		for (const Sent &datagram : fixture.network.sent)
 			for (const Ask &ask : datagram.asks)
 				if (ask.name.kind == ValueKind::token) {
-					CHECK(datagram.to == message.node && ask.priority == Priority::background);
+					CHECK(datagram.to == message.node && ask.priority == Priority::step);
 					steps.insert(ask.name.step);
 				}
 		return steps;

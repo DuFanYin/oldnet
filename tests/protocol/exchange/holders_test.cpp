@@ -299,7 +299,7 @@ TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 	// verify_on: each update compares what is kept with what all the records say.
 	const ProviderSlots slots(world.env.max_providers());
 	Holders holders(world.env, verify_on, world.membership.peer_records(), world.membership.placement(),
-		hosted_shard, slots);
+		world.membership.liveness(), hosted_shard, slots);
 	const auto max_log_step = [&](const Holders &asker, int32_t shard) {  // of the stage this shard is in
 		hosted_shard.move_to_shard(shard);
 		return asker.max_stage_log_step();
@@ -318,7 +318,7 @@ TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 	world.log_step = 11;
 	world.receive_record(2, 0, 6, 350, 400);
 	Holders selective(world.env, verify_off, world.membership.peer_records(), world.membership.placement(),
-		hosted_shard, slots);
+		world.membership.liveness(), hosted_shard, slots);
 	selective.switch_request(&world.request);
 	selective.update_nodes({}, at(300));
 	world.log_step = 13;
@@ -363,8 +363,8 @@ TEST(holders_nodes_from_another_stage_each_start_at_a_different_candidate)
 		HostedShard hosted_shard(env, stored_objects);
 		hosted_shard.move_to_shard(0);
 		const ProviderSlots slots(env.max_providers());
-		const Holders holders(
-			env, verify_off, membership.peer_records(), membership.placement(), hosted_shard, slots);
+		const Holders holders(env, verify_off, membership.peer_records(), membership.placement(),
+			membership.liveness(), hosted_shard, slots);
 		offsets.push_back(holders.rotation_offset(MissingValue{ tables_name(0, 0) }));
 		// Consecutive ranges have consecutive offsets.
 		CHECK(holders.rotation_offset(MissingValue{ tables_name(0, 2) }) == offsets.back() + 2);

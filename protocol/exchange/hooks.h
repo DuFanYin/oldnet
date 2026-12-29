@@ -38,13 +38,9 @@ public:
 	// (Fetcher::choose_target).
 	virtual ProducerChoice choose_producer(
 		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) = 0;
-	// The node asked is not known to hold the value. Whether to ask others for it as well, in case they hold it
-	// already. likely_nodes: Holders::likely_other_holders. next_candidate: the next one of the round
-	// (Holders::next_extra_candidate).
-	struct ExtraSearch {
-		bool likely_nodes = false, next_candidate = false;
-	};
-	virtual ExtraSearch choose_extra_search(
+	// The node asked is not known to hold the value. Whether to ask one more node for it now, in case that one
+	// holds it already: the next of the round (Holders::next_extra_candidate).
+	virtual bool is_extra_search_due(
 		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) = 0;
 	// The ask was just sent to the producer it is left with. says_something_new: it told the node something the
 	// node had not been told. Returns the other asks to repeat to that node with it.

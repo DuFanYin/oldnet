@@ -12,11 +12,12 @@
 namespace protocol {
 
 Holders::Holders(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-	const HostedShard &hosted_shard, const ProviderSlots &slots)
+	const Liveness &liveness, const HostedShard &hosted_shard, const ProviderSlots &slots)
 	: env_(env),
 	  verify_(verify),
 	  peer_records_(peer_records),
 	  placement_(placement),
+	  liveness_(liveness),
 	  hosted_shard_(hosted_shard),
 	  slots_(slots),
 	  log_progress_(env.layout.G, 0)
@@ -383,10 +384,9 @@ void Holders::verify_none_provides(const MissingValue &missing_value, const Fetc
 bool Holders::may_be_next(int32_t endpoint, const FetchState &fetch, Search search, Time now) const
 {
 	const bool is_unresponsive_counterpart = fetch.is_counterpart_unresponsive() && endpoint == fetch.counterpart();
-	const bool is_asked_otherwise = search == Search::extra &&
-		(endpoint == fetch.asked_node() || placement_.is_listed_on(endpoint, hosted_shard_.current_shard()));
+	const bool is_asked_already = search == Search::extra && endpoint == fetch.asked_node();
 	return can_be_tried(endpoint, now) && !fetch.is_skipped(endpoint) && !is_unresponsive_counterpart &&
-		!is_asked_otherwise;
+		!is_asked_already;
 }
 
 Holders::NextCandidate Holders::next_candidate(
@@ -435,21 +435,14 @@ Holders::NextCandidate Holders::next_in_round(
 	return NextCandidate{ .cursor = cursor };
 }
 
-std::vector<int32_t> Holders::likely_other_holders(
-	const MissingValue &missing_value, const FetchState &fetch, Time now) const
+bool Holders::is_stand_in(const MissingValue &missing_value, int32_t counterpart, Time now) const
 {
-	const Candidates candidates = candidates_of(missing_value);
-	const auto may_hold = [&](int32_t node) {
-		return node != fetch.asked_node() && can_be_tried(node, now) &&
-			placement_.candidate_key(candidates, node);
-	};
-	std::vector<int32_t> nodes;
-	if (may_hold(fetch.counterpart()))
-		nodes.push_back(fetch.counterpart());
-	for (int32_t node : placement_.listed_nodes(hosted_shard_.current_shard()))
-		if (node != fetch.counterpart() && may_hold(node))
-			nodes.push_back(node);
-	return nodes;
+	const ValueName &name = missing_value.name;
+	const int32_t shard = hosted_shard_.current_shard();
+	if (placement_.counterpart(name, shard, env_.id, Placement::Present::alive_and_failed) == counterpart)
+		return false;
+	return placement_.is_any_left_out_of_pairing(name, shard,
+		[&](int32_t node) { return now < liveness_.fails_at(node) + env_.timing.failure_timeout; });
 }
 
 }  // namespace protocol

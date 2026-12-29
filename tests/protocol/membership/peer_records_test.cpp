@@ -309,6 +309,30 @@ TEST(peer_records_ignore_an_echo_of_another_incarnation)
 }
 
 // Here a node holds the value from KV cache step 9 on, and produces it from step 5 on.
+// What node 5 said in its earlier incarnation says nothing of what it has now. The first word of the later one
+// replaces it, though it echoes nothing yet: until it echoes, nothing of node 5 is believed.
+TEST(peer_records_replace_the_record_of_an_earlier_incarnation_at_once)
+{
+	PeerRecords peer_records(timing, link, 10);
+	CHECK(peer_records.record_datagram(datagram_from(5, 400, 300, 4), at(any_time)));
+	CHECK(peer_records.find_fresh(5, at(350)) && peer_records.find_answer_after(5, at(200)));
+	Datagram restarted = datagram_from(5, 20, 0, -1);
+	restarted.stamp.incarnation = Incarnation{ 2, 5 };
+	const RecordChange change = peer_records.record_datagram(restarted, at(any_time));
+	CHECK(!change && change.has_restarted && change.lane_changed && change.responsiveness_changed);
+	CHECK(kv_cache_step_of(peer_records.records().at(5)) == -1);
+	CHECK(!peer_records.find_fresh(5, at(350)) && !peer_records.find_answer_after(5, at(200)));
+	// a word of the earlier incarnation that comes late, with a later echo
+	CHECK(!peer_records.record_datagram(datagram_from(5, 410, 340, 5), at(any_time)) &&
+		kv_cache_step_of(peer_records.records().at(5)) == -1);
+	// It echoes: believed again, by what it says now.
+	restarted = datagram_from(5, 30, 360, 0);
+	restarted.stamp.incarnation = Incarnation{ 2, 5 };
+	CHECK(peer_records.record_datagram(restarted, at(any_time)));
+	CHECK(kv_cache_step_of(*peer_records.find_fresh(5, at(370))) == 0 &&
+		peer_records.find_answer_after(5, at(200)));
+}
+
 TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 {
 	const uint64_t now = 10000;

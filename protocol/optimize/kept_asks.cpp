@@ -82,8 +82,8 @@ KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_for_silent_node(
 		!peer_records_.is_unresponsive(node, now);
 	if (!is_counterpart_to_ask)
 		return ProducerPreference::not_producer;
-	return fetcher_.holders().is_stand_in(missing_value, node) ? ProducerPreference::unconfirmed
-								   : ProducerPreference::soon;
+	return fetcher_.holders().is_stand_in(missing_value, node, now) ? ProducerPreference::unconfirmed
+									: ProducerPreference::soon;
 }
 
 // A node that answers is judged by its record, which says how it was when it spoke. So nothing is held against the
@@ -238,11 +238,11 @@ static bool start_search_if_due(Time &searched_at, Time since, Duration interval
 // search starts at once, or after a retry interval if nothing fresh is known of that node, and the next candidate is
 // asked at every retry interval. If the node is not behind, the search runs once per refresh interval: the other
 // producers have the value at about the same moment, and asking them just then would bring it twice.
-FetchHook::ExtraSearch KeptAskFetcher::choose_extra_search(
+bool KeptAskFetcher::is_extra_search_due(
 	LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now)
 {
 	if (missing_value.blocked_since == BlockedSince::not_blocking)
-		return {};
+		return false;
 	const Duration refresh_interval = env_.timing.refresh_interval;
 	const Duration retry_interval = env_.retry_interval();
 	const bool is_behind = is_producer_behind(missing_value, fetch, now);
@@ -257,13 +257,9 @@ FetchHook::ExtraSearch KeptAskFetcher::choose_extra_search(
 	if (is_behind)
 		wait = has_fresh_record ? Duration{} : retry_interval;
 	if (now - since < wait)
-		return {};
-
-	KeptAskState &kept_ask = states_[local_place][missing_value.name];
-	const bool is_likely_due = start_search_if_due(kept_ask.searched_likely_at, since, refresh_interval, now);
-	const bool is_next_due = start_search_if_due(
-		kept_ask.searched_next_at, since, is_behind ? retry_interval : refresh_interval, now);
-	return ExtraSearch{ .likely_nodes = is_likely_due, .next_candidate = is_next_due };
+		return false;
+	return start_search_if_due(states_[local_place][missing_value.name].searched_at, since,
+		is_behind ? retry_interval : refresh_interval, now);
 }
 
 // ---- the fetching side: repeating kept asks

@@ -45,6 +45,11 @@ public:
 	// Whether the node has not been known alive for a failure timeout while this node heard others. False for every
 	// node while this one hears no one.
 	bool is_failed(int32_t node, Time now) const { return is_connected(now) && now >= fails_at(node); }
+	// When the node fails if nothing more is heard of it; of a failed node, when it failed.
+	Time fails_at(int32_t node) const
+	{
+		return std::max(last_known_alive(node), connected_since_) + failure_timeout_;
+	}
 
 	// A node fails by time alone. take_changes() returns the nodes for which is_failed() changed since the last
 	// call, so that what is derived from it (Placement::set_failed) is updated for them only. was_reported_failed()
@@ -73,11 +78,6 @@ private:
 	const Duration isolated_after_;
 	const int32_t nodes_;
 	Time connected_since_;
-	// When the node fails, if nothing more is heard of it.
-	Time fails_at(int32_t node) const
-	{
-		return std::max(last_known_alive(node), connected_since_) + failure_timeout_;
-	}
 	void record_alive(int32_t node, Time alive_at);
 	void mark_alive(int32_t node);
 	void mark_failed(int32_t node);

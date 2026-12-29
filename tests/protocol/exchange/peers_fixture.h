@@ -110,7 +110,7 @@ struct AskerAt {
 		  hosted_shard(in_world.env, stored_objects),
 		  slots(in_world.env.max_providers()),
 		  holders(in_world.env, verify, in_world.membership.peer_records(), in_world.membership.placement(),
-			  hosted_shard, slots)
+			  in_world.membership.liveness(), hosted_shard, slots)
 	{
 		hosted_shard.move_to_shard(shard);
 		start_run();

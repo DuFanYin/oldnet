@@ -29,7 +29,8 @@ struct SnapshotNode : SnapshotLane {
 	std::vector<int32_t> changed_nodes;
 	Membership membership{ env, changed_nodes };
 	ProviderSlots slots{ env.max_providers() };
-	Holders holders{ env, verify, membership.peer_records(), membership.placement(), hosted_shard, slots };
+	Holders holders{ env, verify, membership.peer_records(), membership.placement(), membership.liveness(),
+		hosted_shard, slots };
 	// The names it fetches now for the snapshot being pulled, each as an extra copy.
 	std::vector<ValueName> names_to_fetch()
 	{

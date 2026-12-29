@@ -150,16 +150,19 @@ TEST(node_fetches_a_request_and_reports_to_its_requester_what_is_written)
 			.of_its_own = { { 5, 0 } }, .lowest_free_number = 0 }));  // nor does it know the numbers yet
 	fixture.finish_writes();
 	hear_request(full_request_a);
-	CHECK(fixture.lane.request() == request_a);
+	CHECK(!fixture.lane.request());
 	CHECK(last_report_to(5) ==
 		(ReportToRequester{ .of_its_own = { request_a }, .lowest_free_number = 0 }));  // not written yet
 	fixture.finish_writes();
+	fixture.finish_header_reads();
+	CHECK(fixture.lane.request() == request_a);
 	hear_node_3({}, 7);
 	hear_wants(request_a);
 	CHECK(last_report_to(5) == (ReportToRequester{ .of_its_own = { request_a, 0 }, .lowest_free_number = 7 }));
 	// another requester's request of the same number comes after it
 	hear_wants(request_b);
 	hear_request(full_request_b);
+	fixture.finish_writes();
 	CHECK(fixture.node.request_headers().queued().size() == 2 && fixture.lane.request() == request_a);
 	// the requester has every token
 	hear_has_all(request_a);

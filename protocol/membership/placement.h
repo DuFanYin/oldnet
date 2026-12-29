@@ -2,6 +2,7 @@
 // Membership::take_changed_nodes last found. From these it gives a shard's nodes, each asker's counterpart, and the
 // order in which a value's candidates are tried.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -72,6 +73,18 @@ public:
 	// those. Each producer then has one such asker a shard, whatever nodes are lost: these, a node a shard, ask
 	// only one another. False where there is no counterpart.
 	bool is_paired_first(const ValueName &name, int32_t shard, int32_t asker) const;
+	// Whether `counts` holds for a failed node that the pairing for the value leaves out: one on the list of
+	// `shard` or of the shard that produces the value for it.
+	template <class Counts>
+	bool is_any_left_out_of_pairing(const ValueName &name, int32_t shard, Counts counts) const
+	{
+		const auto has_one = [&](int32_t listed_shard) {
+			return listed_shard != no_shard &&
+				std::ranges::any_of(nodes_on_[listed_shard],
+					[&](int32_t node) { return failed_[node] && counts(node); });
+		};
+		return has_one(shard) || has_one(graph_.producer_shard_for(name, shard));
+	}
 
 	// ---- the order a value's candidates (Graph::candidates) are tried in
 	// The candidates are on a few lists, tried one after another. The shards that produce the value come first,

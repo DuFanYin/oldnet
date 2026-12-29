@@ -47,8 +47,8 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	  lane_(env, verifier_, hosted_shard_, compute_, storage_, logs_, request_headers_, stored_objects_, changes_),
 	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, stored_objects_, storage_, changes_),
 	  provider_(env, verifier_, uplink_, local_values_),
-	  fetcher_(env, verifier_, membership_.peer_records(), membership_.placement(), stored_objects_, hosted_shard_,
-		  storage_, request_headers_, logs_, lane_),
+	  fetcher_(env, verifier_, membership_.peer_records(), membership_.placement(), membership_.liveness(),
+		  stored_objects_, hosted_shard_, storage_, request_headers_, logs_, lane_),
 	  snapshots_(env, verifier_, stored_objects_, hosted_shard_, request_headers_, lane_)
 {
 	if (make_optimizations(settings).kept_asks) {
@@ -231,9 +231,10 @@ bool Node::take(LogWritten &written)
 
 bool Node::take(MarkWritten &written)
 {
-	if (request_headers_.record_mark_written(written.mark))
+	const RequestHeaders::MarkEffect effect = request_headers_.record_mark_written(written.mark);
+	if (effect != RequestHeaders::MarkEffect::unknown_requester)
 		request_reporter_.add_news(written.mark.request.requester);
-	return false;
+	return effect == RequestHeaders::MarkEffect::request_queued;
 }
 
 // read for another node or for the run's own step

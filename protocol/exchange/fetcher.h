@@ -91,8 +91,8 @@ public:
 	};
 
 	Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
-		StoredObjects &stored_objects, const HostedShard &hosted_shard, NodeStorage &storage,
-		RequestHeaders &headers, Logs &logs, Lane &lane);
+		const Liveness &liveness, StoredObjects &stored_objects, const HostedShard &hosted_shard,
+		NodeStorage &storage, RequestHeaders &headers, Logs &logs, Lane &lane);
 	void attach(FetchHook *hook) { hook_ = hook; }
 	// The lane's run was replaced or ended: everything about its fetches is dropped. on_demand_values: what the run
 	// that takes its place produces for other nodes (nullptr: there is no run).
@@ -203,9 +203,8 @@ private:
 	// The same, and stores how far the round came. A finished round starts again once a retry interval has passed
 	// since a node was last asked.
 	FetchTarget take_target(const Attempt &attempt);
-	// The node asked is not known to hold the value, so others may be asked for it as well
-	// (FetchHook::choose_extra_search), for this window. Their asks have only_if_held set, so that none of them
-	// keeps the ask or produces the value.
+	// The node asked is not known to hold the value, so one more node may be asked for this window of it
+	// (FetchHook::is_extra_search_due), with only_if_held set: it neither keeps the ask nor produces the value.
 	void ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, uint32_t window_length);
 
 	// For one local place that accepts the name.

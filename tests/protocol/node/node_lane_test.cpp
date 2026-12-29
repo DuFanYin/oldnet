@@ -66,7 +66,10 @@ TEST(node_computes_the_first_request_in_order)
 	fixture.receive_value(request_name(request_b), encode_request(full_request_b));
 	CHECK(fixture.unused_pieces() == 1 && !fixture.lane.request());
 	fixture.receive_value(request_name(request_a), encode_request(full_request_a));
-	CHECK(fixture.unused_pieces() == 1 && fixture.lane.request() == request_a && fixture.lane.run_number() == 1);
+	CHECK(fixture.unused_pieces() == 1 && !fixture.lane.request());  // not before its mark is written
+	fixture.finish_mark_writes();
+	fixture.finish_header_reads();
+	CHECK(fixture.lane.request() == request_a && fixture.lane.run_number() == 1);
 	CHECK(fixture.lane.record().has_request && fixture.lane.record().kv_cache_step == before_first_step);
 	// Step 0's input: b's value for the same step is not a's.
 	fixture.receive_value(stage_output_name(request_b, 0, 0), stage_output_bytes(22, 'b'));
@@ -87,7 +90,7 @@ TEST(node_computes_the_first_request_in_order)
 	fixture.hear_last_node();
 	CHECK(fixture.lane.request() == request_a &&
 		fixture.lane.run_number() == 1);  // the request itself is still to come
-	fixture.receive_value(request_name(request_b), encode_request(full_request_b));
+	fixture.receive_request(full_request_b);
 	CHECK(fixture.lane.request() == request_b && fixture.lane.run_number() == 2 &&
 		fixture.compute.ended_runs == std::vector<uint32_t>{ 1 });
 	CHECK(fixture.lane.record().first_missing_token_step == 0 &&

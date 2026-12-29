@@ -126,6 +126,7 @@ TEST(node_takes_a_value_of_one_piece_from_its_parity)
 	set_computed_request(fixture.last_node_message, request_a);
 	fixture.hear_last_node();
 	fixture.receive_value(make_parity(request_name(request_a), encode_request(short_request(request_a)), 0, 1));
+	fixture.finish_mark_writes();
 	CHECK(fixture.lane.record().has_request && fixture.unused_pieces() == 0);
 }
 

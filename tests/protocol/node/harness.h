@@ -386,6 +386,13 @@ struct OneNode {
 		finish_header_reads();
 	}
 	void receive_value(const ValueName &name, const Bytes &bytes) { receive_value(make_piece(name, bytes, 0)); }
+	// The request itself comes and the mark that says so is written: from then on the node takes it as here.
+	void receive_request(const Request &request)
+	{
+		receive_value(request_name(request.id), encode_request(request));
+		finish_mark_writes();
+		finish_header_reads();
+	}
 	void hear_asks(const std::vector<Ask> &asks)
 	{
 		last_node_message.asks = asks;
@@ -398,7 +405,7 @@ struct OneNode {
 	{
 		set_computed_request(last_node_message, request.id);
 		hear_last_node();
-		receive_value(request_name(request.id), encode_request(request));
+		receive_request(request);
 	}
 	// The same if the node has the KV cache of a later request. It gives that up only after a failure timeout in
 	// which no live node said that it has every token of this one.
@@ -522,9 +529,14 @@ struct OneNode {
 			const ValueName name = storage.header_writes[headers_written];
 			node.input(at(now), LogWritten(header_log_id(name.request), name));
 		}
+		finish_mark_writes();
+		finish_log_writes(storage.log_writes.size());
+	}
+	// Of the marks alone. With the mark of a request itself written, the node takes the request as here.
+	void finish_mark_writes()
+	{
 		for (; marks_written < storage.mark_writes.size(); marks_written++)
 			node.input(at(now), MarkWritten(storage.mark_writes[marks_written]));
-		finish_log_writes(storage.log_writes.size());
 	}
 	void finish_log_writes(size_t until)  // of the logs alone: the first `until` values
 	{

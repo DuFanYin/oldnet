@@ -53,6 +53,8 @@ struct Storage : tests::NullStorage {
 	void record_object_stored(const ValueName &object) override { stored_objects.push_back(object); }
 	void drop_object(const ValueName &object) override { dropped_objects.push_back(object); }
 	void drop_written_ranges(const ValueName &object) override { given_up_objects.push_back(object); }
+	RequestMark last_mark;  // the mark asked to be written last
+	void write_mark(const RequestMark &mark) override { last_mark = mark; }
 	// The values appended to logs, each with the tier it was given.
 	std::vector<std::pair<ValueName, StorageTier>> appended;
 	void append_log(const LogId &, const ValueName &name, SharedBytes, StorageTier tier) override
@@ -117,11 +119,12 @@ struct OneLane {
 		headers.merge_reports(4, reports, 0, true, [](int32_t) { return true; });
 		lane.switch_request(request_id);
 	}
-	// The request itself arrives: a prompt of one step, and four tokens to produce.
+	// The request itself arrives and its mark is written: a prompt of one step, and four tokens to produce.
 	void put_request() { put_request(request); }
 	void put_request(const RequestId &request_id)
 	{
 		headers.put_value(request_name(request_id), encode_request(Request{ request_id, 4, 8, { 11 } }));
+		headers.record_mark_written(storage.last_mark);
 	}
 };
 
@@ -163,6 +166,7 @@ struct SnapshotLane : OneLane {
 		stored_objects.restore({ 0, 1 }, {});
 		begin_request();
 		headers.put_value(request_name(request), encode_request(Request{ request, 8, 8, { 11 } }));
+		headers.record_mark_written(storage.last_mark);
 		load_weights();
 	}
 	SharedBytes bytes = std::make_shared<const std::vector<char>>(8, char{ 1 });

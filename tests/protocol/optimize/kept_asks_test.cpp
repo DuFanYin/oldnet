@@ -65,7 +65,7 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 		fixture.receive_record(4, kv_cache_step, before_first_step, 2);
 		CHECK(choose() == std::pair(4, kv_cache_step == 2) &&
 			fixture.membership.liveness().is_failed(0, at(fixture.now)) && fetch.counterpart() == 2 &&
-			fixture.fetcher.holders().is_stand_in(missing_value, 2));
+			fixture.fetcher.holders().is_stand_in(missing_value, 2, at(fixture.now)));
 		Datagram datagram = fixture.make_datagram(2);  // it computes no request yet
 		datagram.node_record.shard = 0;
 		datagram.node_record.is_loaded = true;
@@ -74,6 +74,39 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 		fixture.receive_record(2, -1);  // it says where it is: far behind
 		CHECK(choose() == (kv_cache_step == 2 ? std::pair(4, true) : std::pair(2, false)));
 	}
+}
+
+// By then every asker has taken the node as failed and pairs as this one does. Node 4 is far from producing the value.
+TEST(kept_asks_a_stand_in_counts_as_the_counterpart_a_failure_timeout_after_the_failure)
+{
+	OneFetcher fixture;
+	fixture.start_run();
+	const MissingValue missing_value{ stage_output_name(fixture.request, 0, 3) };
+	FetchState fetch;
+	const auto choose = [&] {
+		fixture.make_asks();
+		fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value),
+			fixture.fetcher.holders().is_paired_first(missing_value), false, at(fixture.now));
+		const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
+			LocalPlace::run, missing_value, fetch, at(fixture.now));
+		return std::pair{ choice.node, choice.is_soon };
+	};
+	const auto is_stand_in = [&] {
+		return fixture.fetcher.holders().is_stand_in(missing_value, 2, at(fixture.now));
+	};
+	// It says each time that node 2 is alive, and nothing of node 0.
+	const auto hear_node_4_for = [&](Duration time) {
+		for (const uint64_t until = (at(fixture.now) + time).ns(); fixture.now < until;
+			fixture.now += common::ms_to_ns(50))
+			fixture.receive_record(4, -1, before_first_step, 2);
+		fixture.receive_record(4, -1, before_first_step, 2);
+	};
+	hear_node_4_for(fixture.timing.failure_timeout + ns(common::ms_to_ns(100)));
+	CHECK(choose() == std::pair(4, false));
+	CHECK(fixture.membership.liveness().is_failed(0, at(fixture.now)) && is_stand_in());
+	hear_node_4_for(fixture.timing.failure_timeout);
+	CHECK(choose() == std::pair(2, true));
+	CHECK(fixture.membership.liveness().is_failed(0, at(fixture.now)) && !is_stand_in());
 }
 
 // As a request starts the nodes have just loaded their weights, and what was last heard of some of them is that they
@@ -266,9 +299,9 @@ TEST(kept_asks_a_value_produced_together_with_one_that_is_here_is_late)
 		CHECK(nodes_asked_for(advance(fixture.retry_interval), stage_output).size() == 1);
 }
 
-// As long as no node is known to be further than node 0, which keeps the ask, other holders are looked for once per
-// refresh interval. When a node of its stage or of a later one says it is further, they are looked for at once, and the
-// next candidate is asked at every retry interval, whatever is said later.
+// As long as no node is known to be further than node 0, which keeps the ask, one other node is asked per refresh
+// interval whether it holds the value. When a node of node 0's stage or of a later one says it is further, the next
+// candidate is asked at once and at every retry interval, whatever is said later. Never two nodes at one moment.
 TEST(kept_asks_other_holders_are_looked_for_while_a_step_waits)
 {
 	for (const int32_t ahead_node : { 2, 3 }) {
@@ -300,17 +333,16 @@ TEST(kept_asks_other_holders_are_looked_for_while_a_step_waits)
 			CHECK(nodes_searched(advance(fixture.retry_interval, before_first_step)).empty());
 		const std::set<int32_t> searched =
 			nodes_searched(advance(2 * fixture.retry_interval, before_first_step));
-		// The three others of its own shard, and one of stage 0.
-		CHECK(searched.size() == 4 && searched.count(3) && searched.count(5) && searched.count(7));
+		CHECK(searched.size() == 1, std::to_string(searched.size()));
 		CHECK(nodes_searched(advance(fixture.retry_interval, before_first_step)).empty());
-		std::set<int32_t> others;
+		std::set<int32_t> others = searched;
 		for (int attempt = 0; attempt < 3; attempt++) {
 			const std::set<int32_t> searched_now =
 				nodes_searched(advance(fixture.retry_interval, attempt == 0 ? 2 : before_first_step));
 			CHECK(searched_now.size() == 1, std::to_string(searched_now.size()));
 			others.insert(searched_now.begin(), searched_now.end());
 		}
-		CHECK(others.size() >= 2 && !others.count(3));
+		CHECK(others.size() == 4);  // each time the next of the round
 	}
 }
 

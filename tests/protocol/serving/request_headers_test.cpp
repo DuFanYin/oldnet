@@ -147,7 +147,8 @@ struct Node {
 			break;
 		case Storage::Ask::What::mark:
 			storage.marks.put(operation.mark);
-			if (headers->record_mark_written(operation.mark))
+			if (headers->record_mark_written(operation.mark) !=
+				RequestHeaders::MarkEffect::unknown_requester)
 				reporter.add_news(operation.mark.request.requester);
 			break;
 		}
@@ -164,10 +165,12 @@ struct Node {
 		headers->merge_reports(sender, std::span(reports.begin(), reports.size()), lowest_free_number, true,
 			[&](int32_t node) { return live_nodes.count(node) > 0; });
 	}
-	void receive_request(const RequestId &request)  // hears of the request, then the request itself arrives
+	// Hears of the request, then the request itself arrives, and all of it is written.
+	void receive_request(const RequestId &request)
 	{
 		receive_reports({ { request, 0 } });
 		put_request(request);
+		write_all();
 	}
 	bool put_request(const RequestId &request) { return headers->put_value(request_name(request), body(request)); }
 	bool put_token(const RequestId &request, int32_t step)
@@ -235,9 +238,10 @@ TEST(request_headers_do_not_compute_a_request_known_only_by_name)
 	CHECK(!node.headers->put_value(request_name(a2), body(a1)) && !node.put_request(b1) && !node.put_token(a2, 0) &&
 		!node.headers->loaded_request(a2));
 	CHECK(node.put_request(a2) && !node.put_request(a2));
-	CHECK(node.first_request() == a2 && !node.headers->is_behind({ a2, 0 }) && node.headers->is_behind({ a2, 1 }));
+	// it is not computed before its mark is written
+	CHECK(!node.first_request() && !node.headers->is_behind({ a2, 0 }) && node.headers->is_behind({ a2, 1 }));
 	node.write_all();
-	CHECK(node.own_report(a2) == RequestReport({ a2, 0 }));
+	CHECK(node.first_request() == a2 && node.own_report(a2) == RequestReport({ a2, 0 }));
 	CHECK(node.headers->loaded_request(a2) && node.headers->loaded_request(a2)->request.prompt.size() == 3 &&
 		node.headers->loaded_request(a2)->steps.step_count() == n_gen);
 }
@@ -245,14 +249,15 @@ TEST(request_headers_do_not_compute_a_request_known_only_by_name)
 TEST(request_headers_report_only_what_is_written)
 {
 	Node node;
-	node.receive_request(a1);
-	CHECK(node.first_request() == a1 && node.own_report(a1) == RequestReport({ { a1.requester, 0 } }));
+	node.receive_reports({ { a1, 0 } });
+	node.put_request(a1);
+	CHECK(!node.first_request() && node.own_report(a1) == RequestReport({ { a1.requester, 0 } }));
 	node.write();  // the mark with the number alone
 	CHECK(node.own_report(a1) == report_of_name(a1));
 	node.write();  // the request itself
-	CHECK(node.own_report(a1) == report_of_name(a1));
-	node.write_all();  // the mark that says it is here
-	CHECK(node.own_report(a1) == RequestReport({ a1, 0 }));
+	CHECK(!node.first_request() && node.own_report(a1) == report_of_name(a1));
+	node.write_all();  // the mark that says it is here: from now on the request is queued
+	CHECK(node.first_request() == a1 && node.own_report(a1) == RequestReport({ a1, 0 }));
 	node.receive_reports({ report_of_end(a1) });
 	CHECK(!node.first_request() && node.own_report(a1) == report_of_name(a1));
 	node.write_all();
@@ -553,21 +558,25 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 					std::format("stopped at write {}: a log of stage {}", stop, id.stage));
 			return writes;
 		};
-		node.receive_request(a1);
+		const auto receive = [&](const RequestId &request) {  // nothing of it written yet
+			node.receive_reports({ { request, 0 } });
+			node.put_request(request);
+		};
+		receive(a1);
 		write_all();
-		node.receive_request(a1);  // it may not have been written
-		node.receive_request(b1);
+		receive(a1);  // it may not have been written
+		receive(b1);
 		while (node.headers->consecutive_token_count(a1) < n_gen)
 			node.produce_token(a1);
 		node.produce_token(b1);
 		write_all();
 		node.receive_reports({ report_of_end(b1) });
-		node.receive_request(a2);
+		receive(a2);
 		write_all();
 		// the others say it again
-		node.receive_request(a1);
+		receive(a1);
 		node.receive_reports({ report_of_end(b1) });
-		node.receive_request(a2);
+		receive(a2);
 		node.write_all();
 		CHECK(node.first_request() == a2 && node.own_report(b1) == report_of_end(b1) &&
 			node.own_report(a2) == RequestReport({ a2, 0 }));
@@ -586,7 +595,8 @@ TEST(request_headers_are_consistent_after_a_stop_at_any_write)
 TEST(request_headers_restore_a_mark_whose_request_was_not_written)
 {
 	Node node;
-	node.receive_request(a1);
+	node.receive_reports({ { a1, 0 } });
+	node.put_request(a1);
 	node.receive_reports({ { a2, 0 } });
 	CHECK(node.write() && node.write() &&
 		node.storage.marks.latest_marks() == (std::vector<RequestMark>{ { a1, 0, n_gen } }) &&
@@ -594,9 +604,9 @@ TEST(request_headers_restore_a_mark_whose_request_was_not_written)
 	node.start();
 	CHECK(node.own_report(a1) == report_of_name(a1) && !node.first_request() &&
 		!node.headers->is_in_storage(request_name(a1)));
-	CHECK(node.put_request(a1) && node.first_request() == a1);
+	CHECK(node.put_request(a1) && !node.first_request());
 	node.write_all();
-	CHECK(node.own_report(a1) == RequestReport({ a1, 0 }));
+	CHECK(node.first_request() == a1 && node.own_report(a1) == RequestReport({ a1, 0 }));
 }
 
 // It is computed again once that node has failed or says otherwise, whether the report came before the request itself
@@ -663,6 +673,7 @@ TEST(request_headers_keep_the_kv_cache_until_no_node_reported_complete_for_the_w
 	node.receive_reports({ { a1, 0 } });  // its name alone: the wait does not start
 	CHECK(node.choose_request(b1, 50, all_nodes) == b1);
 	node.put_request(a1);
+	node.write_all();
 	CHECK(node.choose_request(b1, 100, all_nodes) == b1 && node.choose_request(b1, 109, all_nodes) == b1);
 	CHECK(node.choose_request(b1, 110, all_nodes) == a1);
 	// node 2 says it until it fails: the wait runs from the last call at which node 2 was live

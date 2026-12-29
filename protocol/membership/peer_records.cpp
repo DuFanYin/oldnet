@@ -1,6 +1,7 @@
 #include "protocol/membership/peer_records.h"
 
 #include <algorithm>
+#include <tuple>
 
 #include "common/find_in.h"
 
@@ -89,8 +90,7 @@ Incarnation PeerRecords::last_incarnation(int32_t node) const
 const PeerRecord *PeerRecords::find_answer_after(int32_t node, Time since) const
 {
 	const PeerRecord *peer = find_record(node);
-	return peer && peer->echo > since && peer->record_stamp.incarnation == peer->latest_stamp.incarnation ? peer
-													      : nullptr;
+	return peer && peer->echo > since ? peer : nullptr;
 }
 
 bool PeerRecords::is_said_before_latest(const Datagram &datagram) const
@@ -138,8 +138,12 @@ RecordChange PeerRecords::record_datagram(const Datagram &datagram, Time now)
 		datagram.stamp.incarnation != peer.latest_stamp.incarnation && datagram.stamp > peer.latest_stamp;
 	peer.latest_stamp = std::max(peer.latest_stamp, datagram.stamp);
 	record_answer(sender, peer, datagram.echo.time);
-	// The later word replaces the record. One without an echo (no_time) replaces only another without an echo.
-	if (std::pair(datagram.echo.time, datagram.stamp) > std::pair(peer.echo, peer.record_stamp)) {
+	// The later word replaces the record: that of a later incarnation, then that with the later echo, then the one
+	// said later. So within an incarnation one without an echo (no_time) replaces only another without an echo.
+	const auto order = [](const Stamp &stamp, Time echo) {
+		return std::tuple(stamp.incarnation, echo, stamp.time);
+	};
+	if (order(datagram.stamp, datagram.echo.time) > order(peer.record_stamp, peer.echo)) {
 		change.is_newer = datagram.echo.time.is_set();
 		change.node_changed = !was_fresh || peer.node_record != datagram.node_record;
 		change.lane_changed = !was_fresh || peer.lane != datagram.lane;

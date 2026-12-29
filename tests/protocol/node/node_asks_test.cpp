@@ -66,7 +66,7 @@ struct BeforeStep0 : OneNode {
 		set_computed_request(last_node_message, request_a);
 		hear_last_node();
 		network.sent.clear();
-		receive_value(request_name(request_a), encode_request(short_request(request_a)));
+		receive_request(short_request(request_a));
 		CHECK(network.asked(0, stage_output) && network.asked(0, partial_sum_0) &&
 			network.asked(1, partial_sum_1));
 	}
@@ -120,7 +120,7 @@ TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 	for (int32_t node : { 0, 2, 3 })
 		hear(node, {});
 	fixture.network.sent.clear();
-	fixture.receive_value(request_name(request_a), encode_request(short_request(request_a)));
+	fixture.receive_request(short_request(request_a));
 	CHECK(fixture.network.asked(0, name) && !fixture.network.asked(2, name));
 	hear(0, { held_answer(name) });
 	CHECK(asked_after(retry_interval_ms(fixture.settings)) == Nodes{ 0 });
@@ -322,7 +322,7 @@ TEST(node_switches_from_a_silent_counterpart_after_a_retry_interval)
 		set_computed_request(fixture.last_node_message, request_a);
 		fixture.hear_last_node();
 		fixture.network.sent.clear();
-		fixture.receive_value(request_name(request_a), encode_request(request));
+		fixture.receive_request(request);
 		CHECK(asked() == std::set<int32_t>{ 2 });
 		for (int k = 0; k < 2; k++) {
 			fixture.sent_after(fixture.retry_interval());
@@ -338,7 +338,7 @@ TEST(node_switches_from_a_silent_counterpart_after_a_retry_interval)
 		.computed_request = request_a,
 		.record = { .computing_step = 0, .has_request = true } });
 	fixture.network.sent.clear();
-	fixture.receive_value(request_name(request_a), encode_request(request));
+	fixture.receive_request(request);
 	CHECK(!fixture.network.asked(4, first) && !fixture.network.asked(4, second) &&
 		fixture.network.asked(2, first) && fixture.network.asked(2, second));
 	fixture.sent_after(fixture.retry_interval());
@@ -861,8 +861,8 @@ TEST(node_keeps_asks_on_when_their_refresh_matches)
 // ---- a value searched for while a node keeps its ask
 
 // While node 2, the counterpart of node 3, keeps the ask, the value is also searched for at other nodes: one node a
-// retry interval if node 2 is behind, else one node a refresh interval. Nodes 0, 4, 6 and 8 may hold the value. Nodes
-// 1, 5 and 7, on the shard of node 3, are more likely to, and are asked together once a refresh interval.
+// retry interval if node 2 is behind, else one node a refresh interval. Nodes 0, 4, 6 and 8 may hold the value, and
+// so may nodes 1, 5 and 7, on the shard of node 3: they come later in the same round, and no two are asked at once.
 TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 {
 	struct Case {
@@ -929,12 +929,11 @@ TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 			hear_kv_cache_step(4, test_case.other);
 		hear_kv_cache_step(2, test_case.kv_cache_step);
 
-		// The times at which the others are asked for it from here on: one of nodes 0, 4, 6 and 8 each time,
-		// and those of its own shard, seen by node 5. They are asked only for what they hold, so none keeps the
-		// ask.
+		// The times at which the others are asked for it from here on, one each time. They are asked only for
+		// what they hold, so none keeps the ask.
 		const uint64_t began = fixture.now, refresh_interval = fixture.node.env.timing.refresh_interval.ns(),
 			       time_step = fixture.retry_interval();
-		std::vector<uint64_t> others_asked_at, own_shard_asked_at;
+		std::vector<uint64_t> others_asked_at;
 		std::set<int32_t> asked_nodes;
 		while (fixture.now < began + 3 * refresh_interval + refresh_interval / 2) {
 			for (const Sent &datagram : fixture.sent_after(time_step))
@@ -942,11 +941,9 @@ TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 					if (ask.name != missing || datagram.to == 2)
 						continue;
 					CHECK(ask.only_if_held);
-					if (datagram.to % 2 == 0) {
-						others_asked_at.push_back(fixture.now - began);
-						asked_nodes.insert(datagram.to);
-					} else if (datagram.to == 5)
-						own_shard_asked_at.push_back(fixture.now - began);
+					CHECK(others_asked_at.empty() || others_asked_at.back() != fixture.now - began);
+					others_asked_at.push_back(fixture.now - began);
+					asked_nodes.insert(datagram.to);
 				}
 			for (int32_t node :
 				fixture.network.receivers())  // each answers; only node 2 speaks of the request
@@ -963,10 +960,10 @@ TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 				others_asked_at.size(), others_asked_at.empty() ? 0 : others_asked_at[0] / 1000000);
 		const uint64_t retry_interval = fixture.node.env.timing.retry_interval({}).ns();
 		if (test_case.is_behind) {
-			CHECK(others_asked_at.size() > 20 && asked_nodes == (std::set<int32_t>{ 0, 4, 6, 8 }), found);
+			CHECK(others_asked_at.size() > 20 && asked_nodes == (std::set<int32_t>{ 0, 1, 4, 5, 6, 7, 8 }),
+				found);
 			CHECK(others_asked_at[0] <= 2 * retry_interval && others_asked_at[3] <= 6 * retry_interval,
 				found);
-			CHECK(own_shard_asked_at.size() <= 4, found);
 		} else {
 			CHECK(others_asked_at.size() >= 2 && others_asked_at.size() <= 3 &&
 					asked_nodes.size() == others_asked_at.size(),
@@ -974,7 +971,6 @@ TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 			CHECK(others_asked_at[0] >= refresh_interval - time_step &&
 					others_asked_at[0] <= refresh_interval + 2 * time_step,
 				found);
-			CHECK(own_shard_asked_at.size() <= 3, found);
 		}
 	}
 }

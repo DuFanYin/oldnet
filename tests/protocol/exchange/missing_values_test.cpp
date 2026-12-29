@@ -102,7 +102,7 @@ TEST(missing_values_of_a_header_are_asked_from_the_node_that_reported_them)
 	const std::vector<MissingValue> first = find_header_values_to_fetch(
 		world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, at(now));
 	CHECK(first.size() == 1 && first[0].name == request_name(node.request) && first[0].likely_holder == 3 &&
-		first[0].only_from_likely_holder && first[0].priority == Priority::background &&
+		first[0].only_from_likely_holder && first[0].priority == Priority::step &&
 		first[0].blocked_since == BlockedSince::not_blocking);
 	node.put_request();  // the prompt is one step: tokens are missing from step 1 on
 	const int32_t first_missing = node.headers.first_missing_token_step(node.request).value();

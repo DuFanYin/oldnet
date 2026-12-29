@@ -74,7 +74,6 @@ protocol/membership/liveness.cpp	Liveness::take_changes	while (!expiries_.empty(
 protocol/membership/liveness.cpp	Liveness::take_changes	const int32_t node = expiries_.begin()->second;	due	... the first of them
 protocol/membership/liveness.cpp	Liveness::take_changes	expiries_.erase(expiries_.begin());	due	... taken off, and put on again or with those gone
 protocol/membership/liveness.cpp	Liveness::record_alive	revived_.push_back(node);	due	a node taken as failed and known alive later than it was: put down for the next look, once a word that says so
-protocol/exchange/holders.cpp	Holders::likely_other_holders	for (int32_t node : placement_.listed_nodes(hosted_shard_.current_shard()))	period	while an ask is left with a node that is to produce the value: the nodes of the asker's own shard, each asked whether it holds it, once a refresh interval for each such ask
 protocol/node/memory.cpp	max_memory_bytes	budget.bookkeeping += RequestReporter::max_memory_bytes(layout.N, group_config.max_requesters);	budget	... and the requester last spoken of to each node (RequestReporter), a number a node
 protocol/exchange/missing_values.cpp	max_run_names	for (int32_t shard = last_stage.first; layout.S > 1 && shard < last_stage.end; shard++)	budget	the last stage's shards, for the most parts one of them gathers of the head's all-reduce: the names a node asks for at most, reckoned once
 protocol/membership/liveness.h	-	const uint64_t nodes_ = static_cast<uint64_t>(layout.N);	budget	the budget's item: what a node keeps of when each node was last known alive

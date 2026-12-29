@@ -60,7 +60,9 @@ public:
 	// The storage has written a value of log `id`. When it is the last of the request's tokens, drops the request's
 	// logs and returns true.
 	bool record_token_written(const LogId &id, const ValueName &name);
-	bool record_mark_written(const RequestMark &mark);  // false: the requester is unknown
+	// The storage has written a mark. request_queued: it says the request itself is here, which now counts as here.
+	enum class MarkEffect : uint8_t { unknown_requester, noted, request_queued };
+	MarkEffect record_mark_written(const RequestMark &mark);
 
 	// ---- what the node decides by: the headers as it holds them
 	// The request to compute: the first in the queue of which no live node says that it has every token (nullopt:
@@ -70,9 +72,9 @@ public:
 	// said so.
 	std::optional<RequestId> choose_request(
 		const IsAlive &is_alive, const std::optional<RequestId> &current, Time now, Duration wait);
-	// The requests that are here themselves and lack a token.
+	// The requests that are here themselves, the mark that says so written, and lack a token.
 	const std::set<RequestId, RequestOrder> &queued() const { return queue_; }
-	// Whether the request itself is here and some token is not written.
+	// Whether the request itself is here, its mark written, and some token is not written.
 	bool is_unfinished(const RequestId &request) const;
 	// Grows whenever is_unfinished may answer otherwise, of any request. Cached results use it as a key.
 	uint64_t unfinished_version() const { return unfinished_version_; }
@@ -191,7 +193,7 @@ private:
 	void drop_header(const LogId &id) { storage_.drop_log(id); }
 	bool fill_entry_from(RequesterEntry &entry, const std::vector<char> &bytes);
 	bool put_token(RequesterEntry &entry, const ValueName &name, const std::vector<char> &bytes);
-	void add_to_queue(const RequesterEntry &entry);  // requires that the request itself is here
+	void add_to_queue(const RequesterEntry &entry);  // requires the request itself here and its mark written
 	void write_mark(RequesterEntry &entry);          // hands the mark to the storage, if it has changed
 	// If every token is written, marks the request as complete and drops its logs. Returns whether it did.
 	bool complete_if_all_written(const RequesterEntry &entry);

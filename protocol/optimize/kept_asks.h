@@ -53,7 +53,7 @@ public:
 	}
 	ProducerChoice choose_producer(
 		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) override;
-	ExtraSearch choose_extra_search(
+	bool is_extra_search_due(
 		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) override;
 	std::vector<Ask> take_asks_to_repeat(LocalPlace local_place, const MissingValue &missing_value,
 		const FetchState &fetch, bool says_something_new, Time now) override;
@@ -76,9 +76,7 @@ private:
 		// The value is late from this time on, because one produced at the same point of the step has come
 		// (no_time: none has).
 		Time late_at;
-		// When other holders were last looked for: the likely ones, and the next candidate of the round.
-		Time searched_likely_at;
-		Time searched_next_at;
+		Time searched_at;  // when another holder was last looked for
 
 		// Until when the ask need not be repeated: answer_lifetime after kept_answer, but not once the value is
 		// late.

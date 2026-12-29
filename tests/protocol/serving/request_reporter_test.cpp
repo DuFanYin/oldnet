@@ -14,16 +14,17 @@ using namespace protocol;
 
 namespace {
 
-struct Storage : tests::NullStorage {  // a storage that ignores everything
+struct Storage : tests::NullStorage {  // a storage that ignores everything but the mark asked last
 	void append_log(const LogId &, const ValueName &, SharedBytes, StorageTier) override {}
 	void drop_log(const LogId &) override {}
-	void write_mark(const RequestMark &) override {}
+	RequestMark last_mark;
+	void write_mark(const RequestMark &mark) override { last_mark = mark; }
 	void read_log(const LogId &, const ValueName &, StorageTier) override {}
 	std::vector<StoredLog> stored_logs() const override { return {}; }
 	std::vector<RequestMark> stored_marks() const override { return {}; }
 };
 
-// Headers that have the request itself of each of these requesters, and no token.
+// Headers that have the request itself of each of these requesters, its mark written, and no token.
 struct HeldRequests {
 	Storage storage;
 	Logs logs;
@@ -36,6 +37,7 @@ struct HeldRequests {
 			const RequestReport reports[] = { { request, 0 } };
 			headers.merge_reports(1, reports, 0, true, [](int32_t) { return true; });
 			headers.put_value(request_name(request), encode_request(Request{ request, 3, 8, { 5 } }));
+			headers.record_mark_written(storage.last_mark);
 		}
 	}
 };

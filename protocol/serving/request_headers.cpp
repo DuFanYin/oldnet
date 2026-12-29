@@ -134,12 +134,10 @@ bool RequestHeaders::put_value(const ValueName &name, std::vector<char> &&bytes)
 		return false;
 	storage_.append_log(header_log_id(name.request), name, value, StorageTier::log);
 	keep_in_memory(name, value);
-	if (name.kind == ValueKind::request) {
-		add_to_queue(*entry);
+	if (name.kind == ValueKind::request)
 		write_mark(*entry);
-	} else if (entry->held_tokens.consecutive_count == entry->n_gen) {
+	else if (entry->held_tokens.consecutive_count == entry->n_gen)
 		queue_.erase(entry->request);
-	}
 	return true;
 }
 
@@ -192,13 +190,19 @@ bool RequestHeaders::complete_if_all_written(const RequesterEntry &entry)
 	return true;
 }
 
-bool RequestHeaders::record_mark_written(const RequestMark &mark)
+RequestHeaders::MarkEffect RequestHeaders::record_mark_written(const RequestMark &mark)
 {
 	const auto found = entries_.find(mark.request.requester);
 	if (found == entries_.end())
-		return false;
-	found->second.written_mark = mark;
-	return true;
+		return MarkEffect::unknown_requester;
+	RequesterEntry &entry = found->second;
+	entry.written_mark = mark;
+	const bool says_request_is_here = mark.has_request() && mark.request == entry.request && entry.has_request();
+	if (!says_request_is_here || requesters_with_request_.count(mark.request.requester) > 0)
+		return MarkEffect::noted;
+	add_to_queue(entry);
+	complete_if_all_written(entry);
+	return MarkEffect::request_queued;
 }
 
 void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::vector<StoredLog> &stored)
