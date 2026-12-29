@@ -224,8 +224,8 @@ def say_column(k=5):
         facts.say(f"c{c}_handed_out_tb", f"{(weights + tables) / 1e12:.1f}", "handed out")
         none = survival.none_pulled(N, S, c, X)
         facts.say(f"c{c}_none_pulled", f"{none * 100:.0f}%", "three quarters killed: no pull")
-        _, least, most = stored_shards.pulls(k, X, c)
-        facts.say(f"c{c}_pull_min", f"{least[0] / 60:.1f}-{most[0] / 60:.1f}", "minutes: the slowest pull, median")
+        _, times = stored_shards.pulls(k, X, c)
+        facts.say(f"c{c}_pull_min", f"{times[0] / 60:.1f}", "minutes: the slowest pull, median")
     for n in (100, 1000):  # each storing 8
         after, lost, _ = zip(*resumed.drawn(k, 0.75, n), strict=True)
         facts.say(f"stop_{n}_min", f"{st.median(lost) / 60:.0f}", f"minutes from the loss to the next token, {n} on")

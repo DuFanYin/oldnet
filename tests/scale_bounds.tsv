@@ -34,6 +34,9 @@ protocol/membership/peer_records.cpp	PeerRecords::due_retries	for (auto retry = 
 protocol/requester/requester.cpp	Requester::choose_token_provider	for (const auto &[endpoint, peer] : peer_records_.records())	requester	the endpoints it has heard, for those holding the next token: each time it asks
 protocol/requester/requester.cpp	Requester::choose_token_provider	for (int32_t candidate : placement_.candidate_nodes(graph_.candidates(token)))	requester	the token's candidates (the last stage's nodes, then stage 0's), if no node that says it holds the token can be asked
 protocol/membership/placement.cpp	Placement::Placement	for (int32_t node = 0; node < layout.N; node++)	start	each stage's list of the nodes that hold its tables, made once
+protocol/membership/placement.cpp	Placement::Placement	for (size_t shard = 0; shard < std::min(assigned.size(), (size_t)layout.S); shard++) {	start	the lists of the nodes that hold each shard's weights by the layout, made once: one for the shards given to the same nodes
+protocol/membership/placement.cpp	Placement::Placement	present_storing_.emplace_back(assigned[shard].begin(), assigned[shard].end());	start	... each a copy of the layout's, every one there until it is heard to be gone
+protocol/membership/placement.cpp	Placement::Placement	std::sort(present_storing_.back().begin(), present_storing_.back().end());	start	... by id, as it is searched
 protocol/base/graph.cpp	Graph::make_allreduce	for (int32_t shard : stage_shards(stage))	step	an all-reduce's parts, one of each of the stage's shards, as the model has the step: named as the lane's needs are laid out and as the step is computed
 protocol/membership/placement.cpp	Placement::Placement	current_shard_((size_t)layout.N),	start	the placement tables, made once (the budget's bytes_per_node): of each node the shard it is on
 protocol/membership/placement.cpp	Placement::Placement	failed_((size_t)layout.N),	start	... whether it is gone

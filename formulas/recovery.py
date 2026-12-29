@@ -115,11 +115,11 @@ def cell(cluster, f, n=DRAWS, seed=7):
     return [r for r in (draw(cluster, f, rng) for _ in range(n)) if r["feasible"]]
 
 
-def pulls_storing(k, f, c, n=DRAWS, seed=1, pull_s=link.pull_s):
+def pulls_storing(k, f, c, n=DRAWS, seed=1):
     """Each node storing c shards, a share f of S k destroyed at random: of the feasible kill sets, the weights
     pulled (a block of m nodes left covers min(m, c) of its vacant shards; the rest come from outside and pull) and the
-    slowest block's pull, as pull_s(storers, askers) has it: the mean of the first, the median and nine in ten of the
-    second."""
+    slowest block's pull (link.pull_s of its storers and askers): the mean of the first, the median and nine in ten of
+    the second."""
     cluster = Cluster(k, c)
     N, S = cluster.N, cluster.S
     X = round(f * N)
@@ -137,7 +137,7 @@ def pulls_storing(k, f, c, n=DRAWS, seed=1, pull_s=link.pull_s):
             continue
         p = [max(0, size[b] - m[b]) for b in range(B)]
         pulls.append(sum(p))
-        times.append(max((pull_s(m[b], p[b]) for b in range(B) if p[b]), default=0))
+        times.append(max((link.pull_s(m[b], p[b]) for b in range(B) if p[b]), default=0))
     return st.mean(pulls), st.median(times), quantile(times, 0.9)
 
 

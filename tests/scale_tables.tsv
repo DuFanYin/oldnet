@@ -23,7 +23,8 @@ protocol/membership/placement.h	failed_	every node: whether it is taken to be go
 protocol/membership/placement.h	nodes_on_	by shard, the nodes on it by what each said
 protocol/membership/placement.h	alive_nodes_	by shard, those of them not taken to be gone
 protocol/membership/placement.h	guest_shards_of_stage_	by stage, the shard of each guest of one of its shards
-protocol/membership/placement.h	table_nodes_	by stage, the nodes holding its tables by the layout
+protocol/membership/placement.h	present_table_nodes_	by stage, the nodes holding its tables by the layout, those not taken to be gone
+protocol/membership/placement.h	present_storing_	the nodes holding a shard's weights by the layout, those not taken to be gone: one list for the shards given to the same nodes
 protocol/membership/placement.h	candidate_nodes(c)	the nodes a value is asked of, in the order they are tried: a shard's, a stage's or two stages', those that left and hold what they produced there, those whose storage holds it
 protocol/membership/liveness.h	expiries_	every node not taken as failed, by when it is next looked at
 protocol/membership/liveness.h	failed_	the nodes taken as failed

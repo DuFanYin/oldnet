@@ -6,17 +6,16 @@ tell each other as they gossip.
   W         a window: what the uplink sends in two round trips, in whole 64 KiB (Timing::window_bytes)
   t(b)      a value of b bytes in a storage from the ask to all of it: two one-way delays, its read, and its bytes on
             the uplink, a piece a datagram with a background piece's head, a parity every so many
-  D(m, j)   j nodes pulling of the m that store it, each of five at once at the most, whose uplinks fill its downlink,
-            the next range asked of whoever provides it none. A provider has the next range read while one leaves, so
-            its uplink is never still: j times the shard's bytes over min(m, 5) uplinks. Of more than five the j ask the
-            same five: each begins at the storer its place in the stage gives, and those come from another stage have
-            one place, behind all of it. While a request goes on the providers' own values of its steps leave first:
-            over what is left of an uplink
+  D(m, j)   j nodes pulling of the m that store it and are there, each of five at once at the most, whose uplinks fill
+            its downlink, the next range asked of whoever provides it none. A provider has the next range read while
+            one leaves, so its uplink is never still. Each of the j begins at the storer its place in its stage gives,
+            counted among the m (Placement::start_key_for), so the j share the m as far as five each go: j times the
+            shard's bytes over min(m, 5 j) uplinks. While a request goes on the providers' own values of its steps
+            leave first: over what is left of an uplink
   the core  what taking a stream of pieces at the downlink's rate takes of it, and giving one at the uplink's
   void      what was asked of a node that says no more is no longer on its way: as long as it is asked again unanswered
             (4 A), two one-way delays at the longest, and what each end hands its link ahead, there and back
             (Timing::provider_slot_expires_after)
-            pull_least_s: the same j each asking five of its own, as far as m goes: no rule has them do better
   refilled  a storage wiped holds the shards the layout has it hold again (c of them): one after another, and the read
             of the first, its node's own, between, which takes the storage; its stage's tables after, at the same pace
   g         a parity every g pieces at most: where a piece more on the link costs what the repairs it saves take
@@ -118,12 +117,7 @@ def on_link_s(shard_bytes):
 
 def pull_s(m, askers=1, shard=None):
     """D(m, j)"""
-    return on_link_s(shard or shard_bytes()) * askers / min(m, MAX_PROVIDERS)
-
-
-def pull_least_s(m, askers=1):
-    """the least that D(m, j) may be: the askers' providers are others as far as there are any"""
-    return on_link_s(shard_bytes()) * askers / min(m, MAX_PROVIDERS * askers)
+    return on_link_s(shard or shard_bytes()) * askers / min(m, MAX_PROVIDERS * askers)
 
 
 def refilled_s(m, c=facts.SHARDS_PER_NODE):

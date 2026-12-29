@@ -91,14 +91,6 @@ CandidateListId list_after(const Candidates &candidates, CandidateListId list)
 	return list_from(candidates, { .order = list.order + 1 });
 }
 
-// The nodes that store a shard's weights by the layout.
-std::span<const int32_t> assigned_nodes(const Layout &layout, int32_t shard)
-{
-	if ((size_t)shard >= layout.assigned_nodes_by_shard.size())
-		return {};
-	return layout.assigned_nodes_by_shard[(size_t)shard];
-}
-
 // The first id after `node` (no_node: none).
 int32_t next_id(std::span<const int32_t> ids, int32_t node)
 {
@@ -125,6 +117,17 @@ int32_t next_home_node(const Layout &layout, int32_t shard, int32_t node)
 void add_member(std::map<int32_t, std::set<int32_t>> &nodes_by_shard, int32_t shard, int32_t node)
 {
 	nodes_by_shard[shard].insert(node);
+}
+
+// Puts a node on an ascending list, or takes it off.
+void set_listed(std::vector<int32_t> &ids, int32_t node, bool is_listed)
+{
+	const auto place = std::lower_bound(ids.begin(), ids.end(), node);
+	const bool was_listed = place != ids.end() && *place == node;
+	if (is_listed && !was_listed)
+		ids.insert(place, node);
+	else if (!is_listed && was_listed)
+		ids.erase(place);
 }
 
 void remove_member(std::map<int32_t, std::set<int32_t>> &nodes_by_shard, int32_t shard, int32_t node)
@@ -169,7 +172,8 @@ Placement::Placement(const Graph &graph)
 	  extra_shards_((size_t)layout.N),
 	  nodes_on_((size_t)layout.S),
 	  guest_shards_of_stage_((size_t)layout.G),
-	  table_nodes_((size_t)layout.G)
+	  present_table_nodes_((size_t)layout.G),
+	  storing_list_of_shard_((size_t)layout.S, no_shard)
 {
 	for (int32_t node = 0; node < layout.N; node++) {
 		current_shard_[(size_t)node] = layout.home_shard(node);
@@ -179,7 +183,23 @@ Placement::Placement(const Graph &graph)
 	for (int stage : layout.table_stages)
 		for (int32_t node = 0; node < layout.N; node++)
 			if (layout.assigns_tables(node, stage))
-				table_nodes_[(size_t)stage].push_back(node);
+				present_table_nodes_[(size_t)stage].push_back(node);
+	const std::vector<std::vector<int>> &assigned = layout.assigned_nodes_by_shard;
+	for (size_t shard = 0; shard < std::min(assigned.size(), (size_t)layout.S); shard++) {
+		const bool shares_list = shard > 0 && assigned[shard] == assigned[shard - 1];
+		if (!shares_list) {
+			present_storing_.emplace_back(assigned[shard].begin(), assigned[shard].end());
+			std::sort(present_storing_.back().begin(), present_storing_.back().end());
+		}
+		storing_list_of_shard_[shard] = (int32_t)present_storing_.size() - 1;
+	}
+}
+
+const std::vector<int32_t> &Placement::present_storing(int32_t shard) const
+{
+	static const std::vector<int32_t> none;
+	const int32_t list = layout.is_shard(shard) ? storing_list_of_shard_[(size_t)shard] : no_shard;
+	return list == no_shard ? none : present_storing_[(size_t)list];
 }
 
 // ---- the order a value's candidates are tried in
@@ -249,9 +269,9 @@ int32_t Placement::node_after(const CandidateListId &list, int32_t node) const
 {
 	switch (list.listed()) {
 	case ListedAs::layout_tables:
-		return next_id(table_nodes_[(size_t)list.shard()], node);
+		return next_id(present_table_nodes_[(size_t)list.shard()], node);
 	case ListedAs::layout_weights:
-		return next_id(assigned_nodes(layout, list.shard()), node);
+		return next_id(present_storing(list.shard()), node);
 	case ListedAs::home:
 		return next_home_node(layout, list.shard(), node);
 	case ListedAs::guest:
@@ -264,10 +284,12 @@ int32_t Placement::node_after(const CandidateListId &list, int32_t node) const
 	return no_node;
 }
 
-// Walks the lists in the order tried. A node is returned only from the first list it is on, so it comes once.
+// Walks the lists in the order tried. A node is returned only from the first list it is on, so it comes once. Of a
+// stored value's lists, those by the layout hold no failed node; the few failed nodes on its other lists are passed.
 std::optional<uint64_t> Placement::next_key_from(const Candidates &candidates, uint64_t start) const
 {
 	constexpr int32_t before_first = -1;
+	const bool is_stored = candidates.tables_of_stage != no_stage || candidates.weights_of_shard != no_shard;
 	const CandidateKey key = decode_key(start);
 	CandidateListId list = list_from(candidates, key.list);
 	int32_t node = list == key.list ? key.node - 1 : before_first;
@@ -276,7 +298,7 @@ std::optional<uint64_t> Placement::next_key_from(const Candidates &candidates, u
 		if (node == no_node) {
 			list = list_after(candidates, list);
 			node = before_first;
-		} else if (first_list(candidates, node) == list)
+		} else if (!(is_stored && failed_[(size_t)node]) && first_list(candidates, node) == list)
 			return encode_key({ .list = list, .node = node });
 	}
 	const uint64_t requester =
@@ -332,9 +354,9 @@ int32_t Placement::home_node_at(
 uint64_t Placement::start_key_for(const Candidates &candidates, const AskerPlace &asker, uint32_t places_after) const
 {
 	if (candidates.tables_of_stage != no_stage || candidates.weights_of_shard != no_shard) {
-		const std::span<const int32_t> nodes = candidates.tables_of_stage != no_stage
-			? table_nodes_[(size_t)candidates.tables_of_stage]
-			: assigned_nodes(layout, candidates.weights_of_shard);
+		const std::vector<int32_t> &nodes = candidates.tables_of_stage != no_stage
+			? present_table_nodes_[(size_t)candidates.tables_of_stage]
+			: present_storing(candidates.weights_of_shard);
 		if (nodes.empty())
 			return 0;
 		const CandidateListId first = list_from(candidates, list_of(CandidateGroup::producers));
@@ -498,6 +520,16 @@ void Placement::set_failed(int32_t node, bool has_failed)
 	if (!layout.is_node(node) || (bool)failed_[(size_t)node] == has_failed)
 		return;
 	failed_[(size_t)node] = has_failed;
+	int32_t last_list = no_shard;
+	for (int assigned_shard : layout.assigned_shards(node)) {
+		const int32_t list = storing_list_of_shard_[(size_t)assigned_shard];
+		if (list != no_shard && list != last_list)
+			set_listed(present_storing_[(size_t)list], node, !has_failed);
+		last_list = list;
+	}
+	for (int stage : layout.table_stages)
+		if (layout.assigns_tables(node, stage))
+			set_listed(present_table_nodes_[(size_t)stage], node, !has_failed);
 	const int32_t shard = current_shard_[(size_t)node];
 	if (shard == no_shard)
 		return;

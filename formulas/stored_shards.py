@@ -18,9 +18,7 @@ A node stores its home's block: the S homes cut into ceil(S / c) blocks of conse
   picked       the fewest nodes whose loss, picked by one who knows the layout, leaves a shard on no storage: the
                smallest block's
   pulls        of the shards left with no node, those that no node to spare stores: a block of c shards and m nodes left
-               fills min(m, c) of them itself. How long the slowest block's take: at the most (link.pull_s: all its
-               askers at the same five) and at the least (link.pull_least_s). They are the same where a block has five
-               storers or fewer, which is where it takes long
+               fills min(m, c) of them itself. How long the slowest block's take (link.pull_s)
   wiped        a storage wiped is full again (link.refilled_s), the tables of a node that has any besides
 
 A layout of more than 32 shards a node is refused: a node says which of its layout's shards its storage lacks in 32 bits
@@ -115,11 +113,10 @@ def vacated_mean(N, X):
 
 def pulls(k, X, c):
     """X of S k nodes killed: the share of the vacated shards that are pulled; the slowest block's pull, (median, nine
-    in ten), at the least and at the most"""
+    in ten)"""
     N = facts.layout()[2] * k
-    mean, *most = recovery.pulls_storing(k, X / N, c)
-    _, *least = recovery.pulls_storing(k, X / N, c, pull_s=link.pull_least_s)
-    return mean / vacated_mean(N, X), least, most
+    mean, *times = recovery.pulls_storing(k, X / N, c)
+    return mean / vacated_mean(N, X), times
 
 
 def main():
@@ -160,12 +157,11 @@ def main():
         say("weights_most_killed_99", f"{weights_bound / N * 100:.1f}%", "... were S nodes not wanted")
         say("picked_kill", picked_kill(N, c), "nodes picked, and a shard is on no storage")
         for name, k, X in (("kill_1200", 5, 1200), ("kill_1280", 5, 1280), ("640_kill_320", 2, 320)):
-            share, least, most = pulls(k, X, c)
+            share, times = pulls(k, X, c)
             say(f"{name}_pulled", f"{share * 100:.0f}%", "of the shards vacated, pulled")
             none = survival.none_pulled(S * k, S, c, X)
             say(f"{name}_none_pulled", f"{none * 100:.0f}%", "of the kill sets survived: none")
-            # the slowest block's: median, nine in ten; each at the least and at the most
-            say(f"{name}_pull_s", ",".join(f"{a:.0f}-{b:.0f}" for a, b in zip(least, most, strict=True)))
+            say(f"{name}_pull_s", ",".join(f"{a:.0f}" for a in times), "the slowest block's: median, nine in ten")
         say("refilled_s", f"{link.refilled_s(link.MAX_PROVIDERS, c):.0f}", "a storage wiped has its shards again")
 
 

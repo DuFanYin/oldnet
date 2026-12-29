@@ -74,7 +74,13 @@ public:
 	// those that store them beyond the layout last. A candidate's key is its position in that order, as one number:
 	// a larger key comes later. A node on several lists has one key, for the first of them.
 	//
-	// No list of all candidates is kept, so visiting the next one costs about the same however many there are.
+	// A failed node is left out of the order of a stored value (weights, tables, table rows) until it is heard
+	// again: askers count their places among the nodes that are there, as the pairing does (counterpart). It has a
+	// key all the same. In the order of a value that nodes produce it stays, and the round passes over it
+	// (Holders::next_candidate).
+	//
+	// No list of all candidates is kept, so visiting the next one costs about the same however many there are, and
+	// however many of them have failed.
 	//
 	// nullopt: it is no candidate.
 	std::optional<uint64_t> candidate_key(const Candidates &candidates, int32_t node) const;
@@ -108,7 +114,8 @@ public:
 		const Candidates::ShardRange &shards, const AskerPlace &asker, uint32_t places_after) const;
 	// Where an asker starts its round, which spreads the askers over the candidates: at home_node_at, or for a
 	// stored value at the node `places_after` its position in the stage among the nodes that store it by the
-	// layout. It need not be a candidate's key: the round starts at the first key from it on.
+	// layout and have not failed, counted round again. It need not be a candidate's key: the round starts at the
+	// first key from it on.
 	uint64_t start_key_for(const Candidates &candidates, const AskerPlace &asker, uint32_t places_after) const;
 
 	// Memory budget, as it is expected: each node with one shard it left and one it stores beyond the layout, both
@@ -117,8 +124,8 @@ public:
 	static uint64_t expected_memory_bytes(const Layout &layout)
 	{
 		using Nodes = std::set<int32_t>;
-		// in nodes_on_, alive_nodes_, guest_shards_of_stage_ and table_nodes_
-		const uint64_t listed = 4 * growth * sizeof(int32_t);
+		// in nodes_on_, alive_nodes_, guest_shards_of_stage_, present_table_nodes_ and present_storing_
+		const uint64_t listed = 5 * growth * sizeof(int32_t);
 		const uint64_t node = sizeof(int32_t) + sizeof(char) + 2 * sizeof(std::vector<int32_t>) + listed +
 			3 * tree_entry_bytes<Nodes::value_type> + 2 * allocated_bytes(sizeof(int32_t));
 		const uint64_t shard =
@@ -136,6 +143,8 @@ private:
 	size_t index_among_present(const std::vector<int32_t> &list, int32_t shard, int32_t node) const;
 	CandidateListId first_list(const Candidates &candidates, int32_t node) const;
 	int32_t node_after(const CandidateListId &list, int32_t node) const;
+	// The nodes that store a shard's weights by the layout and have not failed, ascending.
+	const std::vector<int32_t> &present_storing(int32_t shard) const;
 
 	std::vector<int32_t> current_shard_;               // by node: the shard it is on (no_shard: none)
 	std::vector<char> failed_;                         // by node
@@ -151,9 +160,13 @@ private:
 	std::vector<std::vector<int32_t>> nodes_on_;
 	std::vector<std::vector<int32_t>> alive_nodes_;
 	// By stage, ascending: the shard of each guest on one of its shards, and the nodes that store its tables by the
-	// layout.
+	// layout and have not failed.
 	std::vector<std::vector<int32_t>> guest_shards_of_stage_;
-	std::vector<std::vector<int32_t>> table_nodes_;
+	std::vector<std::vector<int32_t>> present_table_nodes_;
+	// The nodes that store a shard's weights by the layout and have not failed, ascending. Shards that the layout
+	// gives to the same nodes share one list: by shard, which list is its (no_shard: the layout has none for it).
+	std::vector<std::vector<int32_t>> present_storing_;
+	std::vector<int32_t> storing_list_of_shard_;
 };
 
 }  // namespace protocol

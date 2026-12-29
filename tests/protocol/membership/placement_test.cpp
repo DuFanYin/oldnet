@@ -334,6 +334,54 @@ TEST(placement_starts_askers_as_one_number_would_where_every_shard_has_as_many_n
 			}
 }
 
+// The nodes that store a shard's weights are counted among those that have not failed: the order leaves a failed node
+// out, askers at different places start at different nodes of those left, and a node heard again is back.
+TEST(placement_counts_a_stored_values_candidates_among_the_nodes_present)
+{
+	// shards 0, 1, 2 are one block: each of nodes 0, 1, 2, 9, 10, 11, 18, 19, 20 stores the three.
+	const Layout nine_shards = make_block_layout(3, 3, 22, 3);
+	const Graph graph(nine_shards, make_config(nine_shards));
+	Placement placement(graph);
+	const Candidates weights = graph.candidates(weights_name(1, 0));
+	const Candidates tables = graph.candidates(tables_name(0, 0));
+	const auto start_of = [&](const Candidates &candidates, uint32_t position, uint32_t places_after) {
+		return Placement::node_of_key(
+			placement.start_key_for(candidates, { .position_in_stage = position }, places_after));
+	};
+	const std::vector<int32_t> all{ 0, 1, 2, 9, 10, 11, 18, 19, 20 };
+	CHECK(placement.candidate_nodes(weights) == all && placement.candidate_nodes(tables) == all);
+	CHECK(start_of(weights, 4, 0) == 10 && start_of(weights, 4, 7) == 2);
+	for (int32_t node : { 0, 1, 9, 10, 11, 18, 20 })
+		placement.set_failed(node, true);
+	// Two are left. Every asker starts at one of them, askers at neighbouring places at different ones, and so do
+	// the ranges of one asker.
+	CHECK(placement.candidate_nodes(weights) == (std::vector<int32_t>{ 2, 19 }) &&
+		placement.candidate_nodes(tables) == (std::vector<int32_t>{ 2, 19 }));
+	for (uint32_t position = 0; position < 12; position++)
+		CHECK(start_of(weights, position, 0) == (position % 2 ? 19 : 2) &&
+			start_of(weights, position, 1) == (position % 2 ? 2 : 19) &&
+			start_of(tables, position, 0) == (position % 2 ? 19 : 2));
+	// A failed node has its key still, and none is visited: neither on the shard, nor one that stores beyond the
+	// layout.
+	CHECK(placement.candidate_key(weights, 10) && placement.update_node(4, 1, {}, {}) &&
+		placement.update_node(5, 5, {}, { 1 }));
+	CHECK(placement.candidate_nodes(weights) == (std::vector<int32_t>{ 2, 19, 4, 5 }));
+	placement.set_failed(4, true);
+	placement.set_failed(5, true);
+	CHECK(placement.candidate_nodes(weights) == (std::vector<int32_t>{ 2, 19 }));
+	// None left that stores it by the layout: any start will do, and the others are still visited.
+	placement.set_failed(2, true);
+	placement.set_failed(19, true);
+	placement.set_failed(5, false);
+	CHECK(start_of(weights, 3, 0) == 0 && placement.candidate_nodes(weights) == (std::vector<int32_t>{ 5 }) &&
+		placement.candidate_nodes(tables).empty());
+	// Heard again, they are back where they were.
+	for (int32_t node = 0; node < nine_shards.N; node++)
+		placement.set_failed(node, false);
+	CHECK(placement.candidate_nodes(weights) == (std::vector<int32_t>{ 0, 1, 2, 9, 10, 11, 18, 19, 20, 4, 5 }) &&
+		placement.candidate_nodes(tables) == all && start_of(weights, 4, 0) == 10);
+}
+
 TEST(placement_equals_plain_lists_after_random_changes)
 {
 	const Layout layout = make_block_layout(3, 2, 32, 2);
@@ -394,10 +442,11 @@ TEST(placement_equals_plain_lists_after_random_changes)
 			std::vector<uint64_t> keys;
 			for (int32_t other : nodes)
 				keys.push_back(*placement.candidate_key(graph.candidates(name), other));
+			// A node left out has no key, but for a failed one left out of a stored value's order.
 			bool others_have_no_key = true;
 			for (int32_t other = 0; other < layout.N; other++)
 				others_have_no_key = others_have_no_key &&
-					(contains(nodes, other) ||
+					(contains(nodes, other) || states[(size_t)other].has_failed ||
 						!placement.candidate_key(graph.candidates(name), other));
 			CHECK(nodes == expected && std::is_sorted(keys.begin(), keys.end()) && others_have_no_key,
 				std::format("{} after {}", name.str(), iteration));
@@ -449,12 +498,24 @@ TEST(placement_equals_plain_lists_after_random_changes)
 		add_present(shard);
 		add_former(shard);
 		check_candidates(partial_sum_name(request, shard, 0, 5));
-		add([&](int32_t other, const NodeState &) {
-			return layout.assigned_shards_by_node[(size_t)other].count(shard) > 0;
+		// Of a stored value's candidates a failed node is none: those that store it by the layout, those on
+		// the shard, those that store it beyond the layout.
+		add([&](int32_t other, const NodeState &other_state) {
+			return layout.assigned_shards_by_node[(size_t)other].count(shard) > 0 &&
+				!other_state.has_failed;
 		});
-		add_present(shard);
-		add([&](int32_t, const NodeState &other_state) { return contains(other_state.extra_shards, shard); });
+		add([&](int32_t other, const NodeState &other_state) {
+			return layout.home_shard(other) != shard && other_state.shard == shard &&
+				!other_state.has_failed;
+		});
+		add([&](int32_t, const NodeState &other_state) {
+			return contains(other_state.extra_shards, shard) && !other_state.has_failed;
+		});
 		check_candidates(weights_name(shard, 0));
+		add([&](int32_t other, const NodeState &other_state) {
+			return layout.assigns_tables(other, 0) && !other_state.has_failed;
+		});
+		check_candidates(tables_name(0, 0));
 		// The askers present on shard `asker_shard`, and the producers present on `shard`, in list order.
 		std::vector<int32_t> askers, producers;
 		for (const auto &[list, shard] : { std::pair{ &askers, asker_shard }, std::pair{ &producers, shard } })
