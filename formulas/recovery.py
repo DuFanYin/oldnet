@@ -8,7 +8,8 @@
   3   the weights pulled: a block of c shards left with m storers fills min(m, c) of its vacant shards itself, none
       pulled; the rest are filled from outside, those nodes asking the m: the most over the blocks of D(m, j)
       (link.pull_s)
-  4   the weights read of the storage: R
+  4   the weights read of the storage: R; a node from another stage fills its log meanwhile, and the storage writes
+      what it takes before it goes on reading: the values a step takes, of every step made so far (filled_written_s)
   5   the token under way: past the stage of the last shard to be ready, that shard's rows of the head are all it waits
       for; not there yet, that shard's replay and the stages from there on (shard_lost.later_s)
 
@@ -23,7 +24,7 @@ import statistics as st
 from collections.abc import Iterable
 from typing import Any
 
-from . import facts, link, shard_lost, survival
+from . import facts, link, log, replay, shard_lost, survival
 
 DRAWS = 400  # kill sets a cell, drawn of a fixed seed
 CELLS = {
@@ -99,6 +100,14 @@ def draw(cluster: Cluster, f: float, rng: random.Random) -> dict[str, Any]:
     return out
 
 
+def filled_written_s(prompt: int, decoded: int, stage: int = 1) -> float:
+    """What the storage of a node that comes from another stage writes of the log it fills as its shard's weights load:
+    the values a step takes (log.inputs), of the prompt's steps, each so many times the bytes as it has tokens, and of
+    the steps decoded so far."""
+    chunks = [min(replay.CHUNK, prompt - at) for at in range(0, prompt, replay.CHUNK)]
+    return log.on_storage_s([tokens * b for tokens in chunks + [1] * decoded for b in log.inputs(stage)])
+
+
 def bound(N: int, pulls: int) -> tuple[float, float]:
     """at the most, seconds: found and filled of N nodes; the weights in, so many shards pulled"""
     written = facts.profile()["shard_mb"] / facts.device()["storage_mbs"]
@@ -155,6 +164,12 @@ def main() -> None:
             f"pull_short_{short}_s", f"{link.pull_s(m, short):.0f}", f"a block left with {m} storers, {short} pulling"
         )
     facts.say("read_s", f"{cluster.R:.2f}")
+    for prompt, decoded in ((18, 13), (512, 6)):  # (the steps a request of that prompt has made 100 s in)
+        written = filled_written_s(prompt, decoded)
+        facts.say(
+            f"filled_written_{prompt}_s", f"{written:.2f}", f"the log filled meanwhile, {decoded} decoded: written"
+        )
+        facts.say(f"read_filling_{prompt}_s", f"{cluster.R + written:.2f}", "... the weights in")
     for N in (S, S * 5):
         facts.say(f"filled_bound_{N}_s", f"{bound(N, 1)[0]:.1f}", "found and filled at the most")
     facts.say("weights_bound_one_s", f"{bound(S, 1)[1]:.0f}", "a shard pulled, written and read at the most")

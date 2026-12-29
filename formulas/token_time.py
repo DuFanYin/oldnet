@@ -24,7 +24,21 @@ are drawn out to 1 / (1 - rho).
       all-reduces take is asked for a step before it is produced, what a stage's step begins with steps ahead. A slice
       lost is there by its copy, a round later (slices.repeated_ms); one lost twice is asked for again after T. Of a
       value of several pieces, two lost of a run are known lost as the run's parity comes, and asked for a max jitter
-      after. The stage output is taken with what the handoff's first round brings: it has that round to spare
+      after. The stage output is taken with what the handoff's first round brings: it has that round to spare. A slice
+      of a step of several tokens is several pieces, a run with its parity, which leaves behind the round as a copy does
+  loss, a prompt's first asks             a node whose first ask for the stage before's output, or its answer, is lost
+      asks another node of that stage and stays with it; that node gives its paired one first, a whole output on its
+      link (first_ask_lost)
+
+A prompt's step of several tokens is the same formula on its values, each so many times the bytes: a slice then is
+several pieces, a datagram each. The first token of a prompt: the request's way to the nodes (request_in_s), then its
+chunks through the stages one behind the other (first_token_s).
+
+A share of the nodes destroyed, the shards filled again: the nodes a token goes by ask and are asked as with nobody
+gone (a node gives first to those paired with it), so a token takes what it took, but for what a node has handed its
+link for another when its paired one's value is there, and its core's work for the others that ask it (after_loss_s).
+A node that gives others a whole output all through its own step, as the first of a shard's k nodes does for the others
+of its shard in a prompt's steps, has its compute drawn out by what the giving takes of the core (giving_others_ms).
 
 Each term is told apart by what the time goes to (ITEMS), so that the same token can be laid beside the simulation's
 account of it (account) and the model's list of what a value's way is made of.
@@ -230,7 +244,10 @@ class Token:
         self.polls = 2 * (steps_asked * P + 2 + n) * (T / 1000 if self.kept else 1)
         self.beta = min(0.5, self.polls * inputs.uplink_ms(inputs.ha + inputs.an) / T)
         self.partial_sum, self.H = self.on_link(inputs.partial_sum), self.on_link(inputs.stage_output)
-        self.slice = inputs.uplink_ms(inputs.partial_sum / P + inputs.hp) / (1 - self.beta)
+        # a slice: of a step of several tokens several pieces, a datagram each
+        slice_bytes = math.ceil(inputs.partial_sum / P)
+        self.slice_pieces = inputs.pieces(slice_bytes)
+        self.slice = inputs.uplink_ms(inputs.wire(slice_bytes)) / (1 - self.beta)
         self.full = min(1.0, n * self.partial_sum / T)  # how busy an uplink is at an all-reduce of whole partial sums
         # the last of P asks that come at any time of a period. With k nodes a shard: each shard goes on with the first
         # of its k that has all, and each asks one of a partial sum's k producers a period, in turn
@@ -308,9 +325,10 @@ class Token:
         return (inputs.G - 1) * self.handoff() + Term(compute=-sum(min(x, self.H) for x in inputs.tail[:-1]))
 
     def stages(self, makes_token: bool = True) -> list[tuple[float, float]]:
-        """By stage, ms: its own step (the compute drawn out by the core, its all-reduces, and of the last the head if
-        the step makes a token), and from its output to the next stage's step begun. With no loss; the parities' work
-        is left out. Of a step that makes a token the two add up to the token's terms but its way back to stage 0."""
+        """By stage, ms: its own step (the compute drawn out by the core, the parities taken in as it computes, its
+        all-reduces, and of the last the head if the step makes a token), and from its output to the next stage's step
+        begun. With no loss (loss_of). Of a step that makes a token the two add up to the token's terms but its way
+        back to stage 0."""
         inputs, G = self.inputs, self.inputs.G
         rho = min(0.8, self.polls / inputs.T * inputs.msg + inputs.tk / inputs.tick)
         out = []
@@ -318,6 +336,7 @@ class Token:
             stretches = len(a) + (1 if g == G - 1 else 2)
             own = stretches * inputs.c[g] / (1 - rho) + (len(a) + 1) * self.produced.ms
             own += sum(self.allreduce(b).ms for b in a) + (inputs.rows if g == 0 else 0.0)
+            own += self.parities_of(g) * inputs.pc if self.parity else 0.0
             if g == G - 1:
                 out.append((own + (self.head().ms if makes_token else 0.0), 0.0))
             else:
@@ -332,7 +351,19 @@ class Token:
         group = max(1, math.ceil((inputs.G - 1) / inputs.P)) * inputs.P
         return out + Term(know=inputs.T + self.W, bytes=HEAD_QUEUED * group * self.on_link(inputs.headin))
 
-    def loss(self) -> float:
+    def beyond_parity(self, pieces: int) -> float:
+        """Two or more lost of one of a value's runs of pieces, each run with its parity: what the parities do not make
+        up for."""
+        p, burst, run = self.inputs.loss, self.inputs.burst, link.max_parity_group()
+        whole, rest = divmod(pieces, run)
+        if not whole:
+            return two_lost(rest, p, burst)
+        none = (1 - two_lost(run, p, burst)) ** whole * (1 - two_lost(rest, p, burst) if rest else 1.0)
+        return 1 - none
+
+    def lost_parts(self) -> tuple[float, float, float]:
+        """ms: what the lost add to one of a stage's own all-reduces; to a handoff; and to either, the slices that come
+        by their copies alone."""
         inputs, P, n, p = self.inputs, self.inputs.P, self.n, self.inputs.loss
         trips = 2 * self.says.ms
         again = inputs.T + trips + (0 if self.kept else inputs.tick * self.full)
@@ -352,22 +383,30 @@ class Token:
         # ... lost for good by its parity: both lost. In runs, the next datagram on the link is lost with one lost: a
         # slice's copy is a round's slices later, a piece's parity within its run of pieces
         goes_on = 1 - 1 / inputs.burst
+        # a slice of several pieces: a run with its parity, which leaves behind the round's slices
+        several = self.cut and self.slice_pieces > 1
+        lost_once = 1 - (1 - p) ** self.slice_pieces if several else p
         if not self.parity:
-            each = p
+            each = lost_once
+        elif several:
+            each = two_lost(self.slice_pieces, p, inputs.burst)
         elif pieces == 1:
             each = p * (p + goes_on ** (n if self.cut else 1))
         elif inputs.burst == 1:
             each = (pieces + 1) * p * p / 2
         else:
             each = two_lost(pieces, p, inputs.burst) / pieces
-        once = by_parity if self.parity and pieces > 1 else again
+        if several and self.parity:
+            once = span + by_parity
+        else:
+            once = by_parity if self.parity and pieces > 1 else again
         any_late, any_ms = late(values / rounds * pieces, span, each, p, once, again)
         own_late, own_ms = late(values / rounds / P * pieces, span, each, p, once, again)
         free = (1 - own_late) / (1 - own_late + any_late)  # no node late as the round begins
         own = rounds * (free * any_late * any_ms + (1 - free) * own_late * own_ms)
         # the stage output, of any of the P
         if self.parity and self.kept:
-            stage_output_late = 1 - (1 - two_lost(inputs.pieces(inputs.stage_output), p, inputs.burst)) ** P
+            stage_output_late = 1 - (1 - self.beyond_parity(inputs.pieces(inputs.stage_output))) ** P
             to_spare = P * self.slice + self.top.ms - self.provides.ms if self.cut else 0.0
             stage_output_ms = by_parity - to_spare
         else:
@@ -376,19 +415,43 @@ class Token:
         asked = values * pieces * P / n
         partial_sums_late, partial_sums_ms = late(asked, span if self.kept else 2 * inputs.T, each, p, once, again)
         hop = stage_output_late * stage_output_ms + (1 - stage_output_late) * partial_sums_late * partial_sums_ms
-        had_by_copy = slices.repeated_ms(P, self.slice, inputs.d, 2 * inputs.j, p) if self.cut and self.parity else 0.0
-        return self.large * own + (inputs.G - 1) * hop + (self.large + inputs.G - 1) * had_by_copy
+        had_by_copy = 0.0
+        if self.cut and self.parity:
+            copy = inputs.uplink_ms(inputs.piece + inputs.hp) / (1 - self.beta) if several else None
+            had_by_copy = slices.repeated_ms(P, self.slice, inputs.d, 2 * inputs.j, lost_once, copy=copy)
+        return own, hop, had_by_copy
 
-    def parities(self) -> int:
-        """Those a node of each stage takes in as it computes, in a token: a run of at most so many pieces to one node
-        has one after it (link.max_parity_group; a value of one piece, itself again); of slices, the second round's."""
+    def loss(self) -> float:
+        own, hop, had_by_copy = self.lost_parts()
+        return self.large * own + (self.inputs.G - 1) * hop + (self.large + self.inputs.G - 1) * had_by_copy
+
+    def loss_of(self, g: int) -> float:
+        """... to stage g alone: its own all-reduces, and the handoff to it."""
+        own, hop, had_by_copy = self.lost_parts()
+        large = sum(b > self.inputs.piece for b in self.inputs.allreduces[g])
+        return large * (own + had_by_copy) + (hop + had_by_copy if g else 0.0)
+
+    def first_ask_lost(self) -> tuple[float, float]:
+        """A request's first steps on a stage after the first: how likely one of the stage's P nodes had its first ask
+        for the stage before's output lost, or the answer to it, and how much later the stage's step is then, ms. Such
+        a node asks another node of the stage before a retry interval later and stays with it; that node gives its own
+        paired one first, so the output comes a whole output's time on the link later."""
+        return 1 - (1 - self.inputs.loss) ** (2 * self.inputs.P), self.H
+
+    def parities_of(self, g: int) -> int:
+        """Those a node of stage g takes in as it computes, in a step: a run of at most so many pieces to one node has
+        one after it (link.max_parity_group; a value of one piece, itself again); of slices, the second round's."""
         inputs, run = self.inputs, link.max_parity_group()
 
         def of(b: int) -> int:
             return self.n if (self.cut and b > inputs.piece) else self.n * math.ceil(inputs.pieces(b) / run)
 
         handoff_parities = of(inputs.partial_sum) + math.ceil(inputs.pieces(inputs.stage_output) / run)
-        return sum(sum(of(b) for b in a) + (handoff_parities if g else 0) for g, a in enumerate(inputs.allreduces))
+        return sum(of(b) for b in inputs.allreduces[g]) + (handoff_parities if g else 0)
+
+    def parities(self) -> int:
+        """... of every stage, in a token."""
+        return sum(self.parities_of(g) for g in range(self.inputs.G))
 
 
 def token(inputs: TokenInputs, on: Collection[str] = ()) -> dict[str, Term]:
@@ -424,25 +487,96 @@ def datagrams_s(inputs: TokenInputs, nodes: int) -> tuple[float, float, float]:
 MEASURED_DATAGRAMS_S = (124, 127)
 
 
-def first_token_s(prompt: int, chunk_len: int, hands_on_first: bool) -> float:
-    """From a prompt of so many tokens at stage 0 to its first token: the chunks go through the stages one behind the
-    other. A stage's node begins a chunk once the stage before has handed it on and its own chunk before is done:
-    hands_on_first, done once its output is with the next stage (its uplink has the output before the next chunk's
-    slices: the most); else once its own step is done (the least). The request's way to the nodes is left out."""
+def request_in_s(gone_first: float = 0.0) -> float:
+    """From a requester's first word to a node having the request: the number it takes (it waits for one node to say
+    the last, there and back), its word of that number, the node's ask for the request, and the request, a one-way
+    delay each; and the request written. gone_first: the nodes that are gone before the first one there, in the order
+    the requester goes by: it has no number yet and asks one node at a time, each until it is unresponsive."""
+    dev = facts.device()
+    return (5 * (dev["link_delay_ms"] + dev["link_jitter_ms"]) + dev["storage_ms"]) / 1e3 + gone_first * link.silent_s()
+
+
+def gone_first(gone: float) -> float:
+    """The nodes gone before the first one there, on average, a share `gone` of the nodes destroyed at random."""
+    return gone / (1 - gone)
+
+
+def first_token_s(prompt: int, chunk_len: int, hands_on_first: bool, loss: float = 0.0) -> float:
+    """From a requester's first word of a prompt of so many tokens to its first token: the request's way to the nodes
+    (request_in_s), then the chunks through the stages one behind the other. A stage's node begins a chunk once the
+    stage before has handed it on and its own chunk before is done: hands_on_first, done once its output is with the
+    next stage (its uplink has the output before the next chunk's slices: the most); else once its own step is done
+    (the least). loss: that share of the datagrams lost, each step on each stage longer by what the lost add to it on
+    average (Token.loss_of), and by a first ask lost (Token.first_ask_lost)."""
     G = facts.layout()[0]
     chunks = [min(chunk_len, prompt - at) for at in range(0, prompt, chunk_len)]
+    of_tokens = {tokens: Token(target(tokens=tokens, loss=loss), NAMES) for tokens in set(chunks)}
     free, done = [0.0] * G, 0.0
     for index, tokens in enumerate(chunks):
-        came = 0.0
-        for g, (own, handoff) in enumerate(Token(target(tokens=tokens), NAMES).stages(index == len(chunks) - 1)):
-            done = max(came, free[g]) + own
+        token, came = of_tokens[tokens], 0.0
+        asked_elsewhere, later = token.first_ask_lost()
+        for g, (own, handoff) in enumerate(token.stages(index == len(chunks) - 1)):
+            lost = token.loss_of(g) + (asked_elsewhere * later if g else 0.0) if loss else 0.0
+            done = max(came, free[g]) + own + lost
             free[g] = done + (handoff if hands_on_first else 0.0)
             came = done + handoff
-    return done / 1e3
+    return request_in_s() + done / 1e3
+
+
+def chunk_parts_ms(tokens: int) -> tuple[float, float, float]:
+    """A step of so many tokens on a stage as a run's account divides it, the stages after the first on average: from
+    the stage before's end to the handoff's sum there; at its own all-reduces; computing or waiting for the core."""
+    token = Token(target(tokens=tokens), NAMES)
+    inputs = token.inputs
+    stages = range(1, inputs.G)
+    between = sum(token.handoff().ms - min(inputs.tail[g - 1], token.H) for g in stages)
+    own = sum(token.allreduce(b).ms for g in stages for b in inputs.allreduces[g])
+    whole = sum(step for g, (step, _) in enumerate(token.stages(False)) if g)
+    return between / len(stages), own / len(stages), (whole - own) / len(stages)
+
+
+def after_loss_s(more_askers: float) -> tuple[float, float]:
+    """What a token takes longer, a share of the nodes destroyed and the shards filled again, with shards of unlike
+    numbers of nodes: (at the most, what a node has handed its link for another just as its paired one's value is
+    there, twice a stage, at the handoff's two rounds; the compute drawn out by the core's work for so many more nodes
+    that ask a node beside those paired with it. Each of them says its kept asks again a refresh interval, an ask and an
+    answer; and asks for a step's values a step before, as the stage's nodes do the step: a datagram for each round of
+    each of the stage's own all-reduces in slices and one for the handoff's sum, at any time of the step, so the
+    compute's share of the step's time of them comes as the node computes)."""
+    token = Token(target(), NAMES)
+    inputs = token.inputs
+    handed = inputs.G * 2 * link.handed_ahead_s()
+    rho = min(0.8, token.polls / inputs.T * inputs.msg + inputs.tk / inputs.tick)
+    more = more_askers * 2 * inputs.msg / link.settings()["refresh_interval_ms"]
+    said_again = token.compute() * (1 / (1 - rho - more) - 1 / (1 - rho))
+    asked = 0.0
+    for g, (a, (step, _)) in enumerate(zip(inputs.allreduces, token.stages(), strict=True)):
+        asks = 2 * sum(b > inputs.piece for b in a) + (1 if g else 0)
+        stretches = len(a) + (1 if g == inputs.G - 1 else 2)
+        asked += more_askers * asks * inputs.msg * stretches * inputs.c[g] / step
+    return handed, (said_again + asked) / 1e3
+
+
+def giving_others_ms(tokens: int) -> tuple[float, float]:
+    """What a step of so many tokens takes longer on a middle stage whose nodes each give others than their paired ones
+    all through it, their uplinks full: (the compute drawn out by what an uplink full of pieces takes of the core; at
+    each round of the stage's own all-reduces and of the handoff, two an all-reduce, what the node has handed its link
+    ahead for the others as its own slices are there). With k nodes a shard the first of a shard to have a step's input
+    is asked for it by the others of its shard, a whole stage output each."""
+    token = Token(target(tokens=tokens), NAMES)
+    inputs, g = token.inputs, 1
+    rho = min(0.8, token.polls / inputs.T * inputs.msg + inputs.tk / inputs.tick)
+    compute = (len(inputs.allreduces[g]) + 2) * inputs.c[g]
+    drawn_out = compute * (1 / (1 - rho - link.stream_core_share()[1]) - 1 / (1 - rho))
+    rounds = 2 * (sum(b > inputs.piece for b in inputs.allreduces[g]) + 1)
+    return drawn_out, rounds * link.handed_ahead_s() * 1e3
 
 
 # The first token of prompts of so many tokens, measured in simulation, 320 nodes (seconds from the request's start)
-MEASURED_FIRST_S = {8: 13.623, 16: 14.374, 18: 14.841, 64: 18.537, 256: 34.037}
+MEASURED_FIRST_S = {8: 13.500, 16: 14.169, 18: 14.687, 64: 18.088, 256: 33.715}
+# A prompt's first step, of 8 tokens, on a stage after the first, measured in the same way (a run's own account, ms):
+# from the stage before's end to the handoff's sum; at its own all-reduces; computing or waiting for the core
+MEASURED_CHUNK_MS = (200.7, 312.7, 152.4)
 
 
 def step_sent_bytes(inputs: TokenInputs, stage: int, tokens: int = 1, head: bool = True) -> float:
@@ -513,12 +647,39 @@ def main() -> None:
     )
     facts.say("chunk_own_most_s", f"{max(a for a, _ in whole) / 1e3:.3f}", "... the stage's own step, the longest")
     facts.say("chunk_step_most_s", f"{max(a + b for a, b in whole) / 1e3:.3f}", "... and handed on, the longest")
+    facts.say(
+        "chunk_parts_ms",
+        ",".join(f"{x:.1f}" for x in chunk_parts_ms(chunk)),
+        "... on a stage after the first: to the handoff's sum, its own all-reduces, the compute and the core",
+    )
+    facts.say("chunk_measured_ms", "{:.1f},{:.1f},{:.1f}".format(*MEASURED_CHUNK_MS), "... measured, 320 nodes")
+    facts.say("request_in_s", f"{request_in_s():.2f}", "from a requester's first word to a node having the request")
+    facts.say("request_in_one_gone_s", f"{request_in_s(1):.2f}", "... the first node it asks gone")
+    for share in (0.5, 0.75):
+        late = request_in_s(gone_first(share)) - request_in_s()
+        facts.say(
+            f"request_in_gone_{share:g}_s", f"{late:.2f}", "... that share of the nodes destroyed: later, on average"
+        )
     for prompt, measured in MEASURED_FIRST_S.items():
         least, most = (first_token_s(prompt, chunk, x) for x in (False, True))
-        facts.say(f"first_token_{prompt}_s", f"{least:.2f},{most:.2f}", "least, most; the request's way in left out")
+        facts.say(f"first_token_{prompt}_s", f"{least:.2f},{most:.2f}", "least, most, from the requester's first word")
         facts.say(
             f"first_token_{prompt}_measured_s", f"{measured:.2f}", f"... measured: {measured - most:+.2f} over it"
         )
+    later = [first_token_s(18, chunk, x, 0.001) - first_token_s(18, chunk, x) for x in (False, True)]
+    facts.say("first_token_18_loss_0.001_s", "{:.2f},{:.2f}".format(*later), "a thousandth lost: more; least, most")
+    lossy = Token(target(loss=0.001, tokens=chunk), NAMES)
+    facts.say("chunk_loss_0.001_s", f"{lossy.loss() / 1e3:.2f}", f"... a step of {chunk} tokens, the stages: more")
+    asked_elsewhere, output_ms = lossy.first_ask_lost()
+    facts.say("chunk_ask_lost_share", f"{asked_elsewhere * 100:.1f}%", "... a stage with a first ask lost")
+    facts.say("chunk_ask_lost_ms", f"{output_ms:.0f}", "... its step later then")
+    facts.say("chunk_ask_lost_stage_ms", f"{asked_elsewhere * output_ms:.1f}", "... a stage on average")
+    drawn_out, handed_ahead = giving_others_ms(chunk)
+    facts.say("chunk_giving_ms", f"{drawn_out:.1f},{handed_ahead:.1f}", "a stage whose nodes give others all through")
+    handed, core = after_loss_s((P - 1) / 2)
+    facts.say("after_loss_handed_s", f"{handed:.2f}", "nodes destroyed, the shards filled: handed ahead, at the most")
+    facts.say("after_loss_core_stage_ms", f"{core * 1e3 / G:.1f}", "... the core, a stage: a shard with one node")
+    facts.say("after_loss_core_s", f"{core:.3f}", "... the core, half the other shards asking with a node more")
     for k in (1, 2):
         facts.say(f"core_k{k}_s", f"{total_s(token(target(k))):.2f}", "every optimization off")
     d = token(inputs)

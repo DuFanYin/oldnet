@@ -112,18 +112,22 @@ def pace_of(
     return u, enough, rate, D0, enough * token_s / t / slow
 
 
-def closed(k: int, X: int, A: float, B: float, token_s: float, n: int = TOKENS, snapshot: int = 0) -> Pace:
+def closed(
+    k: int, X: int, A: float, B: float, token_s: float, n: int = TOKENS, snapshot: int = 0, copied: bool = True
+) -> Pace:
     """pace_of the protocol, the log replayed a step at a time. snapshot: with a snapshot of the KV cache every so many
     steps. Whoever comes on a shard installs the latest that has come to its storage: it replays half as many steps on
     average, and those that the copies' way takes, however long the request. A token is slower by the upkeep
-    (snapshot_cost)"""
+    (snapshot_cost). copied False: a node keeps the snapshots of its own shard alone, which costs no upkeep: a node
+    back goes on from its own, who comes on a vacated shard has none"""
     t_r, R = replay.mean_step_s(), link.load_s()
-    way = snapshot_cost.upkeep(facts.SHARDS_PER_NODE, snapshot, n)[1] if snapshot else 0  # of an interval
+    way = snapshot_cost.upkeep(facts.SHARDS_PER_NODE, snapshot, n)[1] if snapshot and copied else 0  # of an interval
     from_snapshot_s = installed_s() + (0.5 + way) * snapshot * t_r
     replayed_s = lambda p: from_snapshot_s if snapshot and p > snapshot else p * t_r
     back_s = lambda p, t: (R + replayed_s(p)) / (1 - t_r / t)
-    u, enough, rate, D0, pace = pace_of(k, X, A, B, token_s, n, replayed_s, back_s)
-    if snapshot:
+    redone_s = replayed_s if copied else lambda p: p * t_r
+    u, enough, rate, D0, pace = pace_of(k, X, A, B, token_s, n, redone_s, back_s)
+    if snapshot and copied:
         pace /= 1 + snapshot_cost.slower_over(facts.SHARDS_PER_NODE, snapshot, n)
     return u, enough, rate, D0, pace
 
@@ -148,7 +152,7 @@ MOST = [
 ]
 # ... those of which the pace with a snapshot is told
 SNAPSHOTS = [(2, 0, 2, 1 / 12), (2, 0, 24, 1), (5, 800, 5, 1 / 2), (5, 800, 24, 1)]
-SNAPSHOTS += [(5, 1200, 10, 1 / 2), (5, 1200, 24, 1), (5, 1200, 168, 1)]
+SNAPSHOTS += [(5, 1200, 10, 1 / 2), (5, 1200, 24, 1), (5, 1200, 168, 1), (5, 0, 2, 1 / 12)]
 CORE = [
     (k, x, a, b)
     for k, x in ((2, 0), (3, 0), (5, 0), (5, 800), (5, 1200))
@@ -222,6 +226,9 @@ def main() -> None:
             now, cut = (closed(k, X, up * HOUR, off * HOUR, t, n, e)[4] for e in (0, 128))
             key = f"snapshot_128_{S * k - X}{'_left' if X else ''}_up{up}h_off{off * 60:.0f}m_n{n}"
             facts.say(key, f"{now:.2f},{cut:.2f}", f"the pace over {n} tokens; with a snapshot every 128 steps")
+        own = closed(k, X, up * HOUR, off * HOUR, t, TOKENS, 128, copied=False)[4]
+        key = f"snapshot_128_own_{S * k - X}{'_left' if X else ''}_up{up}h_off{off * 60:.0f}m"
+        facts.say(key, f"{own:.2f}", f"... {TOKENS} tokens, the snapshots in a node's own storage alone")
     # (replayed of the log, half the request on average, a shard vacated so often makes it a tenth slower)
     often = 0.1 / (replay.mean_step_s() * TOKENS / 2) * HOUR
     facts.say("snapshot_worth_a_tenth_emptied", f"{often:.1f}", f"shards emptied an hour, {TOKENS} tokens")

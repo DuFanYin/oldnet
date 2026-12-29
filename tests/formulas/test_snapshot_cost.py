@@ -40,6 +40,21 @@ class SnapshotCost(unittest.TestCase):
         within = snapshot_cost.least_epoch(8, 0.05, 2048)
         self.assertAlmostEqual(snapshot_cost.upkeep(8, within, 2048)[1], 0.05)
 
+    def test_an_epochs_upkeep_beside_the_tokens(self):
+        mean, least, most = snapshot_cost.boundary_s(32, 32, 50)
+        self.assertLess(least, mean)
+        self.assertLess(mean, most)
+        self.assertAlmostEqual(most, snapshot_cost.upkeep(32, 32, 50, "stage0")[-1] * 32 * 6.53, places=2)
+        # measured, 640 nodes: 3.76 s
+        self.assertLess(abs(mean - 3.76), 0.38)
+
+    def test_a_snapshot_after_every_step_is_more_than_an_uplink_carries(self):
+        self.assertGreater(snapshot_cost.upkeep(32, 1, 2048)[1], 1)
+        self.assertGreater(snapshot_cost.least_epoch(32, 1.0, 2048), 1)
+        floor = snapshot_cost.partials_uplink(32)
+        self.assertLess(floor, snapshot_cost.upkeep(32, 512, 2048)[1])
+        self.assertAlmostEqual(floor / snapshot_cost.partials_uplink(8), 31 / 7)
+
     def test_the_snapshot_gone_on_from(self):
         last = snapshot_cost.last_snapshot
         self.assertEqual([last(n, 128) for n in (0, 127, 128, 152, 255, 256)], [None, None, 127, 127, 127, 255])

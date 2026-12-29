@@ -43,7 +43,11 @@ def install_s(b: int) -> float:
 def upkeep(c: int, E: float, n: int, kind: str = "attention") -> tuple[float, ...]:
     """(bytes on the wire a node gives, and takes, an epoch; its share of the uplink, of the core, of the storage; what
     a token is slower), the snapshots those of n positions"""
-    b = snapshot.bytes_at(STAGE_OF[kind], n)
+    return upkeep_of(c, E, snapshot.bytes_at(STAGE_OF[kind], n))
+
+
+def upkeep_of(c: int, E: float, b: float) -> tuple[float, ...]:
+    """... the snapshots of b bytes"""
     part, up, down = partial_bytes(), link.uplink_bps() / 8, facts.device()["link_down_mbit"] * 1e6 / 8
     taking, giving = link.stream_core_share()
     token = token_time.MEASURED_DEFAULT_S
@@ -61,6 +65,19 @@ def least_epoch(c: int, share: float, n: int) -> float:
     token, up = token_time.MEASURED_DEFAULT_S, link.uplink_bps() / 8
     rest = share * up * token - (c - 1) * link.sent_bytes(partial_bytes())
     return (c - 1) * link.sent_bytes(snapshot.max_bytes(n)) / rest if rest > 0 else float("inf")
+
+
+def boundary_s(c: int, E: int, n: int) -> tuple[float, float, float]:
+    """What the upkeep of an epoch's snapshots, those of n positions, adds to the tokens it goes beside: seconds, (the
+    mean of the stages, the least of them, the most)"""
+    G = facts.layout()[0]
+    each = [upkeep_of(c, E, snapshot.bytes_at(g, n))[-1] * E * token_time.MEASURED_DEFAULT_S for g in range(G)]
+    return sum(each) / G, min(each), max(each)
+
+
+def partials_uplink(c: int) -> float:
+    """the share of an uplink that the partial sums of the c - 1 other shards take, a step each: what no epoch saves"""
+    return (c - 1) * link.sent_bytes(partial_bytes()) / (link.uplink_bps() / 8) / token_time.MEASURED_DEFAULT_S
 
 
 def kept_bytes(c: int, n: int) -> float:
@@ -138,7 +155,19 @@ def main() -> None:
         )
 
     c = facts.SHARDS_PER_NODE
+    facts.print_heading(f"{c} shards a node: a snapshot after every step")
+    whole = upkeep(c, 1, n)[1]
+    facts.say("every_step_whole", f"{whole * 100:.0f}%", "of an uplink, a stage with an attention layer, all positions")
+    least = ",".join(f"{upkeep(c, 1, 1, kind)[1] * 100:.0f}%" for kind in STAGE_OF)
+    facts.say("every_step_one_position", least, "... what does not grow and a position: " + ", ".join(STAGE_OF))
+    facts.say("least_epoch_sendable", f"{least_epoch(c, 1.0, n):.1f}", "E from which an uplink carries the upkeep")
+    facts.say("partials_uplink", f"{partials_uplink(c) * 100:.2f}%", "of an uplink: the other shards' partial sums")
+    for shards, E in ((8, 16), (8, 128), (32, 32)):  # (the first of a request whose prompt is 18 tokens)
+        mean, low, high = boundary_s(shards, E, 18 + E)
+        cost = f"{mean:.2f},{low:.2f},{high:.2f}"
+        facts.say(f"boundary_c{shards}_e{E}_s", cost, "an epoch's upkeep adds: the stages' mean, least, most")
     facts.print_heading(f"over a request, {c} shards a node: how much longer, and a stop on average")
+    facts.say("over_2048_e128_c8", f"{slower_over(8, 128, n) * 100:.2f}%", "8 shards a node, every 128 steps")
     for m in (512, n):
         facts.say(f"stop_none_mean_{m}_s", f"{mean_stop_s(m):.0f}", f"no snapshots, {m} tokens")
         for E in (32, 64, 128, 256, 512):

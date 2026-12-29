@@ -15,7 +15,7 @@ A stop ends when nothing was vacated for as long as one takes. That is the same 
 side by side, each shard's replay by itself (the log), or each begins the whole again (the tokens alone).
 """
 
-from . import churn, facts, ideal_time, link, replay, token_time
+from . import churn, facts, ideal_time, link, replay, shard_lost, token_time
 from .churn_drawn import HOUR, TOKENS, snapshot_s
 
 CHUNK = replay.CHUNK
@@ -61,6 +61,10 @@ def main() -> None:
     for p in (100, 1000, TOKENS):
         for name in ("log", "log_chunks", "tokens", "tokens_steps"):
             facts.say(f"redone_{name}_{p}_s", f"{ways()[name][0](p):.0f}", f"made again, {p} steps on")
+    stop = shard_lost.ready_s() + (TOKENS + 1) / 2 * chunked_step_s()
+    facts.say(
+        "stop_log_chunks_mean_s", f"{stop:.0f}", f"a shard lost at any step of {TOKENS}: until replayed, 8 at a time"
+    )
     for k, X, up, off in CELLS:
         cell = (k, X, up * HOUR, off * HOUR, t)
         paces = {name: churn.pace_of(*cell, TOKENS, *way)[-1] for name, way in ways().items()}
