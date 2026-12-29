@@ -4,6 +4,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <ranges>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -39,15 +40,24 @@ struct RecordedRun {
 				(who.empty() || line.find(" " + who + ": ") == 10);
 		return matches;
 	}
-	// By the node's `counts steps` line.
+	// The node's last counts line of this kind: it writes its counts now and then, when its process is killed, and
+	// at the end.
+	std::string last_line(int node, const std::string &kind) const
+	{
+		for (const std::string &line : lines | std::views::reverse)
+			if (line.find(std::format(" node {}: {} ", node, kind)) == 10)
+				return line;
+		CHECK(false, std::format("node {} said no {}", node, kind));
+		return "";
+	}
+	// By its last `counts steps` line: the steps that its process computed to the end.
 	uint64_t computed_step_count(int node) const
 	{
-		const std::string name = " steps=";
-		for (const std::string &line : lines)
-			if (line.find(std::format(" node {}: counts steps ", node)) == 10)
-				return std::stoull(line.substr(line.find(name) + name.size()));
-		CHECK(false, std::format("node {} said no counts", node));
-		return 0;
+		const std::string line = last_line(node, "counts steps");
+		const auto count = [&](const std::string &name) {
+			return std::stoull(line.substr(line.find(name) + name.size()));
+		};
+		return count(" decode_steps=") + count(" prompt_steps=");
 	}
 };
 
@@ -61,7 +71,7 @@ TEST(events_match_the_counts_when_a_shard_is_lost)
 	CHECK_EQ(ran.result.move_count, 1);
 	CHECK_EQ(
 		ran.lines.front().find(
-			" run: run version=2 source=\"simulator\" stages=3 shards_per_stage=3 nodes=22 shards_per_node=3 requests=1 tokens=20 prompt=20 chunk=8 seed=1 "
+			" run: run version=2 source=\"simulator\" stages=3 shards_per_stage=3 nodes=22 shards_per_node=3 requests=1 tokens=20 prompt=20 chunk=8 seed=1 stops=0 "
 			"command=\"--fault kill:4,13@10\""),
 		10, ran.lines.front());
 	CHECK_EQ(ran.count("start"), 22);
@@ -71,8 +81,22 @@ TEST(events_match_the_counts_when_a_shard_is_lost)
 	CHECK_EQ(ran.count("done"), 1);
 	CHECK_EQ(ran.count("end", "run"), 1);
 	CHECK_EQ(ran.count("wrong"), 0);
+	// What the run says of itself: the tokens to come, how long a recovery may take, and the recovery's parts.
+	CHECK_EQ(ran.count("expected", "run", " requester=22 ask=1 tokens=["), 1);
+	CHECK_EQ(ran.count("bound", "run"), 1);
+	CHECK_EQ(ran.count("part", "run", " name=\"replaced\" "), 1);
+	CHECK_EQ(ran.count("problem", "run"), 0);
+	CHECK_EQ(ran.count("token", "requester 22", std::format(" n=1 value={}", ran.result.tokens.at(1)[0])), 1);
+	// After the run each node that is left says what it still holds: nothing.
+	CHECK(ran.last_line(0, "counts held").ends_with(" held_requests=0 held_kv_caches=0"),
+		ran.last_line(0, "counts held"));
+	CHECK(ran.last_line(0, "counts storage").ends_with(" stored_log_bytes=0"), ran.last_line(0, "counts storage"));
+	// ... and no other count, which would be of a time that the record does not have.
+	CHECK_EQ(ran.count("counts held", "node 0"), ran.count("counts steps", "node 0") + 1);
+	CHECK_EQ(ran.count("counts storage", "node 0"), ran.count("counts steps", "node 0") + 1);
 	CHECK_EQ(ran.lines.back().find(" run: end "), 10);
 	CHECK_EQ(ran.count("end", "run", " ok=\"1\""), 1);
+	CHECK(ran.lines.back().ends_with(" taken_back=1 taken_back_for_others=0 duplicated=0"), ran.lines.back());
 	// Each process says where it starts, and the node that moved says where it goes.
 	CHECK_EQ(ran.count("assigned", "", " was=-1"), 22);
 	CHECK_EQ(ran.count("assigned"), 22 + ran.result.move_count);
@@ -207,6 +231,22 @@ TEST(events_match_the_counts_when_nothing_happens)
 		std::format("{} steps gone through, {} cut short at the end", steps, unfinished_steps));
 }
 
+// A node's counts are of its process: one that is killed and started again counts from nothing.
+TEST(events_count_a_restarted_node_from_its_start)
+{
+	const RecordedRun ran({ "--fault", "wipe:4@10-11" });
+	CHECK(ran.result.is_done);
+	CHECK_EQ(ran.count("start", "node 4"), 2);
+	size_t done_since_restart = 0, starts = 0;
+	for (const std::string &line : ran.lines) {
+		starts += line.find(" node 4: start ") == 10;
+		done_since_restart += starts == 2 && line.find(" node 4: step_done ") == 10;
+	}
+	CHECK(done_since_restart > 0);
+	CHECK_EQ(ran.computed_step_count(4), done_since_restart);
+	CHECK_EQ(ran.count("problem", "run"), 0);
+}
+
 // Nodes 5 and 6 are cut from all others for good. The others finish the request, and these two never learn that it
 // ended. That is found only after the run, while it runs on.
 TEST(events_end_with_the_verdict_of_the_checks_made_after_the_run)
@@ -215,7 +255,10 @@ TEST(events_end_with_the_verdict_of_the_checks_made_after_the_run)
 	CHECK(ran.result.is_done);
 	CHECK(!ran.result.is_ok);
 	CHECK(!ran.result.problems.empty());
-	CHECK_EQ(ran.result.problems[0], "node 5 does not know that request 1 ended");
+	CHECK_EQ(ran.result.problems[0].text, "node 5 does not know that request 1 ended");
+	CHECK_EQ(std::string(ran.result.problems[0].kind), "unreleased");
+	CHECK_EQ(ran.count("problem", "run", " kind=\"unreleased\" text=\"node 5 does not know that request 1 ended\""),
+		1);
 	CHECK(ran.lines.back().starts_with(std::format("{:10.3f} run: end ok=\"0\" ", ran.result.end_s)),
 		ran.lines.back());
 	CHECK_EQ(ran.count("end", "run"), 1);

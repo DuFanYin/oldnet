@@ -271,9 +271,9 @@ TEST(build_limits_each_node_to_its_devices_memory)
 	CHECK_EQ(small.wrong_count, 0);
 	CHECK_EQ(small.extra_node_count, 21 - 9);
 	CHECK_EQ(small.problems.size(), 1);
-	CHECK(small.problems[0].find("node 4: out of memory") != std::string::npos &&
-			std::stod(small.problems[0].substr(3)) > 1,
-		small.problems[0]);
+	CHECK(small.problems[0].text.find("node 4: out of memory") != std::string::npos &&
+			std::stod(small.problems[0].text.substr(3)) > 1,
+		small.problems[0].text);
 }
 
 // A request is made in that time, but not in a third of it. With kept asks off it takes longer, and is still made in

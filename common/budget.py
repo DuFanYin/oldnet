@@ -21,3 +21,10 @@ def figures_of(text: str) -> dict[str, float]:
     """{name: number} of a plan's budget besides its memory: what its one line "figures: .." says"""
     [said] = said_of(text, "figures")
     return numbers_in(said)
+
+
+def recovery_of(text: str) -> dict[str, float]:
+    """{name: number} of how long a recovery may take by a plan's budget (planning/recovery_bound.h): what its one
+    line "recovery: .." says"""
+    [said] = said_of(text, "recovery")
+    return numbers_in(said)

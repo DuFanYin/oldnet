@@ -333,7 +333,7 @@ struct OneNode {
 	}
 
 	// ---- time goes on
-	uint64_t retry_interval() const { return ms_to_ns(settings.retry_interval_ms); }  // an answer has come by then
+	uint64_t retry_interval() const { return node.env.retry_interval(); }  // an answer has come by then
 	void advance(uint64_t ns) { node.input(now += ns, WakeupInput::tick); }
 	void tick() { advance(node.tick_interval()); }
 	// What it sends that long after now, and nothing from before.

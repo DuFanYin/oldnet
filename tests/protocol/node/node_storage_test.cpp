@@ -693,10 +693,10 @@ TEST(node_reads_for_extra_copies_leave_room_for_other_reads)
 	fixture.hear_asks_from(0, { weights[0] });
 	CHECK(fixture.ranges_read.size() == 6);
 	fixture.node.input(fixture.now, RangeRead(weights[0], true, Bytes(GroupConfig{}.range_bytes, 'r')));
-	fixture.advance(ms_to_ns(2 * fixture.settings.retry_interval_ms));
+	fixture.advance(ms_to_ns(2 * retry_interval_ms(fixture.settings)));
 	CHECK(fixture.ranges_read.size() == 6);
 	fixture.hear_asks_from(5, weights);
-	fixture.advance(ms_to_ns(2 * fixture.settings.retry_interval_ms));
+	fixture.advance(ms_to_ns(2 * retry_interval_ms(fixture.settings)));
 	fixture.advance(ms_to_ns(2 * fixture.settings.tick_ms));
 	CHECK(fixture.ranges_read.size() == 7 && fixture.ranges_read.back() == weights[3],
 		std::format("{} reads", fixture.ranges_read.size()));

@@ -26,14 +26,7 @@ struct WorkMeter {
 		uint64_t max_instructions = 0;  // of one input
 	};
 	WorkTotals work[input_kind_count];  // by Input
-	// How the inputs' instructions spread, by Input and then by octave: octave b has the inputs of 2^b to 2^(b + 1)
-	// instructions, octave 0 also those of none, the last one also all larger ones.
-	static constexpr int octave_count = 40;
-	struct Octave {
-		uint64_t input_count = 0, instructions = 0;
-	};
-	Octave work_by_octave[input_kind_count][octave_count];
-	uint64_t charged_ns = 0;  // what the core was charged for this work (InputInstructions)
+	uint64_t charged_ns = 0;            // what the core was charged for this work (InputInstructions)
 	// Counts a piece only if it was sent during an input.
 	void record_piece_sent()
 	{

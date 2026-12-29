@@ -37,7 +37,7 @@ const tests = {
     let [c, p] = at(up(), 0);
     assert.deepEqual([c.alive, c.nReady, c.empty, c.full], [0, 0, 4, false]);
     [c] = at(up(), 0.2);
-    assert.deepEqual([c.alive, c.nReady, c.empty, c.filling], [8, 0, 4, 4]);
+    assert.deepEqual([c.alive, c.nReady, c.empty, [...c.coming]], [8, 0, 4, [2, 2, 2, 2]]);
     [c, p] = at(up(), 1);
     assert.deepEqual([c.alive, c.nReady, c.empty, c.full], [8, 8, 0, true]);
     assert.deepEqual([...c.count], [2, 2, 2, 2]);
@@ -86,7 +86,9 @@ const tests = {
 
   'a blow, the node that comes, and its catching up: the three parts of a recovery'() {
     // shard 2's two nodes end as stage 1 is to compute step 2; node 4 goes there, pulls the weights, loads them, and
-    // computes steps 0 and 1 again
+    // computes steps 0 and 1 again. The recovery's parts are the run's own account, which experiments.record.recoveries
+    // gives of these events (tests/experiments/record/test_recoveries.py has the same run)
+    const recoveries = [[[4.5, 0], [5.5, 1], [8.0, 2], [8.4, -1]]];
     const events = [...up(), ...asked(),
                     ...step(0, 0, 2.1, 2.5), ...step(1, 0, 2.6, 3.0), token(3.0, 1),
                     ...step(0, 1, 3.1, 3.5), ...step(1, 1, 3.6, 4.0), token(4.0, 2),
@@ -99,22 +101,28 @@ const tests = {
                     ev(8.0, 'ready', {node: 4, shard: 2}),
                     ...step(1, 0, 8.0, 8.2, [4]), ...step(1, 1, 8.2, 8.4, [4]),
                     ...step(1, 2, 8.5, 9.0, [3, 7, 4]), token(9.0, 3)];
-    const [c, p] = at(events, 5.0);
+    const [c, p] = at(events, 4.4, {...RUN, recoveries});
+    assert.deepEqual(c.recovery(), {since: -1, now: -1, spent: [0, 0, 0]});
+    c.seek(5.0);
     assert.deepEqual(p.blows, [{t: 4.5, n: 2}]);
-    assert.deepEqual([c.alive, c.empty, [...c.lacks], c.hitAt, c.part()], [6, 1, [0, 1], 4.5, 0]);
+    assert.deepEqual([c.alive, c.empty, [...c.lacks], c.recovery().since, c.recovery().now], [6, 1, [0, 1], 4.5, 0]);
     assert.deepEqual(c.stands(), {stage: 1, step: 2, lacks: true, since: 4.5});
     c.seek(6.6);
-    assert.deepEqual([c.part(), c.filling, c.way(4), c.shard[4], c.ready[4], c.through[4]], [1, 1, 0.5, 2, 0, -1]);
+    assert.deepEqual([c.recovery().now, c.coming[2], c.way(4), c.shard[4], c.ready[4], c.through[4]], [1, 1, 0.5, 2, 0, -1]);
     assert.deepEqual([...c.rooms[0]], [0, -1]);             // the room it left
     assert.deepEqual([...c.copies()], [2, 2, 0, 2]);
     c.seek(7.6);
     assert.deepEqual([c.way(4), [...c.copies()]], [1, [2, 2, 1, 2]]);
     c.seek(8.1);
-    assert.deepEqual([c.empty, c.part(), c.behind(), c.computing[4]], [0, 2, 1, 1]);
+    assert.deepEqual([c.empty, c.recovery().now, c.computing[4]], [0, 2, 1]);
     assert.equal(c.stands(), null);                         // its stage computes: the steps it was through
     c.seek(8.45);
-    assert.deepEqual([c.hitAt, c.behind()], [-1, 0]);
-    assert.deepEqual(c.parts().spent.map(x => Math.round(10 * x) / 10), [1, 2.5, 0.4]);
+    assert.deepEqual([c.recovery().since, c.recovery().now], [-1, -1]);
+    assert.deepEqual(c.recovery().spent.map(x => Math.round(10 * x) / 10), [1, 2.5, 0.4]);      // it stays
+    // of two that are under way at once (two requests'), the first begun; and one that did not end goes on
+    const two = new Timeline.Cursor({...p, run: {...RUN, recoveries: [[[4.5, 0], [6, -1]], [[5, 1]]]}});
+    assert.deepEqual([two.seek(5.5).recovery().since, two.seek(7).recovery().since, two.seek(9).recovery().spent],
+                     [4.5, 5, [0, 4, 0]]);
     assert.deepEqual([...c.seek(9.0).requests.get(8).through], [2, 2]);
     assert.deepEqual(p.empty, [[0.5, 0], [4.5, 1], [8.0, 0]]);
   },
@@ -164,22 +172,8 @@ const tests = {
     assert.equal(state(c.seek(700)), state(new Timeline.Cursor(p).seek(700)));         // the states kept are not changed
   },
 
-  'a timeline of version 1 is read, and what it does not say is not said'() {
-    const run = {timeline: 1, source: 'processes', stages: 2, shards_per_stage: 2, nodes: 8, tokens: 2};
-    const events = [...NODES.map(n => ev(0.5, 'ready', {node: n, shard: n % 4})),
-                    ev(2, 'request', {requester: 8, request: 1}), ev(3, 'token', {n: 1}),
-                    ev(3.5, 'off', {node: 2}), ev(3.5, 'off', {node: 6}), ev(3.5, 'off', {node: 1}),
-                    ev(4, 'on', {node: 1, wiped: false}), ev(4.5, 'assigned', {node: 4, shard: 2, was: 0}),
-                    ev(5, 'ready', {node: 1, shard: 1}), ev(6, 'ready', {node: 4, shard: 2}),
-                    ev(7, 'token', {n: 2}), ev(7, 'done'), ev(7.5, 'end', {result: {alive: 6}})];
-    const p = Timeline.parse([run, ...events].map(x => JSON.stringify(x)).join('\n')), c = new Timeline.Cursor(p);
-    assert.deepEqual(p.recorded, {steps: false, stores: false});
-    assert.deepEqual([c.seek(1).alive, c.nReady, c.empty], [8, 8, 0]);
-    assert.deepEqual([c.seek(3.7).alive, c.empty, c.part(), c.stands(), c.copies(), c.has(0, 0), c.way(0)],
-                     [5, 1, 0, null, null, null, null]);
-    assert.deepEqual([c.seek(4.2).alive, c.on[1], c.ready[1], c.shard[1]], [6, 1, 0, 1]);
-    assert.deepEqual([c.seek(5.5).part(), c.seek(6).hitAt, c.empty], [1, -1, 0]);       // none is seen to catch up
-    assert.deepEqual([c.seek(7.5).tokens, c.done, c.alive], [2, true, 6]);
+  'a timeline of another version is refused'() {
+    assert.throws(() => Timeline.parse('{"timeline":1}'), /version/);
     assert.throws(() => Timeline.parse('{"timeline":3}'), /version/);
   },
 };

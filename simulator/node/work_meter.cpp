@@ -1,7 +1,6 @@
 #include "simulator/node/work_meter.h"
 
 #include <algorithm>
-#include <bit>
 
 namespace simulator {
 
@@ -31,10 +30,6 @@ WorkMeter::ProtocolSection::~ProtocolSection()
 	WorkTotals &work_of_kind = meter_.of(meter_.counting_);
 	const uint64_t instructions = work_of_kind.instructions - meter_.instructions_before_input_;
 	work_of_kind.max_instructions = std::max(work_of_kind.max_instructions, instructions);
-	const int octave = instructions > 0 ? std::min(std::bit_width(instructions), octave_count) - 1 : 0;
-	Octave &counted = meter_.work_by_octave[(size_t)meter_.counting_][octave];
-	counted.input_count++;
-	counted.instructions += instructions;
 }
 
 WorkMeter::OutsideSection::OutsideSection(WorkMeter &meter)

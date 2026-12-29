@@ -9,6 +9,8 @@
 // run/options.cpp lists the options, cluster/faults.h the faults, oracle/oracle.cpp (Oracle::verify) the checks.
 #include <cstdio>
 #include <expected>
+#include <format>
+#include <fstream>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -27,13 +29,16 @@ static bool run_and_repeat(const SimulateOptions &options)
 {
 	const RunResult result = run_and_print(options, options.seed);
 	bool is_ok = result.is_ok;
+	// The events file is of the run that is asked for, not of the runs it is held against.
+	SimulateOptions again = options;
+	again.events.clear();
 	if (options.is_run_twice) {
-		const bool is_same = run(options, options.seed).hash == result.hash;
+		const bool is_same = run(again, options.seed).hash == result.hash;
 		std::println("again with the same seed: {}", is_same ? "the same events" : "DIFFERENT events");
 		is_ok = is_ok && is_same;
 	}
 	if (options.other_seed) {
-		const RunResult other = run(options, options.other_seed);
+		const RunResult other = run(again, options.other_seed);
 		const bool is_same = other.is_ok && other.tokens == result.tokens;
 		std::println("again with seed {}: {}", options.other_seed,
 			is_same ? "the same tokens" : "DIFFERENT tokens or problems");
@@ -50,6 +55,9 @@ try {
 		std::println(stderr, "{}", parsed.error());
 		return 2;
 	}
+	// The events file holds the events of this program's runs, one after another: it starts empty.
+	if (!options.events.empty() && !std::ofstream(options.events, std::ios::trunc))
+		throw std::runtime_error(std::format("--events {}: cannot be written", options.events));
 	if (options.suite)
 		return run_suite(options);
 	if (options.random)

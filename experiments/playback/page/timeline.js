@@ -8,23 +8,8 @@ const Timeline = (() => {
   function parse(text) {
     const lines = text.split('\n').filter(s => s.trim());
     const run = JSON.parse(lines[0]), events = lines.slice(1).map(s => JSON.parse(s));
-    if (run.timeline === 1) return prepare(run, older(run, events));
-    if (run.timeline !== 2) throw new Error('not a timeline of version 2, nor one of version 1');
+    if (run.timeline !== 2) throw new Error('not a timeline of version 2');
     return prepare(run, events);
-  }
-
-  // A timeline of version 1, as the events say the same today. It took every node to run from the first moment on
-  // its home shard (node n's is n mod the shards), and one restarted to start there: here the node's own events
-  // say so. Its tokens are of no requester, and count those of all the requests.
-  function older(run, events) {
-    const S = run.stages * run.shards_per_stage, out = [];
-    const starts = (t, n) => out.push({t, e: 'start', node: n}, {t, e: 'assigned', node: n, shard: n % S, was: -1});
-    for (let n = 0; n < run.nodes; n++) starts(0, n);
-    for (const e of events) {
-      out.push(e);
-      if (e.e === 'on') starts(e.t, e.node);
-    }
-    return out;
   }
 
   const median = xs => xs.length ? [...xs].sort((a, b) => a - b)[xs.length >> 1] : 0;
@@ -124,7 +109,6 @@ const Timeline = (() => {
       this.coming = new Int32Array(S);           // ... on, and not ready yet
       this.lacks = new Int32Array(G).fill(P);    // a stage's shards with no node ready
       this.empty = S;                            // ... of all the stages
-      this.filling = 0;                          // of these, those a node is getting the weights of
       this.full = false;                         // every shard has had a node: the run's start is over
       this.alive = 0; this.nReady = 0;
       this.working = new Int32Array(G);          // a stage's nodes that compute
@@ -140,23 +124,24 @@ const Timeline = (() => {
       this.tokens = 0; this.tokenAt = -1e9;      // the tokens the requesters have, of all the requests
       this.longest = 0;                          // the longest time between two tokens so far
       this.cuts = new Map();                     // the paths cut now, by the cut's number: {a, b, oneway}
-      this.hitAt = -1;                           // recovering since: a shard had no node, and its stage is not back
-                                                 // where it was
-      this.spent = [0, 0, 0]; this.last = 0;     // that recovery's time in each of its parts (part), up to `last`
     }
 
-    // the part a recovery is in: 0 shards have no node and none is on its way (nobody has noticed yet), 1 nodes are getting
-    // their weights, 2 every shard has one again and those that came catch up with their stage; -1 none of them
-    part() {
-      if (this.hitAt < 0) return -1;
-      return this.empty ? (this.filling ? 1 : 0) : 2;
-    }
-
-    // the recovery's time in each part up to now; it stays after the recovery, until the next one
-    parts() {
-      const now = this.part(), spent = [...this.spent];
-      if (now >= 0) spent[now] += this.t - this.last;
-      return {now, spent};
+    // The recovery at this time, as the run's first line gives its recoveries (each [[t, the part it is in from t],
+    // ...], the last with part -1 if it ended): the first begun that has not ended, or else the last begun. {since:
+    // when it began (-1: none is under way), now: the part it is in (0 shards have no node and none is on its way, 1
+    // nodes are getting their weights, 2 every shard has one again and those that came catch up with their stage; -1:
+    // none), spent: its time in each part up to now, which stays after it until the next one}
+    recovery() {
+      const t = this.t, ended = r => r[r.length - 1][1] < 0 && r[r.length - 1][0] <= t;
+      const begun = (this.p.run.recoveries ?? []).filter(r => r[0][0] <= t);
+      const found = begun.find(r => !ended(r)) ?? begun[begun.length - 1], spent = [0, 0, 0];
+      let now = -1;
+      for (let i = 0; found && i < found.length && found[i][0] <= t; i++) {
+        const [since, part] = found[i];
+        now = part;
+        if (part >= 0) spent[part] += Math.min(t, found[i + 1]?.[0] ?? t) - since;
+      }
+      return {since: now >= 0 ? found[0][0] : -1, now, spent};
     }
 
     // the request under way: the first asked that is not answered
@@ -172,15 +157,6 @@ const Timeline = (() => {
         if (n >= 0 && this.on[n] && this.ready[n] && this.asks[n] === requester) best = Math.max(best, this.through[n]);
       }
       return best;
-    }
-
-    // how many shards with a node are behind their stage: their nodes through fewer steps of the request under way
-    // than the stage had given its output. They compute those again before the stage goes on
-    behind() {
-      const {S, P} = this.p, r = this.under();
-      let n = 0;
-      for (let q = 0; r && q < S; q++) if (this.count[q] && this.best(q, r.requester) < r.through[Math.floor(q / P)]) n++;
-      return n;
     }
 
     // Where the request stands: the stage its next step has come to (the stage before is through it; the first
@@ -237,12 +213,11 @@ const Timeline = (() => {
     tally(n, by) {
       const q = this.shard[n];
       if (!this.on[n] || q < 0) return;
-      const lacked = !this.count[q], filled = lacked && this.coming[q] > 0;
+      const lacked = !this.count[q];
       (this.ready[n] ? this.count : this.coming)[q] += by;
       if (this.ready[n]) this.nReady += by;
-      const lacks = !this.count[q], now = lacks - lacked;
+      const now = !this.count[q] - lacked;
       this.empty += now; this.lacks[Math.floor(q / this.p.P)] += now;
-      this.filling += (lacks && this.coming[q] > 0) - filled;
     }
 
     // node n's mark leaves the cell it is in (within change's f)
@@ -273,9 +248,7 @@ const Timeline = (() => {
     }
 
     apply(e) {
-      const {G, P, run} = this.p, n = e.node, part = this.part();
-      if (part >= 0) this.spent[part] += e.t - this.last;
-      this.last = e.t;
+      const {G, P, run} = this.p, n = e.node;
       switch (e.e) {
         case 'start':                            // its process starts: nothing of one before is left
           this.rest(n, e.t);
@@ -333,28 +306,20 @@ const Timeline = (() => {
           break;
         }
         case 'token': {
-          const r = this.requests.get(e.requester);     // (none: a timeline whose tokens are of no requester)
+          const r = this.requests.get(e.requester);
+          if (!r) break;
           if (this.tokens) this.longest = Math.max(this.longest, e.t - this.tokenAt);
-          this.tokens = r ? this.tokens + e.n - r.tokens : e.n; this.tokenAt = e.t;
-          if (r) r.tokens = e.n;
+          this.tokens += e.n - r.tokens; this.tokenAt = e.t; r.tokens = e.n;
           break;
         }
         case 'done': {
-          const r = this.requests.get(e.requester) ?? this.under();
+          const r = this.requests.get(e.requester);
           if (r) r.done = true;
           if (++this.answered >= this.p.requests) { this.done = true; this.doneAt = e.t; }
           break;
         }
       }
-      // a recovery: from when a shard has no node, while a request is asked and not answered, until every shard has
-      // one and none is behind its stage
       if (!this.empty) this.full = true;
-      const asked = this.requested && !this.done;
-      if (this.hitAt < 0) {
-        if (this.full && this.empty && asked) { this.hitAt = e.t; this.spent = [0, 0, 0]; }
-      } else if (!asked || (!this.empty && n !== undefined && !this.behind())) {
-        this.hitAt = -1;
-      }
     }
 
     seek(t) {

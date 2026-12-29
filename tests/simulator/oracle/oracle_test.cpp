@@ -49,6 +49,12 @@ bool has_text(const std::vector<std::string> &lines, const std::string &text)
 		[&](const std::string &line) { return line.find(text) != std::string::npos; });
 }
 
+bool has_text(const std::vector<Problem> &problems, const std::string &text)
+{
+	return std::any_of(problems.begin(), problems.end(),
+		[&](const Problem &problem) { return problem.text.find(text) != std::string::npos; });
+}
+
 // For a test to write what no node would write.
 Lane &lane_of(SimulatedNode &node) { return const_cast<Lane &>(node.device.node->lane()); }
 
@@ -126,19 +132,6 @@ TEST(oracle_counts_replayed_steps_and_kv_cache_rollbacks)
 	CHECK(lost.is_done() && lost.oracle.replayed_step_count >= 5 && lost.oracle.kv_cache_rollback_count == 1,
 		std::format("{} steps of a log, {} KV caches taken back", lost.oracle.replayed_step_count,
 			lost.oracle.kv_cache_rollback_count));
-}
-
-TEST(oracle_allows_a_recovery_time_by_what_was_lost)
-{
-	const RecoveryBound recovery{
-		.detect_s = 24, .pull_s = 17, .max_pulls = 5, .load_s = 15, .chunk_s = 3, .token_s = 2, .stages = 3
-	};
-	const RequestSteps steps(20, 8, 40);  // the prompt has steps 0 to 2, and the last step is 41
-	CHECK_EQ(recovery.longest_s(steps, 10, 0, 0), 24 + 15 + 2 + 2 * 2);
-	CHECK_EQ(recovery.longest_s(steps, 10, 10, 0), 24 + 15 + 3 * 3 + 8 * 2 + 2 * 2);
-	CHECK_EQ(recovery.longest_s(steps, 10, 0, 2), recovery.longest_s(steps, 10, 0, 0) + 34);
-	CHECK_EQ(recovery.longest_s(steps, 10, 0, 9), recovery.longest_s(steps, 10, 0, 0) + 85);
-	CHECK_EQ(recovery.longest_s(steps, 42, 0, 0), recovery.longest_s(steps, 41, 0, 0));  // only a token on its way
 }
 
 // Shard 4's nodes compute nothing from 10 s on and answer as ever, so the protocol has no fault to find. What happens
@@ -458,7 +451,7 @@ TEST(oracle_reports_a_wrong_token)
 	CHECK(watched.sim->process_of_request(1)->tokens().tokens.size() > 5);
 	CHECK(!has_text(watched.oracle.verify().problems, "the reference's"));
 	watched.sim->env.references.at(1).tokens[3]++;
-	const std::vector<std::string> problems = watched.oracle.verify().problems;
+	const std::vector<Problem> problems = watched.oracle.verify().problems;
 	CHECK(has_text(problems, "the requester's token 3 is"));
 	CHECK(has_text(problems, "node 4's token of step 5 is"));
 }

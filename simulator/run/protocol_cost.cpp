@@ -146,67 +146,7 @@ static void print_totals(const SimulatedCluster &cluster, const MeasuredWork &wo
 		at_most, work.max_input_ms);
 }
 
-// WorkMeter::work_by_octave. Two humps show that a kind has two sorts of input.
-static void print_spread(const SimulatedCluster &cluster, int kind)
-{
-	struct Octave {
-		double inputs = 0;
-		double instructions = 0;
-	};
-	std::array<Octave, WorkMeter::octave_count> octaves;
-	Octave all;
-	for (const SimulatedNode &simulated_node : cluster.nodes)
-		for (int octave = 0; octave < WorkMeter::octave_count; octave++) {
-			const auto &[inputs, instructions] = simulated_node.device.meter.work_by_octave[kind][octave];
-			octaves[(size_t)octave].inputs += (double)inputs;
-			octaves[(size_t)octave].instructions += (double)instructions;
-			all.inputs += (double)inputs;
-			all.instructions += (double)instructions;
-		}
-	if (all.inputs == 0 || all.instructions == 0)
-		return;
-	std::string line = std::format(
-		"protocol-cost spread: a {}'s instructions by the octave, from (k): the inputs' share, their instructions' share;",
-		input_names[kind]);
-	for (int octave = 0; octave < WorkMeter::octave_count; octave++) {
-		const auto &[inputs, instructions] = octaves[(size_t)octave];
-		if (inputs >= 0.005 * all.inputs || instructions >= 0.005 * all.instructions)
-			line += std::format(" {:g}k: {:.0f}% {:.0f}%;", (double)(1ULL << octave) / 1024,
-				100 * inputs / all.inputs, 100 * instructions / all.instructions);
-	}
-	std::println("{}", line);
-}
-
-// ---- second by second (SimulatedCluster::work_so_far_by_second)
-
-static uint64_t received_datagram_count(const SimulatedCluster::WorkSample &work)
-{
-	uint64_t messages = 0;
-	for (InputKind kind : { InputKind::message, InputKind::piece, InputKind::bulk_piece })
-		messages += work.by_input[(int)kind].input_count;
-	return messages;
-}
-
-// The shares of the core are of the nominal device's, by the work as counted.
-static void print_by_second(const SimulatedCluster &cluster)
-{
-	const std::vector<SimulatedCluster::WorkSample> &seconds = cluster.work_so_far_by_second;
-	if (seconds.size() <= 1)
-		return;
-	const double devices = (double)cluster.nodes.size();
-	const double nominal_ps = (double)cluster.env.devices.nominal().core.instruction_ps;
-	std::string line = "protocol-cost by the second, a device's core % and messages on average, the tokens so far:";
-	for (size_t second = 1; second < seconds.size(); second++) {
-		const SimulatedCluster::WorkSample &before = seconds[second - 1];
-		const SimulatedCluster::WorkSample &now = seconds[second];
-		double instructions = 0;
-		for (int kind = 0; kind < kinds; kind++)
-			instructions += (double)(now.by_input[kind].instructions - before.by_input[kind].instructions);
-		line += std::format(" {:.1f} {:.0f} {};", 100 * instructions / devices * nominal_ps / 1e12,
-			(double)(received_datagram_count(now) - received_datagram_count(before)) / devices, now.tokens);
-	}
-	std::println("{}", line);
-}
+// ---- from the first tokens to the last (SimulatedCluster::work_so_far_by_second)
 
 namespace {
 
@@ -297,9 +237,6 @@ void print_protocol_cost(const SimulatedCluster &cluster)
 		return;
 	}
 	print_totals(cluster, measured_work(cluster));
-	for (int kind = 0; kind < kinds; kind++)
-		print_spread(cluster, kind);
-	print_by_second(cluster);
 	print_growth(cluster);
 }
 

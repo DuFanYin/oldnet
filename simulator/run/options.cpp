@@ -44,7 +44,6 @@ struct FlagOption {
 constexpr FlagOption flag_options[] = {
 	{ "--one-requester", &SimulateOptions::one_requester },
 	{ "--verbose", &SimulateOptions::verbose },
-	{ "--moments", &SimulateOptions::moments },
 	{ "--account", &SimulateOptions::account },
 	{ "--roster-convergence", &SimulateOptions::roster_convergence },
 	{ "--liveness-ages", &SimulateOptions::liveness_ages },
@@ -63,7 +62,6 @@ struct TextOption {
 };
 constexpr TextOption text_options[] = {
 	{ "--events", &SimulateOptions::events },
-	{ "--pace", &SimulateOptions::pace },
 };
 
 struct NumberOption {
@@ -288,8 +286,6 @@ std::expected<void, std::string> parse(SimulateOptions &options, const std::vect
 			if (!take(options, option, arguments))
 				throw Refused{ std::format("unknown option {}", option) };
 		}
-		if (!options.events.empty() && (options.suite || options.random > 1))
-			throw Refused{ "--events is of one run: not of --suite or --random with more than one" };
 	} catch (const Refused &refused) {
 		return std::unexpected(refused.reason);
 	}

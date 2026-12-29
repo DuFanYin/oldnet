@@ -21,19 +21,6 @@
 
 namespace simulator {
 
-// The times of the steps, for --account: for each step of a request and each stage, those of the node whose step ended
-// last.
-struct SimulatedStepTimes {
-	// started_at: when the protocol asked for it. handoff_wait_ns: for the handoff of the stage before.
-	// allreduce_wait_ns: at its other all-reduces, the head's included.
-	struct StageStepTimes {
-		uint64_t started_at = 0, ended_at = 0, handoff_wait_ns = 0, allreduce_wait_ns = 0;
-		int allreduce_wait_count = 0, node = -1;
-	};
-	std::map<std::pair<uint32_t, int32_t>, std::vector<StageStepTimes>>
-		steps;  // by request and step; then by stage
-};
-
 // What a compute side holds. Others only read it.
 struct FakeComputeState {
 	struct FakeKvCache {
@@ -60,8 +47,6 @@ struct FakeComputeState {
 		Part part = Part::layers;
 		std::optional<uint64_t> remaining_ns;  // what is left of its stretch, if that was interrupted
 		int32_t token = protocol::no_token;
-		uint64_t waiting_since = 0;  // at an all-reduce, the last time
-		SimulatedStepTimes::StageStepTimes times;
 	};
 	int shard = -1;
 	uint32_t load_epoch = 0;
@@ -90,7 +75,10 @@ public:
 	struct Counts {
 		uint64_t remote_row_count = 0;  // steps whose table rows came from another node
 		uint64_t dropped_step_answer_count = 0;
-		uint64_t step_count = 0;  // steps computed to the end
+		// The steps computed to the end, and their tokens: a step of several tokens is the prompt's. The real compute
+		// side counts the same.
+		uint64_t decode_steps = 0, decode_tokens = 0, prompt_steps = 0, prompt_tokens = 0;
+		uint64_t step_count() const { return decode_steps + prompt_steps; }
 	};
 
 	FakeCompute(SimulationEnvironment &env, SimulatedDevice &device, FakeStorage &storage)
@@ -146,7 +134,6 @@ private:
 	void wait_at_allreduce(FakeStep &step);
 	void finish(uint32_t run_number);
 	void check_kv_cache(uint32_t request, int32_t step, uint64_t hash);
-	void keep_times(uint32_t request, const FakeStep &step);
 	void finish_head(uint32_t run_number);
 	protocol::LocalArgmax best_row(uint64_t head_input_digest) const;  // of this shard's head rows
 	uint64_t head_input_digest(const FakeStep &step) const;            // for a step of the last stage

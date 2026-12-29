@@ -23,7 +23,7 @@
 //   restarts    emptied                      it asked for its storage to be wiped and its process to be restarted
 // As "requester N":
 //   request     requester, tokens, prompt    it starts to ask for so many tokens, after a prompt of so many
-//   token       requester, request, n        it has its n-th token
+//   token       requester, request, n, value it has its n-th token, which is `value`
 //   done        requester, request, tokens   it has all of them
 #pragma once
 #include <cstdint>
@@ -124,6 +124,13 @@ struct SimulatedCluster final : EndpointHost {
 	// The requester went on to another request before this one was done, so nobody waits for it any more.
 	bool is_given_up(uint32_t request) const;
 	protocol::Node::Counts counts() const;  // of all nodes, over all their processes
+	// Writes a node's counts lines, as a real node's process does every ten seconds and when it ends
+	// (runtime/node/node.cpp), each of the process it runs now: the protocol's, what it holds of requests, the most
+	// that it held in memory, its core's, its storage's and its steps'.
+	void write_counts(int node);
+	// Writes only what the node holds of requests, and its storage's counts: what is asked of it once the requests
+	// are over.
+	void write_what_is_held(int node);
 
 	// ---- who is there
 	SimulatedRequester &requester(int endpoint) { return requesters[(size_t)(endpoint - env.layout.N)]; }

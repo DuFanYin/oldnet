@@ -57,8 +57,13 @@ std::unique_ptr<model::ComputeDevice> EmulatedDevice::compute_device(const model
 
 void EmulatedDevice::log_counts() const
 {
+	// core_charged_ns: all that the core was busy with, as a simulated device's core says it.
 	if (core_)
-		log_own(common::Line("counts core").add(core_->counts).str());
+		log_own(common::Line("counts core")
+				.add(core_->counts)
+				.put("core_charged_ns",
+					core_->counts.core_in_ns + core_->counts.core_out_ns + core_->counts.core_work_ns)
+				.str());
 }
 
 }  // namespace runtime

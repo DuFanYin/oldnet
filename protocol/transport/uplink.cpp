@@ -249,6 +249,15 @@ static uint32_t queued_size(const std::vector<char> &value, uint32_t offset)
 	return std::max(piece_length((uint32_t)value.size(), offset), 1u);
 }
 
+uint64_t Uplink::waiting_bytes() const
+{
+	uint64_t bytes = 0;
+	for (const PieceQueue &queue : queues_)
+		for (const auto &[key, piece] : queue.entries)
+			bytes += piece_length((uint32_t)piece.bytes->size(), piece.offset);
+	return bytes;
+}
+
 void Uplink::record_sent(const QueuedPiece &piece, QueuePlace *place)
 {
 	// The parity of one piece is that piece, so it is recorded like one.

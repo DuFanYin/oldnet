@@ -192,7 +192,7 @@ TEST(node_ends_a_request_when_its_requester_says_so)
 		fixture.receive(datagram);
 		CHECK(!fixture.lane.request() &&
 			!fixture.node.request_headers().is_in_storage(request_name(request_a)) &&
-			fixture.lane.run_number() == 0 && fixture.node.memory_bytes() == 0);
+			fixture.lane.run_number() == 0 && fixture.node.held_bytes().values() == 0);
 		CHECK(fixture.storage.headers_dropped == std::vector<RequestId>{ request_a });
 		const LogId log{ request_a, 1 };
 		CHECK(fixture.storage.logs_dropped == std::vector<LogId>{ log } && !fixture.node.logs().find(log));

@@ -332,16 +332,6 @@ void Oracle::check_not_idle(int node)
 
 // ---- every second: requests that stand still
 
-double RecoveryBound::longest_s(const RequestSteps &steps, int32_t next, int32_t behind, int pulls) const
-{
-	const auto step_s = [&](int32_t step) { return steps.token_count(step) > 1 ? chunk_s : token_s; };
-	next = std::clamp(next, 0, steps.step_count() - 1);
-	double again_s = (stages - 1) * step_s(next);
-	for (int32_t step = std::max(next - behind, 0); step <= next; step++)
-		again_s += step_s(step);
-	return detect_s + std::min(pulls, max_pulls) * pull_s + load_s + again_s;
-}
-
 bool Oracle::is_over(uint32_t request) const
 {
 	const Requester *requester = cluster.process_of_request(request);
@@ -579,45 +569,49 @@ std::vector<std::string> Oracle::describe_waiting(size_t max_nodes) const
 
 // ---- at the end
 
-static void append_first(std::vector<std::string> &problems, const std::vector<std::string> &lines)
+static void append_first(std::vector<Problem> &problems, const char *kind, const std::vector<std::string> &lines)
 {
 	constexpr size_t max_lines = 5;
-	const size_t added_lines = std::min(lines.size(), max_lines);
-	problems.insert(problems.end(), lines.begin(), lines.begin() + (ptrdiff_t)added_lines);
+	for (size_t index = 0; index < std::min(lines.size(), max_lines); index++)
+		problems.push_back({ kind, lines[index] });
 	if (lines.size() > max_lines)
-		problems.push_back(std::format("... {} of them", lines.size()));
+		problems.push_back({ kind, std::format("... {} of them", lines.size()) });
 }
 
 Oracle::Verdict Oracle::verify() const
 {
 	Verdict verdict;
-	std::vector<std::string> &problems = verdict.problems;
+	std::vector<Problem> &problems = verdict.problems;
 	verdict.wrong_count = cluster.env.record.failed_checks.size();
-	append_first(problems, cluster.env.record.failed_checks);
-	append_first(problems, violated_rules);
-	append_first(problems, false_records);
-	append_first(problems, stalled_requests);
-	append_first(problems, unexcused_rollbacks);
-	append_first(problems, pace.find_slow_parts());
+	append_first(problems, "wrong", cluster.env.record.failed_checks);
+	append_first(problems, "rule", violated_rules);
+	append_first(problems, "record", false_records);
+	append_first(problems, "stall", stalled_requests);
+	append_first(problems, "rollback", unexcused_rollbacks);
+	append_first(problems, "slow", pace.find_slow_parts());
 	if (idle_count > 0)
-		problems.push_back(std::format("a node idle with its next step's inputs, {} times seen; the first {}",
-			idle_count, first_idle));
-	append_first(problems, describe_emptied_shards());
+		problems.push_back({ "idle",
+			std::format("a node idle with its next step's inputs, {} times seen; the first {}", idle_count,
+				first_idle) });
+	append_first(problems, "emptied", describe_emptied_shards());
 	for (const auto &[request, reference] : cluster.env.references) {
 		const Requester *requester = cluster.process_of_request(request);
 		if (!requester || !requester->has_started()) {
 			// A requester that went away before it asked is no problem.
 			if (!requester || cluster.has_process(requester->id))
-				problems.push_back(std::format("request {}: no requester started", request));
+				problems.push_back(
+					{ "no-requester", std::format("request {}: no requester started", request) });
 			continue;
 		}
 		if (!is_over(request))
-			problems.push_back(std::format("request {}: no progress to its end: {} of {} tokens", request,
-				requester->tokens().tokens.size(), reference.n_gen));
+			problems.push_back({ "unfinished",
+				std::format("request {}: no progress to its end: {} of {} tokens", request,
+					requester->tokens().tokens.size(), reference.n_gen) });
 		verdict.wrong_count += check_requester_tokens(request, problems);
 		check_node_tokens(request, problems);
 	}
-	problems.insert(problems.end(), cluster.over_memory_events.begin(), cluster.over_memory_events.end());
+	for (const std::string &line : cluster.over_memory_events)
+		problems.push_back({ "memory", line });
 	return verdict;
 }
 
@@ -640,7 +634,7 @@ static std::optional<int32_t> token_at(const Reference &reference, int64_t place
 }
 
 // Reports the first of the requester's tokens that differs from the reference. Returns how many differ.
-size_t Oracle::check_requester_tokens(uint32_t request, std::vector<std::string> &problems) const
+size_t Oracle::check_requester_tokens(uint32_t request, std::vector<Problem> &problems) const
 {
 	const std::vector<int32_t> &tokens = cluster.process_of_request(request)->tokens().tokens;
 	size_t wrong_count = 0;
@@ -649,14 +643,15 @@ size_t Oracle::check_requester_tokens(uint32_t request, std::vector<std::string>
 		if (tokens[place] == expected)
 			continue;
 		if (wrong_count == 0)
-			problems.push_back(std::format("request {}: the requester's token {} is {}, the reference's {}",
-				request, place, tokens[place], expected.value_or(no_token)));
+			problems.push_back({ "token",
+				std::format("request {}: the requester's token {} is {}, the reference's {}", request,
+					place, tokens[place], expected.value_or(no_token)) });
 		wrong_count++;
 	}
 	return wrong_count;
 }
 
-void Oracle::check_node_tokens(uint32_t request, std::vector<std::string> &problems) const
+void Oracle::check_node_tokens(uint32_t request, std::vector<Problem> &problems) const
 {
 	const Reference &reference = cluster.env.references.at(request);
 	const auto is_its_header = [&](const LogId &log) {
@@ -674,9 +669,10 @@ void Oracle::check_node_tokens(uint32_t request, std::vector<std::string> &probl
 					token_at(reference, name.step - (reference.steps.prompt_step_count() - 1));
 				if (token == expected)
 					continue;
-				problems.push_back(std::format(
-					"request {}: node {}'s token of step {} is {}, the reference's {}", request,
-					simulated_node.device.id, name.step, token, expected.value_or(no_token)));
+				problems.push_back({ "log-token",
+					std::format("request {}: node {}'s token of step {} is {}, the reference's {}",
+						request, simulated_node.device.id, name.step, token,
+						expected.value_or(no_token)) });
 				break;
 			}
 		}

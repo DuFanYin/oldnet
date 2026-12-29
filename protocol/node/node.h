@@ -66,11 +66,13 @@ public:
 	// left its shard for another. pieces_unused: pieces that were not asked for or already here. The next four:
 	// what it cost to ask one node after another for a value (FetchTable::DuplicateCounts). optimization_words:
 	// what only an optimization says, parities included; 0 with none on. kept_ask_words and parity_words: the part
-	// of it that is the kept asks' and the parities. An ask for lost bytes is in neither.
+	// of it that is the kept asks' and the parities. An ask for lost bytes is in neither. The last three: the bytes
+	// of the values' pieces it sent, by what the asker said the ask was for (Priority).
 	// clang-format off
 #define NODE_COUNTS(X) \
 	X(steps_blocked_by_storage) X(moves) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused) \
-	X(provider_switches) X(pieces_left_in_flight) X(duplicate_pieces_after_switch) X(duplicate_pieces_from_search) X(optimization_words) X(kept_ask_words) X(parity_words)
+	X(provider_switches) X(pieces_left_in_flight) X(duplicate_pieces_after_switch) X(duplicate_pieces_from_search) X(optimization_words) X(kept_ask_words) X(parity_words) \
+	X(step_piece_bytes_out) X(background_piece_bytes_out) X(extra_copy_piece_bytes_out)
 	// clang-format on
 	struct Counts {
 #define X(n) uint64_t n = 0;
@@ -125,10 +127,43 @@ public:
 	Counts counts() const;
 	// what it waits for, on one line: its KV cache and step, what it asks for and whom it asked
 	std::string describe_waiting() const;
-	// The bytes of values in memory: those that the run holds whole, those arriving in pieces, what was read for
-	// others, what is not yet written to the logs, and the header of the request its lane computes. The node's
-	// tables and the pieces that wait for the uplink are not in it.
-	uint64_t memory_bytes() const;
+	// The bytes of values in memory, by the items of MemoryBudget. The node's tables are in none of them.
+	struct HeldBytes {
+		// The values that the node itself holds.
+		// run_values: those of its own steps, those of them arriving in pieces, and what its logs have not written
+		// unless the run holds the same bytes.
+		uint64_t run_values = 0;
+		uint64_t for_peers = 0;        // what it produced or read for other nodes
+		uint64_t request_headers = 0;  // the requests' headers, held and arriving
+		uint64_t arriving_ranges = 0;  // the ranges of weights and tables arriving in pieces
+		uint64_t values() const { return run_values + for_peers + request_headers + arriving_ranges; }
+		// What it has handed on. unwritten_ranges: the ranges that its storage has yet to write. uplink_queues: the
+		// pieces that wait for the uplink, whose bytes are those of values above or of values dropped since.
+		uint64_t unwritten_ranges = 0, uplink_queues = 0;
+	};
+	HeldBytes held_bytes() const;
+	// The most that a node held, over the moments note() was called at: of each item, and of the values at once.
+	struct MostHeld {
+		HeldBytes of_each;
+		uint64_t values_at_once = 0;
+		void note(const HeldBytes &held);
+		// Calls f with each number's name and bytes, as Counts::each does.
+		template <class F> void each(F &&f) const
+		{
+			f("most_run_values_bytes", of_each.run_values);
+			f("most_for_peers_bytes", of_each.for_peers);
+			f("most_request_headers_bytes", of_each.request_headers);
+			f("most_arriving_ranges_bytes", of_each.arriving_ranges);
+			f("most_unwritten_ranges_bytes", of_each.unwritten_ranges);
+			f("most_uplink_queues_bytes", of_each.uplink_queues);
+			f("most_values_bytes", values_at_once);
+		}
+	};
+	// The bytes of the weights and of the tables that its storage holds.
+	struct StoredBytes {
+		uint64_t weights = 0, tables = 0;
+	};
+	StoredBytes stored_bytes() const;
 	const Membership &membership() const { return membership_; }
 	const RequestHeaders &request_headers() const { return request_headers_; }
 	const Logs &logs() const { return logs_; }

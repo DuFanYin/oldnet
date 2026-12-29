@@ -23,8 +23,7 @@ bool set_setting(Settings &settings, const std::string &name, const std::string 
 		{ "gossip_interval_ms", &Settings::gossip_interval_ms },
 		{ "failure_timeout_ms", &Settings::failure_timeout_ms },
 		{ "one_way_delay_ms", &Settings::one_way_delay_ms },
-		{ "retry_interval_ms", &Settings::retry_interval_ms },
-		{ "jitter_ms", &Settings::jitter_ms },
+		{ "max_jitter_ms", &Settings::max_jitter_ms },
 		{ "up_mbit", &Settings::up_mbit },
 		{ "down_mbit", &Settings::down_mbit },
 		{ "loss", &Settings::loss },
@@ -55,8 +54,7 @@ bool set_setting(Settings &settings, const std::string &name, const std::string 
 void set_from_network(Settings &settings, const device::NetworkSpec &network)
 {
 	settings.one_way_delay_ms = network.one_way_delay_ms();
-	settings.retry_interval_ms = 2 * network.one_way_delay_ms() + settings.tick_ms;
-	settings.jitter_ms = network.one_way_delay_ms() - network.delay_ms;
+	settings.max_jitter_ms = network.one_way_delay_ms() - network.delay_ms;
 	settings.up_mbit = network.up_mbit;
 	settings.down_mbit = network.down_mbit;
 }
@@ -74,7 +72,7 @@ GroupConfig make_group_config(const Settings &settings, const ModelShape &model)
 			.up_mbit = settings.up_mbit,
 			.loss = settings.loss,
 			.down_mbit = settings.down_mbit,
-			.max_jitter_ns = ms_to_ns(settings.jitter_ms),
+			.max_jitter_ns = ms_to_ns(settings.max_jitter_ms),
 		},
 		// A slice is asked for before it is produced, so slices need kept asks.
 		.allreduce_slices = settings.allreduce_slices != 0 && settings.kept_asks != 0,
@@ -96,6 +94,11 @@ Timing make_timing(const Settings &settings)
 		.failure_timeout = ms_to_ns(settings.failure_timeout_ms),
 		.gossip_interval = ms_to_ns(settings.gossip_interval_ms),
 	};
+}
+
+double retry_interval_ms(const Settings &settings)
+{
+	return (double)make_timing(settings).retry_interval(make_group_config(settings, {}).link) / 1e6;
 }
 
 Timing make_timing(const Settings &settings, int P, const GroupConfig &group_config)

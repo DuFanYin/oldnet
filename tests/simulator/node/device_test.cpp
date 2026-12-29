@@ -79,9 +79,9 @@ TEST(device_ends_a_step_later_by_the_work_charged_during_it)
 		CHECK(node.compute.is_busy);
 		sim->run_until(sim->env.queue.now + ms_to_ns(5));
 		node.device.charge_core(work_ns);
-		const uint64_t steps = node.compute.counts.step_count;
-		sim->run_until(s_to_ns(60), [&] { return node.compute.counts.step_count > steps; });
-		CHECK_EQ(node.compute.counts.step_count, steps + 1);
+		const uint64_t steps = node.compute.counts.step_count();
+		sim->run_until(s_to_ns(60), [&] { return node.compute.counts.step_count() > steps; });
+		CHECK_EQ(node.compute.counts.step_count(), steps + 1);
 		return sim->env.queue.now;
 	};
 	CHECK_EQ(step_end_with(ms_to_ns(50)), step_end_with(0) + ms_to_ns(50));

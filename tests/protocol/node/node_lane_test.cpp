@@ -25,7 +25,8 @@ TEST(node_state_and_its_events_follow_a_pull_a_load_and_a_request)
 	const NodeEvent assigned{ "assigned", { { "shard", 1 }, { "was", -1 } } };
 	const NodeEvent pulls{ "pulled", { { "shard", 1 }, { "done", 0 }, { "of", 1 } } };
 	const NodeEvent pulled{ "pulled", { { "shard", 1 }, { "done", 1 }, { "of", 1 } } };
-	const NodeEvent storage{ "storage", { { "shards", std::vector<int32_t>{ 1 } } } };
+	const NodeEvent storage{ "storage",
+		{ { "shards", std::vector<int32_t>{ 1 } }, { "tables", std::vector<int32_t>{} } } };
 	const NodeEvent ready{ "ready", { { "shard", 1 } } };
 	const NodeEvent request_started{ "request_started", { { "requester", 5 }, { "request", 2 } } };
 
@@ -124,7 +125,7 @@ TEST(node_computes_the_first_request_in_order)
 	// a ended too: it computes nothing, and nothing of either is kept
 	fixture.last_node_message.request_reports = { ended_report(request_a) };
 	fixture.hear_last_node();
-	CHECK(!fixture.lane.request() && fixture.lane.run_number() == 0 && fixture.node.memory_bytes() == 0);
+	CHECK(!fixture.lane.request() && fixture.lane.run_number() == 0 && fixture.node.held_bytes().values() == 0);
 	CHECK(fixture.compute.ended_runs == (std::vector<uint32_t>{ 1, 2, 3 }));
 }
 
@@ -339,7 +340,7 @@ TEST(node_begins_no_step_while_its_storage_is_behind)
 		CHECK(fixture.compute.jobs.back().step == step);
 		fixture.compute_step();
 	};
-	const uint64_t before = fixture.node.memory_bytes();
+	const uint64_t before = fixture.node.held_bytes().values();
 	compute_step(0);
 	CHECK(fixture.compute.jobs.size() == 2 && !fixture.lane.is_blocked_by_storage() &&
 		fixture.node.logs().count_unwritten_steps() == 1);
@@ -347,7 +348,7 @@ TEST(node_begins_no_step_while_its_storage_is_behind)
 	CHECK(fixture.compute.jobs.size() == 2 && fixture.lane.is_blocked_by_storage());
 	CHECK(fixture.lane.record().kv_cache_step == 1 && fixture.node.logs().count_unwritten_steps() == 2);
 	CHECK(!fixture.lane.is_in_memory(stage_output_name(request_a, 0, 0)) &&
-		fixture.node.memory_bytes() >= before + 2 * 12);
+		fixture.node.held_bytes().values() >= before + 2 * 12);
 	for (int k = 0; k < 3; k++)
 		fixture.hear_last_node();
 	CHECK(fixture.compute.jobs.size() == 2);

@@ -398,6 +398,7 @@ NodeState Node::state() const
 	state.shard = node_record_.shard;
 	state.is_loaded = node_record_.is_loaded;
 	state.stored_shards.assign(hosted_shard_.stored_shards().begin(), hosted_shard_.stored_shards().end());
+	state.stored_tables.assign(hosted_shard_.stored_tables().begin(), hosted_shard_.stored_tables().end());
 	const auto &pulled = hosted_shard_.pull_progress();
 	if (pulled && pulled->object.kind == ValueKind::weights)
 		state.pull = NodeState::PullState{ .shard = pulled->object.shard(),
@@ -406,6 +407,8 @@ NodeState Node::state() const
 	state.request = lane_.request();
 	state.kv_cache_version = lane_.run() ? lane_.run()->kv_cache().version : 0;
 	state.lane_record = lane_.record();
+	if (lane_.run() && lane_.run()->kv_cache().step && lane_.run()->kv_cache().step->waiting_allreduce)
+		state.waiting_allreduce = *lane_.run()->kv_cache().step->waiting_allreduce;
 	return state;
 }
 
@@ -418,6 +421,9 @@ Node::Counts Node::counts() const
 	counts.pieces_left_in_flight = duplicate_counts.left_in_flight;
 	counts.duplicate_pieces_after_switch = duplicate_counts.after_switch;
 	counts.duplicate_pieces_from_search = duplicate_counts.from_search;
+	counts.step_piece_bytes_out = uplink_.sent_piece_bytes(Priority::step);
+	counts.background_piece_bytes_out = uplink_.sent_piece_bytes(Priority::background);
+	counts.extra_copy_piece_bytes_out = uplink_.sent_piece_bytes(Priority::extra_copy);
 	return counts;
 }
 
@@ -432,17 +438,50 @@ std::string Node::describe_waiting() const
 	return line;
 }
 
-uint64_t Node::memory_bytes() const
+Node::HeldBytes Node::held_bytes() const
 {
-	uint64_t total = request_headers_.memory_bytes() + local_values_.memory_bytes() + fetcher_.memory_bytes();
+	const auto arriving_bytes = [&](LocalPlace local_place) {
+		const FetchTable *const table = fetcher_.find_table(local_place);
+		return table ? table->memory_bytes() : 0;
+	};
+	HeldBytes held{ .run_values = arriving_bytes(LocalPlace::run),
+		.for_peers = local_values_.memory_bytes(),
+		.request_headers = request_headers_.memory_bytes() + arriving_bytes(LocalPlace::logs),
+		.arriving_ranges = arriving_bytes(LocalPlace::weights),
+		.uplink_queues = uplink_.waiting_bytes() };
 	if (lane_.run())
-		total += lane_.run()->values().total_bytes();
+		for (const auto &[name, value] : lane_.run()->values().all())
+			(value.reason == RunValues::RetainReason::step ? held.run_values : held.for_peers) +=
+				value.bytes().size();
 	// What the storage has not written yet, unless the run's memory shares its bytes.
 	for (const auto &[id, log] : logs_.all())
 		for (const auto &[name, bytes] : log.unwritten_values())
 			if (!lane_.run() || !lane_.run()->values().find(name))
-				total += bytes;
-	return total;
+				held.run_values += bytes;
+	if (const auto &pull = hosted_shard_.pull_progress())
+		held.unwritten_ranges = pull->writing_ranges.size() * env.config.range_bytes;
+	return held;
+}
+
+void Node::MostHeld::note(const HeldBytes &held)
+{
+	of_each.run_values = std::max(of_each.run_values, held.run_values);
+	of_each.for_peers = std::max(of_each.for_peers, held.for_peers);
+	of_each.request_headers = std::max(of_each.request_headers, held.request_headers);
+	of_each.arriving_ranges = std::max(of_each.arriving_ranges, held.arriving_ranges);
+	of_each.unwritten_ranges = std::max(of_each.unwritten_ranges, held.unwritten_ranges);
+	of_each.uplink_queues = std::max(of_each.uplink_queues, held.uplink_queues);
+	values_at_once = std::max(values_at_once, held.values());
+}
+
+Node::StoredBytes Node::stored_bytes() const
+{
+	StoredBytes stored;
+	for (const int32_t shard : hosted_shard_.stored_shards())
+		stored.weights += env.config.model.stages[(size_t)env.layout.stage(shard)].weights_bytes;
+	for (const int32_t stage : hosted_shard_.stored_tables())
+		stored.tables += env.config.model.stages[(size_t)stage].tables_bytes;
+	return stored;
 }
 
 }  // namespace protocol

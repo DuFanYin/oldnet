@@ -29,6 +29,7 @@
 #include "device/network.h"
 #include "planning/model_data.h"
 #include "planning/numbers.h"
+#include "planning/recovery_bound.h"
 #include "planning/sockets.h"
 #include "planning/speeds.h"
 #include "planning/stage.h"
@@ -122,7 +123,8 @@ struct Budget {
 	std::optional<uint64_t> graph_cap;  // the most bytes of kept graphs (none: no cap)
 	protocol::Settings settings;        // those that the run goes by (run_settings)
 	Conditions conditions;
-	Numbers numbers;  // the settings' numbers against the conditions (planning/numbers.h)
+	Numbers numbers;         // the settings' numbers against the conditions (planning/numbers.h)
+	RecoveryBound recovery;  // how long a recovery may take by this plan (plan_recovery_costs)
 	const NodeBudget &heaviest() const;
 	// "" if a group can run by this plan, else the first reason why not, with the kind of device it is about. The
 	// plan is refused if the layout is (layout_refusal), if the heaviest node exceeds a kind's memory, if the
@@ -137,6 +139,7 @@ struct Budget {
 	// - print_stage_bytes' lines;
 	// - "figures: name value name value ..": the numbers (Numbers::figures), and logs_token_bytes, the most bytes
 	//   that a token of a request takes in a node's logs;
+	// - "recovery: name value name value ..": how long a recovery may take (RecoveryBound), in seconds;
 	// - "refused: WHY", if the plan is refused.
 	void print(FILE *file) const;
 	// Prints a line per stage: "stage_bytes: stage G first LAYER last LAYER name value ..", each item in bytes.

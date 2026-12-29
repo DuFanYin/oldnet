@@ -25,8 +25,6 @@ TEST(options_say_which_argument_is_refused_and_why)
 		{ { "--set", "nonsense=1" },
 			"--set nonsense=1: not a setting=value of Settings (protocol/base/settings.h)" },
 		{ { "--core", "1,2" }, "--core 1,2: not in,out,instruction_ps (ns, ns, ps), 0 or more" },
-		{ { "--suite", "--events", "file" },
-			"--events is of one run: not of --suite or --random with more than one" },
 	};
 	for (const auto &[arguments, why] : refused) {
 		const std::expected<SimulateOptions, std::string> options = options_of(arguments);

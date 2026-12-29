@@ -28,10 +28,10 @@ TEST(settings_are_set_by_name)
 	CHECK(!set_setting(settings, "link_up_mbit", "20"));
 	CHECK(!set_setting(settings, "relay", "1"));
 	CHECK(!set_setting(settings, "no_such", "1"));
-	for (const char *name : { "tick_ms", "refresh_interval_ms", "gossip_interval_ms", "failure_timeout_ms",
-		     "one_way_delay_ms", "retry_interval_ms", "jitter_ms", "up_mbit", "down_mbit", "loss", "chunk_len",
-		     "n_ctx", "kept_asks", "allreduce_slices", "parity", "max_requesters", "required_writers",
-		     "range_kb", "verify" })
+	for (const char *name :
+		{ "tick_ms", "refresh_interval_ms", "gossip_interval_ms", "failure_timeout_ms", "one_way_delay_ms",
+			"max_jitter_ms", "up_mbit", "down_mbit", "loss", "chunk_len", "n_ctx", "kept_asks",
+			"allreduce_slices", "parity", "max_requesters", "required_writers", "range_kb", "verify" })
 		CHECK(set_setting(settings, name, "3"), name);
 	CHECK(settings.gossip_interval_ms == 3 && settings.down_mbit == 3 && settings.required_writers == 3 &&
 		settings.verify == 3);
@@ -46,21 +46,23 @@ TEST(settings_follow_from_the_network)
 	CHECK(network.one_way_delay_ms() == 24);
 	Settings wide_area;
 	set_from_network(wide_area, network);
-	CHECK(wide_area.retry_interval_ms == 2 * 24 + wide_area.tick_ms && wide_area.one_way_delay_ms == 24);
-	// A tick set afterwards is the tick alone: the delay that nodes assume stays the network's.
+	CHECK(retry_interval_ms(wide_area) == 2 * 24 + wide_area.tick_ms && wide_area.one_way_delay_ms == 24);
+	// A tick set afterwards is the tick alone: the delay that nodes assume stays the network's, and a value is
+	// asked for again a round trip and that tick after.
 	CHECK(set_setting(wide_area, "tick_ms", "5") &&
 		make_group_config(wide_area, {}).link.one_way_delay_ns == ms_to_ns(24) &&
-		wide_area.retry_interval_ms == 2 * 24 + 25);
+		retry_interval_ms(wide_area) == 2 * 24 + 5);
+	CHECK(!set_setting(wide_area, "retry_interval_ms", "100"));  // it follows from the two: not a setting
 	wide_area.tick_ms = 25;
 	CHECK(wide_area.up_mbit == 20);
-	CHECK(wide_area.jitter_ms == 4 && make_group_config(wide_area, {}).link.max_jitter_ns == ms_to_ns(4));
+	CHECK(wide_area.max_jitter_ms == 4 && make_group_config(wide_area, {}).link.max_jitter_ns == ms_to_ns(4));
 	CHECK(window_kb(wide_area) == 256);  // 20 Mbit/s for 96 ms: 240 KB
 
 	network.delay_ms = network.jitter_ms = 0;  // within one host: no delay, the smallest window
 	Settings one_host;
 	set_from_network(one_host, network);
-	CHECK(one_host.retry_interval_ms == one_host.tick_ms && one_host.one_way_delay_ms == 0 &&
-		one_host.jitter_ms == 0);
+	CHECK(retry_interval_ms(one_host) == one_host.tick_ms && one_host.one_way_delay_ms == 0 &&
+		one_host.max_jitter_ms == 0);
 	CHECK(window_kb(one_host) == 64);
 
 	network.up_mbit = 100;
@@ -104,8 +106,8 @@ TEST(settings_times_depend_on_the_link)
 	set_from_network(settings, device::NetworkSpec{});  // 20 Mbit/s up, 24 ms one way
 	const Link link = make_group_config(settings, {}).link;
 	const Timing timing = make_timing(settings);
-	CHECK(timing.retry_interval(link) == ms_to_ns(settings.retry_interval_ms));
-	CHECK(timing.unresponsive_after(link) == 4 * ms_to_ns(settings.retry_interval_ms));
+	CHECK(timing.retry_interval(link) == ms_to_ns(2 * 24 + settings.tick_ms) && retry_interval_ms(settings) == 73);
+	CHECK(timing.unresponsive_after(link) == 4 * ms_to_ns(73));
 	CHECK(timing.in_flight_time(link) == ms_to_ns(48));
 	CHECK(timing.window_bytes(link) == 256 * 1024);
 	CHECK(timing.transmit_time(link, 1000 - device::ip_udp_header_bytes) == 400000);  // 1000 bytes at 20 Mbit/s

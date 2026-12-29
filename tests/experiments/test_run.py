@@ -24,6 +24,7 @@ name = pathlib.Path(sys.argv[0]).name
 opt = dict(zip(sys.argv[1:], sys.argv[2:]))
 if name == "model-info":
     print("splits: 0\\nfigures: F_ms 100 T_ms 50 logs_token_bytes 1000\\nstage_bytes: running 1048576 peak 2097152")
+    print("recovery: detect_s 0.700 pull_s 2.000 max_pulls 1 load_s 1.000 token_s 0.200 chunk_s 0.400")
     sys.exit()
 if name == "model-check":
     pathlib.Path(opt["--gen"]).write_text("prompt 5 6\\n1\\n2\\n3\\n")
@@ -32,15 +33,15 @@ plan = dict(line.split(" ", 1) for line in pathlib.Path(opt["--plan"]).read_text
 def say(who, what):
     print(f"{{(time.monotonic_ns() - int(plan['log_t0'])) / 1e9:.3f}} {{who}} {{opt['--id']}}: {{what}}", flush=True)
 if name == "requester":
-    say("requester", "request seq=0")
+    say("requester", f"request requester={{opt['--id']}} tokens=3 prompt=2")
     for token in (1, 2, 3):
         time.sleep(0.2)
-        say("requester", f"token n={{token}}")
-    pathlib.Path(opt["--out"]).write_text("tokens 1 2 3\\n")
+        say("requester", f"token requester={{opt['--id']}} request=1 n={{token}} value={{token}}")
+    say("requester", f"done requester={{opt['--id']}} request=1 tokens=3")
     sys.exit()
 def counts(*_):
-    say("node", "counts protocol datagrams_in=4 datagrams_out=5 bytes_out=6 pieces_in=7 pieces_unused=0 "
-        "held_requests=0 held_kv_caches=0")
+    say("node", "counts protocol datagrams_in=4 datagrams_out=5 bytes_out=6 pieces_in=7 pieces_unused=0")
+    say("node", "counts held held_requests=0 held_kv_caches=0")
     say("node", "counts link out_bytes=6 out_udp=5 lost=0 lost_at_buffer=0")
     say("node", "counts steps {steps}")
 signal.signal(signal.SIGUSR1, counts)
@@ -48,8 +49,9 @@ say("node", "ready shard=0")
 while True:
     time.sleep(1)
 """
-STEPS = ("decode_step=2 decode_ns=4 decode_weights=1 decode_compute_ns=4 decode_wait_ns=0 decode_late_ns=0 "
-         "prompt_step=0 prompt_ns=0 prompt_compute_ns=0 prompt_late_ns=0")
+# as a node writes them (runtime/node/compute.cpp); these made-up nodes compute no step
+STEPS = ("decode_steps=0 decode_tokens=0 decode_compute_ns=0 decode_allreduce_ns=0 decode_late_ns=0 "
+         "prompt_steps=0 prompt_tokens=0 prompt_compute_ns=0 prompt_allreduce_ns=0 prompt_late_ns=0")
 
 
 class Course(unittest.TestCase):
@@ -81,17 +83,24 @@ class Course(unittest.TestCase):
                                                 "--fault", "kill:3@0.1")
         self.assertEqual((status, seen.crashed, seen.unanswered, seen.pending), (0, [], [], []))
         self.assertEqual(seen.started, [[0, 1], [1, 2], [2, 1], [3, 1]])
-        self.assertEqual([x["e"] for x in seen.events], ["run", "off", "off", "on", "end"])
+        self.assertEqual([x["e"] for x in seen.events], ["run", "expected", "bound", "off", "off", "on", "end"])
+        self.assertEqual((seen.events[0]["stops"], seen.events[2]["max_pulls"]), (0, 1))
         self.assertEqual(seen.left["held"], [])
-        self.assertIn("request 1 (2 prompt tokens", said)
+        self.assertIn("request 1 (2 prompt tokens, ", said)
+        self.assertIn("): same; first token after ", said)
+        self.assertNotIn("the record's verdict", said)      # every rule ok
         self.assertIn("PASS: ", said.splitlines()[-1])
-        self.assertEqual({"counts.tsv", "plan.txt", "seen.json", "node3.log", "requester0.out", "budget.txt"}
+        self.assertEqual({"counts.tsv", "plan.txt", "seen.json", "node3.log", "requester0.log", "budget.txt"}
                          - set(files), set())
+        self.assertNotIn("requester0.out", files)
 
     def test_a_fault_too_late(self):
         """the requests end before a fault: the run did not test what it was asked to"""
         status, seen, _, said = self.run_of("--fault", "kill:1@60")
         self.assertEqual((status, seen.pending), (1, [[60.0, "kill", 1]]))
+        self.assertEqual([x["kind"] for x in seen.events if x["e"] == "problem"], ["pending"])
+        self.assertEqual([x["e"] for x in seen.events][-2:], ["problem", "end"])
+        self.assertIn("the record's verdict, problems: broken: pending: 1 fault(s) never happened", said)
         self.assertIn("faults that never happened (the requests ended first): kill:1@60", said)
 
     def test_emulated(self):

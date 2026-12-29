@@ -26,8 +26,8 @@ target_link_libraries(model-tests PRIVATE model)
 add_test(NAME model-tests COMMAND model-tests)
 
 # planning-tests: the planning on made-up data, no model: the data as a file, what a layout's layers cost a node, their
-# division, a layout's budget, the ranges of the numbers chosen, how long a step takes
-add_executable(planning-tests main.cpp planning/model_data_test.cpp planning/stage_test.cpp planning/budget_test.cpp planning/numbers_test.cpp planning/step_time_test.cpp)
+# division, a layout's budget, the ranges of the numbers chosen, how long a step takes, how long a recovery may take
+add_executable(planning-tests main.cpp planning/model_data_test.cpp planning/stage_test.cpp planning/budget_test.cpp planning/numbers_test.cpp planning/step_time_test.cpp planning/recovery_bound_test.cpp)
 target_link_libraries(planning-tests PRIVATE planning)
 add_test(NAME planning-tests COMMAND planning-tests)
 
@@ -37,7 +37,7 @@ add_executable(runtime-tests main.cpp runtime/node/allreduce_wait_test.cpp runti
                runtime/emulated/core_test.cpp runtime/emulated/network_test.cpp runtime/emulated/device_cache_test.cpp runtime/emulated/host_costs_test.cpp
                runtime/emulated/host_meter_test.cpp runtime/emulated/measure_costs_test.cpp runtime/emulated/compute_device_test.cpp runtime/emulated/charged_steps_test.cpp
                runtime/emulated/device_test.cpp
-               runtime/run_plan_test.cpp runtime/options_test.cpp runtime/loop_test.cpp runtime/udp_socket_test.cpp runtime/udp_network_test.cpp runtime/requester/number_test.cpp runtime/requester/token_files_test.cpp common/line_test.cpp device/core_test.cpp
+               runtime/run_plan_test.cpp runtime/options_test.cpp runtime/log_test.cpp runtime/loop_test.cpp runtime/udp_socket_test.cpp runtime/udp_network_test.cpp runtime/requester/number_test.cpp runtime/requester/token_files_test.cpp common/line_test.cpp device/core_test.cpp
                device/clock_test.cpp device/storage_test.cpp device/kinds_test.cpp device/device_lines_test.cpp)
 target_link_libraries(runtime-tests PRIVATE emulated)
 add_test(NAME runtime-tests COMMAND runtime-tests)

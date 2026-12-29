@@ -115,13 +115,12 @@ class Memory(unittest.TestCase):
 
 class Requesters(unittest.TestCase):
     def test_summary_of(self):
-        """a requester's out file has its tokens; when it started to ask and when each came are its events"""
+        """a requester's events are when it started to ask, and each token as it came"""
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "requester0.out").write_text("tokens 5 6 7 8\n")
             (d / "requester0.log").write_text(
                 "\n".join([line.write(10.0, "requester 4", "request", requester=4, tokens=4, prompt=7),
-                           *(line.write(t, "requester 4", "token", requester=4, request=1, n=n)
+                           *(line.write(t, "requester 4", "token", requester=4, request=1, n=n, value=n + 4)
                              for n, t in enumerate((10.1, 10.2, 10.5, 10.6), 1)),
                            line.write(10.6, "requester 4", "done", requester=4, request=1, tokens=4),
                            "    11.000 requester 4: the nodes know of a later request of requester 4"]) + "\n")

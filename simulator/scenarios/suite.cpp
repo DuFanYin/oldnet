@@ -611,9 +611,9 @@ static bool run_scenario(const SimulateOptions &base, const Scenario &scenario, 
 		std::println("      timed: {}", describe_deadlines(deadlines));
 	std::println("      predicted: {}", scenario.description);
 	for (const SeedRun &run : runs)
-		for (const std::string &problem : run.result.problems)
-			std::println(
-				"      PROBLEM{}: {}", is_one_seed ? "" : std::format(", seed {}", run.seed), problem);
+		for (const Problem &problem : run.result.problems)
+			std::println("      PROBLEM{}: {}", is_one_seed ? "" : std::format(", seed {}", run.seed),
+				problem.text);
 	return std::all_of(runs.begin(), runs.end(), [](const SeedRun &run) { return run.missed_predictions.empty(); });
 }
 
@@ -624,14 +624,14 @@ static bool run_broken_scenario(
 	const SimulateOptions options = options_of(base, scenario.args);
 	const RunResult result = run(options, options.seed);
 	settings.print_new(result);
-	const std::vector<std::string> &problems = result.problems;
+	const std::vector<Problem> &problems = result.problems;
 	const bool is_reported = std::any_of(problems.begin(), problems.end(),
-		[&](const std::string &problem) { return problem.contains(scenario.expected_problem); });
+		[&](const Problem &problem) { return problem.text.contains(scenario.expected_problem); });
 	std::println("{:<62} {}", scenario.name, is_reported ? "reported" : "MISSED: not reported");
 	std::println("      predicted: {} (a problem with \"{}\")", scenario.description, scenario.expected_problem);
 	constexpr size_t max_printed_problems = 3;
 	for (size_t i = 0; i < std::min(max_printed_problems, problems.size()); i++)
-		std::println("      PROBLEM: {}", problems[i]);
+		std::println("      PROBLEM: {}", problems[i].text);
 	return is_reported;
 }
 

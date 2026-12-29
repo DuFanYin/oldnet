@@ -65,13 +65,14 @@ MAY = {
     # the simulator, a directory a part, each on those below it: virtual time and the run's record, whose events are
     # lines as a device's process writes them (base, on common/line.h); the made-up model (model), its times by the
     # devices, and the network (network), neither on the other; a node (node); the cluster and its faults (cluster);
-    # the oracle; a run built, run and reported (run), which alone takes the planning; what is run (scenarios)
+    # the oracle, which takes of the planning only how long a recovery may take; a run built, run and reported (run),
+    # which takes the planning; what is run (scenarios)
     "simulator/base": ("common/line", "common/hash"),
     "simulator/model": ("device/devices", "simulator/base") + PROTOCOL[:3],
     "simulator/network": ("device/network", "simulator/base") + PROTOCOL[:1],
     "simulator/node": ("device",) + SIMULATOR[:3] + PROTOCOL,
     "simulator/cluster": ("device",) + SIMULATOR[:4] + PROTOCOL,
-    "simulator/oracle": ("device",) + SIMULATOR[:5] + PROTOCOL,
+    "simulator/oracle": ("device",) + SIMULATOR[:5] + PROTOCOL + ("planning/recovery_bound",),
     "simulator/run": ("device",) + SIMULATOR[:6] + PROTOCOL + PLANNING,
     "simulator/scenarios": ("device",) + SIMULATOR[:7] + PROTOCOL + PLANNING,
     # the program, on what it runs
@@ -120,7 +121,8 @@ ORDER = {
     "runtime/emulated": ("shared_core", "core", "network", "device_cache", "host_costs", "host_meter", "measure_costs",
                          "compute_device", "device"),
     # the planning, and its program that prints a plan (main)
-    "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "step_time", "budget", "main"),
+    "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "step_time", "recovery_bound", "budget",
+                 "main"),
     "simulator/base": ("rng", "number", "event_queue", "record"),
     "simulator/model": ("fake_model", "fake_values", "model_on_layout", "reference"),
     "simulator/network": ("network",),
@@ -160,8 +162,9 @@ PYTHON_MAY = {
     # the experiments: where their files are; then what is run, and what is made of it
     "experiments": ("common",),
     "experiments/llama": ("common", *EMULATOR, "experiments"),
-    "experiments/run": ("common", *EMULATOR, "experiments", "experiments/llama"),
-    "experiments/playback": ("common", "experiments"),
+    "experiments/record": ("common", "experiments"),
+    "experiments/run": ("common", *EMULATOR, "experiments", "experiments/llama", "experiments/record"),
+    "experiments/playback": ("common", "experiments", "experiments/record"),
     # (of the emulator, whose network and host one draws, and whose checks' outputs others do; of the mathematical
     # model, whose survival odds one draws)
     "experiments/figures": ("common", "emulator/host", "emulator/cluster", "emulator/validate", "experiments",

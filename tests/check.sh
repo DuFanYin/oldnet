@@ -364,22 +364,16 @@ if [ $local -eq 1 ]; then
 		uv run -m experiments.run --bin "$PWD/$O/mutant-sums/bin" --stages 2 --shards-per-stage 2 --prompt p0 --n-gen 32 \
 			> "$O/local-wrong.out" 2>&1
 		rc=$?
-		# its requester's tokens against the reference's, of the run's directory (the first word of what it wrote is no
-		# token): as many as there are, one of them another's
+		# its requester's tokens against what the run said they were to be, by the run's own record
 		dir=$(sed -n 's/^FAIL: \([^ ]*\).*/\1/p' "$O/local-wrong.out" | head -1)
-		if [ $rc -eq 0 ] || [ -z "$dir" ] || [ ! -s "$dir/requester0.out" ] || [ ! -s "$dir/reference0.txt" ]; then
+		if [ $rc -eq 0 ] || [ -z "$dir" ] || [ ! -s "$dir/requester0.log" ]; then
 			say local-wrong FAIL "not a run with an answer of its own (exit $rc, $O/local-wrong.out)"
 		else
-			read -r -a got < <(tr '\n' ' ' < "$dir/requester0.out") || true
-			read -r -a want < <(tr '\n' ' ' < "$dir/reference0.txt") || true
-			first=
-			for ((i = 0; i < ${#want[@]} && i + 1 < ${#got[@]}; i++)); do
-				[ "${got[i + 1]}" = "${want[i]}" ] || { first=$i; break; }
-			done
-			if [ -n "$first" ]; then
-				say local-wrong PASS "broken sums caught: the answer differs from the reference's token $first on"
+			answers=$(uv run -m experiments.record.verdict "$dir" | grep -E '^  answers ')
+			if [[ $answers == *" broken "* ]]; then
+				say local-wrong PASS "broken sums caught: $(sed -E 's/^ *answers +broken +[0-9]+ +//' <<< "$answers")"
 			else
-				say local-wrong FAIL "broken sums not caught: no token is another ($dir)"
+				say local-wrong FAIL "broken sums not caught: no token is another ($dir: ${answers:-no verdict})"
 			fi
 		fi
 	fi

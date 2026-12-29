@@ -281,18 +281,18 @@
 
   // the one state the request is in, beside the ring: a lamp, its word, and what goes with it
   function drawLamp() {
-    const lamp = $('#lamp'), is = c.done ? 'answered' : c.hitAt >= 0 ? 'recovering' : 'answering';
+    const since = c.recovery().since, lamp = $('#lamp'), is = c.done ? 'answered' : since >= 0 ? 'recovering' : 'answering';
     lamp.hidden = !c.requested;
     lamp.className = is;
     text('#lamp b', is.toUpperCase());
     text('#lamp span', is === 'answered' ? `in ${seconds(c.doneAt - c.requestedAt)}`
-      : is === 'recovering' ? `for ${seconds(c.t - c.hitAt)}` : `token ${of2(c.tokens + 1, p.total)}`);
+      : is === 'recovering' ? `for ${seconds(c.t - since)}` : `token ${of2(c.tokens + 1, p.total)}`);
   }
 
   // the same moment in numbers, in the right column
   function drawState() {
     drawLamp();
-    const since = !c.done && c.tokens ? c.t - c.tokenAt : 0, stands = c.stands(), {now, spent} = c.parts();
+    const since = !c.done && c.tokens ? c.t - c.tokenAt : 0, stands = c.stands(), {now, spent} = c.recovery();
     text('#c-tokens', of2(c.tokens, p.total));
     text('#c-pause', since ? seconds(since) : '–');
     text('#c-longest', c.tokens > 1 ? seconds(Math.max(c.longest, since)) : '–');

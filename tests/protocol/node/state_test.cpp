@@ -64,7 +64,7 @@ TEST(state_gives_the_shard_and_the_storage_when_a_process_starts)
 	NodeState state;
 	state.shard = 3;
 	state.stored_shards = { 3, 7 };
-	CHECK(events_text(NodeState{}, state) == "assigned shard=3 was=-1; storage shards=3,7");
+	CHECK(events_text(NodeState{}, state) == "assigned shard=3 was=-1; storage shards=3,7 tables=");
 	// with an empty storage there is no storage event, only the pull
 	state.stored_shards.clear();
 	state.pull = NodeState::PullState{ 3, 0, 40 };
@@ -112,7 +112,7 @@ TEST(state_gives_an_event_for_each_tenth_of_a_pull)
 	after.stored_shards = { 3, 7 };
 	after.pull = NodeState::PullState{ 9, 0, 40 };
 	CHECK(events_text(before, after) ==
-		"pulled shard=3 done=40 of=40; storage shards=3,7; pulled shard=9 done=0 of=40");
+		"pulled shard=3 done=40 of=40; storage shards=3,7 tables=; pulled shard=9 done=0 of=40");
 	// a pull given up for another is not reported as done
 	before = after;
 	after.pull = NodeState::PullState{ 5, 0, 40 };
@@ -123,7 +123,11 @@ TEST(state_gives_an_event_for_each_tenth_of_a_pull)
 	// the storage holds one shard fewer: a load found it missing
 	before = after;
 	after.stored_shards = { 3 };
-	CHECK(events_text(before, after) == "storage shards=3");
+	CHECK(events_text(before, after) == "storage shards=3 tables=");
+	// a stage's tables came: the event says all that the storage holds
+	before = after;
+	after.stored_tables = { 0 };
+	CHECK(events_text(before, after) == "storage shards=3 tables=0");
 }
 
 TEST(state_gives_an_event_for_each_request_and_step)
@@ -152,6 +156,43 @@ TEST(state_gives_an_event_for_each_request_and_step)
 	before.lane_record = {};
 	CHECK(events_text(before, after) ==
 		"request_started requester=20 request=2; step_done step=4; step_started step=5");
+}
+
+TEST(state_gives_an_event_when_the_step_waits_at_an_allreduce_and_when_it_has_the_sum)
+{
+	NodeState before = computing_state(), after = before;
+	after.waiting_allreduce = handoff_allreduce;
+	CHECK(events_text(before, after) == "allreduce_started step=5 allreduce=254");
+	CHECK(events_text(after, after) == "");
+	// it has the sum; later it waits at the next
+	CHECK(events_text(after, before) == "allreduce_done step=5 allreduce=254");
+	after.waiting_allreduce = 0;
+	CHECK(events_text(before, after) == "allreduce_started step=5 allreduce=0");
+	// the sum came and the step gave its next partial sum within one input
+	before = after;
+	after.waiting_allreduce = 1;
+	CHECK(events_text(before, after) == "allreduce_done step=5 allreduce=0; allreduce_started step=5 allreduce=1");
+	// a step that begins waiting: the one before is done first
+	before = computing_state();
+	after = before;
+	after.lane_record.kv_cache_step = 5;
+	after.lane_record.computing_step = 6;
+	after.waiting_allreduce = handoff_allreduce;
+	CHECK(events_text(before, after) == "step_done step=5; step_started step=6; allreduce_started step=6 allreduce=254");
+	// a wait that its step took with it says nothing: the step ended, or its KV cache was dropped
+	before = computing_state();
+	before.waiting_allreduce = 2;
+	after = before;
+	after.lane_record.kv_cache_step = 5;
+	after.lane_record.computing_step = no_step;
+	after.waiting_allreduce = NodeState::no_allreduce;
+	CHECK(events_text(before, after) == "step_done step=5");
+	after = before;
+	after.kv_cache_version = 7;
+	after.lane_record.kv_cache_step = before_first_step;
+	after.lane_record.computing_step = 0;
+	after.waiting_allreduce = handoff_allreduce;
+	CHECK(events_text(before, after) == "dropped cache=4; step_started step=0; allreduce_started step=0 allreduce=254");
 }
 
 // If the KV cache is dropped and the step begins again within one input, the lane record looks the same as before. Only

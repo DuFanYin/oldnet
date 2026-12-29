@@ -1,4 +1,6 @@
-// --account: where the time of each step goes, and what each endpoint sent.
+// --account: what each endpoint sent, by the kind of value and by whether the sender is the receiver's counterpart, which
+// only whoever sees every datagram and where every node is can tell. (Where the time of a step goes is in the run's
+// events: experiments/record.)
 #pragma once
 #include <array>
 #include <cstdint>
@@ -91,7 +93,6 @@ private:
 	void print_busiest_nodes(const SimulatedCluster &cluster) const;
 	void print_node(const SimulatedCluster &cluster, int node) const;
 
-	SimulatedStepTimes step_times_;
 	std::vector<EndpointTraffic> by_endpoint_;
 	std::map<std::pair<int, int>, uint64_t> bytes_between_;  // by (sender, receiver)
 	uint64_t unread_ = 0;                                    // datagrams that could not be decoded

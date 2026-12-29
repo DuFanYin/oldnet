@@ -126,6 +126,14 @@ struct SimulatedDevice {
 	uint64_t core_charged_ns = 0, core_wait_count = 0, core_wait_ns = 0, max_core_wait_ns = 0;
 	uint64_t storage_wait_ns = 0;  // how long its storage's jobs waited for one another
 
+	// ---- counted of its process alone (SimulatedNode::start begins them)
+
+	struct OfProcess {
+		protocol::Node::MostHeld most_held;  // at the end of each tick, while the run's events are read
+		uint64_t max_core_wait_ns = 0;
+	};
+	OfProcess of_process;
+
 	// ---- its events from the queue
 
 	void on_callback(uint64_t at_power_epoch, uint32_t slot);

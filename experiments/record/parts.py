@@ -1,0 +1,112 @@
+"""How fast the recoveries of a batch of simulated runs went: each part of one over the time it was due to take, over
+all the runs, a line a part.
+
+  uv run -m experiments.record.parts <dir> [<base dir>]      of every *.events in <dir>; beside another batch's
+
+  replaced .. core-recovery   the parts that the simulator's oracle times (the run's `part` events; simulator/oracle/
+                              recovery_part.h: a run with one too slow has a problem): what it took over what it was
+                              due to take by who used which link, storage and core
+  copies                      a run's pieces that came once more from a node an ask had gone from, over what such
+                              nodes still had to send and the datagrams the network gave twice. Said only: nothing
+                              keeps it below 1
+  stalled                     each time a request stood still in a recovery, as the record tells it (experiments/
+                              record/recoveries.py), over the most that the run's `bound` gives it: what the rule
+                              `recoveries` holds to 1 (experiments/record/verdict.py)
+
+Of each: how many, the median, nine in ten, the most, and where the most was."""
+import argparse
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+from experiments import record
+from experiments.record.recoveries import recoveries
+from experiments.record.verdict import stalls_timed
+
+TIMED = ("replaced", "pulled", "loaded", "caught-up", "resumed", "steady", "refilled", "core-steady", "core-recovery")
+ROWS = (*TIMED, "copies", "stalled")
+
+
+def copies_of(run):
+    """the run's ratio of `copies`, as its requests were over (None: it does not say)"""
+    last = {}       # by process: its last counts of the protocol by then
+    process = {}    # by node: how many of its processes started
+    for x in run.lines:
+        if not x.speaker.startswith("node "):
+            continue
+        if x.kind == "start":
+            process[x.number] = process.get(x.number, 0) + 1
+        elif x.kind == "counts protocol" and x.time <= run.ended:
+            last[x.number, process.get(x.number, 0)] = x.values
+    if not last or "duplicated" not in run.end:
+        return None
+    again = sum(values.get("duplicate_pieces_after_switch", 0) for values in last.values())
+    may = sum(values.get("pieces_left_in_flight", 0) for values in last.values()) + run.end["duplicated"]
+    return again / max(may, 1)
+
+
+def ratios_of(run):
+    """[(row, ratio, when)] of one run"""
+    found = [(values["name"], values["took_s"] / values["due_s"], time)
+             for time, values in run.parts if values["due_s"] > 0]
+    copies = copies_of(run)
+    if copies is not None:
+        found.append(("copies", copies, run.ended))
+    if run.bound:
+        found += [("stalled", took / limit, stall.since)
+                  for _, stall, took, limit in stalls_timed(run, recoveries(run))]
+    return found
+
+
+def ratios_in(path):
+    """[(row, ratio, when, the file's name, the run's seed)] of every run in one file"""
+    return [(row, ratio, when, Path(path).stem, run.run.get("seed", ""))
+            for run in record.runs_of(path) for row, ratio, when in ratios_of(run)]
+
+
+def table_of(directory, workers):
+    """{row: [(ratio, when, file, seed)], from the least}, of every *.events in the directory"""
+    files = sorted(Path(directory).glob("*.events"))
+    table = {row: [] for row in ROWS}
+    with ProcessPoolExecutor(workers) as pool:
+        for found in pool.map(ratios_in, files):
+            for row, *rest in found:
+                table.setdefault(row, []).append(tuple(rest))
+    return {row: sorted(found) for row, found in table.items()}
+
+
+def numbers(found):
+    """how many, the median, nine in ten, the most"""
+    n = len(found)
+    if not n:
+        return f"{0:6d} {'-':>7} {'-':>7} {'-':>7}"
+    return f"{n:6d} {found[(n + 1) // 2 - 1][0]:7.3f} {found[(9 * n + 9) // 10 - 1][0]:7.3f} {found[-1][0]:7.3f}"
+
+
+def lines_of(table, base=None):
+    head = f"{'times due':<13} {'runs':>6} {'median':>7} {'9 in 10':>7} {'most':>7}"
+    if base is not None:
+        head += f"   the base: {'runs':>6} {'median':>7} {'9 in 10':>7} {'most':>7}"
+    yield head + "   the most"
+    for row in table:
+        found = table[row]
+        said = f"{row:<13} {numbers(found)}"
+        if base is not None:
+            said += f"             {numbers(base.get(row, []))}"
+        yield said + (f"   at {found[-1][1]:.3f} s of {found[-1][2]}, seed {found[-1][3]}" if found else "   ")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("directory", help="a batch's: every *.events in it is read")
+    parser.add_argument("base", nargs="?", help="another batch's directory, whose numbers go beside")
+    parser.add_argument("-P", type=int, default=6, help="how many files are read at once")
+    args = parser.parse_args()
+    base = table_of(args.base, args.P) if args.base else None
+    for said in lines_of(table_of(args.directory, args.P), base):
+        print(said)
+    sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

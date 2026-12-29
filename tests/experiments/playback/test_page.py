@@ -9,8 +9,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from experiments import BUILD, ROOT, playback
+from experiments import BUILD, ROOT, playback, record
 from experiments.playback import timeline
+from experiments.record import verdict
 
 # nodes destroyed, one restarted, one stopped for a while, a cut: every kind of thing done to a run
 RUN = ("--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --n-gen 12 --fault kill:4@10 "
@@ -23,9 +24,10 @@ class Page(unittest.TestCase):
             events, made = Path(d) / "run.events", Path(d) / "run.timeline"
             sim = subprocess.run([BUILD / "simulate", *RUN.split(), "--events", events], capture_output=True, text=True)
             self.assertEqual(sim.returncode, 0, sim.stdout[-2000:] + sim.stderr[-2000:])
-            lines = timeline.lines_of([events])
-            self.assertEqual(timeline.steps_differ(lines)[1], [])
-            run, of_run = timeline.timeline_of(lines)
+            read = record.read(events)
+            self.assertTrue(verdict.passed(read), verdict.verdict(read))
+            run, of_run = timeline.timeline_of(read.lines)
+            self.assertEqual(len(run["recoveries"]), 1)     # of the shard whose two nodes are killed
             self.assertEqual(run["scene"], {"name": "faults"})
             for kind in ("off", "on", "stop", "cont", "cut", "heal", "start", "step_started", "core", "step_done",
                          "storage", "token"):

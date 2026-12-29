@@ -75,8 +75,6 @@ struct SimulateOptions {
 
 	// ---- what is printed of the run
 	bool verbose = false;
-	// With --verbose, the moments that a fault can be aimed at (cluster/moments.h), and whom each fault strikes.
-	bool moments = false;
 	bool account = false;  // account.h
 	// --account-node N FROM TO: with --account, node N's datagrams between second FROM and second TO.
 	int account_node = protocol::no_node;
@@ -84,8 +82,7 @@ struct SimulateOptions {
 	double account_to = 0;
 	bool roster_convergence = false;  // roster_convergence.h
 	bool liveness_ages = false;       // liveness_ages.h
-	std::string events;               // the file for the run's events (base/record.h); for a single run only
-	std::string pace;                 // the file for the parts of each recovery (append_pace_lines, report.h)
+	std::string events;               // the file for the events of the runs (base/record.h), one run after another
 	// The protocol's own work is counted and printed. If it takes more than this percentage of a device's core on
 	// average, that is a problem (0: only printed; below 0: not counted).
 	double protocol_cost = -1;

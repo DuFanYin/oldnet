@@ -41,6 +41,8 @@ struct FakeStorage : protocol::NodeStorage {
 	std::map<protocol::LogId, std::map<protocol::ValueName, UnwrittenValue>> unwritten_logs;
 	protocol::RequestMarks marks;   // the written ones
 	uint64_t lost_log_version = 0;  // one more whenever logged values are lost or dropped
+	// The bytes of the logs' values that it holds: those written, and those dropped that it has yet to delete.
+	uint64_t log_bytes() const;
 	// nullptr: none, or the process has dropped the log.
 	Bytes written_value(const protocol::LogId &id, const protocol::ValueName &name) const;
 	// A value that is still being written, too.

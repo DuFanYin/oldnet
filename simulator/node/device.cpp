@@ -185,6 +185,7 @@ void SimulatedDevice::on_core_turn(uint64_t at_power_epoch)
 		core_wait_count++;
 		core_wait_ns += waited;
 		max_core_wait_ns = std::max(max_core_wait_ns, waited);
+		of_process.max_core_wait_ns = std::max(of_process.max_core_wait_ns, waited);
 		handle_input(std::move(input));
 	}
 	schedule_core_turn();
@@ -218,8 +219,13 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 	case WorkMeter::Input::tick: {
 		charge_instructions(work);
 		env.record.mix_into_hash(0x7c ^ (uint64_t)id);
-		WorkMeter::ProtocolSection section(meter, input.kind);
-		node->input(local_time(), WakeupInput::tick);
+		{
+			WorkMeter::ProtocolSection section(meter, input.kind);
+			node->input(local_time(), WakeupInput::tick);
+		}
+		// After the section: looking at the node is not the protocol's work.
+		if (env.record.has_reader())
+			of_process.most_held.note(node->held_bytes());
 		break;
 	}
 	case WorkMeter::Input::answer:

@@ -78,7 +78,6 @@ struct SimulationEnvironment {
 		return found != numbers_in_run.end() ? found->second : 0;
 	}
 	const device::ThreadCounters *counters = nullptr;  // for the protocol's own work (null: not measured)
-	SimulatedStepTimes *step_times = nullptr;          // receives the times of each step (null: not kept)
 
 	RunRecord record{ queue };
 	LogValuePool log_value_pool;

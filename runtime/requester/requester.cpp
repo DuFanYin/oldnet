@@ -1,10 +1,9 @@
-// requester --plan <file> --id <n >= N> --ip <ip> --port <p> --prompt <file> --n-gen <k> --out <file> [--timeout <s>]
+// requester --plan <file> --id <n >= N> --ip <ip> --port <p> --prompt <file> --n-gen <k> [--timeout <s>]
 //
 // One request of a run: the protocol's requester (protocol/requester/requester.h) on a network (udp_network.h), at UDP
 // address ip:port. It ends when it has the k tokens and enough nodes have written that it has them, or three failure
-// timeouts after it has them. It then writes what it has to <out>:
-//   tokens <id>...
-// It logs an event as it starts to ask, as each token comes, and as it has them all.
+// timeouts after it has them. It logs an event as it starts to ask, as each token comes, with the token, and as it
+// has them all: its answer is these events, and it writes no other file.
 //
 // The numbers that earlier processes of this requester used are taken to be below the clock's (number.h).
 //
@@ -44,17 +43,16 @@ namespace {
 // The program. Returns its exit status.
 int run_requester(int argc, char **argv)
 {
-	const Options options(
-		argc, argv, { "--plan", "--id", "--ip", "--port", "--prompt", "--n-gen", "--out", "--timeout" });
+	const Options options(argc, argv, { "--plan", "--id", "--ip", "--port", "--prompt", "--n-gen", "--timeout" });
 	const std::string plan_path = options.text("--plan"), ip = options.text("--ip");
-	const std::string prompt_path = options.text("--prompt"), out_path = options.text("--out");
+	const std::string prompt_path = options.text("--prompt");
 	const int id = options.number("--id", -1), port = options.number("--port", 0);
 	const int n_gen = options.number("--n-gen", 0);
 	const double timeout_s = options.number("--timeout", 600.0);
-	if (plan_path.empty() || ip.empty() || prompt_path.empty() || out_path.empty() || port <= 0 || n_gen <= 0)
+	if (plan_path.empty() || ip.empty() || prompt_path.empty() || port <= 0 || n_gen <= 0)
 		throw std::invalid_argument(
 			"usage: requester --plan <file> --id <n> --ip <ip> --port <p> --prompt <file> "
-			"--n-gen <k> --out <file> [--timeout <s>]");
+			"--n-gen <k> [--timeout <s>]");
 	set_up_signals();
 	const RunPlan plan = read_plan(plan_path);
 	if (!plan.layout.is_requester(id))
@@ -80,8 +78,8 @@ int run_requester(int argc, char **argv)
 	Requester requester(plan.layout, plan.shape, plan.settings, network, id, prompt, n_gen);
 	if (plan.settings.kept_asks)
 		requester.set_producer_forecast(will_produce_token);
-	// An event as each token comes: token (requester, request, n), its n-th of that request. With the last comes
-	// one more: done (requester, request, tokens).
+	// An event as each token comes: token (requester, request, n, value), its n-th of that request. With the last
+	// comes one more: done (requester, request, tokens).
 	network.start([&requester, id, n_gen](int sender, std::vector<char> &&bytes) {
 		const size_t before = requester.tokens().tokens.size();
 		requester.receive_datagram(device_ns(), sender, std::move(bytes));
@@ -91,6 +89,7 @@ int run_requester(int argc, char **argv)
 					.put("requester", id)
 					.put("request", requester.request_id.number)
 					.put("n", n)
+					.put("value", requester.tokens().tokens[n - 1])
 					.str());
 		if (before < (size_t)n_gen && after >= (size_t)n_gen)
 			log_own(common::Line("done")
@@ -102,7 +101,8 @@ int run_requester(int argc, char **argv)
 	const uint32_t last_used_number = number_by_clock();
 	const uint64_t started_at = device_ns();
 	requester.start(started_at, last_used_number);
-	// An event: it starts to ask its request, for so many tokens, with a prompt of so many.
+	// An event: it starts to ask its request, for so many tokens, with a prompt of so many. (The request has no
+	// number yet: the requester takes one above those the nodes tell it were used.)
 	log_own(common::Line("request").put("requester", id).put("tokens", n_gen).put("prompt", prompt.size()).str());
 	int exit_code = 0;
 	loop.on_signal([&](int signal) {
@@ -131,7 +131,6 @@ int run_requester(int argc, char **argv)
 	});
 	release_signals();
 	log_own(network.counts_line());
-	write_tokens(out_path, requester.tokens().tokens);
 	return exit_code;
 }
 

@@ -437,6 +437,16 @@ void DiskStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 
 // ---- the requests' logs
 
+uint64_t DiskStorage::log_bytes() const
+{
+	const std::lock_guard<std::mutex> lock(logs_mutex_);
+	uint64_t bytes = 0;
+	for (const auto &[id, values] : log_index_)
+		for (const auto &[name, extent] : values)
+			bytes += extent.bytes;
+	return bytes;
+}
+
 // Where a value that was written is. Nothing if it was not, or if its log was dropped. Under logs_mutex_.
 std::optional<DiskStorage::Extent> DiskStorage::find_extent(const LogId &log, const ValueName &name) const
 {

@@ -36,15 +36,13 @@ struct Settings {
 	// old, or live nodes count as failed. So a layout that needs more than the default gets more, unless a value is
 	// set (planning::run_settings).
 	double failure_timeout_ms = 4000;
-	// The one-way delay, the retry interval, the jitter and the link rates follow from the network
-	// (set_from_network). A value still missing after the retry interval is asked for again.
+	// The one-way delay, the jitter and the link rates follow from the network (set_from_network).
 	double one_way_delay_ms = 24;  // the longest that nodes assume, jitter included
-	double retry_interval_ms = 73;
-	double jitter_ms = 4;    // the most by which one datagram's delay exceeds another's
-	double up_mbit = 20;     // uplink rate, Mbit/s
-	double down_mbit = 100;  // downlink rate, Mbit/s
-	int chunk_len = 8;       // tokens per prompt chunk
-	int n_ctx = 2048;        // positions in a node's KV cache; a longer request is refused
+	double max_jitter_ms = 4;      // the most by which one datagram's delay exceeds another's
+	double up_mbit = 20;           // uplink rate, Mbit/s
+	double down_mbit = 100;        // downlink rate, Mbit/s
+	int chunk_len = 8;             // tokens per prompt chunk
+	int n_ctx = 2048;              // positions in a node's KV cache; a longer request is refused
 	// 1: the node that will produce a value keeps the ask and sends the value once it has it. 0: every ask goes to
 	// a node that may hold the value already, and is repeated every retry interval.
 	int kept_asks = 1;
@@ -230,6 +228,8 @@ struct Timing {
 GroupConfig make_group_config(const Settings &settings, const ModelShape &model);
 Optimizations make_optimizations(const Settings &settings);
 Timing make_timing(const Settings &settings);
+// ms: Timing::retry_interval with these settings, over the link they give every node
+double retry_interval_ms(const Settings &settings);
 // Also sets step_uplink_time, for P shards per stage and steps of the settings' chunk_len tokens.
 Timing make_timing(const Settings &settings, int P, const GroupConfig &group_config);
 

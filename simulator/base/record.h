@@ -30,7 +30,6 @@ struct RunRecord {
 	std::vector<std::string> failed_checks;  // each "<who>: WRONG: <what>"
 	bool verbose = false;
 	std::FILE *events_file = nullptr;  // --events (null: none)
-	uint64_t written_event_count = 0;  // to events_file
 	void mix_into_hash(uint64_t value)
 	{
 		for (int i = 0; i < 8; i++) {
@@ -48,10 +47,8 @@ struct RunRecord {
 		if (!has_reader())
 			return;
 		const std::string text = common::line_at(at / 1e9, who, line);
-		if (events_file) {
+		if (events_file)
 			std::println(events_file, "{}", text);
-			written_event_count++;
-		}
 		if (verbose)
 			std::println("{}", text);
 	}

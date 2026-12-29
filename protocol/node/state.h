@@ -18,6 +18,7 @@ struct NodeState {
 	int32_t shard = no_shard;            // the shard it is on (no_shard: no process has started)
 	bool is_loaded = false;              // that shard's weights are loaded, so it can compute
 	std::vector<int32_t> stored_shards;  // the shards whose weights its storage holds, ascending
+	std::vector<int32_t> stored_tables;  // the stages whose tables its storage holds, ascending
 	struct PullState {                   // the pull of a shard's weights into its storage
 		int32_t shard = no_shard;
 		int32_t written_count = 0, range_count = 0;  // how many ranges are written, and of how many
@@ -29,6 +30,11 @@ struct NodeState {
 	// request).
 	uint32_t kv_cache_version = 0;
 	LaneRecord lane_record;  // the lane's record of that request
+	// The all-reduce that the step it is computing waits at: one of its stage's own, numbered from 0, or
+	// handoff_allreduce, the handoff of the stage before, or head_allreduce (names.h). no_allreduce: the compute
+	// side works on the step, or there is no step.
+	static constexpr int32_t no_allreduce = -1;
+	int32_t waiting_allreduce = no_allreduce;
 	bool operator==(const NodeState &) const = default;
 };
 
@@ -42,19 +48,26 @@ struct NodeEvent {
 
 // What happened to a node between two of its states, in the order it is to be read:
 //
-//   assigned         shard, was          it is on another shard (was -1: its process started)
-//   pulled           shard, done, of     `done` of the `of` ranges of that shard's weights are in its storage: when
+//   assigned           shard, was        it is on another shard (was -1: its process started)
+//   pulled             shard, done, of   `done` of the `of` ranges of that shard's weights are in its storage: when
 //                                        the pull begins, at each tenth, and at the end (then before `storage`)
-//   storage          shards              its storage holds these shards' weights (all of them), after a change
-//   ready            shard               its shard's weights are loaded
-//   request_started  requester, request  its lane computes another request (requester -1: none)
-//   dropped          cache               it dropped its KV cache of the request it still computes, which included the
-//                                        steps up to this one (-1: no step yet)
-//   step_done        step                its KV cache includes this step
-//   step_started     step                it begins to compute this step
+//   storage            shards, tables    its storage holds these shards' weights and these stages' tables (all of
+//                                        them), after a change of either
+//   ready              shard             its shard's weights are loaded
+//   request_started    requester, request  its lane computes another request (requester -1: none)
+//   dropped            cache             it dropped its KV cache of the request it still computes, which included
+//                                        the steps up to this one (-1: no step yet)
+//   allreduce_done     step, allreduce   the step has the sum of this all-reduce and goes on
+//   step_done          step              its KV cache includes this step
+//   step_started       step              it begins to compute this step
+//   allreduce_started  step, allreduce   the step has given its partial sum of this all-reduce and waits for the sum
+//                                        (NodeState::waiting_allreduce says how an all-reduce is numbered)
 //
 // A step that was started and not done was cut short: by `dropped`, or by an event that means another KV cache
-// (`assigned`, `request_started`).
+// (`assigned`, `request_started`). An all-reduce that was started and not done was cut short with its step. Between
+// its all-reduces a step computes, or waits for the node's core, which the compute side's `core` events tell apart.
+//
+// Whoever writes the events that one input made gives them one time: by it a reader tells them from the next input's.
 //
 // A process that starts is compared with NodeState{}, the state of no process, so its first events are how it differs
 // from that. One that starts with an empty storage has no `storage` event. Whoever reads the events must therefore

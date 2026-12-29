@@ -207,7 +207,7 @@ const Figure = (() => {
       const size = Math.max(0.85, Math.min(1.12, g.r1 / REQUESTER.of)), bw = REQUESTER.w * size, bh = REQUESTER.h * size;
       const edge = g.cx + g.r1 + 8, x0 = Math.min(w - 16 - bw, edge + REQUESTER.apart), y0 = g.cy - bh / 2;
       const bx = x0 + bw / 2, by = g.cy, mid = (edge + x0 - 6) / 2, SIDE = 13 * size;
-      const coming = c.tokens > 0 && !c.done && c.hitAt < 0, asking = c.requested && !c.tokens;
+      const coming = c.tokens > 0 && !c.done && c.recovery().now < 0, asking = c.requested && !c.tokens;
       arrow(ctx, [edge, by - SIDE], [x0 - 6, by - SIDE], coming ? k.mint : k.dim, coming ? 1 : 0.6);
       arrow(ctx, [x0 - 6, by + SIDE], [edge, by + SIDE], asking ? k.text : k.dim, asking ? 1 : 0.6);
       ctx.fillStyle = k.dim; ctx.font = `10px ${k.face}`; ctx.textAlign = 'center';

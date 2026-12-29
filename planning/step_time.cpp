@@ -80,6 +80,10 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 			result.step_s = std::max(result.step_s,
 				stage_step(demands.shape, stage, compute_s, 1, layout.P, own_network, settings)
 					.duration_s);
+			result.chunk_step_s = std::max(result.chunk_step_s,
+				stage_step(demands.shape, stage, settings.chunk_len * compute_s, settings.chunk_len,
+					layout.P, own_network, settings)
+					.duration_s);
 			result.load_s = std::max(
 				result.load_s, (double)device.storage.duration_ns(1, stage_shape.weights_bytes) / 1e9);
 		}

@@ -1,8 +1,8 @@
 """A run played back. Its timeline is what happened in it, an event a line (timeline.md).
 
-  timeline      writes the timeline of a run's own output: the events its processes wrote, in the order of their times
+  timeline      writes the timeline of a run's own output (experiments.record reads it): the events its processes
+                wrote, in the order of their times
   request_text  writes a request's prompt and answer as text, for a timeline
-  pauses        says of a timeline where the time of each long wait between two tokens went
   pack, site    write the page that plays timelines (page/): as one HTML file, as a directory for a file server
 
 Here: a timeline as a file, and where the page is."""

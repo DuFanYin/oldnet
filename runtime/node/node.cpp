@@ -111,7 +111,7 @@ public:
 		std::string line = std::format(
 			"memory at its most: resident {:.2f} MiB (shared {:.2f}): values held {:.2f}, graphs kept {:.2f}, "
 			"datagrams held {:.2f}",
-			mib(resident), mib(shared_pages * page), mib(node.memory_bytes()),
+			mib(resident), mib(shared_pages * page), mib(node.held_bytes().values()),
 			mib(compute.graphs_kept_bytes()), mib(waiting_datagram_bytes));
 #if defined(__GLIBC__)
 		const struct mallinfo2 heap = mallinfo2();
@@ -201,6 +201,7 @@ private:
 	uint64_t link_wakeup_at_ = 0;    // when the uplink's next call is (0: none is set)
 	bool is_tick_waiting_ = false;   // a tick waits at the gate
 	bool are_counts_asked_ = false;  // by SIGUSR1: experiments.run asks for them before it ends the run
+	Node::MostHeld most_held_;       // at the end of each tick
 	uint64_t counts_logged_at_ = 0, stall_checked_at_ = 0;
 	int end_signal_ = 0;
 	StallReport stall_report_;
@@ -288,6 +289,7 @@ void NodeProcess::on_tick()
 		gate_.run([this] {
 			is_tick_waiting_ = false;
 			node_.input(device_ns(), WakeupInput::tick);
+			most_held_.note(node_.held_bytes());
 		});
 	}
 	if (are_counts_asked_ || device_ns() - counts_logged_at_ > 10 * second_ns) {
@@ -301,14 +303,16 @@ void NodeProcess::on_tick()
 	memory_report_.check(node_, compute_, emulated_ ? emulated_->waiting_bytes() : 0);
 }
 
-// What happened to the node is what its state is now and was not when this was last called.
+// What happened to the node is what its state is now and was not when this was last called, after the input before.
 void NodeProcess::log_new_events()
 {
 	NodeState state = node_.state();
 	if (state == logged_state_)
 		return;
+	std::vector<std::string> lines;
 	for (const NodeEvent &event : events_between(logged_state_, state))
-		log_own(common::Line(event).str());
+		lines.push_back(common::Line(event).str());
+	log_own_at_once(lines);
 	logged_state_ = std::move(state);
 }
 
@@ -351,15 +355,19 @@ void NodeProcess::log_counts()
 			.put("held_requests", (uint64_t)node_.request_headers().held_request_count())
 			.put("held_kv_caches", compute_.count_kv_caches())
 			.str());
+	log_own(common::Line("counts memory").add(most_held_).str());
 	if (emulated_)
 		emulated_->log_counts();
+	common::Line storage("counts storage");
 	if (storage_thread_.has_duration()) {
-		const StorageQueue::Counts storage = storage_thread_.counts();
-		log_own(common::Line("counts storage")
-				.put("storage_pieces", storage.turns)
-				.put("storage_waited_ns", storage.waited_ns)
-				.str());
+		const StorageQueue::Counts counts = storage_thread_.counts();
+		storage.put("storage_pieces", counts.turns).put("storage_waited_ns", counts.waited_ns);
 	}
+	const Node::StoredBytes stored = node_.stored_bytes();
+	log_own(storage.put("stored_weights_bytes", stored.weights)
+			.put("stored_tables_bytes", stored.tables)
+			.put("stored_log_bytes", storage_.log_bytes())
+			.str());
 	log_own(compute_.counts_line());
 }
 

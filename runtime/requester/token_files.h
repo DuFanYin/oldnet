@@ -1,4 +1,4 @@
-// The two files of a requester's process: the prompt that it is given, and the tokens that it has at its end.
+// The file of tokens that a requester's process is given: its prompt.
 #pragma once
 #include <cstdint>
 #include <format>
@@ -27,19 +27,6 @@ inline std::vector<int32_t> read_prompt(const std::string &path)
 		tokens.push_back(*token);
 	}
 	return tokens;
-}
-
-// One line: tokens <id>... Throws if it is not written whole.
-inline void write_tokens(const std::string &path, const std::vector<int32_t> &tokens)
-{
-	std::ofstream file(path);
-	file << "tokens";
-	for (const int32_t token : tokens)
-		file << ' ' << token;
-	file << '\n';
-	file.close();
-	if (!file)
-		throw std::runtime_error(std::format("cannot write {}", path));
 }
 
 }  // namespace runtime

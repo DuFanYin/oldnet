@@ -43,9 +43,10 @@ class Run:
         """now, as the processes' logs count it: the device's seconds (the host's / the dilation)"""
         return (time.monotonic_ns() - self.log_t0) / 1e9 / self.options.dilation
 
-    def write_event(self, kind: str, **values: object) -> None:
-        """an event of the run's own, among its sentences in the record's file and among what it saw"""
-        said = line.write(self.log_time(), "run", kind, **values)
+    def write_event(self, kind: str, /, at: float | None = None, **values: object) -> None:
+        """an event of the run's own, among its sentences in the record's file and among what it saw. at: its time,
+        of one that is written later than it was (None: now)"""
+        said = line.write(self.log_time() if at is None else at, "run", kind, **values)
         self.rec.keep(said)
         self.events.append(line.event(line.read(said)))
 
@@ -60,7 +61,7 @@ class Run:
         given.write_text(" ".join(map(str, prompt)) + "\n")
         cmd = [o.bin / "requester", "--plan", self.plan, "--id", i, "--ip", self.launcher.ip(i),
                "--port", BASE_PORT + REQUESTER_PORT_OFFSET + k, "--prompt", given, "--n-gen", o.n_gen,
-               "--out", self.dir / f"requester{k}.out", "--timeout", o.timeout]
+               "--timeout", o.timeout]
         self.requesters[k] = self.launcher.popen(self.logs, i, cmd, self.dir / f"requester{k}.log", "w")
 
     def log_of(self, i: int) -> Path:
@@ -236,6 +237,17 @@ def container_out_of_memory() -> int:
     return keyed(CG / "memory.events.local").get("oom", 0)
 
 
+def problems_of(crashed: list[int], container_oom: int, pending: list[faults.Event]):
+    """What went wrong with the run itself, each its kind and a sentence. A run with one of these did not pass,
+    whatever its requests did."""
+    if crashed:
+        yield "crashed", "ended by themselves: node " + ", ".join(map(str, crashed))
+    if container_oom:
+        yield "container-oom", f"the container was out of memory {container_oom} time(s)"
+    if pending:
+        yield "pending", f"{len(pending)} fault(s) never happened: the requests ended first"
+
+
 def serve(r: Run, prompts: list[list[int]]) -> tuple[float, list[faults.Event]]:
     """The requests: a requester each at its time, the faults as they are due, until every requester has ended. The
     device's seconds it took, and the faults whose time had not come"""
@@ -263,18 +275,25 @@ def serve(r: Run, prompts: list[list[int]]) -> tuple[float, list[faults.Event]]:
     return (time.time() - t0) / o.dilation, pending
 
 
-def run(r: Run, prompts: list[list[int]], release_s: float, arguments: str, command: str) -> Seen:
+def run(r: Run, prompts: list[list[int]], release_s: float, bound: dict[str, float], arguments: str,
+        command: str) -> Seen:
     """The run: the nodes started, the requesters once every node is ready, the faults when due; every process killed at
     the end however it ends. release_s: how long after the requests' end every node is to have let go of them, the
-    device's seconds. Its first event is what it is, with its arguments; its last the requests' time. Returns what it
-    saw; its lines go to its record."""
+    device's seconds. bound: how long a recovery may take by the plan's budget. Its first events are what it is, with
+    its arguments, what each request is to give, and the bound; its last, of the time the requests were over, what went
+    wrong with the run itself and how long the requests took: they are written once the nodes had their time to let go
+    of the requests. Returns what it saw; its lines go to its record."""
     o, rec = r.options, r.rec
     emulated = r.launcher if isinstance(r.launcher, EmulatedLauncher) else None
     where = f"emulated {o.emulate}" if emulated else "on this host"
     rec.log(f"experiments.run: {o.stages} x {o.P} shards, {o.N} nodes {where}, {len(prompts)} request(s): {r.dir}")
     r.write_event("run", version=line.VERSION, source="processes", stages=o.stages, shards_per_stage=o.P, nodes=o.N,
                   shards_per_node=o.shards_per_node, requests=len(prompts), tokens=o.n_gen, prompt=len(prompts[0]),
-                  chunk=o.chunk_len, command=arguments)
+                  chunk=o.chunk_len, stops=o.stops, command=arguments)
+    for k in range(len(prompts)):           # what the report checks each request against (cli.py wrote it)
+        if (want := r.dir / f"reference{k}.txt").exists():
+            r.write_event("expected", requester=o.N + k, ask=1, tokens=[int(x) for x in want.read_text().split()])
+    r.write_event("bound", **bound)
     out_of_memory = container_out_of_memory() if emulated else 0
     for i in range(o.N):
         r.start_node(i)
@@ -285,13 +304,16 @@ def run(r: Run, prompts: list[list[int]], release_s: float, arguments: str, comm
               HostNoise(rec.noise, emulated.cluster, "requests") if emulated else nullcontext(),
               readings or nullcontext()):
             took, pending = serve(r, prompts)
-            r.write_event("end", took=took)
+            ended = r.log_time()
         # the nodes' last counts, once they let go of the requests (those that cannot end hold on: --stops)
         cut_off = {i for k in r.cuts_for_good() for i in o.cuts[k].a}
         left, unanswered = r.wait_for_release(0 if o.stops else release_s, but=cut_off)
         crashed, oom = r.ended_by_themselves(), r.oom_killed()
         out_of_memory = container_out_of_memory() - out_of_memory if emulated else 0
         tasks = r.max_tasks()
+        for kind, text in problems_of(crashed, out_of_memory, pending):
+            r.write_event("problem", at=ended, kind=kind, text=text)
+        r.write_event("end", at=ended, took=took)
     finally:
         r.stop_all()
     return Seen(command=command, stages=o.stages, shards_per_stage=o.P, nodes=o.N, prompts=list(o.prompts),

@@ -37,7 +37,7 @@ NodeMemory memory_of(const SimulatedNode &node, const FakeModel &model)
 		if (step.has_begun)
 			memory.step_tokens = std::max(memory.step_tokens, step.job.token_count);
 	memory.mib = model.base_memory_mib + model.memory_per_token_kib * memory.step_tokens / 1024 +
-		(double)node.device.node->memory_bytes() / bytes_per_mib;
+		(double)node.device.node->held_bytes().values() / bytes_per_mib;
 	for (const auto &[run, kv_cache] : node.compute.kv_caches)
 		memory.mib += model.compute_graph_mib + model.kv_cache_kib * kv_cache.position_count / 1024;
 	return memory;
@@ -425,7 +425,11 @@ void SimulatedCluster::deliver_to_requester(int endpoint, int from, std::vector<
 	const size_t all = (size_t)process.request().n_gen;
 	for (size_t token = before + 1; token <= now; token++)
 		env.record.write_event(endpoint_label(endpoint),
-			common::Line("token").put("requester", endpoint).put("request", id.number).put("n", token));
+			common::Line("token")
+				.put("requester", endpoint)
+				.put("request", id.number)
+				.put("n", token)
+				.put("value", process.tokens().tokens[token - 1]));
 	if (before < all && now >= all)
 		env.record.write_event(endpoint_label(endpoint),
 			common::Line("done").put("requester", endpoint).put("request", id.number).put("tokens", now));
@@ -433,6 +437,66 @@ void SimulatedCluster::deliver_to_requester(int endpoint, int from, std::vector<
 }
 
 // ---- faults
+
+// Of a node whose process runs.
+static common::Line held_counts(const SimulatedNode &simulated_node)
+{
+	return common::Line("counts held")
+		.put("held_requests", (uint64_t)simulated_node.device.node->request_headers().held_request_count())
+		.put("held_kv_caches", (uint64_t)simulated_node.compute.kv_caches.size());
+}
+
+static common::Line storage_counts(const SimulatedNode &simulated_node)
+{
+	const SimulatedDevice &device = simulated_node.device;
+	common::Line storage("counts storage");
+	storage.put("storage_waited_ns", device.storage_wait_ns - simulated_node.counted_before.storage_wait_ns);
+	if (device.node) {
+		const Node::StoredBytes stored = device.node->stored_bytes();
+		storage.put("stored_weights_bytes", stored.weights)
+			.put("stored_tables_bytes", stored.tables)
+			.put("stored_log_bytes", simulated_node.storage.log_bytes());
+	}
+	return storage;
+}
+
+void SimulatedCluster::write_counts(int node)
+{
+	if (!env.record.has_reader())
+		return;
+	const SimulatedNode &simulated_node = nodes[(size_t)node];
+	const SimulatedDevice &device = simulated_node.device;
+	const std::string who = device.name();
+	const SimulatedNode::CountedBefore &before = simulated_node.counted_before;
+	if (device.node) {
+		env.record.write_event(who, common::Line("counts protocol").add(device.node->counts()));
+		env.record.write_event(who, held_counts(simulated_node));
+		env.record.write_event(who, common::Line("counts memory").add(device.of_process.most_held));
+	}
+	env.record.write_event(who,
+		common::Line("counts core")
+			.put("core_charged_ns", device.core_charged_ns - before.core_charged_ns)
+			.put("core_waited", device.core_wait_count - before.core_wait_count)
+			.put("core_wait_ns", device.core_wait_ns - before.core_wait_ns)
+			.put("core_wait_most_ns", device.of_process.max_core_wait_ns));
+	env.record.write_event(who, storage_counts(simulated_node));
+	const FakeCompute::Counts &counts = simulated_node.compute.counts;
+	env.record.write_event(who,
+		common::Line("counts steps")
+			.put("decode_steps", counts.decode_steps - before.compute.decode_steps)
+			.put("decode_tokens", counts.decode_tokens - before.compute.decode_tokens)
+			.put("prompt_steps", counts.prompt_steps - before.compute.prompt_steps)
+			.put("prompt_tokens", counts.prompt_tokens - before.compute.prompt_tokens));
+}
+
+void SimulatedCluster::write_what_is_held(int node)
+{
+	const SimulatedNode &simulated_node = nodes[(size_t)node];
+	if (!env.record.has_reader() || !simulated_node.device.node)
+		return;
+	env.record.write_event(simulated_node.device.name(), held_counts(simulated_node));
+	env.record.write_event(simulated_node.device.name(), storage_counts(simulated_node));
+}
 
 void SimulatedCluster::power_off(int endpoint)
 {
@@ -442,6 +506,7 @@ void SimulatedCluster::power_off(int endpoint)
 			return;
 		died_at[(size_t)endpoint] = env.queue.now;
 		const int shard = node.device.node ? node.device.node->current_shard() : no_shard;
+		write_counts(endpoint);  // the last of this process, which a real one that is killed cannot write
 		node.power_off();
 		network.lose_unsent(endpoint);
 		env.record.write_event("run", common::Line("off").put("node", endpoint).put("shard", shard));

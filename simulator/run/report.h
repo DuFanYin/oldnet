@@ -25,7 +25,7 @@ struct RunResult {
 	// ---- whether it passed
 	bool is_ok = false;
 	bool is_done = false;
-	std::vector<std::string> problems;
+	std::vector<Problem> problems;
 	size_t wrong_count = 0;  // Oracle::Verdict
 
 	// ---- the tokens, and when they came
@@ -82,9 +82,5 @@ public:
 private:
 	std::set<std::string> printed_settings_;
 };
-
-// --pace: the parts of the run's recoveries, and what switching providers cost in duplicate pieces.
-void append_pace_lines(
-	const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed);
 
 }  // namespace simulator

@@ -247,9 +247,11 @@ Budget budget_at(const ModelData &data, const Deployment &deployment, const Sett
 	budget.layout_refused = layout_refusal(layout);
 	budget.graph_cap = deployment.graph_cap;
 	budget.settings = settings;
-	budget.conditions = conditions(demands_of(data, layout, budget.first, devices.nominal().memory_gbs), layout,
-		network, settings, devices);
+	const Demands demands = demands_of(data, layout, budget.first, devices.nominal().memory_gbs);
+	budget.conditions = conditions(demands, layout, network, settings, devices);
 	budget.numbers = numbers(budget.conditions, chosen_in(settings));
+	budget.recovery = recovery_bound(budget.conditions, chosen_in(settings), layout.shards_per_node,
+		plan_recovery_costs(demands, budget.conditions, settings));
 	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
 	for (const auto &[kind, nodes] : kinds) {
 		const auto &[name, device] = devices.kinds[(size_t)kind];
@@ -437,6 +439,10 @@ void Budget::print(FILE *file) const
 	for (const KindBudget &kind : kinds)
 		logs_token = std::max(logs_token, kind.stored.logs_token);
 	std::println(file, "figures: {} logs_token_bytes {}", numbers.figures(chosen_in(settings)), logs_token);
+	std::println(file,
+		"recovery: detect_s {:.3f} pull_s {:.3f} max_pulls {} load_s {:.3f} token_s {:.3f} chunk_s {:.3f}",
+		recovery.detect_s, recovery.pull_s, recovery.max_pulls, recovery.load_s, recovery.token_s,
+		recovery.chunk_s);
 	if (const std::string why = refusal(); !why.empty())
 		std::println(file, "refused: {}", why);
 }

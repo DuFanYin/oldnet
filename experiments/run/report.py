@@ -1,6 +1,7 @@
 """A run's summary from its directory's files and what it saw (seen.py): every request's tokens against the reference,
-the verdict, then the memory, what the nodes sent and pulled, a token's time, the shards loaded, the noise. The same for
-a run that just ended and for --report on one that ended before."""
+then the memory, what the nodes sent and pulled, a token's time, the shards loaded, the noise, and last the verdict,
+which is the record's (experiments/record/verdict.py). The same for a run that just ended and for --report on one that
+ended before."""
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,8 @@ from common import line
 from common.budget import stage_bytes_of
 from common.ranges import fmt_list
 from emulator.measure.noise import noise_lines
+from experiments import record
+from experiments.record import verdict
 from experiments.run import faults, stage_of
 from experiments.run.logs import counts_of, lines_of, shards_loaded
 from experiments.run.memory import memory_lines
@@ -38,11 +41,10 @@ class RequestSummary:
 
 
 def summary_of(d: Path, k: int, want: list[int]) -> RequestSummary:
-    """request k's: its tokens are its requester's out file, and when they came its requester's events
-    (requester<k>.log: request, as it starts to ask; token, one each)"""
-    out = d / f"requester{k}.out"
-    tokens = [int(x) for x in out.read_text().split()[1:]] if out.exists() else []
+    """request k's: its tokens and when they came are its requester's events (requester<k>.log: request, as it
+    starts to ask; token, one each, with the token)"""
     events = lines_of(d / f"requester{k}.log")
+    tokens = [x.values["value"] for x in events if x.kind == "token" and "value" in x.values]
     start = next((x.time for x in events if x.kind == "request"), None)
     came = [x.time for x in events if x.kind == "token"] if start is not None else []
     ms = [(t - start) * 1e3 for t in came] if start is not None else []
@@ -209,15 +211,13 @@ def core_lines(counts: Counts, device: str) -> list[str]:
             f"{tot('core_late')} ({tot('core_late_ns') / 1e6:.1f} ms in all)"]
 
 
-def describe_release(left: dict) -> tuple[bool, str]:
-    """whether the nodes let go of the requests once they were done (run.Run.wait_for_release()), and the report's
-    line"""
+def describe_release(left: dict) -> str:
+    """the report's line of what the nodes held of the requests once they were done (run.Run.wait_for_release())"""
     when = f"{left['after']:.1f} s after the last was done"
     if not left["held"]:
-        return True, f"  held of the requests {when}: nothing, by the {left['nodes']} nodes asked"
-    return False, (f"  held of the requests {when}, and it is to be NOTHING: " +
-                   "; ".join(f"node {i}: {told} requests not told done, {kv} KV caches"
-                             for i, told, kv in left["held"]))
+        return f"  held of the requests {when}: nothing, by the {left['nodes']} nodes asked"
+    return (f"  held of the requests {when}, and it is to be NOTHING: " +
+            "; ".join(f"node {i}: {told} requests not told done, {kv} KV caches" for i, told, kv in left["held"]))
 
 
 def write_counts(d: Path, counts: Counts) -> None:
@@ -247,10 +247,9 @@ def network_lines(n: dict | None) -> list[str]:
             "    a second at a time in probe<k>.log and softirqs.tsv (probes.tsv: the ends)"]
 
 
-def request_lines(seen: Seen, d: Path) -> tuple[bool, list[str], list[Came]]:
-    """Each request's tokens against the reference, a line each: whether all are as they must be, the lines, and
-    those that started"""
-    ok, lines, came = True, [], []
+def request_lines(seen: Seen, d: Path) -> tuple[list[str], list[Came]]:
+    """Each request's tokens against the reference, a line each: the lines, and those that started"""
+    lines, came = [], []
     for k, said in enumerate(seen.prompts):
         want = [int(x) for x in (d / f"reference{k}.txt").read_text().split()]
         prompt = (d / f"prompt{k}.txt").read_text().split()
@@ -259,16 +258,31 @@ def request_lines(seen: Seen, d: Path) -> tuple[bool, list[str], list[Came]]:
             came.append((k + 1, s.start, s.came))
         # one that must stop: fewer tokens than asked for, each the reference's
         good = s.first_diff is None and s.count < len(want) if seen.stops else s.same
-        ok = ok and good
-        verdict = ("same" if s.same else f"DIFFERENT from token {s.first_diff}" if s.first_diff is not None
+        against = ("same" if s.same else f"DIFFERENT from token {s.first_diff}" if s.first_diff is not None
                    else f"{s.count} of {len(want)} tokens, the reference's")
         if seen.stops:
-            verdict += " (stopped, as it must)" if good else " (it must stop)"
+            against += " (stopped, as it must)" if good else " (it must stop)"
         per = f"{1 / s.rate:.2f} s a token" if s.rate else "-"
-        lines.append(f"  request {k + 1} ({len(prompt)} prompt tokens, {said}): {verdict}; first token "
+        lines.append(f"  request {k + 1} ({len(prompt)} prompt tokens, {said}): {against}; first token "
                      f"after {s.first_ms or 0:.0f} ms, then {per}, longest pause {s.pause_ms:.0f} ms (before "
                      f"token {s.pause_at})")
-    return ok, lines, came
+    return lines, came
+
+
+# what a real run always says of itself: one whose record does not is not passed
+MUST_BE_KNOWN = ("answers", "finished")
+
+
+def verdict_lines(d: Path) -> tuple[bool, list[str]]:
+    """Whether the run passed, by its record (experiments/record/verdict.py: the tokens against what each request was
+    to give, every request ended, no check failed, no KV cache gone back for another's sake, nothing held once the
+    requests were over, no recovery longer than the plan allows, and nothing wrong with the run itself); and a line
+    for each rule that is not ok"""
+    rules = verdict.verdict(record.read(d))
+    ok = all(rule.state == verdict.OK if rule.name in MUST_BE_KNOWN else rule.state != verdict.BROKEN
+             for rule in rules)
+    return ok, [f"  the record's verdict, {rule.name}: {rule.state}{': ' if rule.first else ''}{rule.first}"
+                for rule in rules if rule.state != verdict.OK]
 
 
 def ending_lines(seen: Seen) -> list[str]:
@@ -323,16 +337,14 @@ def load_lines(logs: dict[int, list[line.Line]], started: dict[int, int]) -> lis
 
 
 def report(seen: Seen, d: Path) -> tuple[bool, list[str], Counts]:
-    """The summary's report lines and the verdict: every request's tokens against the reference, no check failed
-    at a node (its event `wrong`), none ended by itself, every fault happened, nothing held of the requests once they
-    are done (describe_release()); then the memory, what the nodes sent and pulled, a token's time, the shards loaded,
-    the noise. From the run directory d's files and what the run saw. Returns ok, the lines and every node's counts."""
+    """The summary's report lines and the verdict: every request's tokens against the reference, what was held of
+    the requests once they were done, the checks that failed at a node, how the processes ended; then the memory, what
+    the nodes sent and pulled, a token's time, the shards loaded, the noise; and the verdict (verdict_lines()). From the
+    run directory d's files and what the run saw. Returns ok, the lines and every node's counts."""
     logs = {i: lines_of(d / f"node{i}.log") for i in range(seen.nodes)}
-    ok, lines, came = request_lines(seen, d)
+    lines, came = request_lines(seen, d)
     if not seen.stops:
-        is_released, said = describe_release(seen.left)
-        ok = ok and is_released
-        lines.append(said)
+        lines.append(describe_release(seen.left))
     # a node that left its shard for another (was -1: the shard it starts on)
     assigns = sum(1 for xs in logs.values() for x in xs if x.kind == "assigned" and x.values["was"] >= 0)
     if assigns:
@@ -355,6 +367,7 @@ def report(seen: Seen, d: Path) -> tuple[bool, list[str], Counts]:
                      ", ".join(f"{what}:{seen.cuts[i] if what in faults.CUT else i}@{t:g}"
                                for t, what, i in seen.pending))
     lines += ["  " + said for said in noise_lines(seen.noise)]
-    ok = ok and not (wrong or seen.crashed or seen.container_oom or seen.pending)
+    ok, said = verdict_lines(d)
+    lines += said
     lines.append(f"{'PASS' if ok else 'FAIL'}: {d} ({seen.took:.1f} s of requests)")
     return ok, lines, counts

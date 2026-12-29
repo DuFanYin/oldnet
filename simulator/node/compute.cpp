@@ -69,8 +69,6 @@ void FakeCompute::compute_step(StepJob &&job)
 	step.job = std::move(job);
 	step.number = ++serial_;
 	step.is_ready = true;
-	step.waiting_since = env_.queue.now;
-	step.times.started_at = env_.queue.now;
 	if (!refusal)
 		wait_for_inputs(step);
 	schedule();
@@ -488,7 +486,6 @@ void FakeCompute::wait_at_allreduce(FakeStep &step)
 	}
 	step.allreduces_done++;
 	step.is_waiting = true;
-	step.waiting_since = env_.queue.now;
 	device_.give_compute_answer_later([this, ticket = ticket_of(step.job), allreduce = step.allreduce,
 						  partial_sum = std::move(partial_sum)](Node &node) mutable {
 		node.input(device_.local_time(), PartialSumComputed(ticket, allreduce, std::move(partial_sum)));
@@ -514,7 +511,6 @@ void FakeCompute::finish(uint32_t run_number)
 	kv_cache.hash = next_kv_cache_hash(kv_cache.hash, step.hash);
 	kv_cache.position_count = step.job.first_position + token_count;
 	const uint32_t request = env_.number_in_run(step.job.run.request);
-	keep_times(request, step);
 	check_kv_cache(request, step.job.step, kv_cache.hash);
 	StepResult result;
 	if (is_last_stage && step.job.yields_token) {
@@ -522,7 +518,9 @@ void FakeCompute::finish(uint32_t run_number)
 		// With one shard the head has no all-reduce.
 		result.token = env_.layout.S < 2 ? best_row(head_input_digest(step)).token : step.token;
 	}
-	counts.step_count++;
+	const bool is_of_prompt = step.job.token_count > 1;
+	(is_of_prompt ? counts.prompt_steps : counts.decode_steps)++;
+	(is_of_prompt ? counts.prompt_tokens : counts.decode_tokens) += (uint64_t)step.job.token_count;
 	device_.give_compute_answer_later([this, ticket = ticket_of(step.job), result, output = std::move(output),
 						  handoff = std::move(handoff)](Node &node) mutable {
 		if (!output.empty())
@@ -543,20 +541,6 @@ void FakeCompute::check_kv_cache(uint32_t request, int32_t step, uint64_t hash)
 		env_.record.record_failed_check(device_.name(),
 			std::format("request {} step {} on shard {}: the KV cache is not the reference's", request,
 				step, shard));
-}
-
-// Only the first node of each shard is timed. Those are counterparts and ask one another.
-void FakeCompute::keep_times(uint32_t request, const FakeStep &step)
-{
-	const bool is_first_of_its_shard = device_.id < env_.layout.S;
-	if (!env_.step_times || !is_first_of_its_shard)
-		return;
-	std::vector<SimulatedStepTimes::StageStepTimes> &by_stage = env_.step_times->steps[{ request, step.job.step }];
-	by_stage.resize((size_t)env_.layout.G);
-	SimulatedStepTimes::StageStepTimes &kept = by_stage[(size_t)env_.layout.stage(shard)];
-	kept = step.times;
-	kept.ended_at = env_.queue.now;
-	kept.node = device_.id;
 }
 
 void FakeCompute::finish_head(uint32_t run_number)
@@ -676,14 +660,7 @@ void FakeCompute::take_sum(FakeStep &waiting, const std::vector<char> &sum)
 {
 	if (sum.size() < 8)
 		return;
-	const uint64_t waited = env_.queue.now - waiting.waiting_since;
 	waiting.is_waiting = false;
-	if (waiting.allreduce == handoff_allreduce) {
-		waiting.times.handoff_wait_ns += waited;
-	} else {
-		waiting.times.allreduce_wait_ns += waited;
-		waiting.times.allreduce_wait_count++;
-	}
 	// The handoff's sum too: it goes in before the step's first stretch.
 	if (waiting.allreduce != head_allreduce) {
 		waiting.hash = mix64(waiting.hash, digest_of_sum(sum, waiting.own_bytes, env_.layout.P));

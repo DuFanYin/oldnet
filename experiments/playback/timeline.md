@@ -12,7 +12,7 @@ run, by the same code where it is the node's.
 ## The file
 
     simulate $ARGS --events run.events && uv run -m experiments.playback.timeline run.events > run.timeline
-    uv run -m experiments.playback.timeline runs/runtime/<run> --model weights/<model>.gguf --check > run.timeline
+    uv run -m experiments.playback.timeline runs/runtime/<run> --model weights/<model>.gguf > run.timeline
 
 `experiments.playback.timeline` reads one output or several (the simulator's `--events` file, or what it printed with
 `--verbose`; a real run's directory, which is its `run.log` and every process's log), takes the events and leaves the
@@ -28,22 +28,19 @@ step), `command`. To these the program adds:
 |---|---|
 | `prompt` | the request's prompt: how many `tokens` it is and, when given (`--said`, a file of `experiments.playback.request_text`'s; `--model`, of a real run's own prompt and reference), its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
 | `scene` | what the run is of, for the page's choices, worked out of its events: its `name` (`destroyed`: nodes' processes ended and nothing else done to it; `undisturbed`; `faults`: anything else), and for `destroyed` the percent of the nodes, `destroyed`, in how many `blows` (the times), and `max` when whoever made the timeline says it is as many as the request goes on after (`--most`) |
+| `recoveries` | the run's recoveries, as `experiments.record.recoveries` tells them of the run's record: each a list of `[t, part]`, the part it is in from `t` on (0: a shard has no node and none is on its way to one that has none; 1: a node is on its way, pulling or loading the weights; 2: every shard has a node, and some catch up with their stage), the last with part -1 if the recovery ended |
 | `title`, `version` | a line for the page's head, and the code's commit, when given |
 
 Every line after it is an event: `t`, its time in seconds since the run's origin; `e`, its kind; `node`, when a node
 said it of itself; and what it carries, under the names the process wrote.
 
-`--check` holds the events against the counts: of each node that ran in one process from the run's start to its end,
-the steps its events say it went through are no more than those its compute side counted, and those no more than the
-steps its events say it began. And it counts the KV caches that went back while their node went on with the request:
-before each, the node moved to another shard or its compute side lost it, never for another node's sake; in a
-simulation the oracle's own counts (in the `end` event) are the same. `uv run -m experiments.playback.pauses run.timeline` says of each long wait between two tokens
-what happened within it.
+Whether the run passed is not the timeline's to say: `uv run -m experiments.record.verdict` holds the run's record to
+its rules, and `uv run -m experiments.record.recoveries` says each recovery in a line.
 
 ## The fold
 
-`page/timeline.js` folds the events into the state of the run at a time, and is the one place that does. It works
-nothing out that the events do not say.
+`page/timeline.js` folds the events into the state of the run at a time, for the page to draw. It works nothing out
+that the events do not say, and the run's recoveries it takes as the first line gives them.
 
 A node, from its events:
 
@@ -63,6 +60,10 @@ A node, from its events:
 Between a node's `step_started` and its `step_done` its core computes, or waits for what the other shards of its stage add. Its
 `core` says which, as it changes: the step its core computes for (-1: none), which is another than its own while it
 makes its rows of the head for another node. The fold does not take it: a node is drawn at work for all of a step.
+What it waits for the node says too, in its own output: `allreduce_started` and `allreduce_done`, with the step and the
+all-reduce, from when the step has given its partial sum until it has the sum. Those two the timeline leaves out, for
+the page does not draw them; `experiments.record.steps` reads them of the run's output and says where each step's time
+went.
 
 The experiment's `on` is a mark of what was done; the node's own `start` is what the fold takes. `cut` and `heal`
 are the cuts of the network that hold now. `request`, `token` and `done` are a requester's.
@@ -74,14 +75,9 @@ What follows from these is not in a timeline; the fold derives it:
   (the first asked and not answered);
 - the request stands at a stage when its next step has come there (the stage before is through it) and the stage does
   not compute it: none of its nodes is at work, or a shard of it has no node. A stage that has waited less than a
-  stage usually takes (a token's usual time, by the stages) is on its way;
-- a recovery lasts from when a shard has no node while a request is under way until every shard has one and none is
-  behind its stage (its nodes through fewer steps than the stage had given its output: they compute those again). Its three
-  parts: no node is on its way to a vacant shard; nodes are getting weights; every shard has a node and some catch up.
+  stage usually takes (a token's usual time, by the stages) is on its way.
 
-A timeline of version 1 (before the nodes said their steps and their storages) is read too: its events are said as
-the same events of today. What it does not say, the page says it does not: where the request stands, the catching
-up, what the storages hold.
+A timeline of another version is refused: it is made again of the run's record.
 
 Going back in time folds again from a state kept every 4,096 events, not from the start: 220,000 events of 1,600
 nodes fold in 30 to 50 ms from the start, and in 2 to 5 ms from a state kept.

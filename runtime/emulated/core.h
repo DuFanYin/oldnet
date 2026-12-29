@@ -46,7 +46,7 @@ public:
 	// the time behind (record_late_datagram).
 	// clang-format off
 #define NODE_CORE_COUNTS(X) \
-	X(core_in) X(core_in_ns) X(core_out) X(core_out_ns) X(core_work_ns) X(core_instructions) X(core_waited) X(core_wait_most_ns) X(core_held) \
+	X(core_in) X(core_in_ns) X(core_out) X(core_out_ns) X(core_work_ns) X(core_instructions) X(core_waited) X(core_wait_ns) X(core_wait_most_ns) X(core_held) \
 	X(core_late) X(core_late_ns) X(core_behind_ns) X(core_held_most_bytes)
 	// clang-format on
 	struct Counts {

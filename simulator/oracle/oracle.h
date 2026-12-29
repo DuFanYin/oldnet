@@ -9,6 +9,19 @@
 // - sparing: a KV cache goes back only if its own node fails or moves. Only a failure leaves a shard without a node.
 //   Nothing is kept of a request that is over. A node that can compute its next step does so.
 // - in time: no part of a recovery takes much longer than the resources allow (RecoveryPace).
+//
+// Each thing it finds wrong the run says as an event, `problem`. Whoever judges a run by its record
+// (experiments/record/verdict.py) finds for itself what the events tell: the tokens, the requests that ended, the
+// failed checks, the KV caches that went back, what was kept, how long a recovery took. These the record does not
+// tell, and only the oracle judges:
+// - a node's rules (violated_rules): how many KV caches its compute side holds, and what its storage says ended;
+// - a node's record (false_records): each name it claims, against what its log and its memory hold;
+// - the tokens in a node's log (check_node_tokens);
+// - an idle node (check_not_idle): whether its next step's inputs are in its memory;
+// - a shard left with no node (emptied_shards): whether the node whose word the mover went by is still that process;
+// - the parts of a recovery (RecoveryPace): what each was due to take needs who used whose uplink, pair by pair;
+// - the simulation's own accounts: the memory budget's premises, an optimization that is off, a device's memory, and
+//   the protocol's share of a core (simulator/run/run.cpp).
 #pragma once
 #include <cstdint>
 #include <map>
@@ -16,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "planning/recovery_bound.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/request_steps.h"
 #include "simulator/cluster/simulated_cluster.h"
@@ -24,22 +38,24 @@
 
 namespace simulator {
 
-// The longest a recovery may take, from the run's facts (recovery_bound_of, simulator/run/build.h) and from what was
-// lost. The loss is found and nodes move to where they are needed. The nodes that lack their shard's weights pull them,
-// all from one node, and load them. The shards behind make their missing steps again, each stage at another step, as in
-// a pipeline.
-struct RecoveryBound {
-	double detect_s = 0;
-	double pull_s = 0;   // to pull and write one shard's weights, for each node that pulls at once
-	int max_pulls = 0;   // more pulls than this take no longer
-	double load_s = 0;   // to load a shard
-	double chunk_s = 0;  // a step of a prompt chunk, on the slowest stage
-	double token_s = 0;  // a step of one token, on the slowest stage
-	int stages = 1;
-	// Until step `next` is made, if the shard furthest behind lacks the `behind` steps before it and `pulls` nodes
-	// pull their shard's weights.
-	double longest_s(const protocol::RequestSteps &steps, int32_t next, int32_t behind, int pulls) const;
+// One thing that a run's judges found wrong: the sentence, and in a word what kind of thing it is, for whoever counts
+// the problems of many runs.
+//   wrong          a check failed                    rule           a node broke a rule of the protocol
+//   record         a node's record was false         stall          a request stood still too long
+//   rollback       a KV cache went back for others   slow           a part of a recovery took too long
+//   idle           a node idle with its inputs       emptied        a shard was left with no node
+//   no-requester   a request's requester not started unfinished     a request did not come to its end
+//   token          a requester's token is wrong      log-token      a token in a node's log is wrong
+//   memory         a device's memory was exceeded    budget         a premise of the memory budget broke
+//   disabled       an optimization that is off acted cost           the protocol took too much of a core
+//   unreleased     kept after its request ended
+struct Problem {
+	const char *kind;
+	std::string text;
 };
+
+// The longest a recovery may take, of this run's facts (recovery_bound_of, simulator/run/build.h).
+using planning::RecoveryBound;
 
 struct Oracle final : ClusterWatcher {
 	Oracle(const SimulatedCluster &cluster, const RecoveryBound &recovery, const RecoveryRates &rates)
@@ -64,7 +80,7 @@ struct Oracle final : ClusterWatcher {
 
 	// ---- after it
 	struct Verdict {
-		std::vector<std::string> problems;
+		std::vector<Problem> problems;
 		size_t wrong_count = 0;  // failed checks, and wrong tokens at the requesters
 	};
 	Verdict verify() const;
@@ -188,8 +204,8 @@ private:
 
 	// ---- at the end
 	std::vector<std::string> describe_emptied_shards() const;
-	size_t check_requester_tokens(uint32_t request, std::vector<std::string> &problems) const;
-	void check_node_tokens(uint32_t request, std::vector<std::string> &problems) const;
+	size_t check_requester_tokens(uint32_t request, std::vector<Problem> &problems) const;
+	void check_node_tokens(uint32_t request, std::vector<Problem> &problems) const;
 	std::vector<std::string> find_unreleased_state_on(int node, uint32_t request) const;
 };
 

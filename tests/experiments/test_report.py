@@ -9,12 +9,22 @@ import io
 import json
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from common import line
+from experiments.record import verdict
 from experiments.run import RUNS, cli
 from experiments.run.logs import counts_of
-from experiments.run.report import Still, core_lines, device_time, find_delayed_tokens, report, stood_still
+from experiments.run.report import (
+    Still,
+    core_lines,
+    device_time,
+    find_delayed_tokens,
+    report,
+    stood_still,
+    verdict_lines,
+)
 from experiments.run.seen import Seen, load, save
 
 RUNS_TRIED = ()   # none yet: a run recorded as they are now goes here
@@ -52,13 +62,12 @@ class MadeUp(unittest.TestCase):
             # a node a check failed at, and that went to another shard
             (d / "node1.log").write_text('     1.000 node 1: wrong text="partial sum"\n' + counts(4.0, 1) +
                                          "     1.500 node 1: assigned shard=0 was=1\n")
-            (d / "requester0.out").write_text("tokens 1 2 3\n")
             (d / "prompt0.txt").write_text("7 8 9 10\n")
             (d / "reference0.txt").write_text("1 2 3\n")
             (d / "budget.txt").write_text("")
             (d / "requester0.log").write_text(
                 "\n".join([line.write(2.0, "requester 2", "request", requester=2, tokens=3, prompt=4),
-                           *(line.write(t, "requester 2", "token", requester=2, request=1, n=n)
+                           *(line.write(t, "requester 2", "token", requester=2, request=1, n=n, value=n)
                              for n, t in enumerate((3.0, 3.5, 4.0), 1))]) + "\n")
             save(seen_of(pending=[(5.0, "kill", 1)], crashed=[1], unanswered=[1], started=[(0, 1), (1, 2)],
                          noise=[{"tag": "requests", "other_cpu": 0.01, "threads": []}]), d)
@@ -77,8 +86,27 @@ class MadeUp(unittest.TestCase):
         self.assertIn("the protocol, all nodes: datagrams in 46448, out 24660 (11.1 MB); pieces in 30128, unused 212",
                       text)
         self.assertIn("  == CPU busy outside the node cgroups", text)
+        # the verdict is the record's: a check failed; and this one's record does not say what it was to give
+        self.assertIn("  the record's verdict, checks: broken: node 1 at 1.000 s: partial sum\n", text)
+        self.assertIn("  the record's verdict, answers: unknown: ", text)
         self.assertTrue(lines[-1].startswith("FAIL: ") and lines[-1].endswith("(3.0 s of requests)"))
         self.assertEqual(counts[0]["decode_steps"], 3)
+
+    def test_a_run_passes_by_the_rules_of_its_record(self):
+        ok = [verdict.Rule("answers", verdict.OK, 1), verdict.Rule("finished", verdict.OK, 1)]
+        slow = verdict.Rule("recoveries", verdict.BROKEN, 1, "request 1 from 7.557 s stood for 352.9 s")
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(verdict, "verdict") as rules:
+            # a rule that the record cannot tell does not fail a run; one that is broken does, a recovery over the
+            # plan's bound as any other
+            rules.return_value = [*ok, verdict.Rule("released", verdict.UNKNOWN, 0, "no node said what it held")]
+            self.assertEqual(verdict_lines(Path(d)),
+                             (True, ["  the record's verdict, released: unknown: no node said what it held"]))
+            rules.return_value = [*ok, slow]
+            self.assertEqual(verdict_lines(Path(d)), (False, [
+                "  the record's verdict, recoveries: broken: request 1 from 7.557 s stood for 352.9 s"]))
+            # what a real run always says of itself has to be known
+            rules.return_value = [ok[0], verdict.Rule("finished", verdict.UNKNOWN, 0, "the run does not say")]
+            self.assertFalse(verdict_lines(Path(d))[0])
 
     def test_core(self):
         """what the device's core was charged: the kernel's work on the datagrams and the protocol's by its

@@ -202,11 +202,11 @@ TEST(deployment_takes_its_settings_from_the_network_and_then_from_what_is_set)
 	Settings defaults;
 	defaults.n_ctx = 512;
 	assign_settings(deployment, defaults, { "tick_ms=20", "loss=0.01" });
-	const double from_network = deployment.settings.retry_interval_ms;
+	const double from_network = deployment.settings.one_way_delay_ms;
 	CHECK(deployment.settings.n_ctx == 512 && deployment.settings.tick_ms == 20 &&
 		deployment.settings.loss == 0.01 && !deployment.is_timeout_set);
-	assign_settings(deployment, defaults, { "retry_interval_ms=99", "failure_timeout_ms=5000" });
-	CHECK(deployment.settings.retry_interval_ms == 99 && from_network < 99 &&
+	assign_settings(deployment, defaults, { "one_way_delay_ms=99", "failure_timeout_ms=5000" });
+	CHECK(deployment.settings.one_way_delay_ms == 99 && from_network < 99 &&
 		deployment.settings.failure_timeout_ms == 5000 && deployment.is_timeout_set);
 	for (const char *wrong : { "x=1", "x", "n_ctx=a", "=1" })
 		CHECK_THROWS(assign_settings(deployment, defaults, { wrong }), std::invalid_argument);
@@ -395,6 +395,12 @@ TEST(budget_prints_for_programs_its_bytes_its_figures_and_its_refusal)
 	}
 	CHECK(budget.kinds[0].stored.logs_token > 0 &&
 			text.contains(std::format(" logs_token_bytes {}\n", budget.kinds[0].stored.logs_token)),
+		text);
+	CHECK(text.contains(std::format("\nrecovery: detect_s {:.3f} pull_s {:.3f} max_pulls {} load_s ",
+		      budget.recovery.detect_s, budget.recovery.pull_s, budget.recovery.max_pulls)),
+		text);
+	CHECK(budget.recovery.detect_s > 0 && budget.recovery.pull_s > 0 && budget.recovery.token_s > 0 &&
+			budget.recovery.chunk_s > budget.recovery.token_s && budget.recovery.stages == layout.G,
 		text);
 	CHECK(!text.contains("refused: "), text);
 

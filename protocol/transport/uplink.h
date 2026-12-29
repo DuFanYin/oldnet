@@ -72,6 +72,8 @@ public:
 	}
 	// Whether a value still being read or produced is ahead of everything queued at this priority.
 	bool is_preparing_ahead_of_queue(Priority priority) const;
+	// The bytes of the pieces and parities that wait in its queues, of every priority.
+	uint64_t waiting_bytes() const;
 
 	// ---- what leaves
 	// Sends queued pieces, the highest priority first, but only as far ahead of the link as two late wakeups can
@@ -101,11 +103,15 @@ public:
 			}
 			if (next.place && max_parity_group_ > 0)
 				extend_parity_group(piece, *queue, next.key);
-			send(piece.asker, cut_piece(piece));
+			Piece cut = cut_piece(piece);
+			sent_piece_bytes_[(size_t)(queue - queues_.data())] += cut.bytes.size();
+			send(piece.asker, std::move(cut));
 			// send called occupy_link, so link_free_at_ is when this piece has left.
 			record_sent(piece, next.place);
 		}
 	}
+	// The bytes of the values' pieces that it has sent for asks of this priority, since the node's process started.
+	uint64_t sent_piece_bytes(Priority priority) const { return sent_piece_bytes_[(size_t)priority]; }
 	// When the node should next call send_ready_pieces: Timing::max_wakeup_delay before the link has sent what it
 	// was given, so that the link does not run dry even if the call comes that late. 0: nothing is queued.
 	uint64_t next_wakeup_at() const;
@@ -247,6 +253,7 @@ private:
 	uint64_t link_free_at_ = 0;
 	Places places_;
 	std::array<PieceQueue, priority_count> queues_;
+	std::array<uint64_t, priority_count> sent_piece_bytes_{};  // by Priority
 	// the sequence number of each queued piece (parities are not in it)
 	std::map<std::tuple<int32_t, ValueName, uint32_t>, uint64_t> sequence_by_piece_;
 	std::map<PlaceKey, ParityGroup> parity_groups_;

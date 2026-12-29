@@ -85,8 +85,6 @@ Settings run_settings(const SimulateOptions &options)
 	set_from_network(derived, options.network);
 	if (!is_given("one_way_delay_ms"))
 		settings.one_way_delay_ms = derived.one_way_delay_ms;
-	if (!is_given("retry_interval_ms"))
-		settings.retry_interval_ms = derived.retry_interval_ms;
 	if (!is_given("up_mbit"))
 		settings.up_mbit = derived.up_mbit;
 	if (!is_given("down_mbit"))
@@ -226,7 +224,6 @@ struct RunFacts {
 	{
 		return std::min(max_lost_share, options.network.loss + options.network.late_probability);
 	}
-	int nodes_a_shard() const { return (layout.N + layout.S - 1) / layout.S; }
 };
 
 }  // namespace
@@ -264,8 +261,8 @@ static double recovery_stage_step_s(const RunFacts &facts, int stage, int tokens
 	const double rounds = asking_rounds(facts, std::max(1.0, step.uplink_bytes / piece_bytes));
 	const int waits = waits_per_step(facts.model, stage);
 	double takes_s = step.duration_s +
-		(facts.nodes_a_shard() - 1) * step.uplink_bytes * 8 / (facts.network.up_mbit * 1e6) +
-		waits * rounds * (facts.settings.retry_interval_ms + options.network.burst_ms) / 1e3;
+		(facts.conditions.nodes_a_shard() - 1) * step.uplink_bytes * 8 / (facts.network.up_mbit * 1e6) +
+		waits * rounds * (retry_interval_ms(facts.settings) + options.network.burst_ms) / 1e3;
 	takes_s += write_and_read_s(facts, waits, step.uplink_bytes);
 	if (stage == facts.layout.G - 1) {
 		const double head_slower = max_over_device_kinds(facts.devices, nodes,
@@ -284,37 +281,19 @@ static double max_recovery_step_s(const RunFacts &facts, int tokens)  // on the 
 	return max_s;
 }
 
-// Bounds, not estimates:
-// - detect_s: a shard is found lost a failure timeout after its nodes were last heard, and the node that moves to it
-//   needs another node's word. It may leave its own shard with no node, and another has to follow. An unrelated node
-//   may fail meanwhile, and every node has to be heard again. The numbers of timeouts and refresh intervals are taken
-//   to cover all of this. They are chosen by hand.
-// - pull_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written as fast
-//   as it is read.
-// - load_s: the shard is read after the read that the storage is at.
-// - token_s, chunk_s: a step on the slowest stage and the slowest device: its compute and its waits; what it sends, to
-//   each node of the shard that takes it; its values written and read; and at each wait, asking again until the last
-//   piece has come.
+// The bound (planning/recovery_bound.h) by what the simulation knows of the run. A step, token_s and chunk_s, is a
+// bound too: on the slowest stage and the slowest device, its compute and its waits; what it sends, to each node of
+// the shard that takes it; its values written and read; and at each wait, asking again until the last piece has
+// come.
 RecoveryBound recovery_bound_of(const SimulateOptions &options, const Layout &layout, const Settings &settings)
 {
 	const RunFacts facts(options, layout, settings);
 	const RecoveryRates rates = rates_of(options, layout, settings);
-	const double timeout_s = settings.failure_timeout_ms / 1e3;
-	const double refresh_interval_s = settings.refresh_interval_ms / 1e3;
-	const double load_s = facts.conditions.load_s;
-	constexpr int max_timeouts_to_detect = 5;
-	constexpr int max_refreshes_to_detect = 4;
-	constexpr int loads_with_one_ahead = 2;
-	RecoveryBound recovery;
-	recovery.detect_s = max_timeouts_to_detect * timeout_s + max_refreshes_to_detect * refresh_interval_s;
-	recovery.pull_s = facts.conditions.pull_s / (1 - facts.lost_share()) +
-		rates.shard_bytes / rates.range_bytes * rates.range_retry_s + load_s;
-	recovery.max_pulls = facts.nodes_a_shard() * layout.shards_per_node - 1;
-	recovery.load_s = loads_with_one_ahead * load_s;
-	recovery.stages = layout.G;
-	recovery.token_s = max_recovery_step_s(facts, 1);
-	recovery.chunk_s = max_recovery_step_s(facts, settings.chunk_len);
-	return recovery;
+	return planning::recovery_bound(facts.conditions, planning::chosen_in(settings), layout.shards_per_node,
+		{ .lost_share = facts.lost_share(),
+			.range_retries_s = rates.shard_bytes / rates.range_bytes * rates.range_retry_s,
+			.token_s = max_recovery_step_s(facts, 1),
+			.chunk_s = max_recovery_step_s(facts, settings.chunk_len) });
 }
 
 // ---- the rates of a recovery
@@ -328,7 +307,7 @@ static double asking_again_s(const RunFacts &facts, double first_loss_chance, do
 		return 0;
 	const double ask_lost = 1 - (1 - lost) * (1 - lost);
 	const double later_rounds = std::max(0.0, std::log(std::max(1.0, missing_count)) / -std::log(ask_lost));
-	return (first_loss_chance / (1 - ask_lost) + later_rounds) * facts.settings.retry_interval_ms / 1e3;
+	return (first_loss_chance / (1 - ask_lost) + later_rounds) * retry_interval_ms(facts.settings) / 1e3;
 }
 
 // How much longer a wait for this many pieces takes on average because some are lost. A parity repairs one loss.
@@ -426,7 +405,7 @@ RecoveryRates rates_of(const SimulateOptions &options, const Layout &layout, con
 	rates.max_providers = make_group_config(settings, {}).link.max_providers();  // as the protocol goes by it
 	// The nodes of two stages may have the value. The one that asks is one of them.
 	const double candidates = 2.0 * layout.N / layout.G;
-	const double ask_round_s = (candidates - 1) * settings.retry_interval_ms / 1e3;
+	const double ask_round_s = (candidates - 1) * retry_interval_ms(settings) / 1e3;
 	rates.lone_value_delay_s = settings.kept_asks ? 0 : ask_round_s / 2;
 	rates.token_step = step_rates(facts, 1, rates.uplink_bytes_per_s, log_bytes_per_s);
 	rates.chunk_step = step_rates(facts, settings.chunk_len, rates.uplink_bytes_per_s, log_bytes_per_s);
@@ -493,7 +472,7 @@ static double slowest_step_s(const SimulateOptions &options, const SimulationEnv
 		return max_over_device_kinds(env.devices, env.layout.N, time_on);
 	};
 	const double exchange_s = (options.network.delay_ms + 2 * options.network.jitter_ms +
-					  env.settings.retry_interval_ms + 2 * env.settings.tick_ms) /
+					  retry_interval_ms(env.settings) + 2 * env.settings.tick_ms) /
 		1e3;
 	double step_s = model.head_ms / 1e3 * max_over_kinds([](const device::DeviceSlowdown &device_slowdown) {
 		return device_slowdown.read_ratio;

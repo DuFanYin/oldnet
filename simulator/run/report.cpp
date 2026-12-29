@@ -1,9 +1,7 @@
 #include <algorithm>
 #include <format>
-#include <fstream>
 #include <print>
 #include <set>
-#include <stdexcept>
 
 #include "simulator/run/report.h"
 
@@ -88,41 +86,12 @@ void report(const Oracle &oracle, const RunResult &result, const ResultLine &lin
 	if (!result.is_done)
 		for (const std::string &waiting : oracle.describe_waiting())
 			std::println("  waiting: {}", waiting);
-	for (const std::string &problem : result.problems)
-		std::println("  PROBLEM: {}", problem);
+	for (const Problem &problem : result.problems)
+		std::println("  PROBLEM: {}", problem.text);
 	std::string text = "simulation-result:";
 	for (const auto &[name, value] : line)
 		text += " " + name + "=" + value;
 	std::println("{}", text);
-}
-
-// A line for each part: its name, its ratio to the due time, the time it took and was due to take (s), when it ended,
-// the node, the shard, the request, and then the run (its seed, options and faults).
-//
-// Then a `copies` line for all nodes together (FetchTable::DuplicateCounts): a ratio and its two numbers, when the run
-// ended, the number of switches, the pieces that came again from any other node, and the datagrams that the network
-// duplicated. The ratio is of the pieces that came again from a provider that was switched away from, to the pieces
-// that such providers still had to send and the datagrams duplicated. Nothing ensures that it stays below 1.
-void append_pace_lines(
-	const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed)
-{
-	std::string run = std::format("seed {} ({})", seed, describe(options));
-	for (const std::string &fault : options.faults)
-		run += " " + fault;
-	std::ofstream out(options.pace, std::ios::app);
-	for (const MeasuredPart &part : pace.measured_parts())
-		std::println(out, "{} {:.4f} {:.3f} {:.3f} {:.3f} {} {} {} {}", name_of(part.part),
-			part.ratio_to_expected(), part.took_s, part.expected_s, part.ended_at_s, part.node, part.shard,
-			part.request, run);
-	const Node::Counts counts = cluster.counts();
-	const uint64_t max_duplicate_pieces = counts.pieces_left_in_flight + cluster.network.duplicated_count;
-	const double ratio =
-		(double)counts.duplicate_pieces_after_switch / (double)std::max<uint64_t>(max_duplicate_pieces, 1);
-	std::println(out, "copies {:.4f} {} {} {:.3f} {} {} {} {}", ratio, counts.duplicate_pieces_after_switch,
-		max_duplicate_pieces, cluster.env.queue.now / 1e9, counts.provider_switches,
-		counts.duplicate_pieces_from_search, cluster.network.duplicated_count, run);
-	if (!out)
-		throw std::runtime_error(std::format("--pace {}: not written", options.pace));
 }
 
 }  // namespace simulator

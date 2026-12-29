@@ -87,15 +87,15 @@ TEST(node_keeps_a_parity_until_only_one_piece_of_its_group_is_missing)
 	MissingStageOutput fixture;
 	fixture.receive_value(fixture.piece(0));
 	fixture.receive_value(fixture.piece(3));
-	const uint64_t memory_before = fixture.node.memory_bytes(), unused = fixture.unused_pieces();
+	const uint64_t memory_before = fixture.node.held_bytes().values(), unused = fixture.unused_pieces();
 	fixture.receive_value(fixture.parity(3, 1));  // its piece has come
 	Piece bad_parity = fixture.parity(0, 4);
 	bad_parity.parity_count = 5;  // more pieces than the value has
 	fixture.receive_value(bad_parity);
-	CHECK(fixture.unused_pieces() == unused + 2 && fixture.node.memory_bytes() == memory_before &&
+	CHECK(fixture.unused_pieces() == unused + 2 && fixture.node.held_bytes().values() == memory_before &&
 		fixture.compute.jobs.empty());
 	fixture.receive_value(fixture.parity(0, 4));
-	CHECK(fixture.unused_pieces() == unused + 2 && fixture.node.memory_bytes() == memory_before + piece_bytes &&
+	CHECK(fixture.unused_pieces() == unused + 2 && fixture.node.held_bytes().values() == memory_before + piece_bytes &&
 		fixture.compute.jobs.empty());
 	fixture.receive_value(fixture.piece(2));
 	CHECK(fixture.has_computed_with_it());
@@ -107,9 +107,9 @@ TEST(node_keeps_only_the_later_of_two_parities)
 {
 	MissingStageOutput fixture;
 	fixture.receive_value(fixture.parity(0, 2));
-	const uint64_t memory_with_one = fixture.node.memory_bytes();
+	const uint64_t memory_with_one = fixture.node.held_bytes().values();
 	fixture.receive_value(fixture.parity(2, 2));
-	CHECK(fixture.node.memory_bytes() == memory_with_one);
+	CHECK(fixture.node.held_bytes().values() == memory_with_one);
 	fixture.receive_value(fixture.piece(1));
 	fixture.receive_value(fixture.piece(3));
 	CHECK(fixture.compute.jobs.empty());

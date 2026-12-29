@@ -30,6 +30,13 @@ struct SimulatedNode {
 	SimulatedDevice device;
 	FakeStorage storage;
 	FakeCompute compute;
+	// What the device and the compute side had counted when this process started. The counts lines say what came
+	// since, as a real node's do.
+	struct CountedBefore {
+		uint64_t core_charged_ns = 0, core_wait_count = 0, core_wait_ns = 0, storage_wait_ns = 0;
+		FakeCompute::Counts compute;
+	};
+	CountedBefore counted_before;
 
 	void start();  // a new process, with an empty memory
 	void power_off();

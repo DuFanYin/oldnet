@@ -85,6 +85,9 @@ public:
 	// on nothing more is written, and nothing is told.
 	void wipe_and_restart() override;
 
+	// The bytes of the logs' values that it holds: those written whose log's file is not deleted yet.
+	uint64_t log_bytes() const;
+
 private:
 	// Where a value's bytes are in its log's file.
 	struct Extent {

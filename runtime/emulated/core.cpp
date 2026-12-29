@@ -87,6 +87,7 @@ void EmulatedCore::run_waiting_later()
 			Waiting next = std::move(waiting_.front());
 			waiting_.pop_front();
 			counts.core_waited++;
+			counts.core_wait_ns += device_ns() - next.since;
 			counts.core_wait_most_ns = std::max(counts.core_wait_most_ns, device_ns() - next.since);
 			run_input_at(std::max(next.since, shared.free_at()), next.input);
 		}

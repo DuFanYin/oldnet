@@ -537,7 +537,7 @@ static void print_problems(int seed, const SimulateOptions &options, const RunRe
 	std::println("  seed {}: done {:d} ({}){}", seed, result.is_done, describe(options), arguments);
 	constexpr size_t max_printed_problems = 4;
 	for (size_t i = 0; i < std::min(max_printed_problems, result.problems.size()); i++)
-		std::println("      PROBLEM: {}", result.problems[i]);
+		std::println("      PROBLEM: {}", result.problems[i].text);
 }
 
 int run_random_seeds(const SimulateOptions &base)

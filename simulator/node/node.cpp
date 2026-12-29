@@ -78,6 +78,12 @@ void SimulatedNode::start()
 	device.known_requesters.clear();
 	if (device.node)
 		device.past_counts += device.node->counts();
+	device.of_process = {};
+	counted_before = { .core_charged_ns = device.core_charged_ns,
+		.core_wait_count = device.core_wait_count,
+		.core_wait_ns = device.core_wait_ns,
+		.storage_wait_ns = device.storage_wait_ns,
+		.compute = compute.counts };
 	device.node = std::make_unique<Node>(
 		env_.layout, env_.model.shape, env_.settings, device.id, *device.io, compute, storage);
 	WorkMeter::ProtocolSection section(device.meter, WorkMeter::Input::answer);

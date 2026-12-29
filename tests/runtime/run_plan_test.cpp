@@ -144,14 +144,14 @@ TEST(plan_says_the_network_and_what_follows_from_it)
 		plan_from("link_up_mbit 2.5\nlink_down_mbit 7\nlink_delay_ms 5\nlink_jitter_ms 1\nlink_loss 0.01\n");
 	CHECK(slow.network.up_mbit == 2.5 && slow.network.down_mbit == 7 && slow.network.delay_ms == 5 &&
 		slow.network.jitter_ms == 1 && slow.network.loss == 0.01);
-	CHECK(slow.settings.retry_interval_ms == 2 * (5 + 2) + slow.settings.tick_ms && slow.settings.up_mbit == 2.5 &&
+	CHECK(slow.settings.one_way_delay_ms == 5 + 2 && slow.settings.up_mbit == 2.5 &&
 		window_bytes(slow) == 64 * 1024);
 	const RunPlan unsaid = plan_from("");
 	CHECK(unsaid.network.up_mbit == 20 && unsaid.network.down_mbit == 100 && unsaid.network.delay_ms == 20 &&
 		unsaid.network.jitter_ms == 2 && unsaid.network.loss == 0.001);
-	CHECK(unsaid.settings.retry_interval_ms == 2 * (20 + 4) + unsaid.settings.tick_ms &&
-		unsaid.settings.up_mbit == 20 && window_bytes(unsaid) == 256 * 1024);
-	CHECK(plan_from("link_delay_ms 5\nset retry_interval_ms 100\n").settings.retry_interval_ms == 100);
+	CHECK(unsaid.settings.one_way_delay_ms == 20 + 4 && unsaid.settings.up_mbit == 20 &&
+		window_bytes(unsaid) == 256 * 1024);
+	CHECK(plan_from("link_delay_ms 5\nset one_way_delay_ms 100\n").settings.one_way_delay_ms == 100);
 	CHECK(refuses("link_up_mbit 0\n") && refuses("link_down_mbit 0\n") && refuses("link_mbit 100\n"));
 	CHECK(refuses("set link_up_mbit 10\n"));
 }

@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 
-from common.budget import stage_bytes_of
+from common.budget import recovery_of, stage_bytes_of
 from common.record import ExperimentRecord, give_back, new_run_dir
 from common.signals import end_on
 from experiments.run import MIB, PROG, RUNS, stage_of
@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
             log_t0 = time.monotonic_ns()        # CLOCK_MONOTONIC, as the processes' device_ns
             plan = write_plan(plan_lines(o, d, budget.memory, budget.says, launcher, log_t0), d / "plan.txt")
             r = Run(o, d, launcher, plan, log_t0, rec)
-            save(run(r, prompts, release_timeout_s(budget.text), " ".join(arguments), " ".join(sys.argv)), d)
+            save(run(r, prompts, release_timeout_s(budget.text), recovery_of(budget.text), " ".join(arguments),
+                     " ".join(sys.argv)), d)
             # the report, from the files and what the run saw, before the emulator goes down
             return write_summary(d, rec)
     finally:

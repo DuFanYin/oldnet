@@ -63,7 +63,7 @@ void print_settings(const protocol::Settings &settings)
 		"settings: tick_ms {} refresh_interval_ms {} gossip_interval_ms {} failure_timeout_ms {} retry_interval_ms {} up_mbit {} down_mbit {} "
 		"chunk_len {} n_ctx {} loss {} range_kb {}",
 		settings.tick_ms, settings.refresh_interval_ms, settings.gossip_interval_ms,
-		settings.failure_timeout_ms, settings.retry_interval_ms, settings.up_mbit, settings.down_mbit,
+		settings.failure_timeout_ms, retry_interval_ms(settings), settings.up_mbit, settings.down_mbit,
 		settings.chunk_len, settings.n_ctx, settings.loss, settings.range_kb);
 	std::println(
 		"format: min_mtu {} ip_udp_header_bytes {} piece_bytes {} max_header_bytes {} ask_bytes {} min_header_bytes {} lane_record_bytes {} "

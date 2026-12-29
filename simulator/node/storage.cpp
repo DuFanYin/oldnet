@@ -34,6 +34,16 @@ StoredObjects FakeStorage::written_objects() const
 	return written;
 }
 
+uint64_t FakeStorage::log_bytes() const
+{
+	uint64_t bytes = 0;
+	for (const auto *held : { &logs, &dropping_logs })
+		for (const auto &[id, values] : *held)
+			for (const auto &[name, value] : values)
+				bytes += value->size();
+	return bytes;
+}
+
 FakeStorage::Bytes FakeStorage::written_value(const LogId &id, const ValueName &name) const
 {
 	const Bytes *written = find_value(logs, id, name);

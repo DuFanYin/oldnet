@@ -1,9 +1,21 @@
 // A run goes on until every request is over or its time is up. What is reported of it is taken then. After that it runs
 // on for a while, to check that the nodes let go of what they kept (Oracle::find_unreleased_state). So the verdict
 // comes last.
+//
+// The events that a run says of itself, as "run" (those of what is done to its endpoints: cluster/simulated_cluster.h):
+//   run         version, source, the layout, requests, tokens, prompt, chunk, seed, stops, command, options, faults
+//                                            what it is: its first event (stops: its requests are not to end,
+//                                            which a simulation's are never told)
+//   expected    requester, ask, tokens       the tokens that the requester's ask-th request is to give
+//   bound       detect_s, pull_s, max_pulls, load_s, token_s, chunk_s   how long a recovery may take (RecoveryBound)
+//   part        name, took_s, due_s, node, shard, request   a part of a recovery, at the time it ended (MeasuredPart)
+//   problem     kind, text                   what its judges found wrong (Problem), at the time of `end`
+//   end         the result line's values, taken_back, taken_back_for_others, duplicated   its last event
+//                                            (duplicated: the datagrams that the network gave twice)
 #include <algorithm>
 #include <cstdio>
 #include <format>
+#include <map>
 #include <memory>
 #include <print>
 #include <stdexcept>
@@ -40,27 +52,35 @@ static void print_plan(const SimulateOptions &options)
 
 using EventsFile = std::unique_ptr<std::FILE, int (*)(std::FILE *)>;
 
+// The file holds the events of every run of the program, each run's after its `run` event (simulator/main.cpp empties
+// it first).
 static EventsFile open_events(const std::string &path)
 {
-	EventsFile file(path.empty() ? nullptr : std::fopen(path.c_str(), "w"), std::fclose);
+	EventsFile file(path.empty() ? nullptr : std::fopen(path.c_str(), "a"), std::fclose);
 	if (!path.empty() && !file)
 		throw std::runtime_error(std::format("--events {}: cannot be written", path));
 	return file;
 }
 
-// The command leaves out where the output goes.
-static void write_run_event(SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed)
+// What is known of the run before it begins: what it is, the tokens that each request is to give, and how long a
+// recovery may take. The command leaves out where the output goes. options, faults: those of this run, which the
+// command does not tell of a run among many.
+static void write_first_events(
+	SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed, const RecoveryBound &bound)
 {
 	if (!cluster.env.record.has_reader())
 		return;
 	std::string command;
 	for (size_t index = 0; index < options.args.size(); index++) {
 		const std::string &argument = options.args[index];
-		if (argument == "--events" || argument == "--pace")
+		if (argument == "--events")
 			index++;  // and its file
 		else
 			command += (command.empty() ? "" : " ") + argument;
 	}
+	std::string faults;
+	for (const std::string &fault : options.faults)
+		faults += (faults.empty() ? "" : " ") + fault;
 	const Layout &layout = cluster.env.layout;
 	cluster.env.record.write_event("run",
 		common::Line("run")
@@ -75,7 +95,29 @@ static void write_run_event(SimulatedCluster &cluster, const SimulateOptions &op
 			.put("prompt", options.prompt)
 			.put("chunk", cluster.env.settings.chunk_len)
 			.put("seed", seed)
-			.put("command", command));
+			.put("stops", false)
+			.put("command", command)
+			.put("options", describe(options))
+			.put("faults", faults));
+	// A requester's requests are told apart by their order: none has its number before it is asked.
+	std::map<int, int> asked_count;
+	for (size_t index = 0; index < cluster.requests.size(); index++) {
+		const SimulatedCluster::SimulatedRequester &requester =
+			cluster.requesters[(size_t)cluster.requests[index].requester_index];
+		cluster.env.record.write_event("run",
+			common::Line("expected")
+				.put("requester", requester.endpoint)
+				.put("ask", ++asked_count[requester.endpoint])
+				.put("tokens", cluster.env.references.at((uint32_t)index + 1).tokens));
+	}
+	cluster.env.record.write_event("run",
+		common::Line("bound")
+			.put("detect_s", bound.detect_s)
+			.put("pull_s", bound.pull_s)
+			.put("max_pulls", bound.max_pulls)
+			.put("load_s", bound.load_s)
+			.put("token_s", bound.token_s)
+			.put("chunk_s", bound.chunk_s));
 }
 
 // If a setting that was not given by hand breaks a premise of the run's conditions (planning/numbers.h), this throws,
@@ -121,14 +163,6 @@ static void report_bytes_ahead_of_weights(SimulatedCluster &cluster, RecoveryPac
 	};
 }
 
-// Only --verbose prints them.
-static void note_moments_and_faults(SimulatedCluster &cluster)
-{
-	const auto write_note = [&cluster](const auto &what) { cluster.env.record.write_note(what.str()); };
-	cluster.moments.on_every_moment = write_note;
-	cluster.on_fault = write_note;
-}
-
 // ---- as it runs
 
 namespace {
@@ -157,12 +191,19 @@ static bool run_to_its_end(
 	SimulatedCluster &cluster, const SimulateOptions &options, const Oracle &oracle, Samples &samples)
 {
 	const uint64_t tick = ms_to_ns(cluster.env.settings.tick_ms);
-	uint64_t next_look_at = 0;
+	const uint64_t counts_period = s_to_ns(10);  // as a real node's process
+	uint64_t next_look_at = 0, next_counts_at = cluster.env.queue.now + counts_period;
 	// At most once a tick.
 	const auto is_to_stop = [&] {
 		if (cluster.env.queue.now < next_look_at)
 			return false;
 		next_look_at = cluster.env.queue.now + tick;
+		if (cluster.env.queue.now >= next_counts_at) {
+			next_counts_at = cluster.env.queue.now + counts_period;
+			for (const SimulatedNode &simulated_node : cluster.nodes)
+				if (simulated_node.device.power == Power::running)
+					cluster.write_counts(simulated_node.device.id);
+		}
 		if (options.roster_convergence)
 			samples.roster_convergence.sample(cluster);
 		if (options.liveness_ages)
@@ -192,6 +233,12 @@ static void print_where_nodes_stand(const SimulatedCluster &cluster)
 // ---- judged
 
 // What a node's memory budget counts on must hold in every run.
+static void add_problems(RunResult &result, const char *kind, std::vector<std::string> &&lines)
+{
+	for (std::string &line : lines)
+		result.problems.push_back({ kind, std::move(line) });
+}
+
 static std::vector<std::string> budget_problems(const SimulatedCluster &cluster)
 {
 	const Settings &settings = cluster.env.settings;
@@ -233,11 +280,10 @@ static void judge(
 	Oracle::Verdict verdict = oracle.verify();
 	result.wrong_count = verdict.wrong_count;
 	result.problems = std::move(verdict.problems);
-	std::ranges::move(budget_problems(cluster), std::back_inserter(result.problems));
-	std::ranges::move(disabled_mechanism_problems(cluster), std::back_inserter(result.problems));
+	add_problems(result, "budget", budget_problems(cluster));
+	add_problems(result, "disabled", disabled_mechanism_problems(cluster));
 	const bool has_faults = !options.faults.empty();
-	std::ranges::move(
-		check_protocol_cost(cluster, options.protocol_cost, has_faults), std::back_inserter(result.problems));
+	add_problems(result, "cost", check_protocol_cost(cluster, options.protocol_cost, has_faults));
 }
 
 // Runs on for a time in which every node should have learned that the requests ended, and have dropped them. It counts
@@ -313,11 +359,9 @@ static void write_last_counts(SimulatedCluster &cluster)
 	if (!record.has_reader())
 		return;
 	for (const SimulatedNode &simulated_node : cluster.nodes) {
-		const std::string who = simulated_node.device.name();
-		record.write_event(
-			who, common::Line("counts steps").put("steps", simulated_node.compute.counts.step_count));
+		cluster.write_counts(simulated_node.device.id);
 		if (cluster.env.counters)
-			record.write_event(who, max_input_work_line(simulated_node.device));
+			record.write_event(simulated_node.device.name(), max_input_work_line(simulated_node.device));
 	}
 }
 
@@ -329,19 +373,40 @@ struct RunEnd {
 	ResultLine line;
 	uint64_t kv_cache_rollback_count = 0;
 	size_t unexcused_rollback_count = 0;
+	uint64_t duplicated_datagram_count = 0;
 };
 
 }  // namespace
 
-// The run's last event: the result line, and how often a KV cache went back, which experiments/playback/timeline.py
-// also counts from the events.
-static void write_end_event(RunRecord &record, const RunEnd &run_end)
+// The parts of the run's recoveries, each an event of the time it ended: how long it took and was due to take.
+static void write_part_events(RunRecord &record, const RecoveryPace &pace)
 {
+	if (!record.has_reader())
+		return;
+	for (const MeasuredPart &part : pace.measured_parts())
+		record.write_event_at((uint64_t)(part.ended_at_s * 1e9), "run",
+			common::Line("part")
+				.put("name", name_of(part.part))
+				.put("took_s", part.took_s)
+				.put("due_s", part.expected_s)
+				.put("node", part.node)
+				.put("shard", part.shard)
+				.put("request", part.request));
+}
+
+// The run's last events: each problem that its judges found, then the result line, how often a KV cache went back,
+// which experiments/record/verdict.py also counts from the events, and how many datagrams the network gave twice.
+static void write_end_events(RunRecord &record, const RunEnd &run_end, const std::vector<Problem> &problems)
+{
+	for (const Problem &problem : problems)
+		record.write_event_at(
+			run_end.at, "run", common::Line("problem").put("kind", problem.kind).put("text", problem.text));
 	common::Line event("end");
 	for (const auto &[name, value] : run_end.line)
 		event.put(name, value);
 	event.put("taken_back", run_end.kv_cache_rollback_count);
 	event.put("taken_back_for_others", run_end.unexcused_rollback_count);
+	event.put("duplicated", run_end.duplicated_datagram_count);
 	record.write_event_at(run_end.at, "run", event);
 }
 
@@ -365,30 +430,26 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 {
 	if (prints && options.model_data)
 		print_plan(options);
-	// The cluster writes to it, so it must outlive the cluster.
-	EventsFile events(nullptr, std::fclose);
+	// The cluster writes to it, so it must outlive the cluster. A run that prints nothing writes its events all the
+	// same.
+	const EventsFile events = open_events(options.events);
 	const auto write_events_from_now = [&](RunRecord &record) {
 		record.events_file = events.get();
-		record.verbose = options.verbose;
+		record.verbose = prints && options.verbose;
 	};
 	const std::unique_ptr<SimulatedCluster> built = build(options, seed);
 	SimulatedCluster &cluster = *built;
 	RunResult result;
-	if (prints) {
-		events = open_events(options.events);
-		write_events_from_now(cluster.env.record);
-		write_run_event(cluster, options, seed);
-	}
-	if (options.moments)
-		note_moments_and_faults(cluster);
+	const RecoveryBound bound = recovery_bound_of(options, cluster.env.layout, cluster.env.settings);
+	write_events_from_now(cluster.env.record);
+	write_first_events(cluster, options, seed, bound);
 	Account account;
 	if (prints && options.account)
 		account.attach(cluster, options);
 	result.unsuitable_settings = unsuitable_settings_or_throw(cluster, options, prints);
 	if (options.protocol_cost >= 0 && device::thread_counters().can_count_instructions_and_cycles())
 		cluster.env.counters = &device::thread_counters();
-	Oracle oracle(cluster, recovery_bound_of(options, cluster.env.layout, cluster.env.settings),
-		rates_of(options, cluster.env.layout, cluster.env.settings));
+	Oracle oracle(cluster, bound, rates_of(options, cluster.env.layout, cluster.env.settings));
 	cluster.watcher = &oracle;
 	report_bytes_ahead_of_weights(cluster, oracle.pace);
 
@@ -398,31 +459,33 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		print_where_nodes_stand(cluster);
 	oracle.pace.on_run_end();
 	judge(result, cluster, oracle, options);
-	if (!options.pace.empty())
-		append_pace_lines(oracle.pace, cluster, options, seed);
+	write_part_events(cluster.env.record, oracle.pace);
 	fill_counts(result, cluster, oracle);
 	fill_times(result, cluster, oracle);
 	RunEnd run_end{ .at = cluster.env.queue.now,
 		.line = result_of(cluster, result, options.requests, seed),
 		.kv_cache_rollback_count = oracle.kv_cache_rollback_count,
-		.unexcused_rollback_count = oracle.unexcused_rollbacks.size() };
+		.unexcused_rollback_count = oracle.unexcused_rollbacks.size(),
+		.duplicated_datagram_count = cluster.network.duplicated_count };
 
-	if (prints) {
-		write_last_counts(cluster);
+	write_last_counts(cluster);
+	if (prints)
 		print_reports(cluster, options, account, samples);
+	if (result.is_done) {
+		add_problems(result, "unreleased", run_on_and_find_unreleased(cluster, oracle));
+		write_events_from_now(cluster.env.record);
+		// What the nodes that run still hold, after the time they had to let go. Nothing else of that time is
+		// in the record, so the other counts, which go on through it, are not said again.
+		for (const SimulatedNode &simulated_node : cluster.nodes)
+			if (simulated_node.device.power == Power::running)
+				cluster.write_what_is_held(simulated_node.device.id);
 	}
-	if (result.is_done)
-		std::ranges::move(run_on_and_find_unreleased(cluster, oracle), std::back_inserter(result.problems));
 
 	result.is_ok = result.problems.empty();
 	run_end.line.insert(run_end.line.begin(), { "ok", std::format("{:d}", result.is_ok) });
-	if (prints) {
-		write_events_from_now(cluster.env.record);
-		write_end_event(cluster.env.record, run_end);
+	write_end_events(cluster.env.record, run_end, result.problems);
+	if (prints)
 		report(oracle, result, run_end.line);
-	}
-	if (events)
-		std::println(stderr, "events: {} in {}", cluster.env.record.written_event_count, options.events);
 	// Every fault that ends has ended.
 	result.is_feasible = cluster.is_feasible(cluster.present_nodes());
 	result.extra_node_count = (int)cluster.present_nodes().size() - cluster.env.layout.S;

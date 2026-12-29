@@ -113,10 +113,9 @@ class Happen(unittest.TestCase):
 class Release(unittest.TestCase):
     def test_line(self):
         self.assertEqual(describe_release({"after": 1.25, "nodes": 9, "held": []}),
-                         (True, "  held of the requests 1.2 s after the last was done: nothing, by the 9 nodes asked"))
-        ok, line = describe_release({"after": 12.0, "nodes": 9, "held": [[3, 1, 1]]})
-        self.assertFalse(ok)
-        self.assertIn("node 3: 1 requests not told done, 1 KV caches", line)
+                         "  held of the requests 1.2 s after the last was done: nothing, by the 9 nodes asked")
+        line = describe_release({"after": 12.0, "nodes": 9, "held": [[3, 1, 1]]})
+        self.assertIn("it is to be NOTHING: node 3: 1 requests not told done, 1 KV caches", line)
 
     def test_in(self):
         """of a budget's text the line of its figures alone is read; a budget without one is no budget"""

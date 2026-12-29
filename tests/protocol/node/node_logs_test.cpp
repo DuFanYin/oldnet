@@ -236,7 +236,7 @@ TEST(node_backfills_its_log_from_the_nodes_of_its_stage)
 	};
 	hear_both_for(fixture.settings.refresh_interval_ms);
 	fixture.network.sent.clear();
-	hear_both_for(4 * fixture.settings.retry_interval_ms);
+	hear_both_for(4 * retry_interval_ms(fixture.settings));
 	CHECK(is_step_asked(5) && is_step_asked(6) && !is_step_asked(7) && !is_step_asked(8));
 }
 
@@ -386,17 +386,17 @@ TEST(node_reads_a_logged_value_once_for_all_who_ask)
 	CHECK(sent_count(fixture.input) == 1);
 	ask(fixture.input);  // not provided: the ask crossed the value on its way
 	CHECK(sent_count(fixture.input) == 1);
-	fixture.now += ms_to_ns(2 * fixture.settings.retry_interval_ms - 5);
+	fixture.now += ms_to_ns(2 * retry_interval_ms(fixture.settings) - 5);
 	// An ask so much later means that the value was lost. It is still in memory, and is provided with no read.
 	ask(fixture.input);
 	CHECK(sent_count(fixture.input) == 2 && fixture.storage.log_reads.size() == 1 &&
-		fixture.node.memory_bytes() > 0);
-	const uint64_t memory_before = fixture.node.memory_bytes();
-	fixture.advance(ms_to_ns(2 * fixture.settings.retry_interval_ms));
-	CHECK(fixture.node.memory_bytes() == memory_before);
+		fixture.node.held_bytes().values() > 0);
+	const uint64_t memory_before = fixture.node.held_bytes().values();
+	fixture.advance(ms_to_ns(2 * retry_interval_ms(fixture.settings)));
+	CHECK(fixture.node.held_bytes().values() == memory_before);
 	fixture.advance(
 		ms_to_ns(2 * fixture.settings.tick_ms));  // long enough after its last piece left, it is dropped
-	CHECK(fixture.node.memory_bytes() < memory_before);
+	CHECK(fixture.node.held_bytes().values() < memory_before);
 	ask(fixture.input);  // read again
 	CHECK(fixture.storage.log_reads.size() == 2 && sent_count(fixture.input) == 2);
 	fixture.finish_log_read(fixture.log, fixture.input, stage_output_bytes(11, 'a'));
@@ -510,9 +510,9 @@ TEST(node_provides_logged_values_of_a_request_it_no_longer_computes)
 		[](const Sent &datagram) { return datagram.to == 0; }));
 	fixture.finish_log_read(log, input, stage_output_bytes(11, 'a'));
 	CHECK(fixture.network.count_pieces(0, input) == 0 && fixture.storage.restarts == 0);
-	const uint64_t memory_before = fixture.node.memory_bytes();
+	const uint64_t memory_before = fixture.node.held_bytes().values();
 	fixture.advance(ms_to_ns(2 * fixture.settings.tick_ms));
-	CHECK(fixture.node.memory_bytes() < memory_before);
+	CHECK(fixture.node.held_bytes().values() < memory_before);
 }
 
 // An ask that crossed the value on its way does not have it sent twice, though the value is read from the log long
@@ -527,7 +527,7 @@ TEST(node_judges_an_ask_by_when_it_arrived)
 	fixture.hear_asks({ Ask{ fixture.output } });
 	CHECK(fixture.network.count_pieces(fixture.output) == 1 &&
 		fixture.storage.log_reads == (LogValues{ { fixture.log, fixture.output } }));
-	fixture.now += ms_to_ns(3 * fixture.settings.retry_interval_ms);  // the ask has not expired yet
+	fixture.now += ms_to_ns(3 * retry_interval_ms(fixture.settings));  // the ask has not expired yet
 	fixture.finish_log_read(fixture.log, fixture.output, Bytes(4, 'h'));
 	CHECK(fixture.network.count_pieces(fixture.output) == 1);
 	fixture.hear_asks({ Ask{ fixture.output } });

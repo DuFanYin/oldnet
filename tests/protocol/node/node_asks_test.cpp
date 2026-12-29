@@ -122,10 +122,10 @@ TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 	fixture.receive_value(request_name(request_a), encode_request(short_request(request_a)));
 	CHECK(fixture.network.asked(0, name) && !fixture.network.asked(2, name));
 	hear(0, { held_answer(name) });
-	CHECK(asked_after(fixture.settings.retry_interval_ms) == Nodes{ 0 });
+	CHECK(asked_after(retry_interval_ms(fixture.settings)) == Nodes{ 0 });
 	hear(0, { held_answer(name) });
 	CHECK(asked_after(fixture.settings.tick_ms).empty());  // the value is not due to be asked for again yet
-	CHECK(asked_after(fixture.settings.retry_interval_ms) == Nodes{ 2 });
+	CHECK(asked_after(retry_interval_ms(fixture.settings)) == Nodes{ 2 });
 	// (Nodes 3 and 4, which need the value too and do not say that they hold it, are the other candidates.)
 	for (int attempt = 0; attempt < 2; attempt++) {
 		fixture.network.sent.clear();
@@ -133,18 +133,18 @@ TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 		if (attempt == 0)
 			// at once
 			CHECK(fixture.network.asked(3, name) != fixture.network.asked(4, name));
-		asked_after(fixture.settings.retry_interval_ms);
+		asked_after(retry_interval_ms(fixture.settings));
 	}
 	int others_asked = 0;
-	while (others_asked < 10 && asked_after(fixture.settings.retry_interval_ms) != Nodes{ 0 })
+	while (others_asked < 10 && asked_after(retry_interval_ms(fixture.settings)) != Nodes{ 0 })
 		others_asked++;
 	CHECK(others_asked < 4, std::format("asked again after {}", others_asked));
 	// What node 0 said before it was left counts no more. It is asked until it has said the same twice again.
 	hear(0, { held_answer(name) });
-	CHECK(asked_after(fixture.settings.retry_interval_ms) == Nodes{ 0 });
+	CHECK(asked_after(retry_interval_ms(fixture.settings)) == Nodes{ 0 });
 	hear(0, { held_answer(name) });
 	asked_after(fixture.settings.tick_ms);
-	CHECK(asked_after(fixture.settings.retry_interval_ms) != Nodes{ 0 });
+	CHECK(asked_after(retry_interval_ms(fixture.settings)) != Nodes{ 0 });
 }
 
 // The asker will produce the input if it has not yet, so it is asked as long as it answers. Once it is silent, the
@@ -594,7 +594,7 @@ TEST(node_repeats_a_kept_ask_once_a_refresh_interval)
 		repeats += fixture.network.asked(0, fixture.stage_output);
 	}
 	CHECK(repeats >= 1 && repeats <= 3,
-		std::format("repeated {} times in {} ms", repeats, 30 * fixture.settings.retry_interval_ms));
+		std::format("repeated {} times in {} ms", repeats, 30 * retry_interval_ms(fixture.settings)));
 }
 
 // Nodes 0 and 1 produce their shards' partial sums of the head's all-reduce only when asked. Node 0 keeps the ask. Node
@@ -640,7 +640,7 @@ TEST(node_repeats_a_kept_ask_for_an_on_demand_value_once_a_refresh_interval)
 		repeats += fixture.network.asked(0, partial_sum_0);
 	}
 	CHECK(repeats >= 1 && repeats <= 3,
-		std::format("repeated {} times in {} ms", repeats, 30 * fixture.settings.retry_interval_ms));
+		std::format("repeated {} times in {} ms", repeats, 30 * retry_interval_ms(fixture.settings)));
 	hear_node_0_if_asked();
 	fixture.receive_value(partial_sum_1, Bytes(8, 'y'));
 	fixture.sent_after(fixture.node.tick_interval());

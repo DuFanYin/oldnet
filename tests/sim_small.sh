@@ -17,10 +17,10 @@
 # --switches runs it all with the defaults, with each optimization switched off alone, and with all of them off: the
 # protocol's core must end every request with the reference's tokens whatever is switched off, only later.
 #
-# Then how fast the recoveries went: each part of one over the time it was to take of the run's facts (simulator/oracle/
-# recovery_pace.h: a run with one too slow has a problem), over all the runs: how many, the median, nine in ten, the most and where;
-# and, said only, the pieces that came once more from a node an ask had gone from, over what they may come to (copies);
-# with --base DIR (another batch's <out dir>), beside that one's. <out dir>/<run>.pace has each.
+# Every run writes its events (<out dir>/<run>.events), so that what is asked of a run afterwards is answered of its
+# record (experiments/record). Then how fast the recoveries went, of these records: each part of one over the time it
+# was due to take, over all the runs (experiments/record/parts.py); with --base DIR (another batch's <out dir>), beside
+# that one's.
 #
 # Each line written is a run: "ok", or "FAILED" with what is wrong. It ends with 1 if a run failed, with 2 if it could
 # not run. N runs at once (6 unless given). Run from anywhere.
@@ -62,29 +62,6 @@ GROUPS_=$(grep -oE '\{ "[a-z][a-z0-9]* ' simulator/scenarios/suite.cpp | cut -c4
 S="--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --shards-per-node 3"
 C="--shards-per-stage 1 --replication 2 --extra-nodes 2 --shards-per-node 2 --n-gen 4 --start 1"	# one shard a stage: a chain
 
-# pace <dir> [<base's dir>]: the table of the parts of the recoveries, a line a part
-PARTS="replaced pulled loaded caught-up resumed steady refilled core-steady core-recovery copies"
-of_pace() {	# of_pace <dir> <part>: how many, the median, nine in ten, the most, and the most's run
-	awk -v part="$2" '$1 == part { f = FILENAME; sub(/.*\//, "", f); sub(/\.pace$/, "", f); print $2, f, $9, $10, $5 }' "$1"/*.pace 2>/dev/null |
-		sort -n | awk '{ v[NR] = $1; at = "at " $5 " s of " $2 ", " $3 " " $4 }
-		END { if (NR) printf "%6d %7.3f %7.3f %7.3f|%s", NR, v[int((NR + 1) / 2)], v[int((9 * NR + 9) / 10)], v[NR], at; else printf "%6d %7s %7s %7s|", 0, "-", "-", "-" }'
-}
-pace() {
-	local p mine base
-	printf '%-13s %6s %7s %7s %7s' "times due" runs median "9 in 10" most
-	[ -n "${2:-}" ] && printf '   the base: %6s %7s %7s %7s' runs median "9 in 10" most
-	echo "   the most"
-	for p in $PARTS; do
-		mine=$(of_pace "$1" "$p")
-		printf '%-13s %s' "$p" "${mine%%|*}"
-		if [ -n "${2:-}" ]; then
-			base=$(of_pace "$2" "$p")
-			printf '             %s' "${base%%|*}"
-		fi
-		echo "   ${mine#*|}"
-	done
-}
-
 # batch <dir> <options> [<base's dir>]: every run with these options, into <dir>; returns how many failed
 batch() {
 	local o=$1 opts=$2 failed=0 n f rc last why
@@ -92,7 +69,7 @@ batch() {
 	mkdir -p "$o"
 	job() {		# job <name> <kind> <arguments>: one program, its output and how it ended
 		echo "$1 $2" >> "$o/runs"
-		echo "$B $3 --pace $o/$1.pace $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
+		echo "$B $3 --events $o/$1.events $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
 	}
 	# the longest first: more nodes a shard than a node looks at for a value (Holders::max_candidates_looked_at)
 	local wide="--stages 2 --shards-per-stage 1 --extra-nodes 0 --start 1 --shard-mb 64 --verbose" odd
@@ -169,7 +146,8 @@ batch() {
 		fi
 	done < "$o/runs" > "$o/summary"
 	cat "$o/summary"
-	pace "$o" "${3:-}" | tee "$o/pace"
+	# shellcheck disable=SC2086
+	uv run -m experiments.record.parts -P "$P" "$o" ${3:-} | tee "$o/pace"
 	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed${opts:+, with $opts}" | tee -a "$o/summary"
 	return $failed
 }
