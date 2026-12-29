@@ -68,7 +68,8 @@ public:
 
 	// ---- which stay
 	// Drops all but the latest kept_count of a request on a shard, and all of a request that has ended or has every
-	// token, with the pull of one.
+	// token, with the pull of one. Once nothing is left to drop, it looks again only when what the storage holds,
+	// which requests are unfinished, or the snapshot being pulled has changed.
 	void drop_unneeded(StoredObjects &stored_objects);
 
 	// ---- pulling one into the storage
@@ -83,7 +84,9 @@ public:
 	std::optional<ValueName> choose_pull() const;
 	// Sets the snapshot to pull (nullopt: none) and its size, and gives up any other pull.
 	void set_pull(StoredObjects &stored_objects, const std::optional<ValueName> &snapshot, uint64_t bytes);
-	void update_pull(StoredObjects &stored_objects);          // set_pull of what choose_pull names
+	// set_pull of what choose_pull names. Once that is the one being pulled, it chooses again only when something
+	// that choose_pull reads has changed (PullKey).
+	void update_pull(StoredObjects &stored_objects);
 	const StoredObjects::PullProgress *pull_progress() const  // nullptr: none is being pulled
 	{
 		return pulled_snapshot_ ? stored_objects_.find_pull(*pulled_snapshot_) : nullptr;
@@ -109,6 +112,34 @@ public:
 private:
 	Priority pull_priority(
 		const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders, Time now) const;
+	bool is_pull_of_ended_request() const
+	{
+		return pulled_snapshot_ && !request_headers_.is_unfinished(pulled_snapshot_->request);
+	}
+	// The snapshots that do not stay, by request and shard, each group's latest first.
+	std::vector<ValueName> find_unneeded() const;
+	// Whether set_pull of this would change nothing.
+	bool is_pulled(const std::optional<ValueName> &snapshot) const
+	{
+		return snapshot == pulled_snapshot_ && (!snapshot || pull_progress());
+	}
+	// What drop_unneeded follows from.
+	struct DropKey {
+		uint64_t stored_version = 0, unfinished_version = 0;
+		std::optional<ValueName> pulled_snapshot;
+		bool operator==(const DropKey &) const = default;
+	};
+	// What choose_pull and is_pulled read. Of the request's tokens only latest_kept_step counts, and whether the
+	// storage holds a shard's weights or a snapshot changes with its version.
+	struct PullKey {
+		RequestId request;  // of the lane's loaded request
+		int32_t latest_kept_step = no_step, current_shard = no_shard, kv_cache_step = no_step;
+		uint64_t stored_version = 0;
+		bool is_pulling_own_shard = false, is_pull_in_progress = false;
+		std::optional<ValueName> pulled_snapshot;
+		bool operator==(const PullKey &) const = default;
+	};
+	PullKey make_pull_key() const;
 
 	const Env &env_;
 	const Verifier &verify_;
@@ -117,6 +148,8 @@ private:
 	const RequestHeaders &request_headers_;
 	const Lane &lane_;
 	std::optional<ValueName> pulled_snapshot_;  // the one set last; its pull may be over (pull_progress)
+	CacheKey<DropKey> settled_drop_key_;        // the last key with which drop_unneeded found nothing to do
+	CacheKey<PullKey> settled_pull_key_;        // the last key with which update_pull found nothing to do
 };
 
 }  // namespace protocol

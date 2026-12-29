@@ -74,6 +74,8 @@ public:
 	const std::set<RequestId, RequestOrder> &queued() const { return queue_; }
 	// Whether the request itself is here and some token is not written.
 	bool is_unfinished(const RequestId &request) const;
+	// Grows whenever is_unfinished may answer otherwise, of any request. Cached results use it as a key.
+	uint64_t unfinished_version() const { return unfinished_version_; }
 	// How many requests are here themselves and have not ended.
 	size_t held_request_count() const { return requesters_with_request_.size(); }
 	int32_t consecutive_token_count(
@@ -202,6 +204,7 @@ private:
 	// whose latest request itself is here: whether every token of it is written
 	enum class TokensWritten : uint8_t { some_missing, all };
 	std::map<int32_t, TokensWritten> requesters_with_request_;
+	uint64_t unfinished_version_ = 0;
 	std::set<RequestId, RequestOrder> queue_;
 	std::optional<LoadedRequest> loaded_;
 	std::vector<ValueName> &arrived_values_;

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <utility>
 
-#include "protocol/base/memory.h"
+#include "common/find_in.h"
 
 namespace protocol {
 
@@ -13,33 +13,67 @@ void StoredObjects::restore(
 	const std::set<int32_t> &shards, const std::set<int32_t> &stages, const std::vector<StoredSnapshot> &snapshots)
 {
 	held_.clear();
+	held_snapshots_.clear();
 	for (int32_t shard : shards)
 		held_[weights_name(shard, 0)] = env_.graph.stored_object_bytes(weights_name(shard, 0));
 	for (int32_t stage : stages)
 		held_[tables_name(stage, 0)] = env_.graph.stored_object_bytes(tables_name(stage, 0));
 	for (const StoredSnapshot &stored : snapshots)
-		held_[stored.snapshot] = stored.bytes;
+		add_held(stored.snapshot, stored.bytes);
+}
+
+std::span<const StoredObjects::HeldSnapshot> StoredObjects::held_snapshots_of(
+	const RequestId &request, int32_t shard) const
+{
+	const std::vector<HeldSnapshot> *group = common::find_in(held_snapshots_, std::pair(request, shard));
+	return group ? std::span<const HeldSnapshot>(*group) : std::span<const HeldSnapshot>();
+}
+
+const uint64_t *StoredObjects::find_held(const ValueName &object) const
+{
+	if (!is_snapshot(object))
+		return common::find_in(held_, object);
+	for (const HeldSnapshot &held : held_snapshots_of(object.request, object.shard()))
+		if (held.object == object)
+			return &held.bytes;
+	return nullptr;
 }
 
 uint64_t StoredObjects::bytes_of(const ValueName &range) const
 {
-	const auto held = held_.find(stored_object_name(range));
-	return held != held_.end() ? held->second : 0;
+	const uint64_t *bytes = find_held(stored_object_name(range));
+	return bytes ? *bytes : 0;
 }
 
-std::vector<int32_t> StoredObjects::held_snapshot_steps(const RequestId &request, int32_t shard) const
+bool StoredObjects::add_held(const ValueName &object, uint64_t bytes)
 {
-	std::vector<int32_t> steps;
-	for (const auto &[object, bytes] : held_)
-		if (is_snapshot(object) && object.request == request && object.shard() == shard)
-			steps.push_back(object.step);
-	std::ranges::sort(steps);
-	return steps;
+	if (!is_snapshot(object))
+		return held_.try_emplace(object, bytes).second;
+	if (find_held(object))
+		return false;
+	std::vector<HeldSnapshot> &group = held_snapshots_[{ object.request, object.shard() }];
+	const auto step_of = [](const HeldSnapshot &held) { return held.object.step; };
+	group.insert(std::ranges::lower_bound(group, object.step, {}, step_of), HeldSnapshot{ object, bytes });
+	return true;
+}
+
+bool StoredObjects::remove_held(const ValueName &object)
+{
+	if (!is_snapshot(object))
+		return held_.erase(object) > 0;
+	const auto group = held_snapshots_.find({ object.request, object.shard() });
+	if (group == held_snapshots_.end())
+		return false;
+	const bool was_held =
+		std::erase_if(group->second, [&](const HeldSnapshot &held) { return held.object == object; }) > 0;
+	if (group->second.empty())
+		held_snapshots_.erase(group);
+	return was_held;
 }
 
 void StoredObjects::record_stored(const ValueName &object, uint64_t bytes)
 {
-	if (!held_.try_emplace(object, bytes).second)
+	if (!add_held(object, bytes))
 		return;
 	version_++;
 	if (!is_snapshot(object))
@@ -48,7 +82,7 @@ void StoredObjects::record_stored(const ValueName &object, uint64_t bytes)
 
 void StoredObjects::drop(const ValueName &object)
 {
-	if (held_.erase(object) == 0)
+	if (!remove_held(object))
 		return;
 	storage_.drop_object(object);
 	version_++;
@@ -168,7 +202,7 @@ uint64_t StoredObjects::max_memory_bytes(const Layout &layout, uint64_t snapshot
 		most_stored_shards = std::max(most_stored_shards, shards.size());
 	constexpr uint64_t weights = 1;
 	const uint64_t objects = (most_stored_shards + 1) * (weights + snapshot_count) + layout.table_stages.size();
-	return objects * tree_entry_bytes<std::pair<const ValueName, uint64_t>>;
+	return objects * entry_bytes;
 }
 
 }  // namespace protocol

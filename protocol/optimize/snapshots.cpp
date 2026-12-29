@@ -25,20 +25,34 @@ void Snapshots::take_after(const RequestRun &run, int32_t step, ComputeSide &com
 
 // ---- which stay
 
+std::vector<ValueName> Snapshots::find_unneeded() const
+{
+	std::vector<ValueName> unneeded;
+	for (const auto &[request_and_shard, snapshots] : stored_objects_.held_snapshots()) {
+		const size_t stay_count = request_headers_.is_unfinished(request_and_shard.first) ? kept_count : 0;
+		for (size_t i = snapshots.size(); i-- > 0;)
+			if (snapshots.size() - i > stay_count)
+				unneeded.push_back(snapshots[i].object);
+	}
+	return unneeded;
+}
+
 void Snapshots::drop_unneeded(StoredObjects &stored_objects)
 {
-	if (pulled_snapshot_ && !request_headers_.is_unfinished(pulled_snapshot_->request))
-		set_pull(stored_objects, std::nullopt, 0);
-	std::map<std::pair<RequestId, int32_t>, std::vector<ValueName>> held;  // by request and shard
-	for (const auto &[object, bytes] : stored_objects.held())
-		if (is_snapshot(object))
-			held[{ object.request, object.shard() }].push_back(object);
-	for (auto &[request_and_shard, snapshots] : held) {
-		const size_t stay_count = request_headers_.is_unfinished(request_and_shard.first) ? kept_count : 0;
-		std::ranges::sort(snapshots, std::greater{}, &ValueName::step);
-		for (size_t i = stay_count; i < snapshots.size(); i++)
-			stored_objects.drop(snapshots[i]);
+	const DropKey key{ stored_objects.version(), request_headers_.unfinished_version(), pulled_snapshot_ };
+	if (settled_drop_key_.matches(key)) {
+		verify_.check([&] { return !is_pull_of_ended_request() && find_unneeded().empty(); },
+			"a snapshot is to be dropped though nothing that it follows from has changed");
+		return;
 	}
+	const bool gives_up_pull = is_pull_of_ended_request();
+	if (gives_up_pull)
+		set_pull(stored_objects, std::nullopt, 0);
+	const std::vector<ValueName> unneeded = find_unneeded();
+	for (const ValueName &snapshot : unneeded)
+		stored_objects.drop(snapshot);
+	if (!gives_up_pull && unneeded.empty())
+		settled_drop_key_.set(key);
 }
 
 // ---- pulling one into the storage
@@ -53,15 +67,11 @@ std::optional<ValueName> Snapshots::choose_pull() const
 	const int32_t earlier = earlier_kept_step(last_token_step);
 	if (latest == no_step)
 		return std::nullopt;
-	std::map<int32_t, int32_t> held_steps;  // by shard, the latest step that the storage holds a snapshot of
-	for (const auto &[object, bytes] : stored_objects_.held())
-		if (is_snapshot(object) && object.request == request->id) {
-			int32_t &held = held_steps.try_emplace(object.shard(), object.step).first->second;
-			held = std::max(held, object.step);
-		}
+	// the latest step that the storage holds a snapshot of
 	const auto held_step = [&](int32_t shard) {
-		const auto held = held_steps.find(shard);
-		return held != held_steps.end() ? held->second : no_step;
+		const std::span<const StoredObjects::HeldSnapshot> held =
+			stored_objects_.held_snapshots_of(request->id, shard);
+		return held.empty() ? no_step : held.back().object.step;
 	};
 	const int32_t current = hosted_shard_.current_shard();
 	if (current != no_shard && hosted_shard_.stores_weights(current)) {
@@ -89,7 +99,7 @@ std::optional<ValueName> Snapshots::choose_pull() const
 
 void Snapshots::set_pull(StoredObjects &stored_objects, const std::optional<ValueName> &snapshot, uint64_t bytes)
 {
-	if (snapshot == pulled_snapshot_ && (!snapshot || pull_progress()))
+	if (is_pulled(snapshot))
 		return;
 	if (pulled_snapshot_)
 		stored_objects.give_up_pull(*pulled_snapshot_);
@@ -98,9 +108,32 @@ void Snapshots::set_pull(StoredObjects &stored_objects, const std::optional<Valu
 		stored_objects.start_pull(*snapshot, bytes);
 }
 
+Snapshots::PullKey Snapshots::make_pull_key() const
+{
+	const RequestHeaders::LoadedRequest *request = lane_.loaded_request();
+	return { .request = request ? request->id : RequestId{},
+		.latest_kept_step = request ? latest_kept_step(request_headers_.last_token_step(request->id)) : no_step,
+		.current_shard = hosted_shard_.current_shard(),
+		.kv_cache_step = lane_.run() ? lane_.run()->kv_cache().last_step : no_step,
+		.stored_version = stored_objects_.version(),
+		.is_pulling_own_shard = hosted_shard_.is_pulling_own_shard(),
+		.is_pull_in_progress = pull_progress() != nullptr,
+		.pulled_snapshot = pulled_snapshot_ };
+}
+
 void Snapshots::update_pull(StoredObjects &stored_objects)
 {
+	const PullKey key = make_pull_key();
+	if (settled_pull_key_.matches(key)) {
+		verify_.check([&] { return is_pulled(choose_pull()); },
+			"another snapshot is to be pulled though nothing that it follows from has changed");
+		return;
+	}
 	const std::optional<ValueName> snapshot = choose_pull();
+	if (is_pulled(snapshot)) {
+		settled_pull_key_.set(key);
+		return;
+	}
 	set_pull(stored_objects, snapshot,
 		snapshot ? env_.graph.snapshot_bytes(*snapshot, lane_.loaded_request()->steps) : 0);
 }

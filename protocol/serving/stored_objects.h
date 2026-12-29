@@ -2,13 +2,17 @@
 // by its range 0; and what the node pulls into it. Which objects are to be there others decide (HostedShard,
 // Snapshots). The ranges of a pull that is given up stay in memory until the storage has written them, and count on.
 #pragma once
+#include <bit>
 #include <cstdint>
 #include <map>
 #include <set>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include "protocol/base/env.h"
 #include "protocol/base/layout.h"
+#include "protocol/base/memory.h"
 #include "protocol/base/names.h"
 #include "protocol/base/settings.h"
 #include "protocol/io/storage.h"
@@ -57,15 +61,23 @@ public:
 	}
 
 	// ---- what the storage holds whole
+	struct HeldSnapshot {
+		ValueName object;
+		uint64_t bytes = 0;
+	};
+	// The snapshots of each request on each shard, the earliest step first.
+	using SnapshotGroups = std::map<std::pair<RequestId, int32_t>, std::vector<HeldSnapshot>>;
+
 	// As the process starts. It does not change the versions.
 	void restore(const std::set<int32_t> &shards, const std::set<int32_t> &stages,
 		const std::vector<StoredSnapshot> &snapshots = {});
-	const std::map<ValueName, uint64_t> &held() const { return held_; }  // every object, with its size
+	const std::map<ValueName, uint64_t> &held() const { return held_; }  // the weights and tables, with their sizes
+	const SnapshotGroups &held_snapshots() const { return held_snapshots_; }
+	// Those of one request on one shard (empty: none).
+	std::span<const HeldSnapshot> held_snapshots_of(const RequestId &request, int32_t shard) const;
 	// Whether it holds the object that `range` is of, and that object's size (0: it does not).
-	bool holds(const ValueName &range) const { return held_.contains(stored_object_name(range)); }
+	bool holds(const ValueName &range) const { return find_held(stored_object_name(range)) != nullptr; }
 	uint64_t bytes_of(const ValueName &range) const;
-	// The steps of the snapshots that it holds of the request on the shard, ascending.
-	std::vector<int32_t> held_snapshot_steps(const RequestId &request, int32_t shard) const;
 	void record_stored(const ValueName &object, uint64_t bytes);
 	void drop(const ValueName &object);
 	// Grow by one with each change of what it holds: of any object, and of the weights and tables alone, which the
@@ -97,13 +109,26 @@ public:
 		return ranges_per_provider * group_config.link.max_providers() + free_unwritten_ranges;
 	}
 	// Memory budget of the entries: the weights and tables that the layout has a node store, the weights of the
-	// shard it is on, and `snapshot_count` snapshots of each of those shards.
+	// shard it is on, and `snapshot_count` snapshots of each of those shards, each object counted as one entry of a
+	// table (entry_bytes). The snapshots of a request on a shard take one entry and an array, which is no more
+	// (snapshot_group_bytes; Node's budget checks it for the count it gives).
 	static uint64_t max_memory_bytes(const Layout &layout, uint64_t snapshot_count);
+	static constexpr uint64_t entry_bytes = tree_entry_bytes<std::pair<const ValueName, uint64_t>>;
+	static constexpr uint64_t snapshot_group_bytes(uint64_t count)
+	{
+		return tree_entry_bytes<SnapshotGroups::value_type> +
+			allocated_bytes(std::bit_ceil(count) * sizeof(HeldSnapshot));
+	}
 
 private:
+	const uint64_t *find_held(const ValueName &object) const;  // its size (nullptr: it is not held)
+	bool add_held(const ValueName &object, uint64_t bytes);    // false: it was held already
+	bool remove_held(const ValueName &object);                 // false: it was not held
+
 	const Env &env_;
 	NodeStorage &storage_;
-	std::map<ValueName, uint64_t> held_;       // the size of each
+	std::map<ValueName, uint64_t> held_;  // the size of each
+	SnapshotGroups held_snapshots_;
 	std::map<ValueName, PullProgress> pulls_;  // by object
 	uint64_t pull_count_ = 0;                  // the pulls begun
 	// The ranges that pulls given up handed to the storage, and that it has not written yet.

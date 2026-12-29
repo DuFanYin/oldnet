@@ -96,6 +96,7 @@ void RequestHeaders::switch_to_latest_number(const RequestId &request)
 	const bool was_here = entry.has_request();
 	entry.start_request(request);
 	requesters_with_request_.erase(request.requester);
+	unfinished_version_++;
 	queue_.erase(previous);
 	if (loaded_ && loaded_->id == previous)
 		loaded_.reset();
@@ -166,6 +167,7 @@ bool RequestHeaders::put_token(RequesterEntry &entry, const ValueName &name, con
 void RequestHeaders::add_to_queue(const RequesterEntry &entry)
 {
 	requesters_with_request_[entry.request.requester] = TokensWritten::some_missing;
+	unfinished_version_++;
 	if (entry.held_tokens.consecutive_count < entry.n_gen)
 		queue_.insert(entry.request);
 }
@@ -185,6 +187,7 @@ bool RequestHeaders::complete_if_all_written(const RequesterEntry &entry)
 	if (!entry.has_request() || entry.written_tokens.consecutive_count < entry.n_gen)
 		return false;
 	requesters_with_request_[entry.request.requester] = TokensWritten::all;
+	unfinished_version_++;
 	logs_.drop_logs_through(entry.request, storage_);
 	return true;
 }
@@ -205,6 +208,7 @@ void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::v
 		RequesterEntry &entry =
 			entries_.try_emplace(mark.request.requester, mark.request.requester).first->second;
 		entry.request = mark.request;
+		unfinished_version_++;
 		entry.handed_mark = mark;
 		entry.written_mark = mark;
 	}

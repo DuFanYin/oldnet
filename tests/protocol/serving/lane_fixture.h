@@ -146,6 +146,16 @@ inline GroupConfig with_snapshots(const Layout &layout)
 
 // Node 0 of two_by_two with a request of a prompt of one step and eight tokens to produce in its lane, and its weights
 // loaded.
+// The steps of the snapshots that the storage holds of a request on a shard, ascending.
+inline std::vector<int32_t> held_snapshot_steps(
+	const StoredObjects &stored_objects, const RequestId &request, int32_t shard)
+{
+	std::vector<int32_t> steps;
+	for (const StoredObjects::HeldSnapshot &held : stored_objects.held_snapshots_of(request, shard))
+		steps.push_back(held.object.step);
+	return steps;
+}
+
 struct SnapshotLane : OneLane {
 	SnapshotLane()
 		: OneLane(0, with_snapshots(two_by_two()), two_by_two())

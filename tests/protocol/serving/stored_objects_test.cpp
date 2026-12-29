@@ -8,6 +8,7 @@
 #include "tests/protocol/serving/lane_fixture.h"
 
 using namespace protocol;
+using lane_fixture::held_snapshot_steps;
 using lane_fixture::snapshot_bytes;
 using lane_fixture::SnapshotLane;
 
@@ -148,12 +149,25 @@ TEST(stored_objects_tell_the_snapshots_of_a_request_on_a_shard)
 	stored_objects.record_stored(node.snapshot(0, 1), 100);
 	stored_objects.record_stored(node.snapshot(1, 1), 300);
 	stored_objects.record_stored(snapshot_name(RequestId{ 6, 1 }, 0, 5, 0), 100);
-	CHECK(stored_objects.held_snapshot_steps(node.request, 0) == (std::vector<int32_t>{ 1, 3 }));
-	CHECK(stored_objects.held_snapshot_steps(node.request, 2).empty());
+	CHECK(held_snapshot_steps(stored_objects, node.request, 0) == (std::vector<int32_t>{ 1, 3 }));
+	CHECK(held_snapshot_steps(stored_objects, node.request, 2).empty());
+	// They are held apart from the weights and tables, and found by name as those are.
+	CHECK(stored_objects.held().size() == 2 && stored_objects.held_snapshots().size() == 3);
+	CHECK(stored_objects.holds(node.snapshot(0, 3)) && stored_objects.bytes_of(node.snapshot(0, 3)) == 200 &&
+		!stored_objects.holds(node.snapshot(0, 5)) && stored_objects.bytes_of(node.snapshot(1, 3)) == 0);
 	CHECK(stored_objects.pulled_snapshot_step(node.request, 1) == no_step);
 	stored_objects.start_pull(node.snapshot(1, 3), snapshot_bytes);
 	CHECK(stored_objects.pulled_snapshot_step(node.request, 1) == 3 &&
 		stored_objects.pulled_snapshot_step(node.request, 0) == no_step);
 	stored_objects.give_up_pull(node.snapshot(1, 3));
 	CHECK(stored_objects.pulled_snapshot_step(node.request, 1) == no_step);
+	// Dropped one by one; a request's last on a shard takes the group with it.
+	const uint64_t version = stored_objects.version();
+	stored_objects.drop(node.snapshot(0, 1));
+	stored_objects.drop(node.snapshot(0, 1));
+	CHECK(held_snapshot_steps(stored_objects, node.request, 0) == (std::vector<int32_t>{ 3 }) &&
+		stored_objects.version() == version + 1);
+	stored_objects.drop(node.snapshot(0, 3));
+	CHECK(stored_objects.held_snapshots().size() == 2 && !stored_objects.holds(node.snapshot(0, 3)) &&
+		stored_objects.weights_and_tables_version() == 0);
 }

@@ -9,13 +9,15 @@
 diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
 --- a/protocol/serving/lane_steps.cpp
 +++ b/protocol/serving/lane_steps.cpp
-@@ -300,7 +300,8 @@
- 	const LogProgress progress = log_progress();
+@@ -290,8 +290,9 @@
  	const bool has_handoff = env_.graph.has_handoff(stage());
- 	const auto is_log_whole_through = [&](int32_t step) {
--		return progress.shared_through >= step && (!has_handoff || progress.partial_sums_through >= step);
-+		(void)progress.shared_through;  // broken: the values that every node of the stage logs are not waited for
-+		return !has_handoff || progress.partial_sums_through >= step;
+ 	const auto can_install = [&](const StoredObjects::HeldSnapshot &snapshot) {
+ 		const int32_t step = snapshot.object.step;
+-		const bool is_log_whole_through =
+-			progress.shared_through >= step && (!has_handoff || progress.partial_sums_through >= step);
++		// broken: the values that every node of the stage logs are not waited for
++		(void)progress.shared_through;
++		const bool is_log_whole_through = !has_handoff || progress.partial_sums_through >= step;
+ 		return is_ahead(snapshot) && is_log_whole_through;
  	};
- 	const auto latest = std::find_if(steps.rbegin(), steps.rend(), is_log_whole_through);
- 	if (latest == steps.rend())
+ 	const auto latest = std::find_if(held.rbegin(), held.rend(), can_install);

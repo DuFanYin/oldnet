@@ -264,8 +264,8 @@ void RequestRun::on_step_done(int32_t step, StepResult &&result)
 int32_t RequestRun::install_target() const
 {
 	const int32_t shard = hosted_shard_.current_shard();
-	const std::vector<int32_t> held_steps = stored_objects_.held_snapshot_steps(id_.request, shard);
-	const int32_t step = std::max(held_steps.empty() ? no_step : held_steps.back(),
+	const std::span<const StoredObjects::HeldSnapshot> held = stored_objects_.held_snapshots_of(id_.request, shard);
+	const int32_t step = std::max(held.empty() ? no_step : held.back().object.step,
 		stored_objects_.pulled_snapshot_step(id_.request, shard));
 	return step > kv_cache_.last_step ? step : no_step;
 }
@@ -275,26 +275,30 @@ bool RequestRun::install_snapshot()
 	if (kv_cache_.step)
 		return false;
 	const int32_t shard = hosted_shard_.current_shard();
-	std::vector<int32_t> steps = stored_objects_.held_snapshot_steps(id_.request, shard);
+	const std::span<const StoredObjects::HeldSnapshot> held = stored_objects_.held_snapshots_of(id_.request, shard);
 	// The last stage alone yields tokens. A node of it that goes on from a snapshot yields none of the steps up to
 	// there, so its header must have them.
 	const bool yields_tokens = stage() == env_.graph.last_stage();
 	const int32_t first_missing_token_step = request_headers_.first_missing_token_step(id_.request).value_or(0);
-	std::erase_if(steps, [&](int32_t step) {
-		return step <= kv_cache_.last_step || (yields_tokens && step >= first_missing_token_step);
-	});
-	if (steps.empty())
+	const auto is_ahead = [&](const StoredObjects::HeldSnapshot &snapshot) {
+		const int32_t step = snapshot.object.step;
+		return step > kv_cache_.last_step && !(yields_tokens && step >= first_missing_token_step);
+	};
+	if (std::ranges::none_of(held, is_ahead))
 		return false;
 	const LogProgress progress = log_progress();
 	const bool has_handoff = env_.graph.has_handoff(stage());
-	const auto is_log_whole_through = [&](int32_t step) {
-		return progress.shared_through >= step && (!has_handoff || progress.partial_sums_through >= step);
+	const auto can_install = [&](const StoredObjects::HeldSnapshot &snapshot) {
+		const int32_t step = snapshot.object.step;
+		const bool is_log_whole_through =
+			progress.shared_through >= step && (!has_handoff || progress.partial_sums_through >= step);
+		return is_ahead(snapshot) && is_log_whole_through;
 	};
-	const auto latest = std::find_if(steps.rbegin(), steps.rend(), is_log_whole_through);
-	if (latest == steps.rend())
+	const auto latest = std::find_if(held.rbegin(), held.rend(), can_install);
+	if (latest == held.rend())
 		return false;
-	kv_cache_.installing_step = *latest;
-	compute_.load_kv_cache(id_, kv_cache_.version, snapshot_name(id_.request, shard, *latest, 0));
+	kv_cache_.installing_step = latest->object.step;
+	compute_.load_kv_cache(id_, kv_cache_.version, latest->object);
 	return true;
 }
 

@@ -16,6 +16,7 @@
 
 using namespace protocol;
 using fetcher_fixture::OneFetcher;
+using lane_fixture::held_snapshot_steps;
 using lane_fixture::OneLane;
 using lane_fixture::snapshot_bytes;
 using lane_fixture::SnapshotLane;
@@ -140,7 +141,7 @@ TEST(snapshots_the_latest_two_of_a_request_on_a_shard_stay)
 	node.snapshots.drop_unneeded(stored_objects);
 	CHECK(node.storage.dropped_objects == std::vector{ node.snapshot(0, 1) });
 	CHECK(!stored_objects.holds(node.snapshot(0, 1)) && stored_objects.holds(node.snapshot(1, 1)));
-	CHECK(stored_objects.held_snapshot_steps(node.request, 0) == (std::vector<int32_t>{ 3, 5 }));
+	CHECK(held_snapshot_steps(stored_objects, node.request, 0) == (std::vector<int32_t>{ 3, 5 }));
 }
 
 TEST(snapshots_of_a_request_that_is_over_are_dropped)

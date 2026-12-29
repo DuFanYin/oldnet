@@ -21,7 +21,7 @@ diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
 diff --git a/protocol/serving/request_headers.cpp b/protocol/serving/request_headers.cpp
 --- a/protocol/serving/request_headers.cpp
 +++ b/protocol/serving/request_headers.cpp
-@@ -166,6 +166,13 @@
+@@ -167,6 +167,13 @@
  void RequestHeaders::add_to_queue(const RequesterEntry &entry)
  {
  	requesters_with_request_[entry.request.requester] = TokensWritten::some_missing;
@@ -32,6 +32,6 @@ diff --git a/protocol/serving/request_headers.cpp b/protocol/serving/request_hea
 +	std::erase_if(queue_, [&](const RequestId &q) {
 +		return q.number == entry.request.number && q.requester > entry.request.requester;
 +	});
+ 	unfinished_version_++;
  	if (entry.held_tokens.consecutive_count < entry.n_gen)
  		queue_.insert(entry.request);
- }

@@ -528,12 +528,11 @@ void Node::MostHeld::note(const HeldBytes &held)
 Node::StoredBytes Node::stored_bytes() const
 {
 	StoredBytes stored;
-	for (const auto &[object, bytes] : stored_objects_.held()) {
-		uint64_t &of_kind = is_snapshot(object)     ? stored.snapshots
-			: object.kind == ValueKind::weights ? stored.weights
-							    : stored.tables;
-		of_kind += bytes;
-	}
+	for (const auto &[object, bytes] : stored_objects_.held())
+		(object.kind == ValueKind::weights ? stored.weights : stored.tables) += bytes;
+	for (const auto &[request_and_shard, snapshots] : stored_objects_.held_snapshots())
+		for (const StoredObjects::HeldSnapshot &held : snapshots)
+			stored.snapshots += held.bytes;
 	return stored;
 }
 
