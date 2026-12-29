@@ -12,6 +12,7 @@ tests are under tests/ (TEST), in the source's tree; one may include any file of
 one. A file named as a test (TEST_NAME) anywhere else is a test out of place. The same holds of the Python: a package is
 a layer, an import inside a function counts like any other, and tests/ may import anything.
 """
+
 import ast
 import re
 import subprocess
@@ -21,12 +22,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ("model", "model/step", "model/run")
 # the protocol's parts, the lowest first: each includes those before it
-PROTOCOL = ("protocol/base", "protocol/io", "protocol/transport", "protocol/membership", "protocol/serving",
-            "protocol/exchange", "protocol/optimize", "protocol/requester", "protocol/node")
+PROTOCOL = (
+    "protocol/base",
+    "protocol/io",
+    "protocol/transport",
+    "protocol/membership",
+    "protocol/serving",
+    "protocol/exchange",
+    "protocol/optimize",
+    "protocol/requester",
+    "protocol/node",
+)
 PLANNING = ("planning",)
 RUNTIME = ("runtime", "runtime/node", "runtime/requester")
-SIMULATOR = ("simulator/base", "simulator/model", "simulator/network", "simulator/node", "simulator/cluster",
-             "simulator/oracle", "simulator/run", "simulator/scenarios")
+SIMULATOR = (
+    "simulator/base",
+    "simulator/model",
+    "simulator/network",
+    "simulator/node",
+    "simulator/cluster",
+    "simulator/oracle",
+    "simulator/run",
+    "simulator/scenarios",
+)
 TEST = re.compile(r"^tests/")
 TEST_NAME = re.compile(r"(^|/)(test_\w+|\w+_tests?)\.(h|cpp|c|py)$")
 
@@ -81,68 +99,204 @@ MAY = {
     "runtime/node": ("device", "common") + MODEL + ("model/costs",) + PROTOCOL + ("planning", "runtime"),
     # what makes a real process last as long as a small device: its core, its network and its compute, on the thread of
     # the node's storage, whose requests take the device's time
-    "runtime/emulated": ("device", "common/line", "protocol/io", "model", "model/step/graph",
-                         "model/run/compute_device", "runtime", "runtime/node/storage_thread"),
+    "runtime/emulated": (
+        "device",
+        "common/line",
+        "protocol/io",
+        "model",
+        "model/step/graph",
+        "model/run/compute_device",
+        "runtime",
+        "runtime/node/storage_thread",
+    ),
     # a node's program, which alone chooses whether the node stands for a small device
-    "runtime/node/node": ("device", "common", "model", "model/run", "planning", "runtime", "runtime/node",
-                          "runtime/emulated") + PROTOCOL,
-    "runtime/requester": ("common/line", "device/clock") + PROTOCOL + ("planning/sockets", "runtime"),
+    "runtime/node/node": (
+        "device",
+        "common",
+        "model",
+        "model/run",
+        "planning",
+        "runtime",
+        "runtime/node",
+        "runtime/emulated",
+    )
+    + PROTOCOL,
+    "runtime/requester": ("common/line", "common/options", "device/clock") + PROTOCOL + ("planning/sockets", "runtime"),
     # the instruments: the model checked, measured, and the runs
-    "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME + ("runtime/emulated",),
+    "experiments": ("common/hash", "device")
+    + MODEL
+    + ("model/costs",)
+    + PROTOCOL
+    + PLANNING
+    + RUNTIME
+    + ("runtime/emulated",),
     "emulator": (),
 }
-# what common/ has for any code, whatever it is about: a vector and a grid found by ints, a number as another type, the
-# preconditions
-for part in ("device", "model", "model/step", "model/run", "model/costs", "experiments", "formulas"):
-    MAY[part] += ("common/indexed_vector", "common/grid", "common/numbers", "common/expect")
+# what common/ has for any code, whatever it is about: a vector and a grid found by ints, an array found by an
+# enumeration's values, a number as another type, the preconditions, a map's entry
+for part in (
+    *("device", "model", "model/step", "model/run", "model/costs", *PROTOCOL, "planning", *SIMULATOR),
+    *("runtime/emulated", "runtime/requester", "experiments", "formulas"),
+):
+    MAY[part] += (
+        "common/indexed_vector",
+        "common/grid",
+        "common/enum_array",
+        "common/time",
+        "common/numbers",
+        "common/parse_number",
+        "common/expect",
+        "common/find_in",
+    )
+
+# what reads a number of a command line, a plan or a file
+for part in ("simulator/model", "simulator/cluster", "simulator/run"):
+    MAY[part] += ("common/parse_number",)
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
     "device": ("clock", "core", "network", "spec", "devices", "kinds", "storage", "device_lines", "device_info"),
-    "model": ("gguf_model", "tables", "tensor_table", "hparams", "shard", "tensor_part", "placing", "direct_read",
-              "ggml_log", "weights", "model", "kv_cache"),
+    "model": (
+        "gguf_model",
+        "tables",
+        "tensor_table",
+        "hparams",
+        "shard",
+        "tensor_part",
+        "placing",
+        "direct_read",
+        "ggml_log",
+        "weights",
+        "model",
+        "kv_cache",
+    ),
     "model/step": ("stage_plan", "inputs", "unfused_kernels", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "compute_device", "row_reader", "graph_cache", "runner"),
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic and what it puts on a
     # node, the settings, the value graph; the datagram and the uplink; what a node heard; the values a node holds,
     # takes and gives; where a node is, and the logs it keeps
-    "protocol/base": ("expect", "memory", "layout", "names", "request_steps", "bytes", "formats", "cached", "reduce",
-                      "allreduce_load", "number", "settings", "graph", "env"),
+    "protocol/base": (
+        "memory",
+        "layout",
+        "names",
+        "request_steps",
+        "bytes",
+        "formats",
+        "cached",
+        "reduce",
+        "allreduce_load",
+        "settings",
+        "graph",
+        "env",
+    ),
     "protocol/transport": ("datagram", "pieces", "uplink"),
-    "protocol/membership": ("candidate_choice", "peer_records", "liveness", "placement", "roster", "membership",
-                            "vacant_shards"),
-    "protocol/serving": ("run_values", "stored_objects", "hosted_shard", "log", "request_headers", "request_reporter",
-                         "lane", "lane_steps", "lane_replay", "run_inputs", "on_demand_values"),
-    "protocol/exchange": ("reads_for_peers", "provider_slots", "fetch_table", "peer_log_progress", "holders",
-                          "missing_values", "local_values", "kept_ask_table", "hooks",
-                          "fetch_target", "provider", "fetcher"),
+    "protocol/membership": (
+        "candidate_choice",
+        "peer_records",
+        "liveness",
+        "placement",
+        "roster",
+        "membership",
+        "vacant_shards",
+    ),
+    "protocol/serving": (
+        "run_values",
+        "stored_objects",
+        "hosted_shard",
+        "log",
+        "request_headers",
+        "request_reporter",
+        "lane",
+        "lane_steps",
+        "lane_replay",
+        "run_inputs",
+        "on_demand_values",
+    ),
+    "protocol/exchange": (
+        "reads_for_peers",
+        "provider_slots",
+        "fetch_table",
+        "peer_log_progress",
+        "holders",
+        "missing_values",
+        "local_values",
+        "kept_ask_table",
+        "hooks",
+        "fetch_target",
+        "provider",
+        "fetcher",
+    ),
     "protocol/optimize": ("kept_asks", "snapshots"),
     "protocol/requester": ("requester",),
     # the node: the most memory it may hold; its state as a value; its loop and what it holds; what it hears and says
     "protocol/node": ("memory", "state", "node", "messages"),
     # a small device: its core and its network; what computing takes it; all of it, for a node
-    "runtime/emulated": ("shared_core", "core", "network", "device_cache", "host_costs", "host_meter", "measure_costs",
-                         "compute_device", "device"),
+    "runtime/emulated": (
+        "shared_core",
+        "core",
+        "network",
+        "device_cache",
+        "host_costs",
+        "host_meter",
+        "measure_costs",
+        "compute_device",
+        "device",
+    ),
     # the planning, and its program that prints a plan (main)
-    "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "step_time", "recovery_bound", "budget",
-                 "main"),
+    "planning": (
+        "speeds",
+        "model_data",
+        "stage",
+        "sockets",
+        "numbers",
+        "step_time",
+        "recovery_bound",
+        "budget",
+        "main",
+    ),
     "simulator/base": ("rng", "number", "event_queue", "record"),
     "simulator/model": ("fake_model", "fake_values", "model_on_layout", "reference"),
     "simulator/network": ("network",),
     "simulator/node": ("environment", "work_meter", "device", "storage", "compute", "node"),
     "simulator/cluster": ("moments", "simulated_cluster", "faults"),
-    "simulator/oracle": ("ground_truth", "recovery_rates", "recovery_facts", "recovery_part", "expected_step_time",
-                         "copy_pace", "step_pace", "core_pace", "recovery_pace", "oracle"),
-    "simulator/run": ("options", "build", "report", "account", "protocol_cost", "roster_convergence", "liveness_ages",
-                      "run"),
+    "simulator/oracle": (
+        "ground_truth",
+        "recovery_rates",
+        "recovery_facts",
+        "recovery_part",
+        "expected_step_time",
+        "copy_pace",
+        "step_pace",
+        "core_pace",
+        "recovery_pace",
+        "oracle",
+    ),
+    "simulator/run": (
+        "options",
+        "build",
+        "report",
+        "account",
+        "protocol_cost",
+        "roster_convergence",
+        "liveness_ages",
+        "run",
+    ),
     "simulator/scenarios": ("suite", "random"),
 }
 
 
 # the emulator's parts, the lowest first
-EMULATOR = ("emulator", "emulator/host", "emulator/cluster", "emulator/state", "emulator/kernel", "emulator/guard",
-            "emulator/measure", "emulator/lifecycle")
+EMULATOR = (
+    "emulator",
+    "emulator/host",
+    "emulator/cluster",
+    "emulator/state",
+    "emulator/kernel",
+    "emulator/guard",
+    "emulator/measure",
+    "emulator/lifecycle",
+)
 
 # the Python: a package, or a file of one without its extension -> what it may import besides its own
 PYTHON_MAY = {
@@ -171,8 +325,14 @@ PYTHON_MAY = {
     "experiments/playback": ("common", "experiments", "experiments/record"),
     # (of the emulator, whose network and host one draws, and whose checks' outputs others do; of the mathematical
     # model, whose survival odds one draws)
-    "experiments/figures": ("common", "emulator/host", "emulator/cluster", "emulator/validate", "experiments",
-                            "formulas"),
+    "experiments/figures": (
+        "common",
+        "emulator/host",
+        "emulator/cluster",
+        "emulator/validate",
+        "experiments",
+        "formulas",
+    ),
     # the mathematical model: it takes the facts from what the programs print
     "formulas": (),
 }
@@ -212,7 +372,7 @@ def imported(path):
         if isinstance(node, ast.Import):
             found += [(node.lineno, module(a.name.split("."))) for a in node.names]
         elif isinstance(node, ast.ImportFrom):
-            at = [*(Path(path).parts[:-node.level] if node.level else ()), *(node.module or "").split(".")]
+            at = [*(Path(path).parts[: -node.level] if node.level else ()), *(node.module or "").split(".")]
             at = [x for x in at if x]
             # (a name taken of a package may be a module of it)
             found += [(node.lineno, module([*at, a.name]) or module(at)) for a in node.names]
@@ -272,8 +432,10 @@ def main():
     bad += across
     for b in bad:
         print(b)
-    print(f"layers: {n} includes and {imports} imports, " +
-          (f"{len(bad)} across the layers" if bad else "each along the layers"))
+    print(
+        f"layers: {n} includes and {imports} imports, "
+        + (f"{len(bad)} across the layers" if bad else "each along the layers")
+    )
     return 1 if bad else 0
 
 

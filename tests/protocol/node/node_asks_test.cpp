@@ -12,6 +12,7 @@
 #include "protocol/node/node.h"
 #include "tests/check.h"
 #include "tests/protocol/node/harness.h"
+#include "tests/protocol/times.h"
 
 using namespace node_tests;
 
@@ -22,8 +23,8 @@ namespace {
 struct OnTheLastStage : OneNode {
 	const RequestId request_a{ 9, 1 };
 
-	explicit OnTheLastStage(const Settings &settings = {})
-		: OneNode({ .layout = make_block_layout(2, 2, 9, 1), .id = 2, .settings = settings })
+	explicit OnTheLastStage(const Settings &node_settings = {})
+		: OneNode({ .layout = make_block_layout(2, 2, 9, 1), .id = 2, .settings = node_settings })
 	{
 		begin_request(short_request(request_a));
 		receive_value(stage_output_name(request_a, 0, 0), stage_output_bytes(11, 'a'));
@@ -99,7 +100,7 @@ TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 	OneNode fixture;
 	const RequestId request_a{ 5, 1 };
 	const ValueName name = stage_output_name(request_a, 0, 0);
-	const auto hear = [&](int node, const std::vector<Answer> &answers) {
+	const auto hear = [&](int32_t node, const std::vector<Answer> &answers) {
 		const bool on_stage_0 = node % 2 == 0;
 		const LaneRecord lane_record = on_stage_0 ? record_past_step(0) : LaneRecord{ .has_request = true };
 		fixture.hear({ .node = node,
@@ -110,13 +111,13 @@ TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 			1000);
 	};
 	const auto asked_after = [&](double ms) {  // the nodes asked for it that long after
-		fixture.sent_after(ms_to_ns(ms));
+		fixture.sent_after(common::ms_to_ns(ms));
 		return fixture.network.asked_of(name);
 	};
-	using Nodes = std::set<int>;
+	using Nodes = std::set<int32_t>;
 	set_computed_request(fixture.last_node_message, request_a);
 	fixture.hear_last_node();
-	for (int node : { 0, 2, 3 })
+	for (int32_t node : { 0, 2, 3 })
 		hear(node, {});
 	fixture.network.sent.clear();
 	fixture.receive_value(request_name(request_a), encode_request(short_request(request_a)));
@@ -156,7 +157,7 @@ TEST(node_asks_the_last_asker_of_a_head_partial_sum_for_its_input)
 	const ValueName partial_sum = partial_sum_name(request_a, 0, head_allreduce, 0),
 			input = stage_output_name(request_a, 1, 0);
 	// Node 3 or 5 says that it computes the request too, and may ask for the partial sum.
-	const auto hear = [&](int node, const std::vector<Ask> &asks) {
+	const auto hear = [&](int32_t node, const std::vector<Ask> &asks) {
 		fixture.hear({ .node = node,
 			.shard = 1,
 			.computed_request = request_a,
@@ -178,7 +179,7 @@ TEST(node_asks_the_last_asker_of_a_head_partial_sum_for_its_input)
 		}
 		return asked;
 	};
-	const auto counts = [](const std::multiset<int> &asked, int node) {
+	const auto counts = [](const std::multiset<int> &asked, int32_t node) {
 		return std::format("asked {} times, of node {} {}", asked.size(), node, asked.count(node));
 	};
 	fixture.begin_request(short_request(request_a));
@@ -215,7 +216,7 @@ TEST(node_asks_other_nodes_than_the_asker_for_the_token_of_table_rows)
 		});
 		fixture.advance(fixture.retry_interval());
 	}
-	const std::set<int> asked = fixture.network.asked_of(token_name(request_a, 0));
+	const std::set<int32_t> asked = fixture.network.asked_of(token_name(request_a, 0));
 	CHECK(asked.size() >= 3, std::format("asked of {}", asked.size()));
 	// Once it says that it has the token, it is asked, and no other node.
 	fixture.network.sent.clear();
@@ -232,7 +233,7 @@ TEST(node_asks_other_nodes_than_the_asker_for_the_token_of_table_rows)
 		});
 		fixture.advance(fixture.retry_interval());
 	}
-	CHECK(fixture.network.asked_of(token_name(request_a, 0)) == std::set<int>{ 3 });
+	CHECK(fixture.network.asked_of(token_name(request_a, 0)) == std::set<int32_t>{ 3 });
 }
 
 // Node 2 says that it has the request, and with it the tokens of step 0, so it alone is asked. While no node says so,
@@ -249,7 +250,7 @@ TEST(node_asks_for_table_rows_where_the_tokens_are)
 	fixture.finish_load();
 	fixture.begin_request(short_request(request_a));
 	const ValueName rows = table_rows_name(request_a, 0, 0);
-	std::set<int> asked_before;
+	std::set<int32_t> asked_before;
 	for (int k = 0; k < 6; k++) {
 		fixture.hear({ .node = 0, .shard = 0 });
 		fixture.hear({ .node = 2, .shard = 0 });
@@ -263,7 +264,7 @@ TEST(node_asks_for_table_rows_where_the_tokens_are)
 		fixture.hear({ .node = 2, .shard = 0, .computed_request = request_a, .record = begun_record() });
 		fixture.advance(fixture.retry_interval());
 	}
-	CHECK(fixture.network.asked_of(rows) == std::set<int>{ 2 });
+	CHECK(fixture.network.asked_of(rows) == std::set<int32_t>{ 2 });
 }
 
 // The failed node 2 is still asked whether it is there, and has its turn again once it answers. Node 3 needs stage 0's
@@ -273,19 +274,19 @@ TEST(node_asks_a_failed_node_for_no_value_until_it_answers)
 	OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1), .id = 3, .settings = { .kept_asks = 0 } });
 	const RequestId request_a{ 9, 1 };
 	const ValueName name = stage_output_name(request_a, 0, 0);
-	for (int node : { 0, 1, 2, 4, 5, 6, 7 })
+	for (int32_t node : { 0, 1, 2, 4, 5, 6, 7 })
 		fixture.hear_presence(node, node % 2);
 	fixture.fail_nodes({ 2 });
 	fixture.begin_request(short_request(request_a));
 	bool asked_about_itself = false;  // node 2
 	// The nodes asked for the value in that span. All nodes it speaks to answer, node 2 only if it is back.
 	const auto asked_in = [&](uint64_t span, bool is_back) {
-		std::set<int> asked;
+		std::set<int32_t> asked;
 		for (const uint64_t until = fixture.now + span; fixture.now < until;) {
 			fixture.sent_after(fixture.retry_interval());
 			asked.merge(fixture.network.asked_of(name));
 			asked_about_itself |= fixture.network.asked_about_itself(2);
-			for (int node : fixture.network.receivers())
+			for (int32_t node : fixture.network.receivers())
 				if (node == fixture.last_node) {
 					fixture.last_node_message.echo = fixture.network.last_stamps.at(node);
 					fixture.hear_last_node();
@@ -294,13 +295,13 @@ TEST(node_asks_a_failed_node_for_no_value_until_it_answers)
 		}
 		return asked;
 	};
-	const uint64_t two_timeouts = 2 * fixture.node.env.timing.failure_timeout;
-	CHECK(fixture.node.membership().liveness().is_failed(2, fixture.now));
-	CHECK(asked_in(two_timeouts, false) == (std::set<int>{ 0, 1, 4, 5, 6, 7, 8 }));
-	CHECK(fixture.node.membership().liveness().is_failed(2, fixture.now));
+	const uint64_t two_timeouts = (2 * fixture.node.env.timing.failure_timeout).ns();
+	CHECK(fixture.node.membership().liveness().is_failed(2, at(fixture.now)));
+	CHECK(asked_in(two_timeouts, false) == (std::set<int32_t>{ 0, 1, 4, 5, 6, 7, 8 }));
+	CHECK(fixture.node.membership().liveness().is_failed(2, at(fixture.now)));
 	CHECK(asked_about_itself);
-	CHECK(asked_in(two_timeouts, true) == (std::set<int>{ 0, 1, 2, 4, 5, 6, 7, 8 }));
-	CHECK(!fixture.node.membership().liveness().is_failed(2, fixture.now));
+	CHECK(asked_in(two_timeouts, true) == (std::set<int32_t>{ 0, 1, 2, 4, 5, 6, 7, 8 }));
+	CHECK(!fixture.node.membership().liveness().is_failed(2, at(fixture.now)));
 }
 
 // Node 2 is the counterpart of node 3 of the last stage. It says nothing in either case.
@@ -312,8 +313,8 @@ TEST(node_switches_from_a_silent_counterpart_after_a_retry_interval)
 	{  // no node of stage 0 answers
 		OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1), .id = 3 });
 		const auto asked = [&] {  // the nodes of stage 0 that are asked
-			std::set<int> nodes;
-			for (int node : { 0, 2, 4, 6 })
+			std::set<int32_t> nodes;
+			for (int32_t node : { 0, 2, 4, 6 })
 				if (fixture.network.asked(node, first))
 					nodes.insert(node);
 			return nodes;
@@ -322,7 +323,7 @@ TEST(node_switches_from_a_silent_counterpart_after_a_retry_interval)
 		fixture.hear_last_node();
 		fixture.network.sent.clear();
 		fixture.receive_value(request_name(request_a), encode_request(request));
-		CHECK(asked() == std::set<int>{ 2 });
+		CHECK(asked() == std::set<int32_t>{ 2 });
 		for (int k = 0; k < 2; k++) {
 			fixture.sent_after(fixture.retry_interval());
 			CHECK(asked().size() == 1 && !asked().count(2));
@@ -390,7 +391,7 @@ TEST(node_asks_for_its_stages_partial_sums_one_step_ahead)
 	const ValueName partial_sum = partial_sum_name(request_a, 1, 0, 0),
 			next_partial_sum = partial_sum_name(request_a, 1, 0, 1);
 	const auto hear_shard_1 = [&] {  // each node of shard 1 computes the first step too
-		for (int node : { 1, 5 })
+		for (int32_t node : { 1, 5 })
 			fixture.hear({ .node = node,
 				.shard = 1,
 				.computed_request = request_a,
@@ -402,13 +403,13 @@ TEST(node_asks_for_its_stages_partial_sums_one_step_ahead)
 	fixture.begin_request(
 		Request{ .id = request_a, .n_gen = 4, .chunk_len = 2, .prompt = std::vector<int32_t>(10, 11) });
 	CHECK(fixture.compute.jobs.size() == 1 && fixture.compute.jobs[0].step == 0);
-	fixture.node.input(fixture.now, PartialSumComputed(fixture.ticket(), 0, Bytes(8, 'm')));
+	fixture.node.input(at(fixture.now), PartialSumComputed(fixture.ticket(), 0, Bytes(8, 'm')));
 	CHECK(fixture.lane.record().computing_step == 0);
 	hear_shard_1();
 	fixture.sent_after(fixture.retry_interval());
 	CHECK(asked_of_shard_1(partial_sum) && !asked_of_shard_1(next_partial_sum));
 	fixture.receive_value(partial_sum, Bytes(8, 'x'));
-	fixture.node.input(fixture.now, SumComputed(fixture.ticket(), 0, Bytes(8, 's')));
+	fixture.node.input(at(fixture.now), SumComputed(fixture.ticket(), 0, Bytes(8, 's')));
 	CHECK(fixture.lane.record().computing_step == 0);
 	hear_shard_1();
 	fixture.sent_after(fixture.retry_interval());
@@ -494,7 +495,7 @@ TEST(node_keeps_no_ask_and_searches_at_once_without_kept_asks)
 	CHECK(sum_asked_of.count(3) + sum_asked_of.count(6) + sum_asked_of.count(7) + sum_asked_of.count(8) >= 1);
 	// Even after a refresh interval the partial sum is asked of one node a retry interval. No ask has only_if_held
 	// set, as those of the search beside a kept ask have.
-	for (const uint64_t until = fixture.now + 2 * ms_to_ns(fixture.settings.refresh_interval_ms);
+	for (const uint64_t until = fixture.now + 2 * common::ms_to_ns(fixture.settings.refresh_interval_ms);
 		fixture.now < until;) {
 		int partial_sum_asks = 0;
 		for (const Sent &datagram : fixture.sent_after(fixture.retry_interval()))
@@ -542,7 +543,7 @@ TEST(node_repeats_an_ask_until_it_is_kept_and_again_when_it_is_late)
 	CHECK(!fixture.network.asked(0, fixture.stage_output) && !fixture.network.asked(0, fixture.partial_sum_0) &&
 		!fixture.network.asked(1, fixture.partial_sum_1));
 	fixture.receive_value(fixture.partial_sum_0, Bytes(8, 'p'));
-	fixture.sent_after(fixture.node.tick_interval());
+	fixture.sent_after(fixture.node.tick_interval().ns());
 	CHECK(!fixture.network.asked(0, fixture.stage_output) && !fixture.network.asked(1, fixture.partial_sum_1));
 	fixture.sent_after(fixture.retry_interval());
 	CHECK(fixture.network.asked(0, fixture.stage_output) && fixture.network.asked(1, fixture.partial_sum_1) &&
@@ -607,7 +608,7 @@ TEST(node_repeats_a_kept_ask_for_an_on_demand_value_once_a_refresh_interval)
 	const ValueName partial_sum_0 = partial_sum_name(request_a, 0, head_allreduce, 0),
 			partial_sum_1 = partial_sum_name(request_a, 1, head_allreduce, 0);
 	// Node 0 or 1, on the shard of its own number, has made the step.
-	const auto hear_producer = [&](int node, const std::vector<Answer> &answers) {
+	const auto hear_producer = [&](int32_t node, const std::vector<Answer> &answers) {
 		fixture.hear({
 			.node = node,
 			.shard = node,
@@ -643,7 +644,7 @@ TEST(node_repeats_a_kept_ask_for_an_on_demand_value_once_a_refresh_interval)
 		std::format("repeated {} times in {} ms", repeats, 30 * retry_interval_ms(fixture.settings)));
 	hear_node_0_if_asked();
 	fixture.receive_value(partial_sum_1, Bytes(8, 'y'));
-	fixture.sent_after(fixture.node.tick_interval());
+	fixture.sent_after(fixture.node.tick_interval().ns());
 	CHECK(!fixture.network.asked(0, partial_sum_0));
 	fixture.sent_after(fixture.retry_interval());
 	CHECK(fixture.network.asked(0, partial_sum_0));
@@ -674,7 +675,7 @@ TEST(node_refreshes_all_asks_kept_at_one_node_together)
 {
 	BeforeStep0 fixture;
 	const uint32_t digest = name_digest(fixture.stage_output) ^ name_digest(fixture.partial_sum_0);
-	const uint64_t began = fixture.now, refresh_interval = fixture.node.env.timing.refresh_interval;
+	const uint64_t began = fixture.now, refresh_interval = fixture.node.env.timing.refresh_interval.ns();
 	std::string all;  // how each datagram to node 0 repeats either ask, once it keeps both
 	bool was_refreshed = false;
 	while (fixture.now < began + 4 * refresh_interval) {
@@ -759,9 +760,9 @@ TEST(node_repeats_asks_by_name_when_their_refresh_is_not_confirmed)
 	enum class Answered { matches, differs, other_digest, nothing };
 	for (const Answered answered :
 		{ Answered::matches, Answered::differs, Answered::other_digest, Answered::nothing }) {
-		const std::string what = std::format("case {}", (int)answered);
+		const std::string what = std::format("case {}", static_cast<int>(answered));
 		BothKept fixture;
-		const uint64_t refresh_interval = fixture.node.env.timing.refresh_interval;
+		const uint64_t refresh_interval = fixture.node.env.timing.refresh_interval.ns();
 		std::string how = fixture.first_repeat(fixture.now + 2 * refresh_interval);
 		CHECK(how == "=2" &&
 				fixture.digest ==
@@ -789,7 +790,7 @@ TEST(node_repeats_asks_by_name_when_their_refresh_is_not_confirmed)
 TEST(node_repeats_asks_by_name_when_the_node_that_kept_them_restarted)
 {
 	BothKept fixture;
-	const uint64_t began = fixture.now, refresh_interval = fixture.node.env.timing.refresh_interval;
+	const uint64_t began = fixture.now, refresh_interval = fixture.node.env.timing.refresh_interval.ns();
 	CHECK(fixture.first_repeat(began + refresh_interval / 2).empty());
 	fixture.incarnation_0.nonce++;
 	std::string how = fixture.first_repeat(began + refresh_interval);
@@ -819,16 +820,17 @@ TEST(node_keeps_asks_on_when_their_refresh_matches)
 		const ValueName output = stage_output_name(fixture.request_a, 1, 0);
 		std::optional<KeptAskRefresh> refresh;
 		if (test_case.count > 0)
-			refresh = { .count = (uint16_t)test_case.count,
+			refresh = { .count = static_cast<uint16_t>(test_case.count),
 				.digest = name_digest(output) ^ test_case.other_bits };
 		// Node 3 sends these asks and this refresh. Returns what it is answered about the refresh.
-		const auto hear = [&](const std::vector<Ask> &asks, const std::optional<KeptAskRefresh> &refresh) {
+		const auto hear = [&](const std::vector<Ask> &asks,
+					  const std::optional<KeptAskRefresh> &heard_refresh) {
 			Datagram datagram = fixture.make_datagram({ .node = 3,
 				.shard = 3,
 				.computed_request = fixture.request_a,
 				.asks = asks,
 				.wants_answer = true });
-			datagram.kept_ask_refresh = refresh;
+			datagram.kept_ask_refresh = heard_refresh;
 			fixture.network.sent.clear();
 			fixture.receive(datagram);
 			std::optional<KeptAskRefresh::Answer> answer;
@@ -839,7 +841,7 @@ TEST(node_keeps_asks_on_when_their_refresh_matches)
 		};
 		CHECK(!hear({ Ask{ output } }, {}));
 		for (int k = 0; k < 4; k++) {  // four refresh intervals: an ask is kept for three
-			for (const uint64_t until = fixture.now + fixture.node.env.timing.refresh_interval;
+			for (const uint64_t until = (at(fixture.now) + fixture.node.env.timing.refresh_interval).ns();
 				fixture.now < until;)
 				fixture.tick();
 			const std::optional<KeptAskRefresh::Answer> answer = hear({}, refresh);
@@ -906,13 +908,13 @@ TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 		memcpy(of_two_tokens.data(), tokens, sizeof(tokens));
 		for (int32_t step = 0; step < test_case.step; step++) {
 			fixture.receive_value(stage_output_name(request_a, 0, step), of_two_tokens);
-			CHECK(fixture.compute.jobs.size() == (size_t)step + 1 &&
+			CHECK(fixture.compute.jobs.size() == static_cast<size_t>(step) + 1 &&
 				fixture.compute.jobs.back().step == step);
 			fixture.compute_step();
 			fixture.finish_writes();
 		}
 		// A node of stage 0 says how far it is. Node 2 also says that it keeps the ask.
-		const auto hear_kv_cache_step = [&](int node, int32_t kv_cache_step) {
+		const auto hear_kv_cache_step = [&](int32_t node, int32_t kv_cache_step) {
 			NodeMessage message{ .node = node,
 				.shard = 0,
 				.computed_request = request_a,
@@ -930,10 +932,10 @@ TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 		// The times at which the others are asked for it from here on: one of nodes 0, 4, 6 and 8 each time,
 		// and those of its own shard, seen by node 5. They are asked only for what they hold, so none keeps the
 		// ask.
-		const uint64_t began = fixture.now, refresh_interval = fixture.node.env.timing.refresh_interval,
+		const uint64_t began = fixture.now, refresh_interval = fixture.node.env.timing.refresh_interval.ns(),
 			       time_step = fixture.retry_interval();
 		std::vector<uint64_t> others_asked_at, own_shard_asked_at;
-		std::set<int> asked_nodes;
+		std::set<int32_t> asked_nodes;
 		while (fixture.now < began + 3 * refresh_interval + refresh_interval / 2) {
 			for (const Sent &datagram : fixture.sent_after(time_step))
 				for (const Ask &ask : datagram.asks) {
@@ -946,7 +948,8 @@ TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 					} else if (datagram.to == 5)
 						own_shard_asked_at.push_back(fixture.now - began);
 				}
-			for (int node : fixture.network.receivers())  // each answers; only node 2 speaks of the request
+			for (int32_t node :
+				fixture.network.receivers())  // each answers; only node 2 speaks of the request
 				if (node == 2)
 					hear_kv_cache_step(2, test_case.kv_cache_step);
 				else if (node == fixture.last_node) {
@@ -958,9 +961,9 @@ TEST(node_searches_faster_for_a_value_when_the_node_keeping_its_ask_is_behind)
 		const std::string found =
 			std::format("{}: {} of the others asked, the first after {} ms", test_case.what,
 				others_asked_at.size(), others_asked_at.empty() ? 0 : others_asked_at[0] / 1000000);
-		const uint64_t retry_interval = fixture.node.env.timing.retry_interval({});
+		const uint64_t retry_interval = fixture.node.env.timing.retry_interval({}).ns();
 		if (test_case.is_behind) {
-			CHECK(others_asked_at.size() > 20 && asked_nodes == (std::set<int>{ 0, 4, 6, 8 }), found);
+			CHECK(others_asked_at.size() > 20 && asked_nodes == (std::set<int32_t>{ 0, 4, 6, 8 }), found);
 			CHECK(others_asked_at[0] <= 2 * retry_interval && others_asked_at[3] <= 6 * retry_interval,
 				found);
 			CHECK(own_shard_asked_at.size() <= 4, found);

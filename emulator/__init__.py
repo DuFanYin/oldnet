@@ -7,10 +7,11 @@ cluster (worked out, nothing touched), state.py (what is up, as files), kernel (
 the order of it all. guard stands by every bring-up and ends it when the host is in trouble; measure is what a run is
 judged by; validate holds the emulator to what it claims.
 """
+
 import os
 import sys
 
 
-def need_root(prog):
+def need_root(prog: str) -> None:
     if os.geteuid() != 0:
         sys.exit(f"{prog}: needs root: run it with docker exec -u root oldnet ...")

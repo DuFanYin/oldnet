@@ -1,5 +1,6 @@
-// Tests of a node's compute side (runtime/node/compute.h) on a made-up model: a KV cache saved as a snapshot in the
-// node's storage, and one made from a snapshot. A failed write of the storage is in disk_storage_test.cpp.
+// Tests of a node's compute side (runtime/node/compute.h) on a made-up model: the tokens that a group of nodes makes, a
+// KV cache saved as a snapshot in the node's storage, and one made from a snapshot. A failed write of the storage is in
+// disk_storage_test.cpp.
 #include "runtime/node/compute.h"
 
 #include <algorithm>
@@ -13,11 +14,19 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
+#include "common/time.h"
 #include "device/clock.h"
 #include "device/spec.h"
+#include "model/kv_cache.h"
+#include "model/model.h"
 #include "model/run/compute_device.h"
+#include "model/run/cpu_backend.h"
+#include "model/run/runner.h"
 #include "protocol/io/network.h"
 #include "protocol/node/node.h"
+#include "protocol/requester/requester.h"
 #include "runtime/input_gate.h"
 #include "runtime/loop.h"
 #include "runtime/node/budget.h"
@@ -79,8 +88,8 @@ ValueName snapshot(int32_t step) { return snapshot_name(request, 0, step, 0); }
 // One stage, with a node a shard.
 RunPlan one_stage_plan(const std::string &model_path, int shard_count)
 {
-	RunPlan plan = take_plan(plan_with(
-		std::format("layout 1 {0} {0}\n", shard_count), std::vector<std::string>((size_t)shard_count)));
+	RunPlan plan = take_plan(plan_with(std::format("layout 1 {0} {0}\n", shard_count),
+		std::vector<std::string>(common::narrow<size_t>(shard_count))));
 	plan.model = model_path;
 	plan.settings.n_ctx = 64;
 	return plan;
@@ -186,7 +195,7 @@ struct ComputeNode {
 		const uint64_t bytes = from.snapshot_bytes(step);
 		CHECK(bytes > 2 * range_bytes);
 		for (uint64_t at = 0; at < bytes; at += range_bytes) {
-			const ValueName range = range_name(snapshot(step), (int32_t)(at / range_bytes));
+			const ValueName range = range_name(snapshot(step), common::narrow<int32_t>(at / range_bytes));
 			from.storage.read_range(range, at, std::min(range_bytes, bytes - at));
 			from.asked_count++;
 			from.wait_for_answers();
@@ -319,4 +328,138 @@ TEST(compute_goes_on_from_a_step_that_waited_at_an_allreduce_when_its_run_ended)
 	node.load_shard();
 	node.wait_for_answers();
 	wait_at_allreduce(3);
+}
+
+namespace {
+
+// The endpoints of a group in this process, on one loop. A datagram arrives in the loop's next pass.
+struct GroupNetwork {
+	using Deliver = std::function<void(int from, std::vector<char> &&bytes)>;
+	Loop &loop;
+	std::vector<Deliver> endpoints;  // by number: the nodes, then the requester
+};
+struct EndpointNetwork final : NodeNetwork {
+	EndpointNetwork(GroupNetwork &all, int id)
+		: group(all),
+		  own_id(id)
+	{
+	}
+	void send(int to, std::vector<char> &&bytes) override
+	{
+		group.loop.post([this, to, bytes = std::move(bytes)]() mutable {
+			group.endpoints.at(static_cast<size_t>(to))(own_id, std::move(bytes));
+		});
+	}
+	GroupNetwork &group;
+	const int own_id;
+};
+
+common::Time now() { return common::Time::from_ns(device_ns()); }
+
+// A node of the group as its process has it: the protocol on its own compute side and its own storage.
+struct GroupNode {
+	StorageThread storage_thread;
+	InputGate gate;
+	DiskStorage storage;
+	RealCompute compute;
+	EndpointNetwork network;
+	Node node;
+
+	GroupNode(const RunPlan &plan, int id, GroupNetwork &group)
+		: gate(group.loop),
+		  storage(plan.dir, id, plan.layout.assigned_shards(id), plan.layout.assigned_tables(id),
+			  storage_thread),
+		  compute(plan, id, gate, storage, storage_thread),
+		  network(group, id),
+		  node(plan.layout, plan.shape, plan.settings, id, network, compute, storage)
+	{
+		compute.start(node);
+		storage.start({ .answer = [this](StorageAnswer &&answer) {
+			gate.post(
+				[this, answer = std::move(answer)]() mutable { node.input(now(), std::move(answer)); });
+		}, .read_rows = [this](int stage, int token_count, const std::vector<int32_t> &tokens) {
+			return compute.shard_slot().read_rows(stage, token_count, tokens);
+		} });
+		group.endpoints.push_back([this](int from, std::vector<char> &&bytes) {
+			node.input(now(), DatagramInput{ from, std::move(bytes) });
+		});
+		node.start(now(), Incarnation{ storage.incarnation(), static_cast<uint32_t>(id) }, storage.shards(),
+			storage.tables());
+	}
+};
+
+// The tokens that one node makes which has the whole model, each the best after those before it.
+std::vector<int32_t> tokens_of_one_node(const std::string &model_path, std::vector<int32_t> tokens, int n_gen)
+{
+	model::Model model;
+	model.load(model_path, model::ShardSpec::whole());
+	const model::CpuBackend backend(1);
+	model::Runner runner(model, backend.backend);
+	model::KvCache kv_cache;
+	kv_cache.init(model, backend.backend, 64);
+	std::vector<int32_t> made;
+	for (size_t begin = 0; std::ssize(made) < n_gen;) {
+		model::StepInput input;
+		input.tokens = tokens.data() + begin;
+		input.token_count = static_cast<int>(std::min<size_t>(8, tokens.size() - begin));
+		model::StepOutput output;
+		runner.run_step(kv_cache, input, output, nullptr);
+		begin += static_cast<size_t>(input.token_count);
+		if (begin < tokens.size())
+			continue;
+		std::vector<float> logits;
+		runner.compute_head(output.head_input.data(), 1, logits);
+		made.push_back(model::greedy(logits.data(), static_cast<int>(logits.size())));
+		tokens.push_back(made.back());
+	}
+	return made;
+}
+
+}  // namespace
+
+// Two stages of two shards, a node each. A step waits at all-reduces within its stage and at the handoff between the
+// two; on so slow a link a chunk's handoff goes in slices. The head's rows are on all four nodes, so the last stage
+// waits for the entries of the first one's.
+TEST(compute_of_a_group_makes_the_tokens_of_one_node_with_the_whole_model)
+{
+	const TinyModelOfAllKinds tiny;
+	const RunDir dir;
+	constexpr int n_gen = 6;
+	std::vector<int32_t> prompt;
+	for (int i = 0; i < 21; i++)
+		prompt.push_back(i * 7 % 61 + 1);
+
+	RunPlan plan = take_plan(plan_with("layout 2 2 4\nlink_up_mbit 1\nlink_delay_ms 0.5\nlink_jitter_ms 0\n"
+					   "set chunk_len 8\nn_ctx 64\n",
+		std::vector<std::string>(4)));
+	plan.model = tiny.path;
+	plan.dir = dir.path;
+	const ModelBudget model_budget = plan_budget(plan);
+	plan.shape = model_budget.shape;
+	plan.layout.table_stages = model_budget.budget.table_stages;
+	plan.settings = model_budget.budget.settings;
+	const GroupConfig config = make_group_config(plan.settings, plan.shape);
+	const AllreduceBytes &handoff = plan.shape.stages[0].handoff;
+	CHECK(handoff.own == 0 &&
+		Graph(plan.layout, config).should_slice(config.link, handoff_allreduce, handoff.added * 8, 0));
+
+	Loop loop;
+	GroupNetwork group{ loop, {} };
+	std::vector<std::unique_ptr<GroupNode>> nodes;
+	for (int id = 0; id < plan.layout.N; id++)
+		nodes.push_back(std::make_unique<GroupNode>(plan, id, group));
+	EndpointNetwork requester_network(group, plan.layout.N);
+	Requester requester(plan.layout, plan.shape, plan.settings, requester_network, plan.layout.N, prompt, n_gen);
+	group.endpoints.push_back([&](int from, std::vector<char> &&bytes) {
+		requester.receive_datagram(now(), from, std::move(bytes));
+	});
+	requester.start(now(), 0);
+	CHECK(run_until(loop, [&] {
+		for (const std::unique_ptr<GroupNode> &node : nodes)
+			node->node.input(now(), WakeupInput::tick);
+		requester.tick(now());
+		return requester.has_all_tokens();
+	}));
+	CHECK(requester.tokens().tokens ==
+		common::IndexedVector<int32_t>(tokens_of_one_node(tiny.path, prompt, n_gen)));
 }

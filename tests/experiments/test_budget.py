@@ -1,6 +1,7 @@
 """A node's memory by the plan (planning/budget.h) as model-info gives it, and as experiments.run takes it: every
 layout's items add up, the layers are divided as they must be, and a plan that does not fit is refused before anything
 starts. Needs build/model-info and the model (skipped otherwise)."""
+
 import functools
 import math
 import re
@@ -16,8 +17,8 @@ from experiments.run.budget import RunBudget, check_budget, logged_of, storage_e
 from experiments.run.cli import share_of
 from experiments.run.host import NodeCpus
 
-PLE_LAYER = 1                   # the model's PLE layer (its table: 10.7 GiB, in its stage's storage)
-DATAGRAM = 2304                 # what the kernel charges a UDP socket for a datagram (runtime/udp_socket.h)
+PLE_LAYER = 1  # the model's PLE layer (its table: 10.7 GiB, in its stage's storage)
+DATAGRAM = 2304  # what the kernel charges a UDP socket for a datagram (runtime/udp_socket.h)
 
 
 @functools.cache
@@ -25,11 +26,15 @@ def budgets(nodes=256, n_ctx=2048, memory_mib=0):
     """model-info --layouts: {(G, P): [a stage's items in bytes, its first and last layer]}, every layout of G stages of
     P nodes, at most `nodes`; a stage's numbers are its heaviest node's; with a node's memory (MiB), of the division it
     gives."""
-    out = subprocess.run([str(BUILD / "model-info"), "--layouts", str(MODEL), "--nodes", str(nodes), "--n-ctx",
-                          str(n_ctx)] + (["--memory", str(memory_mib)] if memory_mib else []),
-                         capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(
+        [str(BUILD / "model-info"), "--layouts", str(MODEL), "--nodes", str(nodes), "--n-ctx", str(n_ctx)]
+        + (["--memory", str(memory_mib)] if memory_mib else []),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     lay = {}
-    for text in out.split("layout: ")[1:]:      # (a layout's line, then its stages')
+    for text in out.split("layout: ")[1:]:  # (a layout's line, then its stages')
         said = numbers_in(text.splitlines()[0])
         lay[said["G"], said["P"]] = stage_bytes_of(text)
     return lay
@@ -59,12 +64,37 @@ class Layouts(unittest.TestCase):
             self.assertEqual({(s["serving"], s["nodes"]) for s in st}, {(st[0]["serving"], st[0]["nodes"])})
             for s in st:
                 self.assertLessEqual(s["first"], s["last"])
-                self.assertEqual(s["running"], sum(s[k] for k in ("weights", "kv_cache", "kept", "flight", "graphs",
-                                                                  "network", "serving", "nodes",
-                                                                  "to_storage", "snapshot_install", "scratch", "fixed",
-                                                                  "pages")))
-                self.assertEqual(s["loading"], s["weights"] + s["load_buffers"] + s["network"] + s["nodes"] +
-                                 s["to_storage"] + s["fixed_loading"] + s["load_pages"])
+                self.assertEqual(
+                    s["running"],
+                    sum(
+                        s[k]
+                        for k in (
+                            "weights",
+                            "kv_cache",
+                            "kept",
+                            "flight",
+                            "graphs",
+                            "network",
+                            "serving",
+                            "nodes",
+                            "to_storage",
+                            "snapshot_install",
+                            "scratch",
+                            "fixed",
+                            "pages",
+                        )
+                    ),
+                )
+                self.assertEqual(
+                    s["loading"],
+                    s["weights"]
+                    + s["load_buffers"]
+                    + s["network"]
+                    + s["nodes"]
+                    + s["to_storage"]
+                    + s["fixed_loading"]
+                    + s["load_pages"],
+                )
                 # the page tables: a 512th of what the rest maps, and 72 KiB
                 self.assertEqual(s["pages"], (s["running"] - s["pages"]) // 512 + (72 << 10))
                 self.assertEqual(s["load_pages"], (s["loading"] - s["load_pages"]) // 512 + (72 << 10))
@@ -97,9 +127,13 @@ class Layouts(unittest.TestCase):
         max_ranges = max(-(-s[k] // a_range) for s in self.layout[14, 16] for k in ("weights", "tables"))  # 23004
         snapshots = [s["kv_cache"] + 40 + 4 * 2048 for s in self.layout[14, 16]]
         of_snapshot = -(-max(snapshots) // a_range)  # 6
-        self.assertEqual(self.layout[14, 16][0]["to_storage"],
-                         (2 * 5 + 2 - 1 + of_snapshot) * (a_range + 224) + (max_ranges + 7) // 8 +
-                         max(snapshots) + 2 * 5 * (8 * 8192 + 224))
+        self.assertEqual(
+            self.layout[14, 16][0]["to_storage"],
+            (2 * 5 + 2 - 1 + of_snapshot) * (a_range + 224)
+            + (max_ranges + 7) // 8
+            + max(snapshots)
+            + 2 * 5 * (8 * 8192 + 224),
+        )
         self.assertEqual([s["snapshot_install"] for s in self.layout[14, 16]], snapshots)
         fit = budgets(memory_mib=200)
         for k in ((14, 16), (24, 8), (13, 16)):
@@ -110,8 +144,9 @@ class Layouts(unittest.TestCase):
         31 x 8 take 8.18 and 8.22 MiB more than there is, and those of 16 nodes a stage whose stages are of three layers
         at most, 16, 15 and 14 of them, 10.22, 10.32 and 10.43"""
         max_peak_mib = {k: max(s["peak"] for s in st) / MIB for k, st in budgets(memory_mib=200).items()}
-        self.assertEqual(sorted(max_peak_mib, key=max_peak_mib.get)[:5],
-                         [(40, 4), (32, 8), (31, 8), (16, 16), (15, 16)])
+        self.assertEqual(
+            sorted(max_peak_mib, key=max_peak_mib.get)[:5], [(40, 4), (32, 8), (31, 8), (16, 16), (15, 16)]
+        )
         self.assertAlmostEqual(max_peak_mib[40, 4], 197.19, delta=0.006)
         self.assertAlmostEqual(max_peak_mib[16, 16], 210.22, delta=0.006)
         self.assertEqual({k for k in max_peak_mib if max_peak_mib[k] < 200}, {(40, 4)})
@@ -214,8 +249,11 @@ class Refused(unittest.TestCase):
             refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn(says, budget)
-            self.assertEqual([ln.split()[2] for ln in budget.splitlines() if ln.startswith("stage ")],
-                             [f"{2 * g}-{2 * g + 1}" for g in range(20)], mem)
+            self.assertEqual(
+                [ln.split()[2] for ln in budget.splitlines() if ln.startswith("stage ")],
+                [f"{2 * g}-{2 * g + 1}" for g in range(20)],
+                mem,
+            )
         refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", "171")
         self.why(refused, budget, "the plan's heaviest node takes 171.09 MiB, more than its memory, 171.00 MiB")
 
@@ -229,18 +267,38 @@ class Refused(unittest.TestCase):
         """a reason of each sort, as the budget says it: a number chosen out of its range, a storage too small, on one
         kind of the nodes' devices alone, a model on one shard; and of two at once the first"""
         for G, P, said, why in (
-                (2, 2, ["--set", "failure_timeout_ms=1000"],
-                 r"failure_timeout_ms: a timeout of 1000 ms is less than the \d+ ms that leave .*"),
-                (2, 2, ["--set", "refresh_interval_ms=10"],
-                 r"refresh_interval_ms: a refresh interval of 10 ms is less than the 73 ms an answer takes"),
-                (2, 2, ["--set", "refresh_interval_ms=3900", "--set", "failure_timeout_ms=4000"],
-                 r"failure_timeout_ms: a timeout of 4000 ms is less than the \d+ ms that leave .*"),
-                (2, 2, ["--kind", "old:3:storage-gb=1"],
-                 r"device old \(nodes 3\): node 3's storage holds [\d.]+ GB .* than the device's storage, 1.00 GB"),
-                (1, 1, [], "a layout of 1 shard: .*")):
+            (
+                2,
+                2,
+                ["--set", "failure_timeout_ms=1000"],
+                r"failure_timeout_ms: a timeout of 1000 ms is less than the \d+ ms that leave .*",
+            ),
+            (
+                2,
+                2,
+                ["--set", "refresh_interval_ms=10"],
+                r"refresh_interval_ms: a refresh interval of 10 ms is less than the 73 ms an answer takes",
+            ),
+            (
+                2,
+                2,
+                ["--set", "refresh_interval_ms=3900", "--set", "failure_timeout_ms=4000"],
+                r"failure_timeout_ms: a timeout of 4000 ms is less than the \d+ ms that leave .*",
+            ),
+            (
+                2,
+                2,
+                ["--kind", "old:3:storage-gb=1"],
+                r"device old \(nodes 3\): node 3's storage holds [\d.]+ GB .* than the device's storage, 1.00 GB",
+            ),
+            (1, 1, [], "a layout of 1 shard: .*"),
+        ):
             self.why(*self.check(G, P, *said, "--node-mem", "20000"), why, exact=False)
-        self.why(*self.check(2, 2, "--node-mem", "100", "--set", "refresh_interval_ms=10"),
-                 r"the plan's heaviest node takes .* MiB, more than its memory, 100.00 MiB", exact=False)
+        self.why(
+            *self.check(2, 2, "--node-mem", "100", "--set", "refresh_interval_ms=10"),
+            r"the plan's heaviest node takes .* MiB, more than its memory, 100.00 MiB",
+            exact=False,
+        )
 
     def test_failure_timeout(self):
         """where nodes gossip seldom, a live node's news gets older than the default failure timeout allows: the run's
@@ -250,10 +308,13 @@ class Refused(unittest.TestCase):
         self.assertIsNone(refused)
         f = figures_of(budget)
         self.assertGreater(f["F_ms"], 4000)
-        self.assertAlmostEqual(f["F_ms"], f["F_least_ms"], delta=1)     # (the least, in whole ms)
+        self.assertAlmostEqual(f["F_ms"], f["F_least_ms"], delta=1)  # (the least, in whole ms)
         self.assertIn(f"plan: set failure_timeout_ms {f['F_ms']:.0f}\n", budget)
-        self.why(*self.check(2, 2, *seldom, "--set", "failure_timeout_ms=4000"),
-                 r"failure_timeout_ms: a timeout of 4000 ms is less than the \d+ ms that leave .*", exact=False)
+        self.why(
+            *self.check(2, 2, *seldom, "--set", "failure_timeout_ms=4000"),
+            r"failure_timeout_ms: a timeout of 4000 ms is less than the \d+ ms that leave .*",
+            exact=False,
+        )
 
     def why(self, refused, budget, why, exact=True):
         """the reason said, all of it, before the budget's text, which has the same"""
@@ -271,15 +332,21 @@ class Refused(unittest.TestCase):
         and 213, 358272 to send; at the network's 100 down, 123 messages (five uplinks to one down): 612, 705024, and
         221, 254592"""
         refused, budget = self.check(2, 4, "--nodes", "12", "--node-mem", "100000", "--down-mbit", "1000")
-        why = ("a UDP socket's receive buffer asks 5870592 bytes, more than the device's net.core.rmem_max, 4194304 "
-               "(the plan's socket_max)")
+        why = (
+            "a UDP socket's receive buffer asks 5870592 bytes, more than the device's net.core.rmem_max, 4194304 "
+            "(the plan's socket_max)"
+        )
         self.why(refused, budget, why)
-        self.assertIn("sockets: a UDP socket asks at most 5870592 bytes to receive, 358272 to send; DOES NOT FIT: "
-                      + why, budget)
+        self.assertIn(
+            "sockets: a UDP socket asks at most 5870592 bytes to receive, 358272 to send; DOES NOT FIT: " + why, budget
+        )
         refused, budget = self.check(2, 4, "--nodes", "12", "--node-mem", "100000")
         self.assertIsNone(refused)
-        self.assertIn("sockets: a UDP socket asks at most 705024 bytes to receive, 254592 to send; the device's "
-                      "net.core.rmem_max 4194304, wmem_max 4194304: fit", budget)
+        self.assertIn(
+            "sockets: a UDP socket asks at most 705024 bytes to receive, 254592 to send; the device's "
+            "net.core.rmem_max 4194304, wmem_max 4194304: fit",
+            budget,
+        )
 
     def test_node_mem_fits(self):
         """--node-mem fits: the least memory the plan's heaviest node fits; on the host too"""

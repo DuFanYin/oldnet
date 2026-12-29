@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/time.h"
 #include "protocol/base/reduce.h"
 #include "protocol/io/compute.h"
 #include "simulator/node/storage.h"
@@ -34,7 +35,7 @@ struct FakeComputeState {
 		bool is_head_job = false;  // job.hidden_state is the head's input, job.token_count is 1
 		uint64_t number = 0;
 		int allreduces_done = 0;  // of the stage's own
-		uint32_t allreduce = 0;   // the one it waits at; handoff_allreduce: the handoff of the stage before
+		uint8_t allreduce = 0;    // the one it waits at; handoff_allreduce: the handoff of the stage before
 		size_t own_bytes = 0;     // how many bytes of its partial sum there are own
 		uint64_t hash = 0;        // of the step so far
 		bool is_ready = false;    // it wants the core
@@ -59,7 +60,7 @@ struct FakeComputeState {
 		uint64_t storage_job = 0;
 	};
 	std::map<uint32_t, KvCacheLoad> kv_cache_loads;  // by run
-	uint64_t copy_ns_due = 0;  // the core's time for copying KV caches, added to the next stretch
+	uint64_t copy_ns_due = 0;         // the core's time for copying KV caches, added to the next stretch
 	bool is_saving_snapshot = false;  // a saved state waits for the storage to write it
 	bool is_hung = false;             // the `hang` fault: nothing more is computed
 	bool is_busy = false, is_loading = false;
@@ -74,7 +75,8 @@ struct FakeComputeState {
 	int32_t running_step = protocol::no_step;        // ... as the request numbers it
 	int32_t last_reported_step = protocol::no_step;  // by write_core_event()
 	// The part of the stretch being computed: when it began, and how long it takes with the core to itself.
-	uint64_t running_since = 0, running_ns = 0;
+	Time running_since;
+	uint64_t running_ns = 0;
 };
 
 class FakeCompute : public FakeComputeState, public protocol::ComputeSide {
@@ -97,7 +99,7 @@ public:
 	}
 	void compute_step(protocol::StepJob &&job) override;
 	void compute_head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
-	void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce,
+	void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce,
 		protocol::AllreduceInput &&input) override;
 	void drop_kv_cache(uint32_t run_number) override;
 	void end_run(uint32_t run_number) override;
@@ -122,7 +124,7 @@ private:
 	void begin_stretch(FakeStep &step);
 	void interrupt(FakeStep &step);
 	uint64_t stretch_ns(const FakeStep &step) const;  // its next stretch, with the core to itself
-	void end_stretch_at(uint64_t at);
+	void end_stretch_at(Time at);
 	void on_stretch_end(uint64_t of_stretch);
 	// For adding partial sums, or a slice of each. Like a stretch it waits for the work of the protocol and the
 	// kernel. The time of the adding itself is not charged.
@@ -153,19 +155,19 @@ private:
 	// ---- what a step waiting at an all-reduce is given (AllreduceInput)
 
 	// nullptr: no step waits there with this KV cache.
-	FakeStep *find_waiting(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce);
-	void add(FakeStep *waiting, int32_t step, uint32_t allreduce,
-		const std::vector<std::vector<char>> &partial_sums);
+	FakeStep *find_waiting(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce);
+	void add(
+		FakeStep *waiting, int32_t step, uint8_t allreduce, const std::vector<std::vector<char>> &partial_sums);
 	// The sum, 8 bytes at least, or why they cannot be added ("": they are none, or not of one size).
 	std::expected<std::vector<char>, std::string> sum_of(
-		const std::vector<std::vector<char>> &partial_sums, uint32_t allreduce, size_t own_bytes) const;
-	void add_slice(const FakeStep &waiting, uint32_t slice, const std::vector<std::vector<char>> &slices);
+		const std::vector<std::vector<char>> &partial_sums, uint8_t allreduce, size_t own_bytes) const;
+	void add_slice(const FakeStep &waiting, size_t slice, const std::vector<std::vector<char>> &slices);
 	void take_sum(FakeStep &waiting, const std::vector<char> &sum);
 
 	// ---- its answers
 
 	protocol::Ticket ticket_of(const protocol::StepJob &job) const;
-	void give_sum(const protocol::Ticket &ticket, uint32_t allreduce, std::vector<char> &&sum);
+	void give_sum(const protocol::Ticket &ticket, uint8_t allreduce, std::vector<char> &&sum);
 	// PlantedBugs::dropped_step_answer_probability
 	void maybe_answer_dropped_step(const FakeStep &step);
 	void answer_dropped_step(const protocol::Ticket &ticket, int allreduce, int token_count, bool yields_token,

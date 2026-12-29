@@ -5,6 +5,8 @@
 
 #include "simulator/run/report.h"
 
+#include "common/numbers.h"
+
 using namespace protocol;
 
 namespace simulator {
@@ -39,7 +41,7 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 	const std::set<int> present_nodes = cluster.present_nodes();
 	size_t max_stored_shards = 0;
 	for (int node : present_nodes)
-		max_stored_shards = std::max(max_stored_shards, cluster.nodes[(size_t)node].storage.shards.size());
+		max_stored_shards = std::max(max_stored_shards, cluster.nodes[node].storage.shards.size());
 	const Node::Counts counts = cluster.counts();
 	const NodeTotals totals = node_totals(cluster);
 	ResultLine line = { { "seed", std::to_string(seed) }, { "nodes", std::to_string(layout.N) },
@@ -50,7 +52,7 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		{ "pause", std::format("{:.3f}", result.max_pause_s) }, { "moves", std::to_string(result.move_count) },
 		{ "delivered", std::to_string(cluster.delivered_count) },
 		{ "dropped", std::to_string(cluster.network.lost_count) },
-		{ "mbytes", std::format("{:.1f}", cluster.delivered_bytes / 1e6) },
+		{ "mbytes", std::format("{:.1f}", common::ratio(cluster.delivered_bytes, 1'000'000)) },
 		{ "events", std::to_string(cluster.env.queue.pushed_count()) },
 		{ "hash", std::format("{:016x}", cluster.env.record.hash) },
 		{ "alive", std::to_string(present_nodes.size()) },
@@ -59,7 +61,7 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		{ "most_stored", std::to_string(max_stored_shards) }, { "wrong", std::to_string(result.wrong_count) },
 		{ "mem_mb", std::format("{:.1f}", cluster.max_memory_mib) },
 		{ "datagrams_out", std::to_string(counts.datagrams_out) },
-		{ "mbytes_out", std::format("{:.1f}", counts.bytes_out / 1e6) },
+		{ "mbytes_out", std::format("{:.1f}", common::ratio(counts.bytes_out, 1'000'000)) },
 		{ "pieces_in", std::to_string(counts.pieces_in) },
 		{ "pieces_unused", std::to_string(counts.pieces_unused) },
 		{ "forgotten_answers", std::to_string(totals.dropped_step_answer_count) },
@@ -69,7 +71,7 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		line.emplace_back("steps_unwritten", std::to_string(result.max_unwritten_steps));
 	}
 	if (totals.storage_wait_ns)
-		line.emplace_back("storage_waited_s", std::format("{:.3f}", totals.storage_wait_ns / 1e9));
+		line.emplace_back("storage_waited_s", std::format("{:.3f}", common::ns_to_s(totals.storage_wait_ns)));
 	if (totals.remote_row_count)
 		line.emplace_back("rows_remote", std::to_string(totals.remote_row_count));
 	if (cluster.network.unknown_address_count)
@@ -90,7 +92,7 @@ void report(const Oracle &oracle, const RunResult &result, const ResultLine &lin
 		std::println("  PROBLEM: {}", problem.text);
 	std::string text = "simulation-result:";
 	for (const auto &[name, value] : line)
-		text += " " + name + "=" + value;
+		text += std::format(" {}={}", name, value);
 	std::println("{}", text);
 }
 

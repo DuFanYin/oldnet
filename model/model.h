@@ -37,11 +37,10 @@ struct Model {
 	// `spec` holds of them. The files' keys are freed when this returns: a process short of memory gives its heap
 	// back to the system here, before the weights take their place.
 	void open(const std::string &path, const ShardSpec &spec);
-	// Then the weights. stop, if set, is asked before each read. False: it said to stop, and the Model is of no
-	// use.
-	[[nodiscard]] bool load_weights(const std::function<bool()> &stop = {});
-	// Both, one after the other.
-	[[nodiscard]] bool load(const std::string &path, const ShardSpec &spec, const std::function<bool()> &stop = {});
+	// Then the weights. stop is asked before each read. False: it said to stop, and the Model is of no use.
+	[[nodiscard]] bool load_weights(const std::function<bool()> &stop);
+	// Both, one after the other, to the end.
+	void load(const std::string &path, const ShardSpec &spec);
 	// The shard (spec) of model src (opened) as load() would hold it, its weights with no data (Weights::describe):
 	// a Runner on it builds graphs to size them, computing none (model/costs/graph_sizes.h). It keeps no index.
 	void describe(const GgufModel &src, const ShardSpec &spec);

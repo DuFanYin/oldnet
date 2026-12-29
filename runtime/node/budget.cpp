@@ -25,8 +25,8 @@ ModelShape::StageShape stage_shape(
 	const Hparams &hparams, const planning::ModelData &data, const ModelBudget &model_budget, int P, int stage)
 {
 	const Stages stages = model_budget.stages();
-	const int64_t first = stages.begin(stage), end = stages.end(stage);
-	const StagePlan plan = stage_plan(hparams, P, stages.splits, first, end - 1, true);
+	const int first = stages.begin(stage), end = stages.end(stage);
+	const StagePlan plan = stage_plan(hparams, P, stages.splits, first, end - 1, StageEnds::handoff);
 	ModelShape::StageShape shape;
 	for (const AllreduceSpec &allreduce : plan.allreduces)
 		shape.allreduces.push_back(bytes_per_token(allreduce));
@@ -38,7 +38,10 @@ ModelShape::StageShape stage_shape(
 		std::ranges::any_of(hparams.ple_layers, [&](int64_t layer) { return layer >= first && layer < end; });
 	shape.row_history_tokens = reads_ple ? hparams.ple_ngram - 1 : 0;
 	const planning::Budget &budget = model_budget.budget;
-	planning::set_stored_sizes(shape, budget.node.at((size_t)stage).stage, budget.settings.snapshot_every > 0);
+	const planning::StageCost &cost = budget.node[stage].stage;
+	planning::set_stored_sizes(shape, cost);
+	if (budget.settings.snapshot_every > 0)
+		planning::set_snapshot_sizes(shape, cost);
 	return shape;
 }
 
@@ -73,7 +76,7 @@ ModelBudget layout_budget(const GgufModel &gguf, const planning::Deployment &dep
 	model_budget.n_vocab = hparams.n_vocab;
 	model_budget.shape = ModelShape(model_budget.stages().G());
 	for (int stage = 0; stage < model_budget.stages().G(); stage++)
-		model_budget.shape.stages[(size_t)stage] = stage_shape(hparams, data, model_budget, layout.P, stage);
+		model_budget.shape.stages[stage] = stage_shape(hparams, data, model_budget, layout.P, stage);
 	return model_budget;
 }
 
@@ -124,7 +127,7 @@ std::vector<std::string> budget_lines(const ModelBudget &model_budget)
 		tables += std::format("{}{}", tables.empty() ? "" : ",", stage);
 	std::vector<std::string> lines{ std::format("tables {}", tables.empty() ? "none" : tables),
 		std::format("vocab {}", model_budget.n_vocab) };
-	for (size_t stage = 0; stage < model_budget.shape.stages.size(); stage++) {
+	for (int stage = 0; stage < model_budget.shape.stages.size(); stage++) {
 		const ModelShape::StageShape &shape = model_budget.shape.stages[stage];
 		const std::string snapshot = shape.snapshot_bytes > 0
 			? std::format(" snapshot {} {}", shape.snapshot_bytes, shape.snapshot_position_bytes)

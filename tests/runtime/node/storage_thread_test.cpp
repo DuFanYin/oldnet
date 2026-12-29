@@ -22,7 +22,7 @@ namespace {
 
 constexpr uint64_t ms = 1000000;
 // A turn takes 2 ms: 512 KiB at 262.144 MB/s. An access takes no time of its own.
-constexpr StorageSpec two_ms_a_turn = { .rate_mbs = (double)max_storage_turn_bytes / 2e3 };
+constexpr StorageSpec two_ms_a_turn = { .rate_mbs = static_cast<double>(max_storage_turn_bytes) / 2e3 };
 
 // The work that takes the storage so many microseconds.
 StorageWork lasting_us(uint64_t us) { return { .accesses = 1, .bytes = us * max_storage_turn_bytes / 2000 }; }

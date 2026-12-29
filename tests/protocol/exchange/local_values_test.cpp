@@ -9,6 +9,7 @@
 #include "protocol/serving/on_demand_values.h"
 #include "tests/check.h"
 #include "tests/protocol/serving/lane_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 using lane_fixture::OneLane;
@@ -22,9 +23,9 @@ SharedBytes make_bytes(size_t n) { return std::make_shared<const std::vector<cha
 // Node 0 of the lane fixture, with what it holds for others.
 struct LocalValuesNode : OneLane {
 	LocalValues local_values{ env, lane, headers, logs, hosted_shard, stored_objects, storage, changes };
-	explicit LocalValuesNode(GroupConfig group_config = make_group_config(make_block_layout(2, 1, 5, 1)),
-		Layout layout = make_block_layout(2, 1, 5, 1))
-		: OneLane(0, std::move(group_config), std::move(layout))
+	explicit LocalValuesNode(GroupConfig used_config = make_group_config(make_block_layout(2, 1, 5, 1)),
+		Layout used_layout = make_block_layout(2, 1, 5, 1))
+		: OneLane(0, std::move(used_config), std::move(used_layout))
 	{
 	}
 	bool stores(const ValueName &name) const { return local_values.is_in_storage(LocalPlace::logs, name); }
@@ -35,9 +36,9 @@ struct LocalValuesNode : OneLane {
 	// A value in its logs is asked for at this priority, and read.
 	void read_for(const ValueName &name, Priority priority)
 	{
-		local_values.record_ask(LocalPlace::logs, name, 3, priority, 100);
-		local_values.start_reads(100);
-		local_values.finish_log_read(name, true, std::vector<char>(8, 'v'), 100);
+		local_values.record_ask(LocalPlace::logs, name, 3, priority, at(100));
+		local_values.start_reads(at(100));
+		local_values.finish_log_read(name, true, std::vector<char>(8, 'v'), at(100));
 	}
 };
 
@@ -94,12 +95,12 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 	CHECK(fixture.stores(slice_name(whole, 1)) && fixture.stores(whole) && !fixture.find_read(whole));
 	CHECK(!fixture.stores(slice_name(sum_name(other_request, 0, 0, 2), 1)) &&
 		!fixture.stores(slice_name(sum_name(other_request, 0, 1, 1), 1)));
-	fixture.local_values.record_ask(LocalPlace::logs, slice_name(whole, 1), 3, Priority::step, 0);
-	fixture.local_values.start_reads(0);
-	fixture.local_values.start_reads(0);
+	fixture.local_values.record_ask(LocalPlace::logs, slice_name(whole, 1), 3, Priority::step, at(0));
+	fixture.local_values.start_reads(at(0));
+	fixture.local_values.start_reads(at(0));
 	CHECK(fixture.storage.log_reads ==
 		(std::vector<std::pair<LogId, ValueName>>{ { LogId{ other_request, 0 }, whole } }));
-	fixture.local_values.finish_log_read(whole, true, std::vector<char>(sum), 0);
+	fixture.local_values.finish_log_read(whole, true, std::vector<char>(sum), at(0));
 	CHECK(fixture.logs.finish_read(LogId{ other_request, 0 }, whole, true));
 	{
 		std::vector<SharedBytes> slices;
@@ -107,22 +108,23 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 			slices.push_back(fixture.find_read(slice_name(whole, rank)));
 			CHECK(slices.back() && *slices.back() == *graph.cut_slice(slice_name(whole, rank), sum));
 			fixture.local_values.record_provided(
-				LocalPlace::logs, slice_name(whole, rank), 3, Priority::step, 0);
+				LocalPlace::logs, slice_name(whole, rank), 3, Priority::step, at(0));
 		}
 		CHECK(join_slices({ slices[0].get(), slices[1].get(), slices[2].get() }, 0) == sum);
 		slices.resize(1);
-		fixture.local_values.start_reads(s_to_ns(1));
+		fixture.local_values.start_reads(at(common::s_to_ns(1)));
 		CHECK(fixture.find_read(whole) && fixture.local_values.memory_bytes() == sum.size());
 	}
-	fixture.local_values.start_reads(s_to_ns(1) + fixture.env.timing.peer_read_retention(group_config.link));
+	fixture.local_values.start_reads(
+		at(common::s_to_ns(1)) + fixture.env.timing.peer_read_retention(group_config.link));
 	CHECK(fixture.find_read(whole));
-	fixture.local_values.start_reads(s_to_ns(2));
+	fixture.local_values.start_reads(at(common::s_to_ns(2)));
 	CHECK(!fixture.find_read(whole) && fixture.local_values.memory_bytes() == 0);
-	fixture.local_values.record_ask(LocalPlace::logs, whole, 3, Priority::step, s_to_ns(2));
-	fixture.local_values.start_reads(s_to_ns(2));
+	fixture.local_values.record_ask(LocalPlace::logs, whole, 3, Priority::step, at(common::s_to_ns(2)));
+	fixture.local_values.start_reads(at(common::s_to_ns(2)));
 	CHECK(fixture.storage.log_reads.size() == 2 &&
 		!fixture.logs.finish_read(LogId{ other_request, 0 }, whole, false));
-	fixture.local_values.finish_log_read(whole, false, {}, s_to_ns(2));
+	fixture.local_values.finish_log_read(whole, false, {}, at(common::s_to_ns(2)));
 	CHECK(!fixture.find_read(slice_name(whole, 2)) && !fixture.find_read(whole));
 }
 
@@ -156,36 +158,36 @@ TEST(local_values_table_rows_are_read_once_and_held_like_a_logged_value)
 		local_values.find_local_place(next_rows) == LocalPlace::run);
 
 	// two askers, one read, by the tokens of the request
-	uint64_t now = s_to_ns(1);
+	uint64_t now = common::s_to_ns(1);
 	for (int32_t asker : { 3, 4 })
-		local_values.record_ask(LocalPlace::run, rows, asker, Priority::step, now);
-	local_values.start_reads(now);
-	local_values.start_reads(now);
+		local_values.record_ask(LocalPlace::run, rows, asker, Priority::step, at(now));
+	local_values.start_reads(at(now));
+	local_values.start_reads(at(now));
 	const auto &request = fixture.lane.loaded_request()->steps;
 	CHECK(fixture.storage.rows.size() == 1 && fixture.storage.rows[0].first == rows &&
-		(int)fixture.storage.rows[0].second.size() == request.token_count(0));
+		static_cast<int>(fixture.storage.rows[0].second.size()) == request.token_count(0));
 	CHECK(!find_bytes(rows) && on_demand_values.all().empty());
-	local_values.finish_rows_read(rows, std::vector<char>(8, 'r'), now);
+	local_values.finish_rows_read(rows, std::vector<char>(8, 'r'), at(now));
 	CHECK(find_bytes(rows) && *find_bytes(rows) == std::vector<char>(8, 'r') &&
 		!local_values.find_bytes(LocalPlace::run, rows, Priority::background));
 	CHECK(ChangeList::take(fixture.changes.logs_read_for_peers) == std::vector<ValueName>{ rows });
 	// held for the retention after a piece was provided, then dropped
-	local_values.record_provided(LocalPlace::run, rows, 3, Priority::step, now);
-	const uint64_t retention = fixture.env.timing.peer_read_retention(fixture.env.config.link);
+	local_values.record_provided(LocalPlace::run, rows, 3, Priority::step, at(now));
+	const uint64_t retention = fixture.env.timing.peer_read_retention(fixture.env.config.link).ns();
 	now += retention;
-	local_values.start_reads(now);
+	local_values.start_reads(at(now));
 	CHECK(find_bytes(rows));
-	now += 2 * fixture.env.timing.tick_interval;
-	local_values.start_reads(now);
+	now += (2 * fixture.env.timing.tick_interval).ns();
+	local_values.start_reads(at(now));
 	CHECK(!find_bytes(rows) && local_values.memory_bytes() == 0 && is_in_storage(rows));
 
 	// the next step's rows lack a token: noted, and read when it is here
-	local_values.record_ask(LocalPlace::run, next_rows, 3, Priority::step, now);
-	local_values.start_reads(now);
+	local_values.record_ask(LocalPlace::run, next_rows, 3, Priority::step, at(now));
+	local_values.start_reads(at(now));
 	CHECK(on_demand_values.all().contains(next_rows) && fixture.storage.rows.size() == 1);
 	fixture.headers.put_value(token_name(fixture.request, 0), encode_token(5));
-	now += s_to_ns(3);  // long after the ask: the node that left it does not repeat it
-	local_values.start_reads(now);
+	now += common::s_to_ns(3);  // long after the ask: the node that left it does not repeat it
+	local_values.start_reads(at(now));
 	CHECK(!on_demand_values.all().contains(next_rows) && fixture.storage.rows.size() == 2 &&
 		fixture.storage.rows[1].first == next_rows && fixture.storage.rows[1].second.back() == 5);
 }

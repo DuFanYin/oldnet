@@ -1,52 +1,70 @@
 """The emulator's checks (uv run -m emulator.validate): each figure from the newest full run of its check,
 runs/emulator/<check>-*/ or runs/stage0/<its name there>-*/, its summary.json and the nodes' raw output."""
+
 import json
 import sys
+from pathlib import Path
+from typing import Any
 
 import matplotlib.pyplot as plt
+from matplotlib.axes import Axes
 from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 
 from common import ROOT
 from common.ranges import parse_list
 from emulator.host.this_host import CCD0
-from emulator.validate.common import hist_merge
+from emulator.validate.common import Histogram, hist_merge
 from emulator.validate.network import LOADS, mesh_tag, mesh_wall_s
 from experiments.figures.style import INK2, MARK, S, end_label, end_labels, footer, log2_axis, save
 
 RUNS, OLD_RUNS = ROOT / "runs" / "emulator", ROOT / "runs" / "stage0"
-OLD_NAMES = {"isolation": "cgroup", "cpu": "v1", "scheduling": "v2", "bandwidth": "v3", "cache": "v4",
-             "resctrl": "rdt", "network": "v5"}     # the checks' names in runs/stage0/
+OLD_NAMES = {
+    "isolation": "cgroup",
+    "cpu": "v1",
+    "scheduling": "v2",
+    "bandwidth": "v3",
+    "cache": "v4",
+    "resctrl": "rdt",
+    "network": "v5",
+}  # the checks' names in runs/stage0/
 
 
-def latest(check):
+def latest(check: str) -> Path:
     """the directory of the newest full run of an emulator check (the run names end in the time, so they sort)"""
-    dirs = [d for base, name in ((RUNS, check), (OLD_RUNS, OLD_NAMES.get(check, check)))
-            for d in base.glob(f"{name}-*")]
-    full = sorted((d for d in dirs if "(quick)" not in (d / "summary.txt").read_text().splitlines()[0]),
-                  key=lambda d: d.name[-15:])
+    dirs = [
+        d for base, name in ((RUNS, check), (OLD_RUNS, OLD_NAMES.get(check, check))) for d in base.glob(f"{name}-*")
+    ]
+    full = sorted(
+        (d for d in dirs if "(quick)" not in (d / "summary.txt").read_text().splitlines()[0]),
+        key=lambda d: d.name[-15:],
+    )
     if not full:
         sys.exit(f"figures: no full run of {check} under {RUNS} or {OLD_RUNS}")
     return full[-1]
 
 
-def summary(test):
+def summary(test: str) -> Any:
     return json.loads((latest(test) / "summary.json").read_text())
 
 
-def source(check):
+def source(check: str) -> str:
     """'runs/<emulator|stage0>/<dir> · commit <commit>' for the newest full run of a check."""
     d = latest(check)
     git = json.loads((d / "summary.json").read_text()).get("git")
     return f"{d.relative_to(ROOT)}" + (f" · commit {git}" if git else "")
 
 
-def fig_cpu():
+def fig_cpu() -> None:
     rows = summary("cpu")["share"]
     fig, ax = plt.subplots(figsize=(8.6, 4.2))
     ax.axhspan(-10, 10, color="#f2f2f2", zorder=0, lw=0)
     ax.text(1.02, 9.0, "±10%", fontsize=9, color=INK2, va="top")
-    series = [("share", 0.5, "pin 0.5 MB"), ("share", 48, "pin 48 MB"),
-              ("quota", 0.5, "quota 0.5 MB"), ("quota", 48, "quota 48 MB")]
+    series = [
+        ("share", 0.5, "pin 0.5 MB"),
+        ("share", 48, "pin 48 MB"),
+        ("quota", 0.5, "quota 0.5 MB"),
+        ("quota", 48, "quota 48 MB"),
+    ]
     ends = []
     for c, (mode, mb, name) in zip(S, series, strict=False):
         pts = sorted((r["per_cpu"], r["err_mean"] * 100) for r in rows if r["mode"] == mode and r["mb"] == mb)
@@ -66,7 +84,7 @@ def fig_cpu():
     save(fig, "cpu_share")
 
 
-def fig_scheduling():
+def fig_scheduling() -> None:
     runs = summary("scheduling")["runs"]
     slices = ["default", "1ms", "0.3ms"]
     labels = ["default (2.8 ms)", "1 ms", "0.3 ms"]
@@ -81,8 +99,7 @@ def fig_scheduling():
         ends.append((2, p99[-1], f"{p99[-1]:.1f} ms"))
     a.axhline(2, color=INK2, lw=1)
     a.text(2.35, 2.25, "2 ms", fontsize=9, color=INK2, ha="right")
-    for ax, title, ylab in ((a, "pause p99", "ms"),
-                            (b, "wake-up delay p99.9", "ms")):
+    for ax, title, ylab in ((a, "pause p99", "ms"), (b, "wake-up delay p99.9", "ms")):
         ax.set_xticks(range(3), labels)
         ax.set_xlim(-0.25, 2.6)
         ax.set_ylim(0, None)
@@ -97,7 +114,7 @@ def fig_scheduling():
     save(fig, "scheduling")
 
 
-def fig_bandwidth():
+def fig_bandwidth() -> None:
     runs = summary("bandwidth")["runs"]
     fig, ax = plt.subplots(figsize=(8.6, 4.4))
     ns = [1, 2, 4, 8, 16, 32]
@@ -122,13 +139,13 @@ def fig_bandwidth():
     save(fig, "memory_bandwidth")
 
 
-def fig_cache():
+def fig_cache() -> None:
     runs = summary("cache")["runs"]
     fig, ax = plt.subplots(figsize=(8.6, 4.4))
     ax.axvline(32, color=INK2, lw=1)
     ax.text(34, 24.5, "L3", fontsize=9, color=INK2)
     for c, n in zip(S, (1, 8, 16, 32), strict=False):
-        running = min(n, 16)            # 32 nodes on 16 threads: 16 run at a time
+        running = min(n, 16)  # 32 nodes on 16 threads: 16 run at a time
         pts = sorted((r["mb"] * running, r["per_cpu_s"]) for r in runs if r["nodes"] == n)
         xs, ys = zip(*pts, strict=False)
         ax.plot(xs, ys, color=c, label=f"{n} node{'s' if n > 1 else ''}", **MARK)
@@ -142,13 +159,14 @@ def fig_cache():
     save(fig, "memory_l3")
 
 
-def mesh_hist(run_dir, load, key):
+def mesh_hist(run_dir: Path, load: float, key: str) -> Histogram:
     """the nodes' histograms of the run at that load (emulator/validate/network.py), as one"""
-    return hist_merge(json.loads(p.read_text().strip().splitlines()[-1])[key]
-                      for p in run_dir.glob(f"{mesh_tag(load)}.*.out"))
+    return hist_merge(
+        json.loads(p.read_text().strip().splitlines()[-1])[key] for p in run_dir.glob(f"{mesh_tag(load)}.*.out")
+    )
 
 
-def cdf(ax, hist, f, color, label):
+def cdf(ax: Axes, hist: Histogram, f: float, color: str, label: str) -> None:
     xs, ys, acc = [], [], 0
     for us, count in sorted(hist["b"].items()):
         acc += count
@@ -157,7 +175,7 @@ def cdf(ax, hist, f, color, label):
     ax.plot(xs, ys, color=color, label=label)
 
 
-def fig_network():
+def fig_network() -> None:
     d = latest("network")
     e = summary("network")["mesh"]["expected_us"][1]
     fig, ax = plt.subplots(1, 1, figsize=(6, 4.2))
@@ -176,14 +194,14 @@ def fig_network():
     save(fig, "network_latency")
 
 
-def network_cpu(row, oneway_us, f):
+def network_cpu(row: dict[str, Any], oneway_us: float, f: float) -> float:
     """Our nodes' kernel time plus softirq, as a share of CCD 0 per wall second. /proc/stat's system column is left out
     because it includes other users."""
     wall, cpus = mesh_wall_s(row, oneway_us, f), len(parse_list(CCD0))
     return (row["node_cpu_s"]["system_usec"] / wall / cpus + row["host_cpu"]["softirq"]) * 100
 
 
-def fig_dilation():
+def fig_dilation() -> None:
     d1, d6 = latest("network"), latest("dilation")
     s1, s6 = summary("network"), summary("dilation")
     f = s6["dilation"]

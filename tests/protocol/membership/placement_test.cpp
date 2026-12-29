@@ -19,23 +19,23 @@ const RequestId request{ 9, 1 };
 
 // A group config for the layout, with one range for each shard's weights and for the tables of each stage that reads
 // some.
-GroupConfig make_config(const Layout &layout)
+GroupConfig make_config(const Layout &of_layout)
 {
 	GroupConfig group_config;
-	group_config.model = ModelShape(layout.G);
-	for (int stage = 0; stage < layout.G; stage++) {
-		group_config.model.stages[(size_t)stage].weights_bytes = group_config.range_bytes;
-		group_config.model.stages[(size_t)stage].tables_bytes =
-			layout.reads_tables(stage) ? group_config.range_bytes : 0;
+	group_config.model = ModelShape(of_layout.G);
+	for (int32_t stage = 0; stage < of_layout.G; stage++) {
+		group_config.model.stages[stage].weights_bytes = group_config.range_bytes;
+		group_config.model.stages[stage].tables_bytes =
+			of_layout.reads_tables(stage) ? group_config.range_bytes : 0;
 	}
 	return group_config;
 }
 
 // The nodes on the lists of a stage's shards, shard by shard.
-std::vector<int32_t> nodes_of_stage(const Placement &placement, int stage)
+std::vector<int32_t> nodes_of_stage(const Placement &placement, int32_t stage)
 {
 	std::vector<int32_t> nodes;
-	for (int32_t shard : placement.graph.stage_shards(stage))
+	for (int32_t shard : placement.graph().stage_shards(stage))
 		for (int32_t node : placement.listed_nodes(shard))
 			nodes.push_back(node);
 	return nodes;
@@ -164,7 +164,7 @@ TEST(placement_lists_the_candidates_of_each_kind_of_value)
 	const Placement plain(graph3);
 	CHECK(returned.update_node(20, 7, { 0 }, { 3 }) &&
 		returned.update_node(20, nine_shards.home_shard(20), {}, {}));
-	for (int stage = 0; stage < nine_shards.G; stage++)
+	for (int32_t stage = 0; stage < nine_shards.G; stage++)
 		CHECK(nodes_of_stage(returned, stage) == nodes_of_stage(plain, stage) &&
 			returned.candidate_nodes(graph3.candidates(stage_output_name(request, stage, 5))) ==
 				plain.candidate_nodes(graph3.candidates(stage_output_name(request, stage, 5))));
@@ -275,12 +275,12 @@ TEST(placement_pairs_only_the_nodes_present)
 
 // The changes are moves, former shards, extra shards and failures.
 // Where a node at home is among its stage's nodes.
-Placement::AskerPlace place_at_home(const Placement &placement, int32_t node)
+static Placement::AskerPlace place_at_home(const Placement &placement, int32_t node)
 {
-	const Layout &layout = placement.layout;
+	const Layout &layout = placement.layout();
 	const int32_t home = layout.home_shard(node);
 	const uint32_t position_in_shard = placement.position_in_listed_nodes(home, node);
-	return { .shard_in_stage = (uint32_t)layout.rank(home),
+	return { .shard_in_stage = static_cast<uint32_t>(layout.rank(home)),
 		.position_in_shard = position_in_shard,
 		.position_in_stage = placement.count_listed_before(layout.stage(home), home) + position_in_shard };
 }
@@ -291,27 +291,29 @@ TEST(placement_starts_an_asker_on_the_shard_of_its_rank_at_its_own_position)
 	const Layout nine_shards = make_block_layout(3, 3, 22, 3);
 	const Graph graph(nine_shards, make_config(nine_shards));
 	const Placement placement(graph);
-	for (int stage = 0; stage < 3; stage++) {
-		const Candidates::ShardRange shards{ .first = stage * 3, .end = stage * 3 + 3 };
+	for (int32_t stage = 0; stage < 3; stage++) {
+		const ShardSpan shards = nine_shards.shards_of_stage(stage);
 		const std::vector<int32_t> homes = nodes_of_stage(placement, stage);
 		for (int32_t asker = 0; asker < nine_shards.N; asker++) {
 			const Placement::AskerPlace place = place_at_home(placement, asker);
 			const std::vector<int32_t> on_shard = placement.listed_nodes(
 				nine_shards.shard(stage, nine_shards.rank(nine_shards.home_shard(asker))));
 			const int32_t start = placement.home_node_at(shards, place, 0);
-			CHECK(start == on_shard[(size_t)(asker / nine_shards.S) % on_shard.size()],
+			CHECK(start == on_shard[static_cast<size_t>(nine_shards.home_index(asker)) % on_shard.size()],
 				std::format("asker {} starts at {} in stage {}", asker, start, stage));
 			// One place after another, it comes to every home node of the stage once, in their order.
 			std::vector<int32_t> round;
 			for (uint32_t places_after = 0; places_after < homes.size(); places_after++)
 				round.push_back(placement.home_node_at(shards, place, places_after));
 			std::rotate(round.begin(), std::find(round.begin(), round.end(), homes.front()), round.end());
-			CHECK(round == homes && placement.home_node_at(shards, place, (uint32_t)homes.size()) == start,
+			CHECK(round == homes &&
+					placement.home_node_at(shards, place, static_cast<uint32_t>(homes.size())) ==
+						start,
 				std::format("asker {} in stage {}", asker, stage));
 		}
 	}
 	// Shard 4 alone, the home of nodes 4 and 13: an asker's position on its own shard's list, whatever its shard.
-	const Candidates::ShardRange one_shard{ .first = 4, .end = 5 };
+	const ShardSpan one_shard{ .first = 4, .end = 5 };
 	const auto start_of = [&](int32_t asker, uint32_t places_after) {
 		return placement.home_node_at(one_shard, place_at_home(placement, asker), places_after);
 	};
@@ -326,13 +328,13 @@ TEST(placement_starts_askers_as_one_number_would_where_every_shard_has_as_many_n
 	const Layout even = make_block_layout(2, 2, 12, 1);
 	const Graph graph(even, make_config(even));
 	const Placement placement(graph);
-	for (int stage = 0; stage < 2; stage++)
+	for (int32_t stage = 0; stage < 2; stage++)
 		for (int32_t asker = 0; asker < even.N; asker++)
 			for (uint32_t places_after = 0; places_after < 8; places_after++) {
 				const Placement::AskerPlace place = place_at_home(placement, asker);
 				const uint32_t number = place.position_in_stage + places_after;
-				const int32_t expected =
-					even.shard(stage, (int)(number / 3 % 2)) + (int32_t)(number % 3) * even.S;
+				const int32_t expected = even.shard(stage, static_cast<int>(number / 3 % 2)) +
+					static_cast<int32_t>(number % 3) * even.S;
 				CHECK(placement.home_node_at({ .first = stage * 2, .end = stage * 2 + 2 }, place,
 					      places_after) == expected,
 					std::format("asker {} in stage {}, {} after", asker, stage, places_after));
@@ -397,19 +399,19 @@ TEST(placement_equals_plain_lists_after_random_changes)
 		std::vector<int32_t> former_shards, extra_shards;
 		bool has_failed = false;
 	};
-	std::vector<NodeState> states((size_t)layout.N);
+	std::vector<NodeState> states(static_cast<size_t>(layout.N));
 	for (int32_t node = 0; node < layout.N; node++)
-		states[(size_t)node].shard = layout.home_shard(node);
+		states[static_cast<size_t>(node)].shard = layout.home_shard(node);
 	uint32_t seed = 7;
 	const auto one_of = [&](int n) {
-		return (int32_t)((seed = seed * 1103515245u + 12345u) / 65536u % (uint32_t)n);
+		return static_cast<int32_t>((seed = seed * 1103515245u + 12345u) / 65536u % static_cast<uint32_t>(n));
 	};
 	const auto contains = [](const std::vector<int32_t> &list, int32_t shard) {
 		return std::find(list.begin(), list.end(), shard) != list.end();
 	};
 	for (int iteration = 0; iteration < 3000; iteration++) {
 		const int32_t node = one_of(layout.N);
-		NodeState &state = states[(size_t)node];
+		NodeState &state = states[static_cast<size_t>(node)];
 		if (one_of(4) == 0)
 			placement.set_failed(node, state.has_failed = !state.has_failed);
 		else {
@@ -428,7 +430,7 @@ TEST(placement_equals_plain_lists_after_random_changes)
 		std::vector<int32_t> expected;
 		const auto add = [&](auto &&accepts) {
 			for (int32_t other = 0; other < layout.N; other++)
-				if (accepts(other, states[(size_t)other]) && !contains(expected, other))
+				if (accepts(other, states[static_cast<size_t>(other)]) && !contains(expected, other))
 					expected.push_back(other);
 		};
 		const auto add_present = [&](int32_t shard) {
@@ -451,7 +453,7 @@ TEST(placement_equals_plain_lists_after_random_changes)
 			bool others_have_no_key = true;
 			for (int32_t other = 0; other < layout.N; other++)
 				others_have_no_key = others_have_no_key &&
-					(contains(nodes, other) || states[(size_t)other].has_failed ||
+					(contains(nodes, other) || states[static_cast<size_t>(other)].has_failed ||
 						!placement.candidate_key(graph.candidates(name), other));
 			CHECK(nodes == expected && std::is_sorted(keys.begin(), keys.end()) && others_have_no_key,
 				std::format("{} after {}", name.str(), iteration));
@@ -465,12 +467,13 @@ TEST(placement_equals_plain_lists_after_random_changes)
 			uint64_t start_key = 0;
 			if (one_of(2))
 				start_key = placement.start_key_for(candidates,
-					{ .shard_in_stage = (uint32_t)one_of(8),
-						.position_in_shard = (uint32_t)one_of(8),
-						.position_in_stage = (uint32_t)one_of(1000) },
-					(uint32_t)one_of(8));
+					{ .shard_in_stage = static_cast<uint32_t>(one_of(8)),
+						.position_in_shard = static_cast<uint32_t>(one_of(8)),
+						.position_in_stage = static_cast<uint32_t>(one_of(1000)) },
+					static_cast<uint32_t>(one_of(8)));
 			else if (!keys.empty())
-				start_key = keys[(size_t)one_of((int)keys.size())] + (uint64_t)one_of(2);
+				start_key = keys[static_cast<size_t>(one_of(static_cast<int>(keys.size())))] +
+					static_cast<uint64_t>(one_of(2));
 			Placement::CandidateCursor cursor;
 			std::vector<int32_t> round;
 			for (std::optional<int32_t> other = placement.advance_cursor(candidates, cursor, start_key);
@@ -486,7 +489,7 @@ TEST(placement_equals_plain_lists_after_random_changes)
 				std::format("{} after {}: one by one", name.str(), iteration));
 			expected.clear();
 		};
-		const int stage = one_of(layout.G);
+		const int32_t stage = one_of(layout.G);
 		for (int rank = 0; rank < 2; rank++) {
 			add_present(layout.shard(stage, rank));
 			add_former(layout.shard(stage, rank));
@@ -506,8 +509,7 @@ TEST(placement_equals_plain_lists_after_random_changes)
 		// Of a stored value's candidates a failed node is none: those that store it by the layout, those on
 		// the shard, those that store it beyond the layout.
 		add([&](int32_t other, const NodeState &other_state) {
-			return layout.assigned_shards_by_node[(size_t)other].count(shard) > 0 &&
-				!other_state.has_failed;
+			return layout.assigned_shards_by_node[other].count(shard) > 0 && !other_state.has_failed;
 		});
 		add([&](int32_t other, const NodeState &other_state) {
 			return layout.home_shard(other) != shard && other_state.shard == shard &&
@@ -523,12 +525,13 @@ TEST(placement_equals_plain_lists_after_random_changes)
 		check_candidates(tables_name(0, 0));
 		// The askers present on shard `asker_shard`, and the producers present on `shard`, in list order.
 		std::vector<int32_t> askers, producers;
-		for (const auto &[list, shard] : { std::pair{ &askers, asker_shard }, std::pair{ &producers, shard } })
+		for (const auto &[list, of_shard] :
+			{ std::pair{ &askers, asker_shard }, std::pair{ &producers, shard } })
 			for (bool guests : { false, true })
 				for (int32_t other = 0; other < layout.N; other++)
-					if (states[(size_t)other].shard == shard &&
-						(layout.home_shard(other) != shard) == guests &&
-						!states[(size_t)other].has_failed)
+					if (states[static_cast<size_t>(other)].shard == of_shard &&
+						(layout.home_shard(other) != of_shard) == guests &&
+						!states[static_cast<size_t>(other)].has_failed)
 						list->push_back(other);
 		for (size_t index = 0; index < askers.size(); index++)
 			CHECK(placement.counterpart(partial_sum_name(request, shard, 0, 5), asker_shard,

@@ -29,6 +29,8 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/time.h"
 #include "planning/recovery_bound.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/request_steps.h"
@@ -58,8 +60,8 @@ struct Problem {
 using planning::RecoveryBound;
 
 struct Oracle final : ClusterWatcher {
-	Oracle(const SimulatedCluster &cluster, const RecoveryBound &recovery, const RecoveryRates &rates)
-		: cluster(cluster),
+	Oracle(const SimulatedCluster &run, const RecoveryBound &recovery, const RecoveryRates &rates)
+		: cluster(run),
 		  truth(cluster),
 		  graph(cluster.env.graph),
 		  recovery_bound(recovery),
@@ -103,7 +105,7 @@ struct Oracle final : ClusterWatcher {
 	// A node moved off its shard, no running node is on the shard, and no failure excuses that
 	// (is_excused_by_failure).
 	struct EmptiedShard {
-		uint64_t at = 0;
+		Time at;
 		int node = protocol::no_node;
 		int shard = protocol::no_shard;
 		int confirmed_by = protocol::no_node;  // Node::move_confirmed_by
@@ -122,14 +124,14 @@ struct Oracle final : ClusterWatcher {
 	// How often a KV cache went back to an earlier step, or to none, within one process and one request.
 	uint64_t kv_cache_rollback_count = 0;
 	// By request: whether or not its requester was there to take it.
-	std::map<uint32_t, uint64_t> last_token_produced_at;
+	std::map<uint32_t, Time> last_token_produced_at;
 
 private:
 	// ---- the start of a message: the time and the node; also its shard and its lane's request
 	std::string at_node(int node) const;
 	std::string at_node_on_request(int node) const;
 
-	const protocol::Node &process_of(int node) const { return *cluster.nodes[(size_t)node].device.node; }
+	const protocol::Node &process_of(int node) const { return *cluster.nodes[node].device.node; }
 	uint32_t request_of(int node) const { return cluster.env.number_in_run(process_of(node).lane().request()); }
 
 	// ---- after an input: its KV cache, and the step it begins
@@ -180,7 +182,7 @@ private:
 	struct Progress {
 		bool has_started = false;
 		int32_t last_produced_step = protocol::no_step;
-		size_t token_count = 0;
+		int token_count = 0;
 		// The seconds in which there should have been progress, since the last progress or loss; and the most
 		// that RecoveryBound::longest_s has to count with in them.
 		double stalled_s = 0;
@@ -189,22 +191,24 @@ private:
 		bool is_reported = false;
 	};
 	struct WatchedRequest {
-		std::vector<NodePosition> positions;  // by node
+		common::IndexedVector<NodePosition> positions;  // by node
 		Progress progress;
 	};
 	std::map<uint32_t, WatchedRequest> watched_requests_;  // by request
 
-	std::vector<NodePosition> positions_for(uint32_t request, const std::vector<int> &connected_nodes) const;
-	bool is_position_lost(const std::vector<NodePosition> &before, const std::vector<NodePosition> &now) const;
+	common::IndexedVector<NodePosition> positions_for(
+		uint32_t request, const std::vector<int> &connected_nodes) const;
+	bool is_position_lost(const common::IndexedVector<NodePosition> &before,
+		const common::IndexedVector<NodePosition> &now) const;
 	int pulls_to_come(const std::vector<int> &connected_nodes) const;
 	void update_progress(uint32_t request, const std::vector<int> &connected_nodes, WatchedRequest &watched) const;
 	bool should_progress(uint32_t request, const std::vector<int> &connected_nodes, uint32_t to_compute,
 		const Progress &progress) const;
-	int32_t slowest_shard_step(const std::vector<NodePosition> &positions) const;
+	int32_t slowest_shard_step(const common::IndexedVector<NodePosition> &positions) const;
 	void add_stalled_second(WatchedRequest &watched, int pulls) const;
 	void check_not_stalled(uint32_t request, WatchedRequest &watched);
 	std::string describe_stall(
-		uint32_t request, const std::vector<NodePosition> &positions, int32_t last_step) const;
+		uint32_t request, const common::IndexedVector<NodePosition> &positions, int32_t last_step) const;
 
 	// ---- at the end
 	std::vector<std::string> describe_emptied_shards() const;

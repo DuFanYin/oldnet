@@ -25,25 +25,20 @@ public:
 	static constexpr int32_t ranges_per_provider = 2;
 
 	struct PullProgress {
-		PullProgress(uint64_t number, const ValueName &object, uint64_t bytes, int32_t range_count)
-			: number(number),
-			  object(object),
-			  bytes(bytes),
-			  range_count(range_count),
-			  is_range_written((size_t)range_count)
-		{
-		}
 		uint64_t number;  // which of this process's pulls it is. The storage's answers say it (RangeWritten)
 		ValueName object;
 		uint64_t bytes;  // of the whole object
 		int32_t range_count;
-		std::vector<bool> is_range_written;
+		IndexedVector<bool> is_range_written;
 		int32_t written_count = 0;
-		std::set<int32_t> writing_ranges;  // handed to the storage, not yet written
-		int32_t remaining_count() const { return range_count - written_count - (int32_t)writing_ranges.size(); }
+		std::set<int32_t> writing_ranges = {};  // handed to the storage, not yet written
+		int32_t remaining_count() const
+		{
+			return range_count - written_count - common::narrow<int32_t>(writing_ranges.size());
+		}
 		bool is_written(int32_t range) const
 		{
-			return range >= 0 && range < range_count && is_range_written[(size_t)range];
+			return range >= 0 && range < range_count && is_range_written[range];
 		}
 		bool is_range_missing(int32_t range) const
 		{

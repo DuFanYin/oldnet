@@ -38,14 +38,14 @@ public:
 
 	// Queues a read for this priority, unless the value is already being read or held for it. If it is queued
 	// already, this is its last ask.
-	void queue_read(const ValueName &name, Priority priority, uint64_t now);
+	void queue_read(const ValueName &name, Priority priority, Time now);
 	// Drops what is no longer needed, then starts the reads that fit. read(name) hands one to the storage; it
 	// returns false if the value is not stored any more. A read that nobody has asked for within
 	// Timing::ask_expires_after is not started.
-	template <class Read> void start_reads(uint64_t now, const Timing &timing, const Link &link, Read &&read)
+	template <class Read> void start_reads(Time now, const Timing &timing, const Link &link, Read &&read)
 	{
 		drop_unused(now, timing.peer_read_retention(link), timing.tick_interval);
-		start_reads_that_fit([&](const ValueName &name, Priority, uint64_t last_asked_at) {
+		start_reads_that_fit([&](const ValueName &name, Priority, Time last_asked_at) {
 			return now - last_asked_at <= timing.ask_expires_after(link) && read(name);
 		});
 	}
@@ -58,30 +58,30 @@ public:
 		while (!by_order_.empty()) {
 			const auto [priority_and_order, name] = *by_order_.begin();
 			const Priority priority = priority_and_order.first;
-			if (used_bytes_[(size_t)priority] + max_value_bytes_ > max_bytes())
+			if (used_bytes_[priority] + max_value_bytes_ > max_bytes())
 				return;
-			const uint64_t last_asked_at = queued_.at({ priority, name }).last_asked_at;
+			const Time last_asked_at = queued_.at({ priority, name }).last_asked_at;
 			by_order_.erase(by_order_.begin());
 			queued_.erase({ priority, name });
 			const bool is_on_its_way = !unfinished_reads_of(name).empty();
 			if (!is_on_its_way && !read(name, priority, last_asked_at))
 				continue;
 			started_[{ priority, name }];
-			used_bytes_[(size_t)priority] += max_value_bytes_;
+			used_bytes_[priority] += max_value_bytes_;
 		}
 	}
 	// The storage read the value: it is held for each priority it was being read for, and its name is appended to
 	// arrived_values. No effect if it was not being read here.
-	void finish_read(const ValueName &name, const SharedBytes &bytes, uint64_t now);
+	void finish_read(const ValueName &name, const SharedBytes &bytes, Time now);
 	void fail_read(const ValueName &name);                                   // the storage could not read it
 	SharedBytes find_bytes(const ValueName &name, Priority priority) const;  // nullptr: not held for this priority
 	bool has_bytes(const ValueName &name) const;                             // for any priority
-	void record_provided(const ValueName &name, Priority priority, uint64_t now);  // pieces of it were provided
+	void record_provided(const ValueName &name, Priority priority, Time now);  // pieces of it were provided
 	// Drops the values no piece of which waits on the uplink: at once if nothing of them was provided, else
 	// `retention` + `interval` after the last use. A piece waits as long as somebody else shares the bytes. This
 	// scans once per `interval`: a piece found waiting by one scan may have left just after it, which is why
 	// `interval` is added.
-	void drop_unused(uint64_t now, uint64_t retention, uint64_t interval);
+	void drop_unused(Time now, Duration retention, Duration interval);
 	uint64_t memory_bytes() const;
 
 	// Memory budget of the reads that wait, at most this many: their entries in queued_ and in by_order_.
@@ -96,16 +96,16 @@ private:
 	using ReadKey = std::pair<Priority, ValueName>;
 	struct QueuedRead {
 		uint64_t order = 0;
-		uint64_t last_asked_at = 0;
+		Time last_asked_at;
 	};
 	struct StartedRead {
 		SharedBytes bytes;  // nullptr: it is being read
 		// When it arrived, or a piece of it was last provided or found waiting on the uplink.
-		uint64_t last_used_at = 0;
+		Time last_used_at;
 		bool was_provided = false;  // a piece of it was provided
 		// Whether somebody besides this entry has the bytes: a piece that waits on the uplink, or a slice cut
 		// from them. For as long they stay in memory, whoever has them, and count in the quota.
-		bool is_shared() const { return bytes.use_count() > 1; }
+		bool is_shared() const { return is_held_by_others(bytes); }
 	};
 	// The entries of this name that are being read, at most one per priority.
 	std::vector<std::map<ReadKey, StartedRead>::iterator> unfinished_reads_of(const ValueName &name);
@@ -118,8 +118,8 @@ private:
 	static_assert(tree_entry_bytes<std::pair<const ReadKey, StartedRead>> +
 			2 * allocated_bytes(2 * sizeof(void *) + sizeof(std::vector<char>)) + 16 <=
 		value_overhead_bytes);
-	std::array<uint64_t, priority_count> used_bytes_ = {};  // what started_ takes of each quota
-	uint64_t scanned_at_ = 0;                               // when drop_unused last scanned
+	ByPriority<uint64_t> used_bytes_;  // what started_ takes of each quota
+	Time scanned_at_;                  // when drop_unused last scanned
 	uint64_t ask_count_ = 0;
 	std::vector<ValueName> &arrived_values_;
 };

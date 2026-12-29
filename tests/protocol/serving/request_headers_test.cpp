@@ -19,6 +19,7 @@
 #include "protocol/serving/request_reporter.h"
 #include "tests/check.h"
 #include "tests/protocol/null_storage.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 
@@ -52,7 +53,7 @@ struct Storage : tests::NullStorage {
 		asked.push_back({ Ask::What::drop, id, {}, {}, {} });
 	}
 	void write_mark(const RequestMark &mark) override { asked.push_back({ Ask::What::mark, {}, {}, {}, mark }); }
-	void read_log(const LogId &, const ValueName &name, bool) override { read.push_back(name); }
+	void read_log(const LogId &, const ValueName &name, StorageTier) override { read.push_back(name); }
 	Bytes value(const LogId &id, const ValueName &name) const  // written or not
 	{
 		if (const auto log = logs.find(id); log != logs.end() && log->second.count(name))
@@ -81,7 +82,7 @@ RequestId request_of(int32_t requester, uint32_t number) { return RequestId{ 100
 std::vector<char> body(const RequestId &request) { return encode_request(Request{ request, n_gen, 8, { 5, 6, 7 } }); }
 int32_t token_of(const RequestId &request, int32_t step)
 {
-	return request.requester * 100 + (int32_t)request.number * 10 + step;
+	return request.requester * 100 + static_cast<int32_t>(request.number) * 10 + step;
 }
 std::vector<char> token_bytes(int32_t token)
 {
@@ -109,7 +110,7 @@ struct Node {
 	uint64_t news_update_count = 0;
 	int32_t take_news()
 	{
-		reporter.update_news(++news_update_count, 1);
+		reporter.update_news(at(++news_update_count), ns(1));
 		const RequestReporter::Reports reports = reporter.make_reports(1, std::nullopt, no_node, no_headers());
 		return reports.request_reports.empty() ? no_node : reports.request_reports[0].request.requester;
 	}
@@ -202,7 +203,8 @@ struct Node {
 		const std::optional<RequestId> &current, uint64_t now, const std::set<int32_t> &live_nodes) const
 	{
 		return headers
-			->choose_request([&](int32_t node) { return live_nodes.count(node) > 0; }, current, now, 10)
+			->choose_request(
+				[&](int32_t node) { return live_nodes.count(node) > 0; }, current, at(now), ns(10))
 			.value_or(RequestId{});
 	}
 	RequestReport own_report(const RequestId &request) const { return headers->report_for(request.requester); }
@@ -340,7 +342,8 @@ TEST(request_headers_remember_the_end_of_a_request_for_every_requester)
 		node.receive_reports({ report_of_end(request_of(requester, 1)) });
 		node.write_all();
 	}
-	CHECK(node.storage.logs.empty() && node.storage.marks.latest_marks().size() == (size_t)requester_count);
+	CHECK(node.storage.logs.empty() &&
+		node.storage.marks.latest_marks().size() == static_cast<size_t>(requester_count));
 	for (const bool restarted : { false, true }) {
 		if (restarted)
 			node.start();
@@ -400,13 +403,14 @@ TEST(request_headers_drop_the_logs_once_every_token_is_written)
 	CHECK(node.has_every_token(a1));
 	for (const ValueName &name : { request_name(a1), token_name(a1, 0), token_name(a1, 2) }) {
 		CHECK(node.headers->is_in_storage(name) && !node.headers->find_value(name) &&
-			node.headers->start_read(name, false) && node.headers->start_read(name, false));
+			node.headers->start_read(name, StorageTier::others) &&
+			node.headers->start_read(name, StorageTier::others));
 		CHECK(node.storage.read == std::vector<ValueName>{ name });  // one read for both calls
 		node.finish_reads();
 	}
 	// a value that is held and could not be read
 	CHECK(!node.headers->is_in_storage(token_name(a1, n_gen)) &&
-		!node.headers->start_read(token_name(a1, n_gen), false) &&
+		!node.headers->start_read(token_name(a1, n_gen), StorageTier::others) &&
 		!node.headers->finish_read(token_name(a1, 0), false, {}));
 	node.receive_request(a1);
 	CHECK(node.own_report(a1) == RequestReport({ a1, n_gen }) && !node.first_request() && !node.put_request(a1));
@@ -702,7 +706,7 @@ TEST(request_headers_agree_after_random_events_and_faults)
 {
 	for (uint32_t seed = 1; seed <= 300; seed++) {
 		std::mt19937 rng(seed);
-		const auto pick = [&](int bound) { return (int)(rng() % (uint32_t)bound); };
+		const auto pick = [&](int bound) { return static_cast<int>(rng() % static_cast<uint32_t>(bound)); };
 		std::vector<Node> nodes(4);
 		struct Asker {
 			RequestId request;  // its current request
@@ -728,7 +732,7 @@ TEST(request_headers_agree_after_random_events_and_faults)
 				{ from.first_request().requester, last_reported[&from], last_reported[&to] })
 				if (requester > 0)
 					reports.push_back(from.headers->report_for(requester));
-			to.headers->merge_reports((int32_t)(&from - nodes.data()), reports,
+			to.headers->merge_reports(static_cast<int32_t>(&from - nodes.data()), reports,
 				from.headers->lowest_free_request_number(), true, [](int32_t) { return true; });
 			for (const RequestReport &report : reports)
 				if (to.headers->is_behind(report) &&
@@ -757,14 +761,14 @@ TEST(request_headers_agree_after_random_events_and_faults)
 				node.put_request(requester.request);
 		};
 		const auto act = [&] {
-			Node &node = nodes[(size_t)pick(4)];
-			Asker &requester = requesters[(size_t)pick(3)];
+			Node &node = nodes[static_cast<size_t>(pick(4))];
+			Asker &requester = requesters[static_cast<size_t>(pick(3))];
 			switch (pick(12)) {
 			case 0:
 			case 1:
 			case 2:
 			case 3:
-				if (Node &other = nodes[(size_t)pick(4)]; &other != &node)
+				if (Node &other = nodes[static_cast<size_t>(pick(4))]; &other != &node)
 					exchange_reports(node, other);
 				break;
 			case 4:

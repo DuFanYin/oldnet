@@ -36,7 +36,7 @@ void RequestHeaders::RequesterEntry::start_request(const RequestId &next)
 	written_tokens = {};
 	most_tokens_at_node = no_node;
 	max_reported_tokens = 0;
-	last_complete_elsewhere_at = 0;
+	last_complete_elsewhere_at = no_time;
 }
 
 bool RequestHeaders::RequesterEntry::has(int32_t step) const
@@ -58,18 +58,6 @@ bool RequestHeaders::RequesterEntry::record_token_written(int32_t step)
 		return false;
 	written_tokens.add(step - first_token_step);
 	return true;
-}
-
-const RequestHeaders::RequesterEntry *RequestHeaders::find_latest(const RequestId &request) const
-{
-	const auto found = entries_.find(request.requester);
-	return found != entries_.end() && found->second.request == request ? &found->second : nullptr;
-}
-
-RequestHeaders::RequesterEntry *RequestHeaders::find_latest(const RequestId &request)
-{
-	const auto found = entries_.find(request.requester);
-	return found != entries_.end() && found->second.request == request ? &found->second : nullptr;
 }
 
 // ---- what the node hears and receives
@@ -138,7 +126,7 @@ bool RequestHeaders::put_value(const ValueName &name, std::vector<char> &&bytes)
 	RequesterEntry *entry = find_latest(name.request);
 	if (!entry)
 		return false;
-	const SharedBytes value = std::make_shared<const std::vector<char>>(std::move(bytes));
+	const SharedBytes value = share(std::move(bytes));
 	const bool is_taken =
 		name.kind == ValueKind::request ? fill_entry_from(*entry, *value) : put_token(*entry, name, *value);
 	if (!is_taken)
@@ -161,7 +149,7 @@ bool RequestHeaders::fill_entry_from(RequesterEntry &entry, const std::vector<ch
 	const std::optional<Request> request = decode_request(bytes);
 	if (!request || request->id != entry.request)
 		return false;
-	const int prompt_length = (int)request->prompt.size();
+	const int prompt_length = common::narrow<int>(request->prompt.size());
 	if (!request_fits(prompt_length, request->chunk_len, request->n_gen, n_ctx_))
 		return false;
 	entry.first_token_step =
@@ -177,7 +165,7 @@ bool RequestHeaders::put_token(RequesterEntry &entry, const ValueName &name, con
 
 void RequestHeaders::add_to_queue(const RequesterEntry &entry)
 {
-	requesters_with_request_[entry.request.requester] = false;
+	requesters_with_request_[entry.request.requester] = TokensWritten::some_missing;
 	if (entry.held_tokens.consecutive_count < entry.n_gen)
 		queue_.insert(entry.request);
 }
@@ -196,7 +184,7 @@ bool RequestHeaders::complete_if_all_written(const RequesterEntry &entry)
 {
 	if (!entry.has_request() || entry.written_tokens.consecutive_count < entry.n_gen)
 		return false;
-	requesters_with_request_[entry.request.requester] = true;
+	requesters_with_request_[entry.request.requester] = TokensWritten::all;
 	logs_.drop_logs_through(entry.request, storage_);
 	return true;
 }
@@ -253,7 +241,7 @@ void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::v
 // ---- what the node decides by
 
 std::optional<RequestId> RequestHeaders::choose_request(
-	const IsAlive &is_alive, const std::optional<RequestId> &current, uint64_t now, uint64_t wait)
+	const IsAlive &is_alive, const std::optional<RequestId> &current, Time now, Duration wait)
 {
 	const auto is_complete_elsewhere = [&](const RequesterEntry &entry) {
 		return entry.max_reported_tokens >= entry.n_gen && is_alive(entry.most_tokens_at_node);
@@ -266,7 +254,7 @@ std::optional<RequestId> RequestHeaders::choose_request(
 			entry.last_complete_elsewhere_at = now;
 			continue;
 		}
-		if (entry.last_complete_elsewhere_at == 0)
+		if (!entry.last_complete_elsewhere_at.is_set())
 			entry.last_complete_elsewhere_at = now;
 		if (!keeps_current || request == *current || now - entry.last_complete_elsewhere_at >= wait)
 			return request;
@@ -277,7 +265,8 @@ std::optional<RequestId> RequestHeaders::choose_request(
 bool RequestHeaders::is_unfinished(const RequestId &request) const
 {
 	const auto found = requesters_with_request_.find(request.requester);
-	return find_latest(request) && found != requesters_with_request_.end() && !found->second;
+	return find_latest(request) && found != requesters_with_request_.end() &&
+		found->second == TokensWritten::some_missing;
 }
 
 int32_t RequestHeaders::consecutive_token_count(const RequestId &request) const
@@ -327,11 +316,11 @@ void RequestHeaders::load_request(const std::optional<RequestId> &request)
 	// It comes through put_value.
 	if (!entry || !entry->has_request())
 		return;
-	start_read(request_name(*request), /*is_for_step=*/true);
+	start_read(request_name(*request), StorageTier::step);
 	for (int32_t position = 0; position < entry->held_tokens.consecutive_count; position++)
-		start_read(token_name(*request, entry->first_token_step + position), /*is_for_step=*/true);
+		start_read(token_name(*request, entry->first_token_step + position), StorageTier::step);
 	for (int32_t position : entry->held_tokens.later_positions)
-		start_read(token_name(*request, entry->first_token_step + position), /*is_for_step=*/true);
+		start_read(token_name(*request, entry->first_token_step + position), StorageTier::step);
 }
 
 void RequestHeaders::keep_in_memory(const ValueName &name, SharedBytes bytes)
@@ -342,7 +331,8 @@ void RequestHeaders::keep_in_memory(const ValueName &name, SharedBytes bytes)
 		std::optional<Request> request = decode_request(*bytes);
 		if (!request)
 			return;
-		loaded_->steps = RequestSteps((int)request->prompt.size(), request->chunk_len, request->n_gen);
+		loaded_->steps =
+			RequestSteps(common::narrow<int>(request->prompt.size()), request->chunk_len, request->n_gen);
 		loaded_->request = std::move(*request);
 		loaded_->bytes = std::move(bytes);
 	} else {
@@ -374,7 +364,7 @@ SharedBytes RequestHeaders::find_value(const ValueName &name) const
 		return nullptr;
 	if (name.kind == ValueKind::request)
 		return loaded_->bytes;
-	return std::make_shared<const std::vector<char>>(encode_token(loaded_->tokens.at(name.step)));
+	return share(encode_token(loaded_->tokens.at(name.step)));
 }
 
 // ---- what the node tells others
@@ -412,12 +402,12 @@ bool RequestHeaders::is_in_storage(const ValueName &name) const
 	return name.kind == ValueKind::request ? entry->has_request() : entry->has(name.step);
 }
 
-bool RequestHeaders::start_read(const ValueName &name, bool is_for_step)
+bool RequestHeaders::start_read(const ValueName &name, StorageTier tier)
 {
 	if (!is_in_storage(name))
 		return false;
 	if (reading_.insert(name).second)
-		storage_.read_log(header_log_id(name.request), name, is_for_step);
+		storage_.read_log(header_log_id(name.request), name, tier);
 	return true;
 }
 
@@ -427,7 +417,7 @@ bool RequestHeaders::finish_read(const ValueName &name, bool ok, const std::vect
 	if (!is_in_storage(name))
 		return true;
 	if (ok)
-		keep_in_memory(name, std::make_shared<const std::vector<char>>(bytes));
+		keep_in_memory(name, share(std::vector<char>(bytes)));
 	return ok;
 }
 

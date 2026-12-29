@@ -66,7 +66,7 @@ private:
 	{
 		rusage usage;
 		getrusage(RUSAGE_THREAD, &usage);
-		return static_cast<uint64_t>(usage.ru_utime.tv_sec * 1000000000 + usage.ru_utime.tv_usec * 1000);
+		return to_ns(usage.ru_utime);
 	}
 	uint64_t cycles_ = 0, ns_ = 0;
 };
@@ -136,14 +136,13 @@ MatmulCosts measure_products(
 	const uint64_t began_at = device_ns();
 	const WeightsToMeasure chosen = choose_weights(index, shards);
 	std::vector<std::unique_ptr<Weights>> loaded;
-	std::vector<const ggml_tensor *> tensors;
+	std::vector<ggml_tensor *> tensors;
 	size_t bytes = 0;
 	for (const auto &[shard, names] : chosen.names_by_shard) {
 		HeldTensors chosen_tensors = shards.tensors_of(shard, index);
 		std::erase_if(chosen_tensors, [&names](const auto &tensor) { return !names.contains(tensor.first); });
 		loaded.push_back(std::make_unique<Weights>());
-		if (!loaded.back()->load(index, chosen_tensors, shards.hparams.n_used))
-			throw std::runtime_error(std::format("shard {}'s weights not loaded", shard));
+		loaded.back()->load(index, chosen_tensors, shards.hparams.n_used);
 		for (const auto &[name, tensor] : loaded.back()->index)
 			tensors.push_back(tensor);
 		bytes += loaded.back()->bytes;
@@ -225,8 +224,7 @@ OpCosts measure_ops(const std::string &model_path, const Shards &shards, int max
 	std::vector<OpSamples> runs(run_count);
 	for (int stage = 0; stage < shards.stages.G(); stage++) {
 		Model model;
-		if (!model.load(model_path, shards.spec_of(stage * shards.P)))
-			throw std::runtime_error(std::format("stage {}'s first shard not loaded", stage));
+		model.load(model_path, shards.spec_of(stage * shards.P));
 		core_frequency.measure([&] { sample_ops(model, backend.backend, max_token_count, runs); });
 	}
 	const std::string where = sibling.summary();

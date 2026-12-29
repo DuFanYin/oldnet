@@ -91,33 +91,42 @@ private:
 	const std::function<void(const std::string &)> report_;
 };
 
-constexpr uint64_t no_time = ~0ull;  // the earliest time of an empty set
 // Says when a set must be scanned for things that have expired, where each expires one timeout after a start of its
 // own. The time kept here is never later than the earliest start in the set, so nothing expires unnoticed. It may be
 // earlier, and then a scan finds nothing.
 class EarliestExpiry {
 public:
-	void add(uint64_t started_at) { earliest_start_ = std::min(earliest_start_, started_at); }
-	bool may_have_expired(uint64_t now, uint64_t timeout) const
+	void add(Time started_at)
 	{
-		return earliest_start_ <= now && now - earliest_start_ > timeout;
+		earliest_start_ = is_empty_ ? started_at : std::min(earliest_start_, started_at);
+		is_empty_ = false;
+	}
+	bool may_have_expired(Time now, Duration timeout) const
+	{
+		return !is_empty_ && earliest_start_ <= now && now - earliest_start_ > timeout;
 	}
 	// The same, and while nothing may have expired, it checks that none_expired() is true. what: the mismatch if it
 	// is not.
-	template <class NoneExpired> bool may_have_expired(uint64_t now, uint64_t timeout, const Verifier &verify,
-		NoneExpired &&none_expired, const char *what) const
+	template <class NoneExpired> bool may_have_expired(
+		Time now, Duration timeout, const Verifier &verify, NoneExpired &&none_expired, const char *what) const
 	{
 		if (may_have_expired(now, timeout))
 			return true;
 		verify.check(none_expired, what);
 		return false;
 	}
-	// After a scan: the earliest start among the things that remain (no_time: none remain).
-	void reset_to(uint64_t earliest_start) { earliest_start_ = earliest_start; }
+	// After a scan: the set counts as empty, and the caller adds each thing that remains.
+	void restart()
+	{
+		earliest_start_ = no_time;
+		is_empty_ = true;
+	}
 	bool operator==(const EarliestExpiry &) const = default;
 
 private:
-	uint64_t earliest_start_ = 0;
+	// Until the first scan the set counts as holding a thing that started when the clock did.
+	Time earliest_start_;
+	bool is_empty_ = false;
 };
 
 }  // namespace protocol

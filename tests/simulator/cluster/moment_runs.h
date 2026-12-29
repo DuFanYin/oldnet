@@ -5,14 +5,17 @@
 #include <utility>
 #include <vector>
 
+#include "common/numbers.h"
+#include "common/time.h"
 #include "simulator/run/build.h"
 #include "simulator/run/run.h"
 #include "tests/simulator/harness.h"
+#include "tests/simulator/times.h"
 
 namespace simulator {
 
 struct SeenMoment {
-	uint64_t at;
+	Time at;
 	Moment moment;
 };
 
@@ -28,7 +31,7 @@ struct Run {
 			seen.push_back({ sim->env.queue.now, moment });
 		};
 	}
-	void run_until(double until_s) { sim->run_until(protocol::s_to_ns(until_s)); }
+	void run_until(double until_s) { sim->run_until(at_s(until_s)); }
 	std::vector<SeenMoment> of(const std::string &name) const
 	{
 		std::vector<SeenMoment> found;
@@ -38,7 +41,7 @@ struct Run {
 				found.push_back(one);
 		return found;
 	}
-	bool is_off_node(int node) const { return sim->nodes[(size_t)node].device.power == Power::off; }
+	bool is_off_node(int node) const { return sim->nodes[node].device.power == Power::off; }
 };
 
 // Arguments that make each decision happen. shard_lost: both nodes of a shard are killed. two_halves: there are two

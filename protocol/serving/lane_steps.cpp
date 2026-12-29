@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-#include "protocol/base/expect.h"
+#include "common/expect.h"
 #include "protocol/base/formats.h"
 #include "protocol/base/reduce.h"
 
@@ -28,8 +28,7 @@ std::vector<int32_t> RequestRun::step_tokens(int32_t step) const
 	const RequestSteps &steps = request->steps;
 	if (step < steps.prompt_step_count()) {
 		const auto prompt = request->request.prompt.begin();
-		return std::vector<int32_t>(
-			prompt + steps.chunk_starts[(size_t)step], prompt + steps.chunk_starts[(size_t)step + 1]);
+		return std::vector<int32_t>(prompt + steps.chunk_starts[step], prompt + steps.chunk_starts[step + 1]);
 	}
 	const auto token = request->tokens.find(step - 1);
 	if (token == request->tokens.end())
@@ -55,7 +54,7 @@ std::optional<StepJob> RequestRun::make_step_job(int32_t step, const StepInputsO
 		job.tokens = std::move(input.tokens);
 		job.hidden_state.assign(input.hidden_state.begin(), input.hidden_state.end());
 	}
-	if ((int)job.tokens.size() != job.token_count)
+	if (static_cast<int>(job.tokens.size()) != job.token_count)
 		return std::nullopt;
 	if (inputs_outputs.table_rows) {
 		const std::vector<char> *rows = find_value(*inputs_outputs.table_rows);
@@ -68,7 +67,7 @@ std::optional<StepJob> RequestRun::make_step_job(int32_t step, const StepInputsO
 	// Only a compute side that reads the table rows itself can read the next chunk's ahead.
 	if (next_step < steps.prompt_step_count() && env_.layout.reads_tables(stage()) && !inputs_outputs.table_rows) {
 		std::vector<int32_t> next_tokens = step_tokens(next_step);
-		if ((int)next_tokens.size() == steps.token_count(next_step))
+		if (static_cast<int>(next_tokens.size()) == steps.token_count(next_step))
 			job.next_tokens = std::move(next_tokens);
 	}
 	return job;
@@ -76,10 +75,9 @@ std::optional<StepJob> RequestRun::make_step_job(int32_t step, const StepInputsO
 
 std::optional<int32_t> RequestRun::next_step_to_start() const
 {
-	const KvCacheState &kv_cache = kv_cache_;
-	if (kv_cache.step || kv_cache.installing_step || kv_cache.last_step == no_step || !hosted_shard_.is_loaded())
+	if (kv_cache_.step || kv_cache_.installing_step || kv_cache_.last_step == no_step || !hosted_shard_.is_loaded())
 		return std::nullopt;
-	const int32_t step = kv_cache.last_step + 1;
+	const int32_t step = kv_cache_.last_step + 1;
 	return step < loaded_request()->steps.step_count() ? std::optional(step) : std::nullopt;
 }
 
@@ -94,7 +92,6 @@ std::optional<ValueName> RequestRun::find_missing_rows() const
 
 bool RequestRun::start_step()
 {
-	KvCacheState &kv_cache = kv_cache_;
 	const std::optional<int32_t> next_step = next_step_to_start();
 	if (!next_step)
 		return false;
@@ -103,16 +100,16 @@ bool RequestRun::start_step()
 	if (!job)
 		return false;
 	if (count_unwritten_steps(step) >= max_unwritten_steps) {
-		if (!kv_cache.is_blocked_by_storage)
+		if (!kv_cache_.is_blocked_by_storage)
 			storage_blocked_count_++;
-		kv_cache.is_blocked_by_storage = true;
+		kv_cache_.is_blocked_by_storage = true;
 		return false;
 	}
-	kv_cache.is_blocked_by_storage = false;
-	kv_cache.step.emplace();
-	kv_cache.step->step = step;
+	kv_cache_.is_blocked_by_storage = false;
+	kv_cache_.step.emplace();
+	kv_cache_.step->step = step;
 	// the entry is there: step_inputs_outputs(step) above made it
-	kv_cache.step->inputs_outputs = std::move(step_cache_.extract(step).mapped());
+	kv_cache_.step->inputs_outputs = std::move(step_cache_.extract(step).mapped());
 	compute_.compute_step(std::move(*job));
 	return true;
 }
@@ -168,7 +165,7 @@ bool RequestRun::produce_own_head_partial_sum(const Allreduce &head)
 void RequestRun::resume_with(AllreduceInput &&input)
 {
 	CurrentStep &step = *kv_cache_.step;
-	const uint32_t allreduce = *step.waiting_allreduce;
+	const uint8_t allreduce = *step.waiting_allreduce;
 	step.waiting_allreduce.reset();
 	compute_.give_allreduce_input(id_.number, kv_cache_.version, step.step, allreduce, std::move(input));
 }
@@ -179,17 +176,17 @@ void RequestRun::resume_with(AllreduceInput &&input)
 bool RequestRun::resume_sliced_step(const Allreduce &allreduce)
 {
 	CurrentStep &current_step = *kv_cache_.step;
-	while ((int)current_step.arrived_slice_count < env_.layout.P &&
-		find_value(slice_name(allreduce.sum, (int)current_step.arrived_slice_count)))
+	while (current_step.arrived_slice_count < env_.layout.P &&
+		find_value(slice_name(allreduce.sum, current_step.arrived_slice_count)))
 		current_step.arrived_slice_count++;
-	if ((int)current_step.arrived_slice_count == env_.layout.P) {
+	if (current_step.arrived_slice_count == env_.layout.P) {
 		std::vector<const std::vector<char> *> slices;
 		for (int slice = 0; slice < env_.layout.P; slice++)
 			slices.push_back(find_value(slice_name(allreduce.sum, slice)));
-		const size_t own_bytes =
-			env_.graph.partial_sum_bytes_per_token(allreduce.partial_sum_stage, allreduce.number).own *
-			(size_t)loaded_request()->steps.token_count(current_step.step);
-		put_value(allreduce.sum, join_slices(slices, own_bytes));
+		const AllreduceBytes per_token =
+			env_.graph.partial_sum_bytes_per_token(allreduce.partial_sum_stage, allreduce.number);
+		const int tokens = loaded_request()->steps.token_count(current_step.step);
+		put_value(allreduce.sum, join_slices(slices, per_token.of_tokens(tokens).own));
 		return true;
 	}
 	const int rank = env_.layout.rank(hosted_shard_.current_shard());
@@ -204,7 +201,7 @@ bool RequestRun::resume_sliced_step(const Allreduce &allreduce)
 		partial_sums.push_back(*find_slice(slice_name(partial_sum, rank)));
 	current_step.slicing_allreduce = allreduce.number;
 	compute_.give_allreduce_input(id_.number, kv_cache_.version, current_step.step, allreduce.number,
-		PartialSumSlices((uint32_t)rank, std::move(partial_sums)));
+		PartialSumSlices(rank, std::move(partial_sums)));
 	return true;
 }
 
@@ -218,9 +215,9 @@ std::optional<std::vector<char>> RequestRun::find_slice(const ValueName &name) c
 
 // ---- the compute side's answers
 
-void RequestRun::on_partial_sum(int32_t step, uint32_t allreduce, std::vector<char> &&partial_sum)
+void RequestRun::on_partial_sum(int32_t step, uint8_t allreduce, std::vector<char> &&partial_sum)
 {
-	PROTOCOL_EXPECT(kv_cache_.step.has_value());
+	common::expect(kv_cache_.step.has_value());
 	CurrentStep &current_step = *kv_cache_.step;
 	// No bytes: the step waits for the sum of the previous stage's handoff, to which this shard adds nothing.
 	const bool is_previous_handoff = allreduce == handoff_allreduce && stage() > 0 && partial_sum.empty();
@@ -228,19 +225,19 @@ void RequestRun::on_partial_sum(int32_t step, uint32_t allreduce, std::vector<ch
 	if (allreduce == head_allreduce)
 		current_step.own_argmax = std::move(partial_sum);
 	else if (!is_previous_handoff)
-		put_value(partial_sum_name(id_.request, hosted_shard_.current_shard(), (uint8_t)allreduce, step),
+		put_value(partial_sum_name(id_.request, hosted_shard_.current_shard(), allreduce, step),
 			std::move(partial_sum));
 	// The next stage sums the handoff of this one, so the step does not wait for it.
 	if (!is_own_handoff)
-		current_step.wait_at((uint8_t)allreduce);
+		current_step.wait_at(allreduce);
 }
 
-void RequestRun::on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum)
+void RequestRun::on_sum(int32_t step, uint8_t allreduce, std::vector<char> &&sum)
 {
-	const uint8_t number = (uint8_t)allreduce;
-	const ValueName name = sum_name(id_.request, env_.graph.partial_sum_stage(stage(), number), number, step);
+	const ValueName name = sum_name(id_.request, env_.graph.partial_sum_stage(stage(), allreduce), allreduce, step);
 	std::optional<CurrentStep> &current_step = kv_cache_.step;
-	const bool is_slice = current_step && current_step->step == step && current_step->slicing_allreduce == number;
+	const bool is_slice =
+		current_step && current_step->step == step && current_step->slicing_allreduce == allreduce;
 	if (is_slice) {
 		current_step->slicing_allreduce.reset();
 		put_value(slice_name(name, env_.layout.rank(hosted_shard_.current_shard())), std::move(sum));
@@ -268,15 +265,14 @@ int32_t RequestRun::install_target() const
 {
 	const int32_t shard = hosted_shard_.current_shard();
 	const std::vector<int32_t> held_steps = stored_objects_.held_snapshot_steps(id_.request, shard);
-	const int32_t step = std::max(
-		held_steps.empty() ? no_step : held_steps.back(), stored_objects_.pulled_snapshot_step(id_.request, shard));
+	const int32_t step = std::max(held_steps.empty() ? no_step : held_steps.back(),
+		stored_objects_.pulled_snapshot_step(id_.request, shard));
 	return step > kv_cache_.last_step ? step : no_step;
 }
 
 bool RequestRun::install_snapshot()
 {
-	KvCacheState &kv_cache = kv_cache_;
-	if (kv_cache.step)
+	if (kv_cache_.step)
 		return false;
 	const int32_t shard = hosted_shard_.current_shard();
 	std::vector<int32_t> steps = stored_objects_.held_snapshot_steps(id_.request, shard);
@@ -285,7 +281,7 @@ bool RequestRun::install_snapshot()
 	const bool yields_tokens = stage() == env_.graph.last_stage();
 	const int32_t first_missing_token_step = request_headers_.first_missing_token_step(id_.request).value_or(0);
 	std::erase_if(steps, [&](int32_t step) {
-		return step <= kv_cache.last_step || (yields_tokens && step >= first_missing_token_step);
+		return step <= kv_cache_.last_step || (yields_tokens && step >= first_missing_token_step);
 	});
 	if (steps.empty())
 		return false;
@@ -297,8 +293,8 @@ bool RequestRun::install_snapshot()
 	const auto latest = std::find_if(steps.rbegin(), steps.rend(), is_log_whole_through);
 	if (latest == steps.rend())
 		return false;
-	kv_cache.installing_step = *latest;
-	compute_.load_kv_cache(id_, kv_cache.version, snapshot_name(id_.request, shard, *latest, 0));
+	kv_cache_.installing_step = *latest;
+	compute_.load_kv_cache(id_, kv_cache_.version, snapshot_name(id_.request, shard, *latest, 0));
 	return true;
 }
 

@@ -57,6 +57,9 @@ TEST(plan_says_the_nominal_device)
 	CHECK(limits.max_receive_bytes == 4194304 && limits.max_send_bytes == 212992 && limits.is_given());
 	CHECK(refuses("socket_max 4194304\n") && refuses("socket_max 4194304 0\n") && refuses("socket_max 1 1 1\n"));
 	CHECK(refuses("host_gbs 40\n"));  // no line of a plan
+	const auto node_at = [](const char *port) { return std::format("node 0 127.0.0.1 {}\n", port); };
+	CHECK(plan_from(node_at("65535")).node_addresses[0].port == 65535);
+	CHECK(refuses(node_at("65536")) && refuses(node_at("0")) && refuses(node_at("-1")));
 }
 
 // Each kind of device is the nominal one but for the lines that name the kind, wherever these are. A node is of the
@@ -71,8 +74,8 @@ TEST(plan_gives_each_node_its_kind_of_device)
 		"device slow pad 21.4 21.4 0.2\ndevice card storage_mbs 10\ndevice slow memory 150\n" + nominal,
 		{ "", "slow", "card" });
 	CHECK(plan.devices.kinds.size() == 3 && plan.devices.kind_or_nominal(0) == 0 &&
-		plan.devices.kinds[(size_t)plan.devices.kind_or_nominal(1)].name == "slow" &&
-		plan.devices.kinds[(size_t)plan.devices.kind_or_nominal(2)].name == "card");
+		plan.devices.kinds[plan.devices.kind_or_nominal(1)].name == "slow" &&
+		plan.devices.kinds[plan.devices.kind_or_nominal(2)].name == "card");
 	const device::DeviceSpec &every = plan.devices.at(0), &slow = plan.devices.at(1), &card = plan.devices.at(2);
 	CHECK(every.memory_gbs == 0.4 && every.memory_bytes == 200ull << 20 && every.storage.rate_mbs == 20);
 	CHECK(slow.memory_gbs == 0.2 && slow.memory_bytes == 150ull << 20 && slow.storage.rate_mbs == 20 &&
@@ -117,7 +120,7 @@ TEST(plan_says_an_address_for_each_node)
 TEST(device_lines_in_a_plan_are_the_device)
 {
 	std::string text;
-	for (const std::string &line : device::device_lines(*device::find_device("duo256m"), 0, true))
+	for (const std::string &line : device::device_lines(*device::find_device("duo256m"), {}))
 		text += line + "\n";
 	const RunPlan plan = plan_from(text);
 	const device::DeviceSpec &read = plan.devices.at(0), spec = device::make_duo256m();
@@ -179,7 +182,7 @@ TEST(plan_says_its_models_tables_tokens_and_shape)
 		.row_history_tokens = 3,
 		.weights_bytes = 1,
 		.tables_bytes = 2 };
-	CHECK(shape.stages == std::vector{ said });
+	CHECK(shape.stages.entries() == std::vector{ said });
 	// a plan of a group that takes snapshots says their bytes, at any position and a position
 	const ModelShape::StageShape with_snapshots =
 		plan_from("stage 0 weights 1 tables 2 history 3 handoff 4 5 handed 6 snapshot 11 12 allreduces 7 8\n")

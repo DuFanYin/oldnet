@@ -12,6 +12,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "protocol/io/storage.h"
 
@@ -75,8 +77,10 @@ void EmulatedComputeDevice::resume()
 void EmulatedComputeDevice::charge_work()
 {
 	if (is_cpu_emulated()) {
-		const uint64_t host_ns = (uint64_t)(costs_.others.outside_ns * (double)meter_.spent().instructions);
-		const uint64_t more_ns = (uint64_t)(spec_.extra_ns_per_other_ns * (double)host_ns);
+		const uint64_t host_ns = static_cast<uint64_t>(
+			costs_.others.outside_ns * static_cast<double>(meter_.spent().instructions));
+		const uint64_t more_ns =
+			static_cast<uint64_t>(spec_.extra_ns_per_other_ns * static_cast<double>(host_ns));
 		done_at_ += host_ns + more_ns;
 		counts_.pad_ns += more_ns;
 	}
@@ -150,13 +154,16 @@ void EmulatedComputeDevice::work_outside_step(const std::function<uint64_t()> &w
 	const uint64_t bytes = work();
 	if (is_cpu_emulated()) {
 		const HostMeter::Spent spent = meter_.spent();
-		const uint64_t host_ns = (uint64_t)(costs_.others.outside_ns * (double)spent.instructions);
+		const uint64_t host_ns =
+			static_cast<uint64_t>(costs_.others.outside_ns * static_cast<double>(spent.instructions));
 		cache_.fill(bytes);
 		if (bytes) {
 			counts_.cold_ops++;
 			counts_.cold_bytes += bytes;
 		}
-		charge(spent.cpu_ns, host_ns + (uint64_t)(spec_.extra_ns_per_other_ns * (double)host_ns), 0, bytes);
+		charge(spent.cpu_ns,
+			host_ns + static_cast<uint64_t>(spec_.extra_ns_per_other_ns * static_cast<double>(host_ns)), 0,
+			bytes);
 	}
 	sleep_until_done();
 }
@@ -191,9 +198,7 @@ ComputeDevice::Wait EmulatedComputeDevice::sleep_until_done()
 			while (device_ns() < until) {
 			}
 		} else if (until > at) {
-			const uint64_t host_until = host_at(until);
-			const timespec deadline = { (time_t)(host_until / 1000000000ull),
-				(long)(host_until % 1000000000ull) };
+			const timespec deadline = to_timespec(host_at(until));
 			while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, nullptr) == EINTR) {
 			}
 		}
@@ -214,10 +219,33 @@ ComputeDevice::Wait EmulatedComputeDevice::sleep_until_done()
 	return wait;
 }
 
+// Where an element of a tensor is.
+static const char *place_in(const ggml_tensor *tensor, int64_t i0, int64_t i1, int64_t i2, int64_t i3)
+{
+	const auto offset = [&](int64_t index, int dimension) {
+		return common::narrow<size_t>(index) * tensor->nb[dimension];
+	};
+	return static_cast<const char *>(tensor->data) + offset(i0, 0) + offset(i1, 1) + offset(i2, 2) + offset(i3, 3);
+}
+
 static int64_t id_at(const ggml_tensor *ids, int64_t i0, int64_t i1, int64_t i2)
 {
-	const char *p = (const char *)ids->data + i0 * ids->nb[0] + i1 * ids->nb[1] + i2 * ids->nb[2];
-	return ids->type == GGML_TYPE_I64 ? *(const int64_t *)p : *(const int32_t *)p;
+	const char *place = place_in(ids, i0, i1, i2, 0);
+	return ids->type == GGML_TYPE_I64 ? *reinterpret_cast<const int64_t *>(place)
+					  : *reinterpret_cast<const int32_t *>(place);
+}
+
+// By expert of a product of experts: how many tokens chose it.
+static common::IndexedVector<int> count_chosen(const ggml_tensor *op)
+{
+	const ggml_tensor *experts = op->src[0], *chosen = op->src[2];
+	common::IndexedVector<int> tokens_by_expert(common::narrow<int>(experts->ne[2]), 0);
+	for (int64_t token = 0; token < chosen->ne[1]; token++)
+		for (int64_t i = 0; i < chosen->ne[0]; i++)
+			if (const int expert = common::narrow<int>(id_at(chosen, i, token, 0));
+				tokens_by_expert.has(expert))
+				tokens_by_expert[expert]++;
+	return tokens_by_expert;
 }
 
 // Of a product that reads weights: its compute is what the calibrated costs say that it takes the host, times the
@@ -233,33 +261,31 @@ EmulatedComputeDevice::ProductCost EmulatedComputeDevice::cost_of_product(const 
 	const double factor = 1 + spec_.extra_ns_per_op_ns;
 	if (op->op != GGML_OP_MUL_MAT_ID) {
 		// each of the input's matrices by the weights' one, or by its own
-		const uint64_t matrix_bytes = ggml_nbytes(weights) / (weights->ne[2] * weights->ne[3]);
-		const double host_ns = costs.dense_product_ns(*kind, matrix_bytes, input->ne[1]);
-		return { .compute_ns = (uint64_t)(factor * (double)(input->ne[2] * input->ne[3]) * host_ns),
+		const double host_ns =
+			costs.dense_product_ns(*kind, matrix_bytes(weights), common::narrow<int>(input->ne[1]));
+		return { .compute_ns = static_cast<uint64_t>(
+				 factor * static_cast<double>(input->ne[2] * input->ne[3]) * host_ns),
 			.weight_bytes = ggml_nbytes(weights) };
 	}
 	const ggml_tensor *chosen = op->src[2];
-	const int64_t experts_a_token = chosen->ne[0], tokens = chosen->ne[1], input_rows_a_token = input->ne[1];
+	const int64_t experts_a_token = chosen->ne[0], input_rows_a_token = input->ne[1];
 	if (input_rows_a_token != 1 && input_rows_a_token != experts_a_token)
 		throw std::runtime_error(std::format(
 			"a product of experts {} with an input of {} rows a token, {} experts chosen: not a shape "
 			"measured",
 			weights->name, input_rows_a_token, experts_a_token));
-	std::vector<int64_t> columns_by_expert(weights->ne[2], 0);
-	for (int64_t token = 0; token < tokens; token++)
-		for (int64_t i = 0; i < experts_a_token; i++)
-			if (const int64_t expert = id_at(chosen, i, token, 0); expert >= 0 && expert < weights->ne[2])
-				columns_by_expert[expert]++;
-	const uint64_t expert_bytes = ggml_nbytes(weights) / weights->ne[2];
+	const uint64_t expert_bytes = ggml_nbytes(weights) / common::narrow<size_t>(weights->ne[2]);
 	ProductCost cost;
 	double host_ns = 0;
-	for (int64_t columns : columns_by_expert)
+	for (const int columns : count_chosen(op))
 		if (columns) {
-			host_ns += expert_bytes * costs.byte_ns_of(*kind, columns);
+			host_ns += static_cast<double>(expert_bytes) * costs.byte_ns_of(*kind, columns);
 			cost.weight_bytes += expert_bytes;
 		}
-	host_ns += costs.fixed_ns_of_experts(*kind, input_rows_a_token != 1, experts_a_token, tokens);
-	cost.compute_ns = (uint64_t)(factor * host_ns);
+	host_ns += costs.fixed_ns_of_experts(*kind,
+		input_rows_a_token == 1 ? ExpertsInput::row_a_token : ExpertsInput::row_an_expert,
+		common::narrow<int>(experts_a_token), common::narrow<int>(chosen->ne[1]));
+	cost.compute_ns = static_cast<uint64_t>(factor * host_ns);
 	return cost;
 }
 
@@ -269,7 +295,8 @@ EmulatedComputeDevice::Touched EmulatedComputeDevice::touch_operands(const ggml_
 {
 	Touched touched;
 	const auto touch = [&](const void *data, size_t bytes) {
-		touched.cold_bytes += cache_.touch((uintptr_t)data, (uintptr_t)data + bytes);
+		const uintptr_t begin = reinterpret_cast<uintptr_t>(data);
+		touched.cold_bytes += cache_.touch(begin, begin + bytes);
 		touched.bytes += bytes;
 	};
 	const auto touch_whole = [&](const ggml_tensor *tensor) { touch(tensor->data, ggml_nbytes(tensor)); };
@@ -280,9 +307,7 @@ EmulatedComputeDevice::Touched EmulatedComputeDevice::touch_operands(const ggml_
 		for (int64_t i2 = 0; i2 < ids->ne[2]; i2++)
 			for (int64_t i1 = 0; i1 < ids->ne[1]; i1++)
 				for (int64_t i0 = 0; i0 < ids->ne[0]; i0++)
-					touch((const char *)first->data + id_at(ids, i0, i1, i2) * first->nb[1] +
-							i1 * first->nb[2] + i2 * first->nb[3],
-						row_bytes);
+					touch(place_in(first, 0, id_at(ids, i0, i1, i2), i1, i2), row_bytes);
 		touch_whole(ids);
 		touch_whole(op);
 		return touched;
@@ -295,23 +320,22 @@ EmulatedComputeDevice::Touched EmulatedComputeDevice::touch_operands(const ggml_
 		for (int64_t i3 = 0; i3 < first->ne[3]; i3++)
 			for (int64_t i2 = 0; i2 < first->ne[2]; i2++)
 				for (int64_t i1 = 0; i1 < first->ne[1]; i1++)
-					touch((const char *)into->data +
-							id_at(ids, i1, i2 % ids->ne[1], i3 % ids->ne[2]) * into->nb[1] +
-							i2 * into->nb[2] + i3 * into->nb[3],
+					touch(place_in(into, 0, id_at(ids, i1, i2 % ids->ne[1], i3 % ids->ne[2]), i2,
+						      i3),
 						row_bytes);
 		return touched;
 	}
 	const bool reads_experts = op->op == GGML_OP_MUL_MAT_ID && weights_.contains(first);
 	if (reads_experts) {
 		const ggml_tensor *chosen = op->src[2];
-		std::vector<bool> is_touched(first->ne[2], false);
+		common::IndexedVector<bool> is_touched(common::narrow<int>(first->ne[2]), false);
 		for (int64_t token = 0; token < chosen->ne[1]; token++)
 			for (int64_t i = 0; i < chosen->ne[0]; i++) {
-				const int64_t expert = id_at(chosen, i, token, 0);
-				if (expert < 0 || expert >= first->ne[2] || is_touched[expert])
+				const int expert = common::narrow<int>(id_at(chosen, i, token, 0));
+				if (!is_touched.has(expert) || is_touched[expert])
 					continue;
 				is_touched[expert] = true;
-				touch((const char *)first->data + expert * first->nb[2], first->nb[2]);
+				touch(place_in(first, 0, 0, expert, 0), first->nb[2]);
 			}
 	}
 	for (int i = reads_experts ? 1 : 0; i < GGML_MAX_SRC && op->src[i]; i++)
@@ -402,8 +426,8 @@ EmulatedComputeDevice::OpCharge EmulatedComputeDevice::charge_op(
 	} else {
 		const uint64_t alone = costs_.others.single_op_instructions;
 		const double host_ns = costs_.others.instruction_ns(OpCosts::kind_of(op), token_count) *
-			(double)(host.instructions > alone ? host.instructions - alone : 0);
-		charged.compute_ns = (uint64_t)(host_ns + spec_.extra_ns_per_op_ns * host_ns);
+			static_cast<double>(host.instructions > alone ? host.instructions - alone : 0);
+		charged.compute_ns = static_cast<uint64_t>(host_ns + spec_.extra_ns_per_op_ns * host_ns);
 	}
 	counts_.pad_ops_ns += charge(host.cpu_ns > single_op_ns ? host.cpu_ns - single_op_ns : 0, charged.compute_ns,
 		single_op_ns, charged.cold_bytes);

@@ -199,7 +199,8 @@ Init ==
 
 \* a node on a shard loads its weights: its own, or pulled of a node that stores them (and then stored)
 LoadWeights(n) ==
-    /\ n \in RunningNodes /\ ~weights_loaded[n] /\ AsOneValue(\E m \in RunningNodes : current_shard[n] \in stored_weights[m])
+    /\ n \in RunningNodes /\ ~weights_loaded[n]
+    /\ AsOneValue(\E m \in RunningNodes : current_shard[n] \in stored_weights[m])
     /\ weights_loaded' = [weights_loaded EXCEPT ![n] = TRUE]
     /\ stored_weights' = [stored_weights EXCEPT ![n] = @ \cup {current_shard[n]}]
     /\ UNCHANGED <<place, kv_cache_step, awaiting_sum, log, handoff_partial_sums, request_stored, snapshots, leaving,
@@ -216,7 +217,8 @@ RecordTokenInHeader(n, g, t) == /\ header_tokens' = IF WithHeader /\ g = G - 1 /
 \* the log's next step, of any other node that holds that step of the stage's log. A token is in no log: the step
 \* brings the header none
 BackfillLog(n) ==
-    /\ n \in RunningNodes /\ OwnStageLoggedThrough(n) < StepCount - 1 /\ AsOneValue(MayBackfillLog(n)) /\ ~MayDropRequest(n)
+    /\ n \in RunningNodes /\ OwnStageLoggedThrough(n) < StepCount - 1 /\ AsOneValue(MayBackfillLog(n))
+    /\ ~MayDropRequest(n)
     /\ LET g == StageOf(n)  t == OwnStageLoggedThrough(n) + 1 IN
         /\ AsOneValue(\E m \in RunningNodes \ {n} : t \in log[m][g])
         /\ log' = [log EXCEPT ![n][g] = @ \cup {t}]
@@ -226,7 +228,8 @@ BackfillLog(n) ==
 \* a step that is in its log, on its own KV cache: nothing asked of anyone. Its partial sum of the handoff is produced
 \* again, and at the last stage its token
 Replay(n) ==
-    /\ n \in RunningNodes /\ weights_loaded[n] /\ kv_cache_step[n] < OwnStageLoggedThrough(n) /\ AsOneValue(MayReplay(n))
+    /\ n \in RunningNodes /\ weights_loaded[n] /\ kv_cache_step[n] < OwnStageLoggedThrough(n)
+    /\ AsOneValue(MayReplay(n))
     /\ ~MayDropRequest(n)
     /\ kv_cache_step' = [kv_cache_step EXCEPT ![n] = @ + 1] /\ awaiting_sum' = [awaiting_sum EXCEPT ![n] = "none"]
     /\ handoff_partial_sums' = [handoff_partial_sums EXCEPT ![n] = HandoffPartialSumsWithStep(n, kv_cache_step[n] + 1)]
@@ -408,7 +411,8 @@ DropRequest(n) ==
     /\ handoff_partial_sums' = [handoff_partial_sums EXCEPT ![n] = {}] /\ snapshots' = [snapshots EXCEPT ![n] = {}]
     /\ header_tokens' = IF has_heard_end[n] THEN [header_tokens EXCEPT ![n] = {}] ELSE header_tokens
     /\ request_stored' = IF has_heard_end[n] THEN [request_stored EXCEPT ![n] = FALSE] ELSE request_stored
-    /\ UNCHANGED <<place, weights_loaded, stored_weights, leaving, has_heard_end, is_ended, last_token_produced, counts>>
+    /\ UNCHANGED <<place, weights_loaded, stored_weights, leaving, has_heard_end, is_ended, last_token_produced,
+                   counts>>
 
 NodeActs(n) == \/ LoadWeights(n) \/ BackfillLog(n) \/ Replay(n) \/ TakeInput(n) \/ FinishStep(n)
                \/ (\E q \in Shards : FillVacantShard(n, q)) \/ (\E m \in Nodes : HearConfirmation(n, m))

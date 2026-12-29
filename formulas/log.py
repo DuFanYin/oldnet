@@ -11,12 +11,12 @@ written    n e + b / R beside the compute (e an access of the storage, R its rat
 from . import facts
 
 
-def allreduces(stage):
+def allreduces(stage: int) -> list[int]:
     """the bytes of the stage's own all-reduces' sums, one each"""
     return [own + added for own, added in facts.profile()["allreduce"][stage]]
 
 
-def inputs(stage):
+def inputs(stage: int) -> list[float]:
     """the bytes of the values a step takes, one each"""
     p = facts.profile()
     return ([p["handed_bytes"], p["partial_bytes"]] if stage else []) + allreduces(stage)
@@ -25,17 +25,17 @@ def inputs(stage):
 HEAD_SUM_BYTES = 8  # a shard's best token and its score
 
 
-def produced(stage):
+def produced(stage: int) -> list[float]:
     p, last = facts.profile(), stage == facts.layout()[0] - 1
     return [HEAD_SUM_BYTES, int(p["head_in_bytes"])] if last else [p["handed_bytes"], p["partial_bytes"]]
 
 
-def on_storage_s(values):
+def on_storage_s(values: list[float]) -> float:
     dev = facts.device()
     return (len(values) * dev["storage_ms"] + sum(values) / dev["storage_mbs"] / 1e3) / 1e3
 
 
-def main():
+def main() -> None:
     G, P, _ = facts.layout()
     dev = facts.device()
     facts.print_heading(

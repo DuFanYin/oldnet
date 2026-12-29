@@ -2,7 +2,7 @@
 
 namespace protocol {
 
-void RequestReporter::update_news(uint64_t now, uint64_t refresh_interval)
+void RequestReporter::update_news(Time now, Duration refresh_interval)
 {
 	if (news_requester_ != no_node && now - news_since_ < refresh_interval)
 		return;
@@ -19,12 +19,12 @@ int32_t RequestReporter::take_requester_for(
 {
 	if (news_requester_ != no_node && news_requester_ != own_requester)
 		return news_requester_;
-	const int32_t last = remembers_requester ? last_reported_[(size_t)node] : no_node;
+	const int32_t last = remembers_requester ? last_reported_[node] : no_node;
 	int32_t requester = headers.next_requester(last);
 	if (requester == own_requester)
 		requester = headers.next_requester(requester);
 	if (remembers_requester)
-		last_reported_[(size_t)node] = requester;
+		last_reported_[node] = requester;
 	return requester;
 }
 
@@ -41,7 +41,7 @@ RequestReporter::Reports RequestReporter::make_reports(int32_t endpoint,
 		if (requester >= 0 && !is_reported(requester))
 			reports.request_reports.push_back(headers.report_for(requester));
 	};
-	const bool is_to_requester = (size_t)endpoint >= last_reported_.size();
+	const bool is_to_requester = endpoint >= last_reported_.size();
 	if (is_to_requester) {
 		add(endpoint);
 		reports.lowest_free_request_number = has_heard_node_ ? headers.lowest_free_request_number() : 0;

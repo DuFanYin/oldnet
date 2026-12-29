@@ -26,17 +26,18 @@ what is watched meanwhile, memory and readings (logs: the processes' logs, writt
 summary made of that, report. What a process writes for a program, its events and its counts, has one form
 (common/line.h), read and, for what the run itself does, written by common.line.
 """
-from experiments import ROOT
+
+from common import ROOT
 
 PROG = "experiments.run"
-RUN_REF = ROOT / "runs" / "ref" / "runtime"    # the runs' references (references.py)
+RUN_REF = ROOT / "runs" / "ref" / "runtime"  # the runs' references (references.py)
 RUNS = ROOT / "runs" / "runtime"
 BASE_PORT = 7100
 # The ports, by endpoint: node i at BASE_PORT + i (the plan's node lines); requester k at BASE_PORT +
 # REQUESTER_PORT_OFFSET + k
 REQUESTER_PORT_OFFSET = 4000
 MAX_NODES = 32
-MAX_EMULATED = 1604      # processes: nodes and requesters (1600 nodes: the largest run planned)
+MAX_EMULATED = 1604  # processes: nodes and requesters (1600 nodes: the largest run planned)
 MIB = 1 << 20
 
 

@@ -6,6 +6,7 @@
 #include <limits>
 #include <print>
 
+#include "common/numbers.h"
 #include "device/network.h"
 #include "protocol/base/settings.h"
 
@@ -53,7 +54,7 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 	// from another node's liveness ages: one way more, and half a unit, as ages are rounded up.
 	result.last_news_age_s = 2 * conditions.one_way_delay_s +
 		1 / (std::max(conditions.P - 1, 0) / refresh_interval_s + 2 / chosen.gossip_interval_s) +
-		(double)protocol::age_unit / 2e9;
+		static_cast<double>(protocol::age_unit.ns()) / 2e9;
 	// From the fault to the next token. Every node takes the lost node as failed one timeout after its last news.
 	// The replacement moves at its next gossip interval, half of one later on average. It loads the shard. Then the
 	// step that the fault interrupted goes through every stage.
@@ -70,15 +71,16 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 	// Per piece of a group, a parity saves the repair of a lost piece (loss times the time a repair takes). It
 	// costs one more piece on the link.
 	protocol::Timing timing;
-	timing.tick_interval = (uint64_t)std::llround(conditions.tick_s * 1e9);
-	const protocol::Link link{ .one_way_delay_ns = (uint64_t)std::llround(conditions.one_way_delay_s * 1e9),
+	timing.tick_interval = common::Duration::from_ns(static_cast<uint64_t>(std::llround(conditions.tick_s * 1e9)));
+	const protocol::Link link{ .one_way_delay = common::Duration::from_ns(
+					   static_cast<uint64_t>(std::llround(conditions.one_way_delay_s * 1e9))),
 		.up_mbit = conditions.up_mbit,
 		.loss = conditions.loss };
-	result.parity_group = (int)timing.max_parity_group(link);
-	const double piece_s = (double)timing.transmit_time(link, device::min_mtu - device::ip_udp_header_bytes) / 1e9;
-	result.parity_from = conditions.loss > 0
-		? piece_s / (conditions.loss * (double)(timing.retry_interval(link) + 2 * link.one_way_delay_ns) / 1e9)
-		: 1e9;
+	result.parity_group = timing.max_parity_group(link);
+	const double piece_s =
+		common::ns_to_s(timing.transmit_time(link, device::min_mtu - device::ip_udp_header_bytes).ns());
+	const double repair_ns = static_cast<double>((timing.retry_interval(link) + 2 * link.one_way_delay).ns());
+	result.parity_from = conditions.loss > 0 ? piece_s / (conditions.loss * repair_ns / 1e9) : 1e9;
 
 	// the verdict
 	if (failure_timeout_s < result.timeout_s.min - 1e-9)

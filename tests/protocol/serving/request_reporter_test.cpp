@@ -8,19 +8,17 @@
 #include "protocol/serving/request_reporter.h"
 #include "tests/check.h"
 #include "tests/protocol/null_storage.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 
 namespace {
 
 struct Storage : tests::NullStorage {  // a storage that ignores everything
-	void append_log(
-		const LogId &, const ValueName &, std::shared_ptr<const std::vector<char>>, StorageTier) override
-	{
-	}
+	void append_log(const LogId &, const ValueName &, SharedBytes, StorageTier) override {}
 	void drop_log(const LogId &) override {}
 	void write_mark(const RequestMark &) override {}
-	void read_log(const LogId &, const ValueName &, bool) override {}
+	void read_log(const LogId &, const ValueName &, StorageTier) override {}
 	std::vector<StoredLog> stored_logs() const override { return {}; }
 	std::vector<RequestMark> stored_marks() const override { return {}; }
 };
@@ -67,24 +65,24 @@ int32_t current_news(RequestReporter &reporter)
 TEST(request_reporter_reports_each_news_for_one_refresh_interval)
 {
 	RequestReporter reporter(4);
-	reporter.update_news(0, refresh_interval);
+	reporter.update_news(at(0), ns(refresh_interval));
 	CHECK(current_news(reporter) == -1);
 	for (const int32_t requester : { 21, 22, 21 })
 		reporter.add_news(requester);
 	CHECK(current_news(reporter) == -1);
-	reporter.update_news(10, refresh_interval);
+	reporter.update_news(at(10), ns(refresh_interval));
 	CHECK(current_news(reporter) == 21);
-	reporter.update_news(109, refresh_interval);
+	reporter.update_news(at(109), ns(refresh_interval));
 	CHECK(current_news(reporter) == 21);
 	reporter.add_news(21);  // it is the news again, after the other
-	reporter.update_news(110, refresh_interval);
+	reporter.update_news(at(110), ns(refresh_interval));
 	CHECK(current_news(reporter) == 22);
-	reporter.update_news(210, refresh_interval);
+	reporter.update_news(at(210), ns(refresh_interval));
 	CHECK(current_news(reporter) == 21);
-	reporter.update_news(310, refresh_interval);
+	reporter.update_news(at(310), ns(refresh_interval));
 	CHECK(current_news(reporter) == -1);
 	reporter.add_news(23);
-	reporter.update_news(311, refresh_interval);  // there was no news: it starts at once
+	reporter.update_news(at(311), ns(refresh_interval));  // there was no news: it starts at once
 	CHECK(current_news(reporter) == 23);
 }
 
@@ -119,11 +117,11 @@ TEST(request_reporter_reports_news_without_going_on_in_the_round)
 	RequestReporter reporter(4);
 	CHECK(first_reported_requester(reporter, 2, true, -1, held.headers) == 20);
 	reporter.add_news(22);
-	reporter.update_news(0, refresh_interval);
+	reporter.update_news(at(0), ns(refresh_interval));
 	CHECK(first_reported_requester(reporter, 2, true, -1, held.headers) == 22 &&
 		first_reported_requester(reporter, 3, false, 20, held.headers) == 22);
 	CHECK(first_reported_requester(reporter, 2, true, 22, held.headers) == 21);
-	reporter.update_news(refresh_interval, refresh_interval);
+	reporter.update_news(at(refresh_interval), ns(refresh_interval));
 	CHECK(first_reported_requester(reporter, 2, true, -1, held.headers) == 22 &&
 		first_reported_requester(reporter, 2, true, -1, held.headers) == 20);
 }

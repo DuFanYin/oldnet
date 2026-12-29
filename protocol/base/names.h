@@ -2,24 +2,33 @@
 // and about its lane.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <compare>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "protocol/base/expect.h"
+#include "common/enum_array.h"
+#include "common/expect.h"
+#include "common/numbers.h"
+#include "common/time.h"
 #include "protocol/base/layout.h"
 
 namespace protocol {
+
+using common::Duration;
+using common::no_time;
+using common::Time;
 
 constexpr int32_t no_step = -2;            // no KV cache; or no step
 constexpr int32_t before_first_step = -1;  // the empty KV cache: the state before step 0
 constexpr int32_t no_node = -1;            // neither a node nor a requester
 constexpr int32_t no_shard = -1;
-constexpr int no_stage = -1;
+constexpr int32_t no_stage = -1;
 constexpr int32_t no_token = -1;
 constexpr int16_t no_slice = -1;
 // The number of the handoff, the all-reduce that a stage before the last ends each step with: this stage produces the
@@ -62,6 +71,13 @@ enum class ValueKind : uint8_t {
 	snapshot,      // K(q, i, r): range r of the snapshot of shard q's KV cache as it is after step i
 };
 
+constexpr std::optional<ValueKind> value_kind_of(uint8_t number)
+{
+	const bool is_kind =
+		number >= std::to_underlying(ValueKind::request) && number <= std::to_underlying(ValueKind::snapshot);
+	return is_kind ? std::optional(ValueKind{ number }) : std::nullopt;
+}
+
 // A value's name. It determines every bit of the value, whichever node computes or sends it. So a node may store a
 // value from anyone, whenever it arrives.
 //
@@ -80,21 +96,21 @@ struct ValueName {
 
 	// Each of these requires one of the kinds named. Code that treats every kind alike (the wire format, a
 	// storage's files, the check of a name) reads the fields themselves.
-	int stage() const  // stage_output, sum, table_rows, tables
+	int32_t stage() const  // stage_output, sum, table_rows, tables
 	{
-		PROTOCOL_EXPECT(kind == ValueKind::stage_output || kind == ValueKind::sum ||
+		common::expect(kind == ValueKind::stage_output || kind == ValueKind::sum ||
 			kind == ValueKind::table_rows || kind == ValueKind::tables);
 		return stage_or_shard;
 	}
 	int32_t shard() const  // partial_sum, weights, snapshot
 	{
-		PROTOCOL_EXPECT(
+		common::expect(
 			kind == ValueKind::partial_sum || kind == ValueKind::weights || kind == ValueKind::snapshot);
 		return stage_or_shard;
 	}
 	int32_t range() const  // weights, tables, snapshot
 	{
-		PROTOCOL_EXPECT(kind == ValueKind::weights || kind == ValueKind::tables || kind == ValueKind::snapshot);
+		common::expect(kind == ValueKind::weights || kind == ValueKind::tables || kind == ValueKind::snapshot);
 		return kind == ValueKind::snapshot ? allreduce_number : step;
 	}
 
@@ -103,7 +119,7 @@ struct ValueName {
 		if (word(0) != other.word(0))
 			return word(0) <=> other.word(0);
 		if (step != other.step)
-			return (uint32_t)step <=> (uint32_t)other.step;
+			return static_cast<uint32_t>(step) <=> static_cast<uint32_t>(other.step);
 		return word(12) <=> other.word(12);
 	}
 	bool operator==(const ValueName &other) const
@@ -116,7 +132,7 @@ private:
 	uint64_t word(size_t offset) const  // at 0: kind, all-reduce, slice, stage or shard; at 12: the request
 	{
 		uint64_t bytes;
-		memcpy(&bytes, (const char *)this + offset, 8);
+		memcpy(&bytes, reinterpret_cast<const char *>(this) + offset, 8);
 		return bytes;
 	}
 };
@@ -152,7 +168,7 @@ inline ValueName sum_name(const RequestId &request, int32_t stage, uint8_t allre
 }
 inline ValueName slice_name(ValueName name, int rank)
 {
-	name.slice = (int16_t)rank;
+	name.slice = common::narrow<int16_t>(rank);
 	return name;
 }
 // The whole value that a slice belongs to. A name that is not a slice is returned unchanged.
@@ -178,7 +194,7 @@ inline ValueName tables_name(int32_t stage, int32_t range)
 constexpr int max_snapshot_ranges = 256;
 inline ValueName snapshot_name(const RequestId &request, int32_t shard, int32_t step, int32_t range)
 {
-	return make_name(request, ValueKind::snapshot, (uint8_t)range, shard, step);
+	return make_name(request, ValueKind::snapshot, common::narrow<uint8_t>(range), shard, step);
 }
 inline bool is_snapshot(const ValueName &name) { return name.kind == ValueKind::snapshot; }
 // A range of an object that a storage holds whole or not at all (StoredObjects): weights and tables, which belong to no
@@ -191,7 +207,7 @@ inline bool is_range(const ValueName &name) { return is_range(name.kind); }
 inline ValueName range_name(ValueName name, int32_t range)  // another range of the same object
 {
 	if (is_snapshot(name))
-		name.allreduce_number = (uint8_t)range;
+		name.allreduce_number = common::narrow<uint8_t>(range);
 	else
 		name.step = range;
 	return name;
@@ -217,7 +233,13 @@ inline bool can_be_sliced(const ValueName &name)
 //   shard the node is on.
 // - extra_copy: any other copy of weights, and tables.
 enum class Priority : uint8_t { step, background, extra_copy };
-constexpr size_t priority_count = 3;
+constexpr std::array all_priorities{ Priority::step, Priority::background, Priority::extra_copy };
+template <class T> using ByPriority = common::EnumArray<Priority, T, all_priorities.size()>;
+// What a number that came over the wire is (nullopt: nothing).
+constexpr std::optional<Priority> priority_of(uint32_t number)
+{
+	return number < all_priorities.size() ? std::optional(all_priorities[number]) : std::nullopt;
+}
 
 struct Request {
 	RequestId id;

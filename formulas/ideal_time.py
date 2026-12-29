@@ -23,6 +23,7 @@ period at most and the request's way to the nodes. t_chunk is measured, not reck
 import math
 import random
 import statistics as st
+from collections.abc import Callable
 
 from . import facts, link, slices, token_time
 
@@ -36,24 +37,24 @@ CHUNK_STAGE_S = 0.715  # a prompt's chunk on a stage, the pipeline full: measure
 class Walk:
     """tokens walked, `trials` of them on one stream of draws"""
 
-    def __init__(self, whole=0.0, read_ahead=0.0, trials=60, seed=1):
+    def __init__(self, whole: float = 0.0, read_ahead: float = 0.0, trials: int = 60, seed: int = 1) -> None:
         self.inputs, self.f, self.ahead, self.trials = token_time.target(), whole, read_ahead, trials
         self.rng = random.Random(seed)
         f, (into, *_) = link.fmt(), facts.device()["core"]
         self.beside, self.piece, self.work = f["ip_udp_header_bytes"], f["piece_bytes"], into / 1e6
 
-    def out(self, b):
+    def out(self, b: float) -> float:
         """ms a value takes the uplink, each piece with IP's and UDP's header"""
         return self.inputs.uplink_ms(b + math.ceil(b / self.piece) * self.beside)
 
-    def way(self, b):
+    def way(self, b: float) -> float:
         """ms to a node and its downlink, a datagram of b bytes, but the jitter"""
         return self.inputs.d + (b + self.beside) * 8 / self.inputs.down_mbit / 1e3
 
-    def round(self, send, b, to_next=False):
+    def round(self, send: list[float], b: float, to_next: bool = False) -> list[float]:
         return slices.round_of(send, self.out(b), self.way(b), 2 * self.inputs.j, self.rng, to_next, self.work)
 
-    def allreduce(self, produced_at, to_next=False):
+    def allreduce(self, produced_at: list[float], to_next: bool = False) -> list[float]:
         """when each node goes on: of its own stage, or of the next"""
         b, P = self.inputs.partial_sum * (1 - self.f), self.inputs.P
         first = self.round(produced_at, b / P, to_next)
@@ -75,10 +76,10 @@ class Walk:
         )
         return [max(x) for x in zip(end, got, strict=True)]
 
-    def last_of(self, n):
+    def last_of(self, n: int) -> float:
         return max(self.rng.random() for _ in range(n)) * 2 * self.inputs.j
 
-    def stages(self):
+    def stages(self) -> float:
         """from the token at stage 0 to the last stage's last stretch, the last node's"""
         inputs = self.inputs
         t = [0.0] * inputs.P
@@ -100,7 +101,7 @@ class Walk:
             ]
         raise AssertionError
 
-    def head_as_now(self):
+    def head_as_now(self) -> float:
         """the head's input whole to a node of every other stage, their bests back, all-reduced, and the token on"""
         inputs = self.inputs
         ends = []
@@ -113,7 +114,7 @@ class Walk:
             ends.append(back + self.out(TOKEN))
         return max(self.round(ends, TOKEN * inputs.G)) + inputs.d + self.last_of(inputs.P) + self.out(TOKEN)
 
-    def head_at_best(self):
+    def head_at_best(self) -> float:
         """... in slices, a round among each stage's nodes more, and every shard's best to stage 0 at once"""
         inputs = self.inputs
         b = inputs.headin / inputs.P
@@ -123,25 +124,25 @@ class Walk:
         )
         return got + inputs.head_ms + inputs.d + self.last_of(inputs.G * inputs.P)
 
-    def token_s(self, head):
+    def token_s(self, head: Callable[[], float]) -> float:
         return st.mean(self.stages() + head() + self.inputs.rows for _ in range(self.trials)) / 1e3
 
 
-def as_now_s():
+def as_now_s() -> float:
     walk = Walk()
     return walk.token_s(walk.head_as_now)
 
 
-def ceiling_s():
+def ceiling_s() -> float:
     walk = Walk(WHOLE, READ_AHEAD_MS)
     return walk.token_s(walk.head_at_best)
 
 
-def ideal_s(chunks, tokens, token_s):
+def ideal_s(chunks: int, tokens: int, token_s: float) -> float:
     return (chunks + facts.layout()[0] - 1) * CHUNK_STAGE_S + (tokens - 1) * token_s
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     t = token_time.MEASURED_DEFAULT_S
     facts.print_heading(f"{G} x {P}, one node a shard, no loss; seconds")

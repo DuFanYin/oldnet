@@ -78,7 +78,7 @@ std::optional<ValueName> Snapshots::choose_pull() const
 			(pulled.step == earlier || pulled.step == latest) && is_kept_in_store(pulled.shard()))
 			return pulled;
 	// From the shard after its own on, and round.
-	const std::set<int> &assigned = env_.layout.assigned_shards_by_node[(size_t)env_.id];
+	const std::set<int32_t> &assigned = env_.layout.assigned_shards_by_node[env_.id];
 	std::vector<int32_t> shards(assigned.begin(), assigned.end());
 	std::ranges::rotate(shards, std::ranges::upper_bound(shards, current));
 	for (int32_t shard : shards)
@@ -106,21 +106,21 @@ void Snapshots::update_pull(StoredObjects &stored_objects)
 }
 
 std::vector<MissingValue> Snapshots::values_to_fetch(
-	Logs &logs, const ShardPeers &shard_peers, const Holders &holders, uint64_t now) const
+	Logs &logs, const ShardPeers &shard_peers, const Holders &holders, Time now) const
 {
 	std::vector<MissingValue> out;
 	const StoredObjects::PullProgress *pull = pull_progress();
 	if (!pull)
 		return out;
 	const ValueName &snapshot = pull->object;
-	const int stage = env_.layout.stage(snapshot.shard());
+	const int32_t stage = env_.layout.stage(snapshot.shard());
 	const Priority priority = pull_priority(snapshot, shard_peers, holders, now);
 	// How far the log of the snapshot's stage has the shard's partial sums of the handoff without a gap.
 	Log *log = logs.find(LogId{ snapshot.request, stage });
 	const int32_t step_count = lane_.loaded_request()->steps.step_count();
 	const int32_t partial_sums_through =
 		log ? log->partial_sums_through(snapshot.shard(), step_count, verify_) : before_first_step;
-	const int max_names = (int)max_fetched_names(env_.config);
+	const int max_names = common::narrow<int>(max_fetched_names(env_.config));
 	if (env_.graph.has_handoff(stage) && partial_sums_through < snapshot.step) {
 		// Those pulled that wait to be written count, of whichever pull: however slow the storage is, no more
 		// than max_names are in memory.
@@ -141,7 +141,7 @@ std::vector<MissingValue> Snapshots::values_to_fetch(
 }
 
 Priority Snapshots::pull_priority(
-	const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders, uint64_t now) const
+	const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders, Time now) const
 {
 	const bool is_first_on_shard = shard_peers.lowest_alive_below_self == no_node;
 	if (snapshot.shard() != hosted_shard_.current_shard() || !is_first_on_shard)
@@ -163,7 +163,8 @@ uint64_t Snapshots::max_to_storage_bytes(const GroupConfig &group_config, uint64
 		largest_snapshot = std::max(largest_snapshot, stage_shape.snapshot_bytes_at(group_config.n_ctx));
 	const int32_t ranges_in_memory = std::min(
 		group_config.count_ranges(largest_snapshot), StoredObjects::max_ranges_in_memory(group_config));
-	return largest_snapshot + (uint64_t)ranges_in_memory * (group_config.range_bytes + value_overhead_bytes) +
+	return largest_snapshot +
+		static_cast<uint64_t>(ranges_in_memory) * (group_config.range_bytes + value_overhead_bytes) +
 		max_fetched_names(group_config) * (partial_sum_bytes + value_overhead_bytes);
 }
 

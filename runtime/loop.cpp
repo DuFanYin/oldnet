@@ -13,6 +13,7 @@
 #include <system_error>
 #include <utility>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "runtime/log.h"
 
@@ -32,7 +33,7 @@ constexpr int max_events = 256;
 void log_if_slow(uint64_t held_ns, const char *what)
 {
 	if (held_ns >= Loop::slow_event_ns)
-		log_own(std::format("the loop's thread held {:.3f} s by one {}", held_ns / 1e9, what));
+		log_own(std::format("the loop's thread held {:.3f} s by one {}", common::ns_to_s(held_ns), what));
 }
 
 }  // namespace
@@ -121,8 +122,7 @@ uint64_t Loop::next_due_at() const
 std::vector<int> Loop::wait_for_events(uint64_t until)
 {
 	const uint64_t now = device_ns();
-	const uint64_t wait_ns = until > now ? host_duration(until - now) : 0;
-	const timespec timeout{ (time_t)(wait_ns / 1000000000), (long)(wait_ns % 1000000000) };
+	const timespec timeout = to_timespec(host_wait(until > now ? until - now : 0).count());
 	epoll_event events[max_events];
 	const int count = epoll_pwait2(epoll_.number(), events, max_events, &timeout, nullptr);
 	if (count < 0 && errno != EINTR)
@@ -135,8 +135,8 @@ std::vector<int> Loop::wait_for_events(uint64_t until)
 			(void)!read(wakeup_fd_.number(), &posts, sizeof(posts));
 		} else if (file == signal_fd_.number()) {
 			signalfd_siginfo info;
-			while (read(signal_fd_.number(), &info, sizeof(info)) == (ssize_t)sizeof(info))
-				signals.push_back((int)info.ssi_signo);
+			while (read(signal_fd_.number(), &info, sizeof(info)) == static_cast<ssize_t>(sizeof(info)))
+				signals.push_back(common::narrow<int>(info.ssi_signo));
 		} else if (Watched &watched = sockets_.at(file); watched.read_at == never)
 			watched.read_at = 0;  // (one that is to read again later reads this then too)
 	}

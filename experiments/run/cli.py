@@ -1,4 +1,5 @@
 """experiments.run's command line: main() makes a run, report_dir() writes the report of one again (--report)."""
+
 import shutil
 import sys
 import time
@@ -31,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     d = new_run_dir(RUNS, "%m%d-%H%M%S" + (f"-{o.name}".replace("%", "%%") if o.name else ""))
     budget = check_budget(o, d)
     prompts = [prompt_tokens(said, o.model) for said in o.prompts]
-    for k, want in enumerate(references(o, prompts, budget.splits)):     # what the report checks the run against
+    for k, want in enumerate(references(o, prompts, budget.splits)):  # what the report checks the run against
         (d / f"reference{k}.txt").write_text(" ".join(map(str, want)) + "\n")
     rec = ExperimentRecord(d, "run.log")
     try:
@@ -41,15 +42,24 @@ def main(argv: list[str] | None = None) -> int:
             rec.log(pin_runner(share.cpus.cpus()))
         lines = plan_lines(o, d, budget.memory, budget.says)
         with launcher_of(o, d, rec, lines, share) as launcher:
-            log_t0 = time.monotonic_ns()        # CLOCK_MONOTONIC, as the processes' device_ns
+            log_t0 = time.monotonic_ns()  # CLOCK_MONOTONIC, as the processes' device_ns
             plan = write_plan(plan_lines(o, d, budget.memory, budget.says, launcher, log_t0), d / "plan.txt")
             r = Run(o, d, launcher, plan, log_t0, rec)
-            save(run(r, prompts, release_timeout_s(budget.text), recovery_of(budget.text), " ".join(arguments),
-                     " ".join(sys.argv)), d)
+            save(
+                run(
+                    r,
+                    prompts,
+                    release_timeout_s(budget.text),
+                    recovery_of(budget.text),
+                    " ".join(arguments),
+                    " ".join(sys.argv),
+                ),
+                d,
+            )
             # the report, from the files and what the run saw, before the emulator goes down
             return write_summary(d, rec)
     finally:
-        for i in range(o.N):        # the nodes' storage: the requests' logs can be large, however the run ended
+        for i in range(o.N):  # the nodes' storage: the requests' logs can be large, however the run ended
             shutil.rmtree(d / f"n{i}" / "logs", ignore_errors=True)
         rec.close()
         give_back(d)
@@ -70,11 +80,15 @@ def share_of(o: Options, cpus: NodeCpus, budget: RunBudget, tokens: int) -> Host
 
 
 def log_emulated(o: Options, share: HostShare, rec: ExperimentRecord) -> None:
-    rec.log(f"  the nodes' CPUs: {share.cpus.text} ({share.cpus.why}); storage "
-            f"{o.storage_mbs:g} MB/s and {o.storage_ms:g} ms a read or write")
+    rec.log(
+        f"  the nodes' CPUs: {share.cpus.text} ({share.cpus.why}); storage "
+        f"{o.storage_mbs:g} MB/s and {o.storage_ms:g} ms a read or write"
+    )
     if o.dilation != 1:
-        rec.log(f"  time dilated {o.dilation:g} times: every process keeps the device's clock, the links are "
-                f"{o.dilation:g} times slower; every time below is the device's")
+        rec.log(
+            f"  time dilated {o.dilation:g} times: every process keeps the device's clock, the links are "
+            f"{o.dilation:g} times slower; every time below is the device's"
+        )
 
 
 def write_summary(d: Path, rec: ExperimentRecord) -> int:
@@ -97,8 +111,10 @@ def report_dir(d: Path, out: Path | None = None) -> int:
     d = d.resolve()
     seen = load(d)
     if seen is None:
-        raise refusal(f"--report {d}: not a run recorded as they are now (experiments/run/seen.py, common/line.h), and "
-                      f"another is not read: its report is the summary.txt it wrote")
+        raise refusal(
+            f"--report {d}: not a run recorded as they are now (experiments/run/seen.py, common/line.h), and "
+            f"another is not read: its report is the summary.txt it wrote"
+        )
     ok, lines, _ = report(seen, d)
     text = "\n".join([seen.command, *seen.lines, *lines]) + "\n"
     out = out or d / "summary-report.txt"

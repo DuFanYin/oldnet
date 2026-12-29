@@ -5,8 +5,8 @@
 #include <algorithm>
 #include <format>
 
+#include "common/expect.h"
 #include "protocol/base/allreduce_load.h"
-#include "protocol/base/expect.h"
 #include "protocol/base/formats.h"
 #include "protocol/base/reduce.h"
 
@@ -92,16 +92,15 @@ void Lane::drop_kv_cache()
 	if (!run_)
 		return;
 	compute_.drop_kv_cache(run_->id().number);
-	run_->kv_cache_ = KvCacheState(++version_counter_);
+	run_->kv_cache_ = KvCacheState{ .version = ++version_counter_ };
 }
 
-void RequestRun::record_idle_since(uint64_t now)
+void RequestRun::record_idle_since(Time now)
 {
-	KvCacheState &kv_cache = kv_cache_;
-	if (kv_cache.step && kv_cache.step->is_computing())
-		kv_cache.idle_since.reset();
-	else if (!kv_cache.idle_since)  // a KV cache just made counts like one whose computing has just stopped
-		kv_cache.idle_since = now;
+	if (kv_cache_.step && kv_cache_.step->is_computing())
+		kv_cache_.idle_since.reset();
+	else if (!kv_cache_.idle_since)  // a KV cache just made counts like one whose computing has just stopped
+		kv_cache_.idle_since = now;
 }
 
 bool RequestRun::is_within_fetch_ahead(int32_t step) const
@@ -115,32 +114,30 @@ bool RequestRun::is_within_fetch_ahead(int32_t step) const
 LaneRecord RequestRun::make_record() const
 {
 	LaneRecord lane_record;
-	const KvCacheState &kv_cache = kv_cache_;
 	// 0 also if the request itself is not here: has_request tells the two apart
 	lane_record.first_missing_token_step = request_headers_.first_missing_token_step(id_.request).value_or(0);
 	lane_record.has_request = request_headers_.is_in_storage(request_name(id_.request));
-	lane_record.kv_cache_step = kv_cache.last_step;
+	lane_record.kv_cache_step = kv_cache_.last_step;
 	lane_record.log_progress = log_progress();
-	if (kv_cache.step)
-		lane_record.computing_step = kv_cache.step->step;
+	if (kv_cache_.step)
+		lane_record.computing_step = kv_cache_.step->step;
 	return lane_record;
 }
 
 std::string RequestRun::describe_waiting() const
 {
-	const KvCacheState &kv_cache = kv_cache_;
-	std::string line = std::format("; request {}: cache {}", id_.request.str(), kv_cache.last_step);
+	std::string line = std::format("; request {}: cache {}", id_.request.str(), kv_cache_.last_step);
 	const RequestHeaders::LoadedRequest *request = loaded_request();
 	if (request && !request->tokens.empty()) {
 		const auto &tokens = request->tokens;
 		const int32_t first = tokens.begin()->first, last = tokens.rbegin()->first;
 		line += std::format(", tokens of steps {} to {} ({})", first, last, tokens.size());
 	}
-	if (kv_cache.step) {
+	if (kv_cache_.step) {
 		line += std::format(
-			", step {} {}", kv_cache.step->step, kv_cache.step->is_computing() ? "running" : "waiting");
-		if (!kv_cache.step->is_computing())
-			line += std::format(" at all-reduce {}", *kv_cache.step->waiting_allreduce);
+			", step {} {}", kv_cache_.step->step, kv_cache_.step->is_computing() ? "running" : "waiting");
+		if (!kv_cache_.step->is_computing())
+			line += std::format(" at all-reduce {}", *kv_cache_.step->waiting_allreduce);
 	}
 	return line;
 }
@@ -149,16 +146,15 @@ std::string RequestRun::describe_waiting() const
 
 const StepInputsOutputs &RequestRun::step_inputs_outputs(int32_t step) const
 {
-	PROTOCOL_EXPECT(loaded_request() != nullptr);
-	std::map<int32_t, StepInputsOutputs> &cached_steps = step_cache_;
+	common::expect(loaded_request() != nullptr);
 	if (step_cache_key_.update(
 		    { hosted_shard_.current_shard(), hosted_shard_.load_epoch(), hosted_shard_.storage_version() }))
-		cached_steps.clear();
+		step_cache_.clear();
 	const auto compute = [&] {
 		return env_.graph.step_inputs_outputs(id_.request, loaded_request()->steps,
 			hosted_shard_.current_shard(), env_.id, hosted_shard_.storage_diff_for_steps(), step);
 	};
-	if (const auto found = cached_steps.find(step); found != cached_steps.end()) {
+	if (const auto found = step_cache_.find(step); found != step_cache_.end()) {
 		verify_.check([&] { return found->second == compute(); }, [&] {
 			return std::format(
 				"the cached inputs and outputs of step {} differ from the recomputed ones", step);
@@ -169,26 +165,26 @@ const StepInputsOutputs &RequestRun::step_inputs_outputs(int32_t step) const
 	// further back are not needed again.
 	const int32_t max_backfill_steps = env_.max_providers();
 	const int32_t oldest_kept_step = step - max_backfill_steps;
-	std::erase_if(cached_steps, [&](const auto &entry) {
+	std::erase_if(step_cache_, [&](const auto &entry) {
 		return entry.first < oldest_kept_step && !is_within_fetch_ahead(entry.first);
 	});
-	return cached_steps.emplace(step, compute()).first->second;
+	return step_cache_.emplace(step, compute()).first->second;
 }
 
-RequestRun::RowTokens RequestRun::find_row_tokens(int tables_stage, int32_t step) const
+RequestRun::RowTokens RequestRun::find_row_tokens(int32_t tables_stage, int32_t step) const
 {
-	PROTOCOL_EXPECT(loaded_request() != nullptr);
+	common::expect(loaded_request() != nullptr);
 	const std::vector<int32_t> &prompt = loaded_request()->request.prompt;
 	const std::map<int32_t, int32_t> &tokens = loaded_request()->tokens;
 	const RequestSteps &steps = loaded_request()->steps;
-	const int prompt_length = (int)prompt.size();
+	const int prompt_length = common::narrow<int>(prompt.size());
 	const int history_length =
 		std::min(env_.graph.stage_shape(tables_stage).row_history_tokens, steps.first_position(step));
 	RowTokens rows;
 	for (int position = steps.first_position(step) - history_length; position < steps.end_position(step);
 		position++) {
 		if (position < prompt_length) {
-			rows.tokens.push_back(prompt[(size_t)position]);
+			rows.tokens.push_back(prompt[static_cast<size_t>(position)]);
 			continue;
 		}
 		// the first token after the prompt comes from the last prompt step
@@ -246,9 +242,8 @@ void RequestRun::drop_on_demand_values(const std::vector<ValueName> &names)
 
 void RequestRun::drop_unneeded_values(const std::vector<int32_t> &asked_head_steps, uint64_t on_demand_version)
 {
-	RunValues &values = values_;
 	const auto key = [&] {
-		return RetainKey{ hosted_shard_.current_shard(), kv_cache_.last_step, values.version(),
+		return RetainKey{ hosted_shard_.current_shard(), kv_cache_.last_step, values_.version(),
 			on_demand_version };
 	};
 	const auto can_drop = [&](const ValueName &name, const RunValues::HeldValue &value) {
@@ -256,12 +251,12 @@ void RequestRun::drop_unneeded_values(const std::vector<int32_t> &asked_head_ste
 	};
 	if (retain_key_.matches(key())) {
 		verify_.check([&] {
-			return std::none_of(values.all().begin(), values.all().end(),
+			return std::none_of(values_.all().begin(), values_.all().end(),
 				[&](const auto &entry) { return can_drop(entry.first, entry.second); });
 		}, "the run holds a step value it could drop, though nothing changed since it last looked");
 		return;
 	}
-	values.drop_if(can_drop);
+	values_.drop_if(can_drop);
 	// The key is taken after the drop, because the drop changes RunValues::version.
 	retain_key_.set(key());
 }
@@ -305,8 +300,8 @@ LogProgress RequestRun::log_progress() const
 
 RunValuesBudget step_values_budget(const Layout &layout, int tokens, const BytesPerToken &bytes_per_token)
 {
-	const uint64_t chunk_tokens = (uint64_t)std::max(tokens, 1),
-		       allreduces = (uint64_t)std::max(bytes_per_token.allreduces, 0);
+	const uint64_t chunk_tokens = static_cast<uint64_t>(std::max(tokens, 1)),
+		       allreduces = static_cast<uint64_t>(std::max(bytes_per_token.allreduces, 0));
 	const uint64_t handoff = layout.G > 1 && layout.P > 1 ? bytes_per_token.handoff : 0;
 	RunValuesBudget budget;
 	budget.whole_per_layer = chunk_tokens * bytes_per_token.sums + allreduces * value_overhead_bytes;
@@ -324,17 +319,17 @@ RunValuesBudget step_values_budget(const Layout &layout, int tokens, const Bytes
 RunValuesBudget max_run_values(
 	const Layout &layout, const GroupConfig &group_config, int tokens, const BytesPerToken &bytes_per_token)
 {
-	const uint64_t steps = (uint64_t)max_steps_in_memory(group_config.link);
-	const uint64_t chunk_tokens = (uint64_t)std::max(tokens, 1), P = (uint64_t)layout.P,
-		       allreduces = (uint64_t)std::max(bytes_per_token.allreduces, 0);
+	const uint64_t steps = static_cast<uint64_t>(max_steps_in_memory(group_config.link));
+	const uint64_t chunk_tokens = static_cast<uint64_t>(std::max(tokens, 1)), P = static_cast<uint64_t>(layout.P);
 	const uint64_t handoff = layout.G > 1 && P > 1 ? bytes_per_token.handoff : 0;
-	RunValuesBudget budget = step_values_budget(layout, tokens, bytes_per_token);
-	for (uint64_t *whole : { &budget.whole_per_layer, &budget.whole_ple, &budget.whole_rest })
-		*whole *= steps;
-	// This shard's own partial sum of each all-reduce, no larger than the sum. It is kept until the KV cache has
-	// passed the step.
-	budget.current_step_per_layer = chunk_tokens * bytes_per_token.sums + allreduces * value_overhead_bytes;
-	budget.current_step_ple = chunk_tokens * bytes_per_token.ple_sum + value_overhead_bytes;
+	const RunValuesBudget step = step_values_budget(layout, tokens, bytes_per_token);
+	// For the current step: this shard's own partial sum of each all-reduce, no larger than the sum. It is kept
+	// until the KV cache has passed the step.
+	RunValuesBudget budget{ .whole_per_layer = steps * step.whole_per_layer,
+		.whole_ple = steps * step.whole_ple,
+		.whole_rest = steps * step.whole_rest,
+		.current_step_per_layer = step.whole_per_layer,
+		.current_step_ple = step.whole_ple };
 	// For the all-reduce under way: the other shards' partial sums (for the handoff, all P of the previous stage);
 	// in slices, this rank's slice of each and the other slices of the sum; at the head, the argmaxes. And for each
 	// value that is arriving, at most one parity piece that is kept (PieceAssembly::kept_parity).
@@ -349,7 +344,7 @@ RunValuesBudget max_run_values(
 		budget.current_step_rest += partial_sums + slices + allreduce_arrivals * bytes_per_arrival;
 	}
 	// At most one of every shard among those this shard gathers, and one among the partial sums of its stage.
-	const uint64_t argmaxes = 2 * (uint64_t)layout.S;
+	const uint64_t argmaxes = 2 * static_cast<uint64_t>(layout.S);
 	constexpr uint64_t input_and_table_rows = 2;
 	budget.current_step_rest += argmaxes * local_argmax_bytes + input_and_table_rows * bytes_per_arrival;
 	return budget;

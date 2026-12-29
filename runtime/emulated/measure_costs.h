@@ -21,7 +21,7 @@ namespace runtime {
 // Of products with 1 to max_columns columns, and of experts with 1 to max_experts a token. Each kind of weights is
 // measured on the first rows of its largest matrix.
 MatmulCosts measure_matmul_costs(
-	ggml_backend_t backend, const std::vector<const ggml_tensor *> &weights, int max_columns, int max_experts);
+	ggml_backend_t backend, const std::vector<ggml_tensor *> &weights, int max_columns, int max_experts);
 
 // What a run of steps cost, noted op by op: the sum over the ops of one kind in the steps of one size, and over the
 // work outside graphs. single_op_instructions: the fewest that an op took which computes nothing.

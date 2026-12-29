@@ -3,6 +3,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -23,9 +24,10 @@ public:
 		  allreduce_ns_(allreduce_ns)
 	{
 	}
-	uint64_t stage_output_at =
-		0;  // when the step gave the stage output (0: it did not: the last stage, or one node a stage)
-	std::vector<float> handoff;  // its partial sum of the handoff
+	void begin_step() { stage_output_at_.reset(); }
+	// When the step gave the stage output. Nothing: it did not (the last stage, or one node a stage).
+	std::optional<uint64_t> stage_output_at() const { return stage_output_at_; }
+	const std::vector<float> &handoff() const { return handoff_; }  // its partial sum of the handoff
 
 	bool exchange_sum(uint32_t, std::vector<float> &values, size_t own_floats) override
 	{
@@ -43,8 +45,8 @@ public:
 		std::ranges::copy(added, to);
 		return true;
 	}
-	void give_stage_output(const std::vector<float> &) override { stage_output_at = device::device_ns(); }
-	void give_handoff(std::vector<float> &&partial_sum) override { handoff = std::move(partial_sum); }
+	void give_stage_output(const std::vector<float> &) override { stage_output_at_ = device::device_ns(); }
+	void give_handoff(std::vector<float> &&partial_sum) override { handoff_ = std::move(partial_sum); }
 	bool wait_for_handoff(std::vector<float> &) override
 	{
 		wait();
@@ -60,7 +62,8 @@ private:
 
 	const int P_;
 	const uint64_t allreduce_ns_;
-	std::vector<float> partial_sum_;
+	std::optional<uint64_t> stage_output_at_;
+	std::vector<float> handoff_, partial_sum_;
 };
 
 inline std::vector<int32_t> stand_in_tokens(int count, int vocab)

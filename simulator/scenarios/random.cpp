@@ -17,7 +17,9 @@
 #include <cstdio>
 #include <format>
 #include <print>
+#include <type_traits>
 
+#include "common/numbers.h"
 #include "simulator/run/run.h"
 #include "simulator/scenarios/random.h"
 
@@ -76,7 +78,7 @@ public:
 	void draw_all();
 
 private:
-	int draw_below(int count) { return (int)(rng_.next() % (uint64_t)count); }
+	int draw_below(int count) { return below(rng_.next(), count); }
 	bool draw_one_in(double count) { return rng_.uniform() * count < 1; }
 	double draw_log_uniform(double min, double max) { return min * std::pow(max / min, rng_.uniform()); }
 	std::string draw_requester() { return std::format("r{}", draw_below(options_.requesters())); }
@@ -168,9 +170,12 @@ int FaultDraw::max_moment_count(Decision decision) const
 		return options_.requests - 1;
 	case Decision::done:
 		return done_request_count();
-	default:
-		return INT_MAX;
+	case Decision::replay:
+	case Decision::leave:
+	case Decision::token:
+		break;
 	}
+	return INT_MAX;
 }
 
 // In the first `share` of the tokens that surely come, the run's start included. Past the last token, it is after the
@@ -178,7 +183,7 @@ int FaultDraw::max_moment_count(Decision decision) const
 FaultTime FaultDraw::draw_time(double share)
 {
 	const int tokens = done_request_count() * options_.n_gen;
-	const int token = draw_below(std::max(2, (int)(share * tokens)) + 1);
+	const int token = draw_below(std::max(2, static_cast<int>(share * tokens)) + 1);
 	if (token == 0)
 		return { .moment = "before-begin", .after_s = draw_uniform(rng_, 0, 1) };
 	if (token <= tokens)
@@ -334,7 +339,7 @@ public:
 	void draw_own_bytes();
 
 private:
-	template <class Field, class Value> void set(const char *option, Field &field, Value value)
+	template <class Field> void set(const char *option, Field &field, std::type_identity_t<Field> value)
 	{
 		if (!base_.given.contains(option))
 			field = value;
@@ -380,7 +385,7 @@ void ConditionDraw::draw_hard()
 	const int nodes = options_.G * options_.P * options_.replication + options_.extra_nodes;
 	Rng slow = source(0x736c);
 	for (int k = 0; k < 2; k++)
-		options_.slow_nodes.push_back((int)(slow.next() % (uint64_t)nodes));
+		options_.slow_nodes.push_back(below(slow.next(), nodes));
 }
 
 void ConditionDraw::draw_conditions()
@@ -433,7 +438,7 @@ void ConditionDraw::draw_own_bytes()
 SimulateOptions random_options(const SimulateOptions &base, int seed)
 {
 	SimulateOptions options = base;
-	options.seed = (uint64_t)seed;
+	options.seed = static_cast<uint64_t>(seed);
 	ConditionDraw conditions(options, base, options.seed);
 	conditions.set_shape();
 	conditions.draw_hard();
@@ -517,7 +522,8 @@ void RunTotals::print(const SimulateOptions &base) const
 			firsts[median], firsts[nine_in_ten], firsts.back());
 	}
 	std::println("  datagrams a run {:.0f} thousand, {:.0f} MB; most moves in a run {}",
-		delivered_count_ / 1e3 / std::max(1, runs_), delivered_bytes_ / 1e6 / std::max(1, runs_), max_moves_);
+		common::ratio(delivered_count_, 1000) / std::max(1, runs_), delivered_bytes_ / 1e6 / std::max(1, runs_),
+		max_moves_);
 	std::println("  nodes left at the end: as few as a request takes in {} runs, too few in {}", minimal_runs_,
 		infeasible_runs_);
 	std::string with;

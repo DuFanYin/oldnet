@@ -1,5 +1,6 @@
 #include "model/model.h"
 
+#include <algorithm>
 #include <format>
 #include <stdexcept>
 
@@ -29,10 +30,11 @@ bool Model::load_weights(const std::function<bool()> &stop)
 	return true;
 }
 
-bool Model::load(const std::string &path, const ShardSpec &spec, const std::function<bool()> &stop)
+void Model::load(const std::string &path, const ShardSpec &spec)
 {
 	open(path, spec);
-	return load_weights(stop);
+	w.load(index, shard_tensors(hp, shard_, index), hp.n_used);
+	wire(index);
 }
 
 void Model::describe(const GgufModel &src, const ShardSpec &spec)
@@ -47,11 +49,11 @@ void Model::describe(const GgufModel &src, const ShardSpec &spec)
 // A layer's tensors by the table's rows: each that the layer has, in its field.
 void Model::wire(const TensorIndex &src)
 {
-	bool ple = false;
-	for (int64_t l : hp.ple_layers)
-		ple = ple || (l >= shard_.first && l <= shard_.last);
-	tables[tab_embd] = table_info(src, tab_embd, shard_.has_embd);
-	tables[tab_ple] = table_info(src, tab_ple, ple);
+	if (shard_.has_embd)
+		tables[tab_embd] = table_info(src, tab_embd);
+	if (std::ranges::any_of(
+		    hp.ple_layers, [&](int64_t layer) { return layer >= shard_.first && layer <= shard_.last; }))
+		tables[tab_ple] = table_info(src, tab_ple);
 	if (shard_.has_head_mix) {
 		out_norm = w.get(head_mix_norm_name);
 		out_down = w.get(head_mix_down_name);

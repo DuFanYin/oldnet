@@ -14,6 +14,7 @@ of C named here (C_FOLDERS: C has no other way to name a constant). A macro is l
 however often it is defined there (the X of a list of counts). A #define is found at the beginning of a line, also
 when the line is continued before the name; one that stands there inside a comment of several lines counts too.
 """
+
 import re
 import sys
 from pathlib import Path
@@ -58,8 +59,11 @@ def listed(text):
 def differences(found, rows):
     bad = [f"{file}: defines {name}, which tests/macros.tsv does not list" for file, name in sorted(found - set(rows))]
     bad += [f"tests/macros.tsv lists {name} of {file}, which defines none" for file, name in sorted(set(rows) - found)]
-    bad += [f"tests/macros.tsv: {name} of {file} has the reason {reason!r}, none of {', '.join(REASONS)}"
-            for (file, name), reason in sorted(rows.items()) if reason not in REASONS]
+    bad += [
+        f"tests/macros.tsv: {name} of {file} has the reason {reason!r}, none of {', '.join(REASONS)}"
+        for (file, name), reason in sorted(rows.items())
+        if reason not in REASONS
+    ]
     return bad
 
 
@@ -69,8 +73,10 @@ def main():
     bad += differences(found, rows)
     for line in bad:
         print(line)
-    print(f"macros: {len(found)} in {len({file for file, _ in found})} files, " +
-          ("each listed with its reason" if not bad else f"{len(bad)} not as tests/macros.tsv has them"))
+    print(
+        f"macros: {len(found)} in {len({file for file, _ in found})} files, "
+        + ("each listed with its reason" if not bad else f"{len(bad)} not as tests/macros.tsv has them")
+    )
     return 1 if bad else 0
 
 

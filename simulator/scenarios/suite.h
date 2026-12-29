@@ -4,6 +4,6 @@
 
 namespace simulator {
 
-int run_suite(const SimulateOptions &base);  // 0: every one as predicted
+[[nodiscard]] int run_suite(const SimulateOptions &base);  // 0: every one as predicted
 
 }  // namespace simulator

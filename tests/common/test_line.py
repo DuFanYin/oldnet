@@ -1,4 +1,5 @@
 """Tests of common.line. What the C++ writes, by its own test (tests/common/line_test.cpp), is read here."""
+
 import re
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ class Read(unittest.TestCase):
         self.assertEqual(x, (12.346, "node 3", "ready", {"shard": 5}))
         self.assertEqual((x.number, x.is_counts), (3, False))
         x = line.read("     0.000 run: off node=3")
-        self.assertEqual((x.speaker, x.number, x.kind, x.values), ("run", None, "off", {"node": 3}))
+        self.assertEqual((x.speaker, x.number, x.kind, x.values), ("run", -1, "off", {"node": 3}))
 
     def test_counts(self):
         x = line.read("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 lost=0")
@@ -26,8 +27,10 @@ class Read(unittest.TestCase):
 
         self.assertEqual(values("assigned shard=3 was=-1"), {"shard": 3, "was": -1})
         self.assertEqual(values("loaded shard=5 s=2.125"), {"shard": 5, "s": 2.125})
-        self.assertEqual(values("n most=18446744073709551615 least=-9223372036854775808"),
-                         {"most": 18446744073709551615, "least": -9223372036854775808})
+        self.assertEqual(
+            values("n most=18446744073709551615 least=-9223372036854775808"),
+            {"most": 18446744073709551615, "least": -9223372036854775808},
+        )
         self.assertEqual(values("storage shards=[3,7]"), {"shards": [3, 7]})
         self.assertEqual(values("cut a=[0,1,2] b=[]"), {"a": [0, 1, 2], "b": []})
         self.assertEqual(values('wrong text="step 3: 2 = [1,1] ok"'), {"text": "step 3: 2 = [1,1] ok"})
@@ -36,16 +39,19 @@ class Read(unittest.TestCase):
         self.assertEqual(values('wrong text=""'), {"text": ""})
 
     def test_a_sentence_is_no_line(self):
-        for said in ("    20.100 node 3: request (5,1) still for 2.0 s: node 3: shard 4, step 7",
-                     "     1.000 node 3: memory at its most: resident 61.20 MiB (shared 2.00): values held 1.00",
-                     "     1.000 node 3: budget of stage 0 (layers 0-1): weights 100.00",
-                     "     1.000 node 3: asked to end (Terminated)",
-                     "     1.000 node 3: ready shard=5 and more",            # something after the values
-                     "     1.000 node 3: ready shard=x",                     # no value
-                     "     1.000 node 3: Ready shard=5",
-                     "     1.000 node 3: ready",                             # nothing carried
-                     "  the requesters start at 2.000 s in the logs",
-                     "llama_model_loader: loaded meta data with 23 key-value pairs", ""):
+        for said in (
+            "    20.100 node 3: request (5,1) still for 2.0 s: node 3: shard 4, step 7",
+            "     1.000 node 3: memory at its most: resident 61.20 MiB (shared 2.00): values held 1.00",
+            "     1.000 node 3: budget of stage 0 (layers 0-1): weights 100.00",
+            "     1.000 node 3: asked to end (Terminated)",
+            "     1.000 node 3: ready shard=5 and more",  # something after the values
+            "     1.000 node 3: ready shard=x",  # no value
+            "     1.000 node 3: Ready shard=5",
+            "     1.000 node 3: ready",  # nothing carried
+            "  the requesters start at 2.000 s in the logs",
+            "llama_model_loader: loaded meta data with 23 key-value pairs",
+            "",
+        ):
             self.assertIsNone(line.read(said), said)
 
     def test_the_version_is_the_cpps(self):
@@ -53,18 +59,27 @@ class Read(unittest.TestCase):
         self.assertEqual(re.findall(r"\bevents_version = (\d+);", header), [str(line.VERSION)])
 
     def test_all_of_a_text(self):
-        text = ("     1.000 node 0: start incarnation=1 logs=0 values=0\nsomething else\n"
-                "     2.000 node 0: ready shard=0\n")
+        text = (
+            "     1.000 node 0: start incarnation=1 logs=0 values=0\nsomething else\n     2.000 node 0: ready shard=0\n"
+        )
         self.assertEqual([x.kind for x in line.read_all(text)], ["start", "ready"])
 
 
 class Write(unittest.TestCase):
     def test_what_is_written_reads_back(self):
-        values = {"node": 3, "wiped": True, "s": 2.125, "a": (0, 1, 2), "b": [],
-                  "text": 'cut 1 = [2,3] "said" \\ and\nmore'}
+        values = {
+            "node": 3,
+            "wiped": True,
+            "s": 2.125,
+            "a": (0, 1, 2),
+            "b": [],
+            "text": 'cut 1 = [2,3] "said" \\ and\nmore',
+        }
         said = line.write(12.3456, "run", "cut", **values)
-        self.assertEqual(said, '    12.346 run: cut node=3 wiped=1 s=2.125 a=[0,1,2] b=[] '
-                               'text="cut 1 = [2,3] \\"said\\" \\\\ and\\nmore"')
+        self.assertEqual(
+            said,
+            '    12.346 run: cut node=3 wiped=1 s=2.125 a=[0,1,2] b=[] text="cut 1 = [2,3] \\"said\\" \\\\ and\\nmore"',
+        )
         x = line.read(said)
         self.assertEqual((x.time, x.speaker, x.kind), (12.346, "run", "cut"))
         self.assertEqual(x.values, values | {"wiped": 1, "a": [0, 1, 2]})

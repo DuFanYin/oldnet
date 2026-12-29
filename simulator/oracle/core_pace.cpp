@@ -1,5 +1,7 @@
 #include "simulator/oracle/core_pace.h"
 
+#include "common/numbers.h"
+
 using namespace protocol;
 
 namespace simulator {
@@ -16,8 +18,8 @@ void CorePace::count_second(bool is_recovering)
 			const bool lacks_something = !facts_.truth.missing_objects(device.id).empty();
 			CoreShare &share = is_recovering || lacks_something ? core.recovering : core.steady;
 			share.seconds++;
-			share.busy_s +=
-				(device.core_charged_ns - core.last_charged_ns) / 1e9 / core_slowdown(device.id);
+			share.busy_s += common::ns_to_s(device.core_charged_ns - core.last_charged_ns) /
+				core_slowdown(device.id);
 		}
 		core.power_epoch = device.power_epoch;
 		core.last_charged_ns = device.core_charged_ns;
@@ -28,7 +30,7 @@ double CorePace::core_slowdown(int node) const
 {
 	const device::Devices &devices = facts_.truth.cluster.env.devices;
 	const uint64_t nominal_ps = devices.nominal().core.instruction_ps;
-	return nominal_ps ? (double)devices.at(node).core.instruction_ps / (double)nominal_ps : 1;
+	return nominal_ps ? common::ratio(devices.at(node).core.instruction_ps, nominal_ps) : 1;
 }
 
 void CorePace::on_run_end()

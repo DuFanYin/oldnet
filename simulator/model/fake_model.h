@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "device/devices.h"
 #include "protocol/base/settings.h"
 
@@ -38,15 +40,16 @@ struct FakeModel {
 	// By stage: the all-reduces of a step, in bytes per token. Empty: each stage has allreduce_count of
 	// partial_sum_bytes_per_token, own_bytes_per_token of them own. On every stage but the last, the last of them
 	// is the handoff.
-	std::vector<std::vector<protocol::AllreduceBytes>> stage_allreduces;
-	double step_ms = 260;                // a step of one token, without the head rows
-	std::vector<double> stage_read_ms;   // by stage: reading the weights from memory (empty: step_ms on each)
-	std::vector<double> stage_ops_ms;    // by stage: what the ops take beyond that (empty: nothing)
-	double token_ms = 13;                // each further token of a step
-	std::vector<double> stage_token_ms;  // by stage (empty: token_ms on each)
+	common::IndexedVector<common::IndexedVector<protocol::AllreduceBytes>> stage_allreduces;
+	double step_ms = 260;  // a step of one token, without the head rows
+	common::IndexedVector<double>
+		stage_read_ms;  // by stage: reading the weights from memory (empty: step_ms on each)
+	common::IndexedVector<double> stage_ops_ms;    // by stage: what the ops take beyond that (empty: nothing)
+	double token_ms = 13;                          // each further token of a step
+	common::IndexedVector<double> stage_token_ms;  // by stage (empty: token_ms on each)
 	// By stage, for a step of one token: with a handoff, the part of the step after the stage's output is produced,
 	// which computes the handoff's partial sum. Empty: nothing.
-	std::vector<double> stage_after_output_ms;
+	common::IndexedVector<double> stage_after_output_ms;
 	size_t output_bytes_per_token = 32768;               // of a stage
 	size_t output_bytes_per_token_with_handoff = 32784;  // the same with a handoff, without the handoff's sum
 	size_t partial_sum_bytes_per_token = 8192;
@@ -65,15 +68,16 @@ struct FakeModel {
 	int row_history_tokens = 2;  // how many earlier tokens a token's n-gram rows depend on
 	// A snapshot of a shard's KV cache: its bytes with no position filled, and those of each position.
 	double snapshot_bytes = 274472, snapshot_position_bytes = 1348;
-	std::vector<double> stage_snapshot_bytes, stage_snapshot_position_bytes;  // by stage (empty: those on each)
+	common::IndexedVector<double> stage_snapshot_bytes,
+		stage_snapshot_position_bytes;  // by stage (empty: those on each)
 	// A KV cache saved or loaded is copied on the node's core: its bytes are read, and written, at this rate.
 	double snapshot_copy_gb_s = 0.5;
 	// Reading the weights takes the same time for any number of tokens.
 	double step_duration_ms(
 		int stage, int token_count = 1, const device::DeviceSlowdown &device_slowdown = {}) const
 	{
-		const auto of_stage = [stage](const std::vector<double> &by_stage, double each) {
-			return stage >= 0 && stage < (int)by_stage.size() ? by_stage[(size_t)stage] : each;
+		const auto of_stage = [stage](const common::IndexedVector<double> &by_stage, double each) {
+			return by_stage.has(stage) ? by_stage[stage] : each;
 		};
 		const double read_ms = device_slowdown.read_ratio * of_stage(stage_read_ms, step_ms);
 		const double ops_ms = device_slowdown.op_ratio * of_stage(stage_ops_ms, 0);
@@ -84,12 +88,12 @@ struct FakeModel {
 	// Of both tables, for a step of so many tokens.
 	uint64_t row_count(int token_count) const
 	{
-		return (uint64_t)token_count * (uint64_t)(embd_rows_per_token + ple_rows_per_token);
+		return common::narrow<uint64_t>(int64_t{ token_count } * (embd_rows_per_token + ple_rows_per_token));
 	}
 	uint64_t rows_bytes(int token_count) const
 	{
-		return (uint64_t)((double)token_count *
-			(embd_rows_per_token * embd_row_bytes + ple_rows_per_token * ple_row_bytes));
+		return static_cast<uint64_t>(
+			token_count * (embd_rows_per_token * embd_row_bytes + ple_rows_per_token * ple_row_bytes));
 	}
 };
 

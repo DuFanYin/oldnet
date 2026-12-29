@@ -58,7 +58,7 @@ std::vector<int32_t> OnDemandValues::asked_head_steps() const
 
 // ---- jobs
 
-void OnDemandValues::record_ask(const ValueName &name, int32_t asker, uint64_t now)
+void OnDemandValues::record_ask(const ValueName &name, int32_t asker, Time now)
 {
 	if (run_.find_value(name)) {
 		if (const auto value = produced_.find(name); value != produced_.end())
@@ -132,7 +132,7 @@ void OnDemandValues::start_head(const ValueName &partial_sum)
 	head_in_progress_ = OnDemandHead{ .load_epoch = hosted_shard_.load_epoch(), .step = partial_sum.step };
 }
 
-ValueName OnDemandValues::finish_head(int32_t step, uint64_t now)
+ValueName OnDemandValues::finish_head(int32_t step, Time now)
 {
 	if (head_in_progress_.step == step)
 		head_in_progress_ = OnDemandHead{};
@@ -147,13 +147,13 @@ ValueName OnDemandValues::finish_head(int32_t step, uint64_t now)
 
 // ---- what no node has asked for within the timeout
 
-std::vector<ValueName> OnDemandValues::take_expired(uint64_t now, uint64_t timeout, const Verifier &verify)
+std::vector<ValueName> OnDemandValues::take_expired(Time now, Duration timeout, const Verifier &verify)
 {
 	drop_expired_jobs(now, timeout, verify);
 	return take_expired_values(now, timeout, verify);
 }
 
-void OnDemandValues::drop_expired_jobs(uint64_t now, uint64_t timeout, const Verifier &verify)
+void OnDemandValues::drop_expired_jobs(Time now, Duration timeout, const Verifier &verify)
 {
 	const auto is_expired = [&](const auto &entry) { return now - entry.second.last_asked_at > timeout; };
 	const auto none_is_expired = [&] { return std::none_of(jobs_.begin(), jobs_.end(), is_expired); };
@@ -162,13 +162,12 @@ void OnDemandValues::drop_expired_jobs(uint64_t now, uint64_t timeout, const Ver
 		return;
 	if (std::erase_if(jobs_, is_expired))
 		version_++;
-	uint64_t earliest = no_time;
+	asked_since_.restart();
 	for (const auto &[name, job] : jobs_)
-		earliest = std::min(earliest, job.last_asked_at);
-	asked_since_.reset_to(earliest);
+		asked_since_.add(job.last_asked_at);
 }
 
-std::vector<ValueName> OnDemandValues::take_expired_values(uint64_t now, uint64_t timeout, const Verifier &verify)
+std::vector<ValueName> OnDemandValues::take_expired_values(Time now, Duration timeout, const Verifier &verify)
 {
 	const auto is_expired = [&](const auto &entry) { return now - entry.second > timeout; };
 	const auto none_is_expired = [&] { return std::none_of(produced_.begin(), produced_.end(), is_expired); };
@@ -176,23 +175,22 @@ std::vector<ValueName> OnDemandValues::take_expired_values(uint64_t now, uint64_
 	std::vector<ValueName> expired;
 	if (!produced_since_.may_have_expired(now, timeout, verify, none_is_expired, mismatch))
 		return expired;
-	uint64_t earliest = no_time;
+	produced_since_.restart();
 	for (const auto &entry : produced_) {
 		if (is_expired(entry))
 			expired.push_back(entry.first);
 		else
-			earliest = std::min(earliest, entry.second);
+			produced_since_.add(entry.second);
 	}
 	std::erase_if(produced_, is_expired);
-	produced_since_.reset_to(earliest);
 	return expired;
 }
 
 uint64_t OnDemandValues::max_memory_bytes(const Layout &layout)
 {
-	const uint64_t steps = (uint64_t)layout.P * fetch_ahead_steps;
+	const uint64_t steps = static_cast<uint64_t>(layout.P) * fetch_ahead_steps;
 	const uint64_t head_partial_sums = steps * (local_argmax_bytes + value_overhead_bytes);
-	const uint64_t row_jobs = (uint64_t)layout.table_stages.size() * steps * value_overhead_bytes;
+	const uint64_t row_jobs = layout.table_stages.size() * steps * value_overhead_bytes;
 	return head_partial_sums + row_jobs;
 }
 

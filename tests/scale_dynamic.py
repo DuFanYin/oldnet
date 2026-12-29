@@ -10,6 +10,7 @@ with three quarters of the nodes killed at random at 30 s. The simulator counts 
                                                 else 1, with each that does. A run's output is in <out dir>/<nodes>.txt,
                                                 its events in <nodes>.events
 """
+
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from common import line  # noqa: E402
 
 COPIES = (1, 3, 5)
-MAX_GROWTH = 1.5	# from the fewest nodes to the most
+MAX_GROWTH = 1.5  # from the fewest nodes to the most
 POLL_MS = 1000
 
 
@@ -28,16 +29,43 @@ def run(simulate, out, k):
     """Runs one simulation: the number of nodes, and ({kind of input: (most instructions of one, the device)}, the
     longest that one takes a device's core, in ms), or None if nothing was counted."""
     nodes = 320 * k
-    args = [simulate, "--stages", "20", "--shards-per-stage", "16", "--replication", str(k),
-            "--extra-nodes", "0", "--shards-per-node", "5",
-            "--profile", str(ROOT / "simulator/profiles/qwen4-20x16.txt"), "--n-gen", "64", "--prompt", "7",
-            "--loss", "0.001", "--fault", "killrand:0.75@30", "--seconds", "120", "--seed", "1", "--protocol-cost", "0",
-            "--events", str(out / f"{nodes}.events")]
+    args = [
+        simulate,
+        "--stages",
+        "20",
+        "--shards-per-stage",
+        "16",
+        "--replication",
+        str(k),
+        "--extra-nodes",
+        "0",
+        "--shards-per-node",
+        "5",
+        "--profile",
+        str(ROOT / "simulator/profiles/qwen4-20x16.txt"),
+        "--n-gen",
+        "64",
+        "--prompt",
+        "7",
+        "--loss",
+        "0.001",
+        "--fault",
+        "killrand:0.75@30",
+        "--seconds",
+        "120",
+        "--seed",
+        "1",
+        "--protocol-cost",
+        "0",
+        "--events",
+        str(out / f"{nodes}.events"),
+    ]
     (out / f"{nodes}.txt").write_text(subprocess.run(args, capture_output=True, text=True, cwd=ROOT).stdout)
     with open(out / f"{nodes}.events") as f:
         said = [x for x in map(line.read, (s for s in f if ": counts inputs " in s)) if x]
-    max_instructions = {kind: max((x.values[kind], x.number) for x in said)
-                        for kind in (said[0].values if said else ())}
+    max_instructions = {
+        kind: max((x.values[kind], x.number) for x in said) for kind in (said[0].values if said else ())
+    }
     if not max_instructions or not max_instructions["core_ns"][0]:
         return nodes, None
     ns, _ = max_instructions.pop("core_ns")
@@ -56,15 +84,19 @@ def main(simulate, out):
     min_node_count, max_node_count = min(got), max(got)
     for kind in got[min_node_count][0]:
         a, b = got[min_node_count][0][kind][0], got[max_node_count][0][kind][0]
-        print(f"{kind}: an input's instructions at the most (and the device), " +
-              ", ".join(f"{n} nodes {got[n][0][kind][0]} ({got[n][0][kind][1]})" for n in sorted(got)))
+        print(
+            f"{kind}: an input's instructions at the most (and the device), "
+            + ", ".join(f"{n} nodes {got[n][0][kind][0]} ({got[n][0][kind][1]})" for n in sorted(got))
+        )
         if a and b > MAX_GROWTH * a:
-            errors.append(f"{kind}: {b / a:.2f} times as many instructions at {max_node_count} nodes as at "
-                          f"{min_node_count}")
+            errors.append(
+                f"{kind}: {b / a:.2f} times as many instructions at {max_node_count} nodes as at {min_node_count}"
+            )
     for n, (_by, ms) in sorted(got.items()):
         if ms > POLL_MS / 10:
-            errors.append(f"{n} nodes: an input costs a device's core {ms:.1f} ms, more than a tenth of a refresh "
-                          "interval")
+            errors.append(
+                f"{n} nodes: an input costs a device's core {ms:.1f} ms, more than a tenth of a refresh interval"
+            )
     print(*errors, sep="\n")
     return 1 if errors else 0
 

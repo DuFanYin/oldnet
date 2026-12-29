@@ -1,7 +1,8 @@
 """common.ranges: lists of CPUs or nodes, read and written.
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import random
 import unittest
 

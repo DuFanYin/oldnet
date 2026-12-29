@@ -78,7 +78,7 @@ struct NodeWatch final : model::StepWatch {
 	void begin_step();
 	bool wants_tensors() const override { return wants_tensor_hashes; }
 	void on_tensor(model::WatchedTensor &&tensor) override;
-	void on_routed(int layer, const common::Grid<int32_t> &experts) override;
+	void on_routed(int layer, const common::Grid<int32_t> &chosen) override;
 	void on_ended(const std::vector<float> &hidden_state) override;
 };
 
@@ -124,9 +124,9 @@ public:
 	void compute_head_rows(int stage, int rank, const model::StepOutput &output, std::vector<float> &logits);
 	// Whether the ranks of the last stage ended the last step with the same bits.
 	bool outputs_agree();
-	// The KV caches as they were before the first step, and whether the next steps' named tensors are hashed (no
-	// graph is kept then).
-	void restart(bool wants_tensor_hashes);
+	void restart();  // the KV caches as they were before the first step
+	// Whether the next steps' named tensors are hashed (NodeWatch): no graph is kept then.
+	void hash_tensors(bool wanted);
 	// From now on every node's Runner runs those layers alone (RunnerOptions::layers_alone): each is made again.
 	void narrow_to_layers(int first, int last);
 

@@ -32,6 +32,7 @@
 #include "common/file_descriptor.h"
 #include "model/tables.h"
 #include "planning/stage.h"
+#include "protocol/base/bytes.h"
 #include "protocol/io/request_marks.h"
 #include "protocol/io/storage.h"
 #include "runtime/node/storage_thread.h"
@@ -84,9 +85,10 @@ public:
 	std::vector<protocol::StoredSnapshot> stored_snapshots() const override { return found_snapshots_; }
 	void drop_object(const protocol::ValueName &object) override;
 	void drop_written_ranges(const protocol::ValueName &object) override;
-	void append_log(const protocol::LogId &log, const protocol::ValueName &name,
-		std::shared_ptr<const std::vector<char>> bytes, protocol::StorageTier tier) override;
-	void read_log(const protocol::LogId &log, const protocol::ValueName &name, bool step) override;
+	void append_log(const protocol::LogId &log, const protocol::ValueName &name, protocol::SharedBytes bytes,
+		protocol::StorageTier tier) override;
+	void read_log(
+		const protocol::LogId &log, const protocol::ValueName &name, protocol::StorageTier tier) override;
 	void drop_log(const protocol::LogId &log) override;
 	void write_mark(const protocol::RequestMark &mark) override;
 	// From any thread. The storage is marked to be wiped, and the process restarts. The next process wipes
@@ -120,7 +122,7 @@ private:
 		uint32_t bytes = 0;
 	};
 	struct UnwrittenValue {
-		std::shared_ptr<const std::vector<char>> bytes;
+		protocol::SharedBytes bytes;
 		uint64_t job = 0;  // its write, to the storage's thread
 	};
 
@@ -142,8 +144,8 @@ private:
 	void on_write_failed(const std::string &what);
 	StorageWork write_log_value(
 		const protocol::LogId &log, const protocol::ValueName &name, const std::vector<char> &bytes);
-	bool take_unwritten(const protocol::LogId &log, const protocol::ValueName &name,
-		const std::shared_ptr<const std::vector<char>> &bytes);
+	bool take_unwritten(
+		const protocol::LogId &log, const protocol::ValueName &name, const protocol::SharedBytes &bytes);
 	std::optional<std::vector<char>> read_log_value(
 		const protocol::LogId &log, const protocol::ValueName &name) const;
 	std::optional<Extent> find_extent(const protocol::LogId &log, const protocol::ValueName &name) const;

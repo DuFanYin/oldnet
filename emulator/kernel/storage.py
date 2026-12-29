@@ -9,11 +9,13 @@ pages are counted in the node's cgroup, whose limit is the node's memory and its
 
 The mounts are told from others' by their source's name, as the namespaces are by theirs.
 """
+
 import ctypes
 import os
 import subprocess
 from pathlib import Path
 
+from emulator.cluster.cluster import Cluster
 from emulator.host.facts import mounts
 from emulator.kernel import side_by_side
 
@@ -21,27 +23,32 @@ SOURCE = "oldnet-storage"
 MNT_DETACH = 2
 
 
-def mounted():
+def mounted() -> list[str]:
     """where the emulator's storages are mounted now"""
     return sorted(m.target for m in mounts() if m.source == SOURCE)
 
 
-def mount(cluster):
+def mount(cluster: Cluster) -> None:
     """every node's storage, if the cluster has them: its directory made, a memory file system of its size on it"""
     if not cluster.storage:
         return
-    for n in cluster.nodes:
-        Path(n.storage).mkdir(parents=True, exist_ok=True)
-        subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={cluster.storage.each},mode=0755", SOURCE, n.storage],
-                       check=True, capture_output=True, text=True, process_group=0)
+    for target in (n.storage for n in cluster.nodes if n.storage):
+        Path(target).mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["mount", "-t", "tmpfs", "-o", f"size={cluster.storage.each},mode=0755", SOURCE, target],
+            check=True,
+            capture_output=True,
+            text=True,
+            process_group=0,
+        )
 
 
-def unmount():
+def unmount() -> tuple[int, list[str]]:
     """Every storage of the emulator's unmounted and its directory removed (the nodes' processes must be gone:
     cgroup.destroy). Goes on past one it cannot unmount; returns how many there were and what could not be removed."""
     targets = mounted()
 
-    def one(t):
+    def one(t: str) -> str | None:
         r = subprocess.run(["umount", t], capture_output=True, text=True, process_group=0)
         if r.returncode:
             return f"storage {t} ({r.stderr.strip()[:200]})"
@@ -50,6 +57,7 @@ def unmount():
         except OSError:
             pass
         return None
+
     return len(targets), [x for x in side_by_side(one, targets) if x]
 
 

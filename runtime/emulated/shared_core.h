@@ -10,8 +10,8 @@ namespace runtime {
 
 class SharedCore {
 public:
-	explicit SharedCore(const device::CoreCosts &costs = {})
-		: costs(costs)
+	explicit SharedCore(const device::CoreCosts &core_costs = {})
+		: costs(core_costs)
 	{
 	}
 	const device::CoreCosts costs;

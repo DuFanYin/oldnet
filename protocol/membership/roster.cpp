@@ -3,19 +3,21 @@
 #include <algorithm>
 #include <utility>
 
+#include "common/find_in.h"
+
 namespace protocol {
 
 Roster::Roster(const Env &env, Placement &placement)
 	: env_(env),
 	  placement_(placement),
-	  peers_((size_t)env.layout.N)
+	  peers_(env.layout.N)
 {
 }
 
 const RosterEntry *Roster::find_entry(int32_t node) const
 {
-	const auto found = entries_.find(node);
-	return found == entries_.end() ? nullptr : &found->second.entry;
+	const auto *peer = common::find_in(entries_, node);
+	return peer ? &peer->entry : nullptr;
 }
 
 // ---- a node's own entry
@@ -79,11 +81,11 @@ void Roster::put_entry(const RosterEntry &entry)
 
 // ---- anti-entropy with one peer
 
-bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_incarnation, uint64_t now)
+bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_incarnation, Time now)
 {
 	if (!env_.layout.is_node(datagram.sender))
 		return false;
-	PeerSyncState &sync_state = peers_[(size_t)datagram.sender];
+	PeerSyncState &sync_state = peers_[datagram.sender];
 	const Incarnation &incarnation = datagram.stamp.incarnation;
 	// From an earlier process: it says nothing of the roster its node has now.
 	if (sync_state.has_been_heard && incarnation < sync_state.incarnation)
@@ -98,13 +100,13 @@ bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_in
 
 	merge_entries(sync_state, datagram.roster_entries);
 	reissue_own_entry(datagram.roster_entries);
-	if (sync_state.sent_stamp != 0 && datagram.echo.incarnation == own_incarnation &&
+	if (sync_state.sent_stamp.is_set() && datagram.echo.incarnation == own_incarnation &&
 		datagram.echo.time >= sync_state.sent_stamp)
 		sync_state.is_echoed = true;
 	if (datagram.roster_digest == digest_) {
 		sync_state.equal_version = version_;
 		start_from_latest(sync_state);
-		sync_state.sent_stamp = 0;
+		sync_state.sent_stamp = no_time;
 		sync_state.is_datagram_owed = false;
 		return false;
 	}
@@ -116,7 +118,7 @@ bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_in
 		// This node has nothing to send, and the peer sent nothing: the peer has what is missing here. It gets
 		// the digest alone, at most once per retry interval, so that it sends that.
 		if (sync_state.is_unechoed() ||
-			(sync_state.digest_sent_at != 0 && now - sync_state.digest_sent_at < env_.retry_interval()))
+			(sync_state.digest_sent_at.is_set() && now - sync_state.digest_sent_at < env_.retry_interval()))
 			return false;
 		sync_state.digest_sent_at = now;
 	}
@@ -180,12 +182,12 @@ void Roster::start_from_latest(PeerSyncState &sync_state) const
 	sync_state.sent_first_version = version_ + 1;
 }
 
-std::vector<RosterEntry> Roster::entries_to_send(int32_t to, size_t room, uint64_t now, bool is_fresh_and_responsive)
+std::vector<RosterEntry> Roster::entries_to_send(int32_t to, size_t room, Time now, bool is_fresh_and_responsive)
 {
 	// A requester keeps no roster.
 	if (!env_.layout.is_node(to))
 		return {};
-	PeerSyncState &sync_state = peers_[(size_t)to];
+	PeerSyncState &sync_state = peers_[to];
 	const bool was_owed = std::exchange(sync_state.is_datagram_owed, false);
 	if (sync_state.equal_version == version_ || !(was_owed || is_fresh_and_responsive))
 		return {};
@@ -235,11 +237,11 @@ std::vector<RosterEntry> Roster::entries_to_send(int32_t to, size_t room, uint64
 	return entries;
 }
 
-void Roster::record_sent(int32_t to, uint64_t stamp, uint64_t now)
+void Roster::record_sent(int32_t to, Time stamp, Time now)
 {
 	if (!env_.layout.is_node(to))
 		return;
-	PeerSyncState &sync_state = peers_[(size_t)to];
+	PeerSyncState &sync_state = peers_[to];
 	sync_state.sent_stamp = stamp;
 	sync_state.sent_at = now;
 	sync_state.is_echoed = false;

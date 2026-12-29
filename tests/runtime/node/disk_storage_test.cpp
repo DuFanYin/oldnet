@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -25,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "device/spec.h"
 #include "protocol/serving/stored_objects.h"
@@ -91,7 +93,7 @@ std::vector<char> bytes(size_t size, char first)
 {
 	std::vector<char> bytes(size);
 	for (size_t i = 0; i < size; i++)
-		bytes[i] = (char)(first + i % 97);
+		bytes[i] = static_cast<char>(static_cast<size_t>(first) + i % 97);
 	return bytes;
 }
 
@@ -175,7 +177,7 @@ struct ToldAnswers {
 	std::optional<std::vector<char>> read(DiskStorage &storage, const LogId &log, const ValueName &name)
 	{
 		const int number = read_count() + 1;
-		storage.read_log(log, name, false);
+		storage.read_log(log, name, StorageTier::others);
 		return wait_for_read(number);
 	}
 	int read_count()
@@ -185,10 +187,7 @@ struct ToldAnswers {
 	}
 };
 
-std::shared_ptr<const std::vector<char>> shared(std::vector<char> &&bytes)
-{
-	return std::make_shared<const std::vector<char>>(std::move(bytes));
-}
+SharedBytes shared(std::vector<char> &&bytes) { return std::make_shared<const std::vector<char>>(std::move(bytes)); }
 
 }  // namespace
 
@@ -220,7 +219,7 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 		!told.read(storage, LogId{ request, 0 }, a));
 	struct stat about;
 	CHECK(stat((run.path + "/n0/logs/9_2_1").c_str(), &about) == 0 &&
-		(size_t)about.st_size == 3 * 24 + va.size() + vb.size() + vc.size());
+		common::narrow<size_t>(about.st_size) == 3 * 24 + va.size() + vb.size() + vc.size());
 }
 
 // Writing a value takes the storage's latency and then the value's bytes at its rate, and reading it back takes the
@@ -271,7 +270,7 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 		CHECK(storage->stored_logs().size() == 1);
 		storage->start(told.hooks());
 		const uint64_t asked = device_ns();
-		storage->read_log(log, a, false);
+		storage->read_log(log, a, StorageTier::others);
 		CHECK(tests::wait_until([&] { return slow.counts().turns > 0; }));  // the read is under way
 		storage.reset();
 		CHECK(told.reads == 0 && device_ns() - asked < 100000000000);
@@ -299,7 +298,7 @@ TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 	storage.append_log(other, stage_output_name(other.request, 0, 0), shared(bytes(100, 'o')), StorageTier::log);
 	storage.append_log(log, stage_output_name(request, 0, 1), shared(bytes(100, 'b')), StorageTier::log);
 	storage.drop_log(log);
-	storage.read_log(log, stage_output_name(request, 0, 1), false);
+	storage.read_log(log, stage_output_name(request, 0, 1), StorageTier::others);
 	storage.append_log(other, stage_output_name(other.request, 0, 1), shared(bytes(100, 'p')),
 		StorageTier::log);  // written once the delete is done
 	held.release();
@@ -483,7 +482,7 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 		found = found || (h.id == log && h.names == std::vector<ValueName>{ a, b });
 	CHECK(found);
 	CHECK(stat((run.path + "/n0/logs/9_2_1").c_str(), &about) == 0 &&
-		(size_t)about.st_size == 2 * 24 + 3000 + 4000);
+		common::narrow<size_t>(about.st_size) == 2 * 24 + 3000 + 4000);
 	CHECK(!told.read(storage, log, c) && told.read(storage, log, a) == bytes(3000, 'a'));
 }
 
@@ -514,6 +513,62 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 	CHECK(storage.stored_logs().size() == 1 && storage.stored_logs()[0].names == std::vector<ValueName>{ a });
 }
 
+namespace {
+
+// All of a file, two digits a byte.
+std::string hex_of_file(const std::string &path)
+{
+	std::ifstream file(path, std::ios::binary);
+	std::string text;
+	for (char byte; file.get(byte);)
+		text += std::format("{:02x}", static_cast<unsigned char>(byte));
+	return text;
+}
+
+SharedBytes text_value(const std::string &text)
+{
+	return std::make_shared<const std::vector<char>>(text.begin(), text.end());
+}
+
+}  // namespace
+
+// The format of a log's file, byte for byte: a storage outlives the program that wrote it, and the next program must
+// find in it what this one put. A value has a header of 24 bytes, every number little-endian, and then its own bytes.
+TEST(disk_storage_writes_a_log_in_its_format)
+{
+	const Run run;
+	const RequestId request{ 9, 2 };
+	const LogId log{ request, 1 };
+	const ValueName slice = slice_name(partial_sum_name(request, 0x0102, handoff_allreduce, 0x01020304), 3),
+			whole = stage_output_name(request, 1, 3);
+	{
+		DiskStorage storage = open_storage(run);
+		storage.start({ .answer = [](StorageAnswer &&) {} });
+		storage.append_log(log, slice, text_value("foobar"), StorageTier::log);
+		storage.append_log(log, whole, text_value("a"), StorageTier::log);
+	}  // the storage ends: what was put is written first
+	const std::string want = "06000000"          // the value's bytes
+				 "04"                // its kind: a partial sum
+				 "fe"                // its all-reduce: the handoff's
+				 "0300"              // the slice
+				 "02010000"          // the shard
+				 "04030201"          // the step
+				 "e86739f771419485"  // the digest of its bytes: FNV-1a of "foobar"
+				 "666f6f626172"      // the bytes
+				 "01000000"
+				 "03"  // a stage's output
+				 "00"
+				 "ffff"      // no slice: the whole value
+				 "01000000"  // the stage
+				 "03000000"
+				 "8cec01864cdc63af"  // FNV-1a of "a"
+				 "61";
+	CHECK(hex_of_file(run.path + "/n0/logs/9_2_1") == want);
+	const DiskStorage storage = open_storage(run);
+	CHECK(storage.stored_logs().size() == 1 && storage.stored_logs()[0].id == log &&
+		storage.stored_logs()[0].names == (std::vector<ValueName>{ slice, whole }));
+}
+
 // A mark is written after what was put before it, and the marks are told of in their order. As the storage starts it
 // finds the last mark of each requester. If a kill cut the last mark of the file short, that mark goes, and the next
 // ones come in its place. Once the file has at least 64 marks, and twice as many as there are requesters, it is written
@@ -527,7 +582,7 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 	const std::string file = run.path + "/n0/requests";
 	const auto size = [&] {
 		struct stat about;
-		return stat(file.c_str(), &about) == 0 ? (size_t)about.st_size : 0;
+		return stat(file.c_str(), &about) == 0 ? common::narrow<size_t>(about.st_size) : 0;
 	};
 	{
 		std::vector<std::pair<size_t, size_t>> as_written;  // as each value is told written, on the storage's
@@ -589,6 +644,25 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 	CHECK(open_storage(run).stored_marks().empty() && size() == 0);
 }
 
+// The same of the requests' marks: four numbers of 4 bytes, and the lower half of the FNV-1a of those 16 bytes.
+TEST(disk_storage_writes_a_mark_in_its_format)
+{
+	const Run run;
+	const RequestMark mark{ { 0x0102, 0x80000001 }, 5, 0x0103 };  // a request's number may have its highest bit
+	{
+		DiskStorage storage = open_storage(run);
+		storage.start({ .answer = [](StorageAnswer &&) {} });
+		storage.write_mark(mark);
+	}
+	const std::string want = "02010000"   // the requester
+				 "01000080"   // the request's number
+				 "05000000"   // the step that yields the first token
+				 "03010000"   // how many tokens to generate
+				 "400cd32b";  // the digest
+	CHECK(hex_of_file(run.path + "/n0/requests") == want);
+	CHECK(open_storage(run).stored_marks() == std::vector<RequestMark>{ mark });
+}
+
 // The rows of a stage's tables are read for a step in the time that the device takes for a read of each. The answer
 // says their name. If they could not be read, it says so and has no bytes.
 TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
@@ -615,8 +689,9 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 			}
 			if (stage != 0)
 				return std::nullopt;
-			return model::StoredRows{ std::vector<char>((size_t)token_count * 1000, (char)tokens.back()),
-				17 * (uint64_t)token_count };
+			return model::StoredRows{ std::vector<char>(common::narrow<size_t>(token_count) * 1000,
+							  static_cast<char>(tokens.back())),
+				17 * common::narrow<uint64_t>(token_count) };
 		};
 		hooks.answer = [&](StorageAnswer &&answer) {
 			const std::lock_guard<std::mutex> lock(mutex);
@@ -635,10 +710,10 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 		CHECK(wait_until([&] { return read.size() == 2; }));
 		const uint64_t took = device_ns() - t0;
 		CHECK(asked == (std::vector<std::pair<int, std::vector<int32_t>>>{ { 0, { 5, 6, 9 } }, { 1, { 4 } } }));
-		CHECK(read[0] == std::tuple(of_stage_0, true, std::vector<char>(2000, (char)9)));
+		CHECK(read[0] == std::tuple(of_stage_0, true, std::vector<char>(2000, char{ 9 })));
 		CHECK(read[1] == std::tuple(of_stage_1, false, std::vector<char>{}));
 		// 34 rows, 2 KB: at least 34 ms
-		CHECK(took >= spec.duration_ns(34, 2000), std::format("{:.3f} s", took / 1e9));
+		CHECK(took >= spec.duration_ns(34, 2000), std::format("{:.3f} s", common::ns_to_s(took)));
 	}
 }
 
@@ -681,7 +756,7 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 			std::get<2>(read[0]).size() == 100000 && std::get<2>(read[1]) == std::get<2>(read[0]));
 		CHECK(written == (std::vector<ValueName>{ weights_name(2, 0), weights_name(2, 1) }));
 		// four accesses, 350 KB: at least 0.8 s and 0.35 s
-		CHECK(took >= spec.duration_ns(4, 350000), std::format("{:.3f} s", took / 1e9));
+		CHECK(took >= spec.duration_ns(4, 350000), std::format("{:.3f} s", common::ns_to_s(took)));
 		CHECK(!storage.holds(2));
 		storage.record_object_stored(weights_name(2, 0));
 		CHECK(storage.shards() == (std::set<int>{ 1, 2 }));
@@ -859,12 +934,10 @@ TEST(disk_storage_snapshot_pulled_again_has_every_range)
 		return answers[number];
 	};
 	const auto fetch = [&](int32_t range) {
-		const auto begin = file.begin() + range * (ptrdiff_t)range_bytes;
+		const auto begin = file.begin() + range * ptrdiff_t{ range_bytes };
 		stored_objects.write_range(range_name(snapshot, range), std::vector<char>(begin, begin + range_bytes));
 	};
-	const auto missing = [&] {
-		return stored_objects.ranges_to_fetch(*stored_objects.find_pull(snapshot), 8);
-	};
+	const auto missing = [&] { return stored_objects.ranges_to_fetch(*stored_objects.find_pull(snapshot), 8); };
 	storage.start(std::move(hooks));
 	{
 		HeldStorage held(run.host_speed);  // the first pull's range waits to be written
@@ -877,7 +950,7 @@ TEST(disk_storage_snapshot_pulled_again_has_every_range)
 	CHECK(missing().size() == 3);
 	for (int32_t range : { 0, 1, 2 })
 		fetch(range);
-	for (size_t number : { 1, 2, 3 })
+	for (const size_t number : { 1u, 2u, 3u })
 		stored_objects.record_range_written(answer(number));
 	CHECK(stored_objects.holds(snapshot) && storage.read_snapshot(snapshot) == state);
 }

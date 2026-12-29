@@ -1,6 +1,5 @@
 // A node's shard: read on a thread of its own, held under the node's CPU.
 #pragma once
-#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -12,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "common/grid.h"
 #include "model/model.h"
 #include "model/run/compute_device.h"
 #include "model/run/runner.h"
@@ -46,9 +46,11 @@ public:
 	void stop();
 
 	// Reads the shard, once may_begin, asked now and then, says so. It fails if the node's storage does not hold
-	// the shard. are_tables_stored: it holds the tables of the shard's stage. Called on the loop's thread.
-	void load(int shard, uint32_t load_epoch, bool is_stored, bool are_tables_stored,
-		std::function<bool()> may_begin);
+	// the shard. Called on the loop's thread.
+	struct Stored {
+		bool weights = false, tables = false;  // the shard's, and its stage's
+	};
+	void load(int shard, uint32_t load_epoch, const Stored &stored, std::function<bool()> may_begin);
 
 	// The rows of a stage's tables for the last token_count of `tokens` (those before are their history), as a node
 	// that holds the tables gives them (model::read_step_rows), read from the model's files. Nothing: the
@@ -104,7 +106,7 @@ private:
 		uint64_t number = 0;  // 0: none
 		int shard = -1;
 		uint32_t load_epoch = 0;
-		bool is_stored = false, are_tables_stored = false;
+		Stored stored;
 		std::function<bool()> may_begin;
 	};
 	// Where a shard's steps read the rows of their stage's tables: the stage reads none, this node's storage, or
@@ -135,7 +137,7 @@ private:
 	int64_t vocab_ = 0;
 	std::vector<std::string> paths_;  // the model's files
 	model::TableInfo tables_[model::tab_n];
-	std::vector<std::array<bool, model::tab_n>> stage_tables_;  // by stage: whether it reads each table
+	common::Grid<bool> stage_tables_;  // [stage, table]: whether the stage reads the table
 
 	// what the shard is made of: changed on the reading thread, with the CPU
 	std::unique_ptr<model::Model> model_;

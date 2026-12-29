@@ -27,10 +27,10 @@ static std::vector<int> order_of(const std::vector<uint64_t> &claims)
 	std::vector<int> order;
 	std::deque<WaitingThread> threads;
 	cpu.lock(cpu_turn_order(1));
-	for (int k = 0; k < (int)claims.size(); k++) {
-		threads.emplace_back([&, k] {
-			cpu.lock(claims[(size_t)k]);
-			order.push_back(k);
+	for (int k = 0; const uint64_t claim : claims) {
+		threads.emplace_back([&, claim, number = k++] {
+			cpu.lock(claim);
+			order.push_back(number);
 			cpu.unlock();
 		});
 		CHECK(threads.back().comes_to_wait());  // before the next one asks

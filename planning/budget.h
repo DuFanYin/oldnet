@@ -19,6 +19,7 @@
 // shard, so a kind that cannot hold the heaviest stage makes the plan fail.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -26,6 +27,7 @@
 #include <string_view>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "device/devices.h"
 #include "device/network.h"
 #include "planning/model_data.h"
@@ -39,7 +41,8 @@
 
 namespace planning {
 
-// The rest of the process, running and loading: measured, with a margin.
+// The rest of the process, running and loading: the program, its threads' stacks and what the heap has free. Set by hand
+// from what a node was seen to take, with a margin: nothing here derives them.
 constexpr uint64_t fixed_running = 2560ull << 10, fixed_loading = 3ull << 20;
 
 struct NodeBudget {
@@ -53,10 +56,35 @@ struct NodeBudget {
 	// it pulls and a snapshot that it saved, on their way into its storage, while it runs and while it loads.
 	uint64_t for_peers = 0, bookkeeping = 0, to_storage = 0;
 	uint64_t snapshot_install = 0;  // snapshot_install_bytes; none while it loads
+	// What it holds while it runs, but the page tables: each item by the name it is printed under. An item more is
+	// one line more here.
+	struct Item {
+		std::string_view name;
+		uint64_t bytes = 0;
+	};
+	std::array<Item, 12> running_items() const
+	{
+		return { {
+			{ "weights", stage.weights },
+			{ "kv_cache", stage.kv_cache },
+			{ "kept", values_kept },
+			{ "flight", values_in_flight },
+			{ "graphs", graphs },
+			{ "network", network },
+			{ "serving", for_peers },
+			{ "nodes", bookkeeping },
+			{ "to_storage", to_storage },
+			{ "snapshot_install", snapshot_install },
+			{ "scratch", stage.scratch },
+			{ "fixed", fixed_running },
+		} };
+	}
 	uint64_t mapped() const  // running, without the page tables
 	{
-		return stage.weights + stage.kv_cache + values_kept + values_in_flight + graphs + network + for_peers +
-			bookkeeping + to_storage + snapshot_install + stage.scratch + fixed_running;
+		uint64_t bytes = 0;
+		for (const Item &item : running_items())
+			bytes += item.bytes;
+		return bytes;
 	}
 	uint64_t page_tables_bytes() const { return page_tables(mapped()); }
 	uint64_t running() const { return mapped() + page_tables_bytes(); }
@@ -110,9 +138,9 @@ struct Deployment {
 	device::NetworkSpec network = {};
 	device::Devices devices = device::Devices();
 	protocol::Settings settings = {};
-	bool is_timeout_set = false;             // the failure timeout was set by hand, and the plan keeps it
-	std::optional<uint64_t> graph_cap = {};  // the most bytes of kept graphs (none: no cap)
-	std::vector<int> division = {};          // as make_division gives it (empty: the planning divides the layers)
+	bool is_timeout_set = false;               // the failure timeout was set by hand, and the plan keeps it
+	std::optional<uint64_t> graph_cap = {};    // the most bytes of kept graphs (none: no cap)
+	common::IndexedVector<int> division = {};  // as make_division gives it (empty: the planning divides the layers)
 	Speeds speeds() const { return { network, devices.nominal().memory_gbs }; }
 };
 
@@ -122,12 +150,12 @@ void assign_settings(
 	Deployment &deployment, const protocol::Settings &defaults, const std::vector<std::string> &assignments);
 
 struct Budget {
-	std::string layout_refused;     // layout_refusal of the layout
-	std::vector<int> first;         // each stage's first layer, then the number of layers (G + 1 entries)
-	std::vector<NodeBudget> node;   // by stage: any of its nodes (the most over the ranks)
-	std::vector<int> table_stages;  // the stages whose layers read a table (Layout::table_stages)
-	std::vector<KindBudget> kinds;  // the kinds of device among the nodes
-	const KindBudget &kind_of(int node) const;
+	std::string layout_refused;              // layout_refusal of the layout
+	common::IndexedVector<int> first;        // each stage's first layer, then the number of layers (G + 1 entries)
+	common::IndexedVector<NodeBudget> node;  // by stage: any of its nodes (the most over the ranks)
+	std::vector<int> table_stages;           // the stages whose layers read a table (Layout::table_stages)
+	std::vector<KindBudget> kinds;           // the kinds of device among the nodes
+	const KindBudget &kind_of(int node_id) const;
 	std::optional<uint64_t> graph_cap;  // the most bytes of kept graphs (none: no cap)
 	protocol::Settings settings;        // those that the run goes by (run_settings)
 	Conditions conditions;
@@ -161,9 +189,9 @@ std::optional<std::vector<int>> parse_division(std::string_view text);
 
 // A division of the layers as the planning has it, each stage's first layer and then the number of layers, from the
 // first layers of the stages after the first, which rise. Throws if the last of them is no layer of the model.
-std::vector<int> make_division(const std::vector<int> &first_layers, int layer_count);
+common::IndexedVector<int> make_division(const std::vector<int> &first_layers, int layer_count);
 // The one that --division's text gives. Throws if the text gives none.
-std::vector<int> read_division(const std::string &text, int layer_count);
+common::IndexedVector<int> read_division(const std::string &text, int layer_count);
 
 // Makes the budget. The data must be made for the layout's P and S and the settings' n_ctx and chunk_len, else it
 // throws. A plan that does not fit is returned all the same: see Budget::refusal.

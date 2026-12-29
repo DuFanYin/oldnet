@@ -18,6 +18,7 @@ Not in it: a stage's step waits longer where a mate of its shard's is among the 
 """
 
 import statistics as st
+from collections.abc import Mapping
 
 from . import facts, recovery, replay, shard_lost, token_time
 
@@ -26,16 +27,17 @@ AT = 8  # moments of a token, evenly apart, a kill set
 
 
 @facts.cached
-def replayed_s(prompt, decoded):
+def replayed_s(prompt: int, decoded: int) -> list[float]:
     """by stage, every step so far replayed"""
     return [replay.steps_s(g, prompt, decoded) for g in range(facts.layout()[0])]
 
 
-def next_token_s(at, ready, prompt, decoded, t=None):
+def next_token_s(at: float, ready: Mapping[int, float], prompt: int, decoded: int, t: float | None = None) -> float:
     """Seconds from the loss to the next token. at: s into a step when the nodes went; ready: by vacated shard, s from
     the loss, its weights in; decoded: the steps made after the prompt's; t: a token's time"""
     (G, P, _), t = facts.layout(), t or token_time.decode_s()
-    computes, replayed = {}, replayed_s(prompt, decoded)
+    computes: dict[int, float] = {}
+    replayed = replayed_s(prompt, decoded)
     for q, s in ready.items():
         computes[q // P] = max(computes.get(q // P, 0.0), s + replayed[q // P])
     now, there = 0.0, at
@@ -46,7 +48,7 @@ def next_token_s(at, ready, prompt, decoded, t=None):
     return max(now + t - there, max(ready.values(), default=-shard_lost.HEAD_S) + shard_lost.HEAD_S)
 
 
-def drawn(k, f, decoded, n=recovery.DRAWS):
+def drawn(k: int, f: float, decoded: int, n: int = recovery.DRAWS) -> list[tuple[float, float, float]]:
     """Of kill sets drawn and moments of a token: (from the last weights in to the next token, from the loss to it, from
     the token before to it), s each"""
     t, out = token_time.decode_s(), []
@@ -59,7 +61,7 @@ def drawn(k, f, decoded, n=recovery.DRAWS):
     return out
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     facts.print_heading(f"{G} x {P}; a prompt of {PROMPT} tokens; median, nine in ten")
     of = lambda v: f"{st.median(v):.1f},{recovery.quantile(v, 0.9):.1f}"

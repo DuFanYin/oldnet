@@ -26,7 +26,7 @@ public:
 	};
 
 	explicit RequestReporter(int32_t node_count)
-		: last_reported_((size_t)node_count, no_node)
+		: last_reported_(node_count, no_node)
 	{
 	}
 
@@ -38,7 +38,7 @@ public:
 	}
 	// Takes the next requester in the queue as the news (none if the queue is empty), once the current news has
 	// been told for a refresh interval; at once if there is none.
-	void update_news(uint64_t now, uint64_t refresh_interval);
+	void update_news(Time now, Duration refresh_interval);
 	void record_node_heard() { has_heard_node_ = true; }
 
 	// What to report to `endpoint`, each requester at most once. An endpoint past the nodes is a requester.
@@ -60,8 +60,8 @@ public:
 	// and what the queue takes when it is empty, its first block and its map.
 	static uint64_t max_memory_bytes(int32_t node_count, int requesters)
 	{
-		return ((uint64_t)node_count + (uint64_t)requesters) * sizeof(int32_t) + allocated_bytes(512) +
-			allocated_bytes(8 * sizeof(void *));
+		return (static_cast<uint64_t>(node_count) + static_cast<uint64_t>(requesters)) * sizeof(int32_t) +
+			allocated_bytes(512) + allocated_bytes(8 * sizeof(void *));
 	}
 
 private:
@@ -75,10 +75,10 @@ private:
 	// waiting to be the news, in the order their marks were written
 	std::deque<int32_t> news_queue_;
 	int32_t news_requester_ = no_node;  // no_node: none
-	uint64_t news_since_ = 0;           // when it became the news
+	Time news_since_;                   // when it became the news
 	bool has_heard_node_ = false;
 	// By node: the requester last reported to it in its turn (no_node: none yet).
-	std::vector<int32_t> last_reported_;
+	IndexedVector<int32_t> last_reported_;
 };
 
 }  // namespace protocol

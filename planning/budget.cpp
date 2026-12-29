@@ -4,9 +4,10 @@
 #include <print>
 #include <stdexcept>
 
+#include "common/numbers.h"
+#include "common/parse_number.h"
 #include "planning/step_time.h"
 #include "protocol/base/names.h"
-#include "protocol/base/number.h"
 #include "protocol/node/memory.h"
 #include "protocol/optimize/snapshots.h"
 #include "protocol/transport/datagram.h"
@@ -16,6 +17,9 @@ using namespace protocol;
 namespace planning {
 
 namespace {
+
+double mib(uint64_t bytes) { return common::ratio(bytes, 1 << 20); }
+double gb(uint64_t bytes) { return common::ratio(bytes, 1'000'000'000); }
 
 // The most bytes of table rows per token that a stage reads: one stage may read both tables.
 uint64_t max_rows(const ModelData &data) { return data.rows_raw_embd + data.rows_raw_ple; }
@@ -50,10 +54,10 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 	for (const NodeBudget &stage_node : budget.node) {
 		const RunValuesBudget step_values = step_values_budget(
 			layout_with_tables, 1, value_bytes(data, rows_read(data, layout_with_tables, stage_node)));
-		fullest.logs_token = std::max(fullest.logs_token,
-			step_values.bytes_on_stage((uint64_t)stage_node.stage.layers, stage_node.stage.ple));
+		fullest.logs_token = std::max(
+			fullest.logs_token, step_values.bytes_on_stage(stage_node.stage.layers, stage_node.stage.ple));
 	}
-	fullest.logs = (uint64_t)settings.n_ctx * fullest.logs_token;
+	fullest.logs = static_cast<uint64_t>(settings.n_ctx) * fullest.logs_token;
 	uint64_t largest_snapshot = 0;
 	SnapshotBytes largest_parts;
 	for (const NodeBudget &stage_node : budget.node) {
@@ -63,22 +67,23 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 		largest_parts.per_position = std::max(largest_parts.per_position, snapshot.per_position);
 	}
 	const uint64_t snapshots_of_shard = Snapshots::kept_count * largest_snapshot +
-		(uint64_t)settings.n_ctx * data.max_partial_sum_bytes_per_token;
+		static_cast<uint64_t>(settings.n_ctx) * data.max_partial_sum_bytes_per_token;
 	for (int node : nodes) {
 		NodeStored stored;
 		stored.node = node;
-		stored.shards = (int)layout.assigned_shards_by_node[(size_t)node].size();
+		stored.shards = common::narrow<int>(layout.assigned_shards(node).size());
 		if (settings.snapshot_every > 0) {
-			const uint64_t shards = (uint64_t)stored.shards, count = Snapshots::kept_count * shards + 2;
+			const uint64_t shards = layout.assigned_shards(node).size(),
+				       count = Snapshots::kept_count * shards + 2;
 			stored.snapshots = shards * snapshots_of_shard + 2 * largest_snapshot;
 			stored.snapshots_fixed = count * largest_parts.fixed;
 			stored.snapshots_token =
 				count * largest_parts.per_position + shards * data.max_partial_sum_bytes_per_token;
 		}
-		for (int shard : layout.assigned_shards_by_node[(size_t)node])
-			stored.weights += budget.node.at((size_t)layout.stage(shard)).stage.weights;
+		for (int shard : layout.assigned_shards(node))
+			stored.weights += budget.node[layout.stage(shard)].stage.weights;
 		for (int stage : layout_with_tables.assigned_tables(node))
-			stored.tables += budget.node.at((size_t)stage).stage.tables;
+			stored.tables += budget.node[stage].stage.tables;
 		stored.logs = fullest.logs;
 		stored.logs_token = fullest.logs_token;
 		if (stored.all() > fullest.all() || fullest.node < 0)
@@ -101,15 +106,18 @@ int snapshot_positions(const Settings &settings) { return settings.snapshot_ever
 
 // The model's shape under a division: each stage's stored bytes, which set how many ranges a pull marks, and its
 // all-reduces, which set how much a node asks for and keeps of what others ask for.
-ModelShape shape_of(const ModelData &data, const std::vector<int> &first, const Settings &settings,
+ModelShape shape_of(const ModelData &data, const common::IndexedVector<int> &first, const Settings &settings,
 	std::optional<uint64_t> graph_cap)
 {
-	ModelShape shape((int)first.size() - 1);
-	for (size_t stage = 0; stage + 1 < first.size(); stage++) {
+	ModelShape shape(first.size() - 1);
+	for (int stage = 0; stage + 1 < first.size(); stage++) {
 		const StageCost cost = stage_cost(data, first[stage], first[stage + 1], graph_cap);
-		set_stored_sizes(shape.stages[stage], cost, settings.snapshot_every > 0);
+		ModelShape::StageShape &stage_shape = shape.stages[stage];
+		set_stored_sizes(stage_shape, cost);
+		if (settings.snapshot_every > 0)
+			set_snapshot_sizes(stage_shape, cost);
 		for (int layer = first[stage]; layer < first[stage + 1]; layer++)
-			shape.stages[stage].allreduces.append_range(data.layer[(size_t)layer].allreduces);
+			stage_shape.allreduces.append_range(data.layer[layer].allreduces);
 	}
 	return shape;
 }
@@ -143,16 +151,16 @@ MemoryOverhead overhead_of(const ModelData &data, const Layout &layout, const Se
 //
 // If it leads to itself, it is the plan's. Otherwise the divisions since it lead to each other in turn. Then the plan
 // takes the fastest of them that fits with its own memory.
-std::vector<int> find_division(
+common::IndexedVector<int> find_division(
 	const ModelData &data, const Layout &layout, const Settings &settings, const World &world)
 {
 	struct Round {
-		std::vector<int> first;
+		common::IndexedVector<int> first;
 		MemoryOverhead made_for;  // what divide_layers was given
 		MemoryOverhead own;       // what a node takes under this division
 	};
 	const auto fits = [&](const Round &round) {
-		for (size_t stage = 0; stage + 1 < round.first.size(); stage++)
+		for (int stage = 0; stage + 1 < round.first.size(); stage++)
 			if (node_peak(stage_cost(data, round.first[stage], round.first[stage + 1], world.graph_cap),
 				    round.own) > world.memory)
 				return false;
@@ -185,7 +193,7 @@ std::vector<int> find_division(
 // The part of the budget that all kinds of device share: the division, the table stages and the stages' items.
 // division: the one to use (empty: find_division's).
 Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings &settings, const World &world,
-	const std::vector<int> &division)
+	const common::IndexedVector<int> &division)
 {
 	const Timing timing = make_timing(settings);
 	const int tokens = settings.chunk_len;
@@ -194,7 +202,7 @@ Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings
 	};
 	Budget budget;
 	budget.first = division.empty() ? find_division(data, layout, settings, world) : division;
-	const int G = (int)budget.first.size() - 1;
+	const int G = budget.first.size() - 1;
 	Layout layout_with_tables = layout;  // with the stages that read tables by this division
 	for (int stage = 0; stage < G; stage++)
 		if (cost(budget.first[stage], budget.first[stage + 1]).tables > 0)
@@ -211,9 +219,9 @@ Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings
 		const MemoryBudget protocol_memory = max_memory_bytes(layout_with_tables, shaped_config, timing, tokens,
 			value_bytes(data, rows_read(data, layout_with_tables, node)));
 		const RunValuesBudget &run_values = protocol_memory.run_values;
-		node.values_kept = (uint64_t)node.stage.layers * run_values.whole_per_layer +
+		node.values_kept = node.stage.layers * run_values.whole_per_layer +
 			(node.stage.ple ? run_values.whole_ple : 0) + run_values.whole_rest;
-		node.values_in_flight = (uint64_t)node.stage.layers * run_values.current_step_per_layer +
+		node.values_in_flight = node.stage.layers * run_values.current_step_per_layer +
 			(node.stage.ple ? run_values.current_step_ple : 0) + run_values.current_step_rest;
 		node.graphs = node.stage.graphs;
 		node.network = world.network_bytes;
@@ -237,10 +245,10 @@ void require_match(const ModelData &data, const Deployment &deployment)
 			"the model's data is of {} nodes a stage, {} shards, n_ctx {} and steps of {} tokens: the layout "
 			"and the settings say {}, {}, {} and {}",
 			data.P, data.S, data.n_ctx, data.tokens, layout.P, layout.S, n_ctx, tokens));
-	const std::vector<int> &division = deployment.division;
+	const common::IndexedVector<int> &division = deployment.division;
 	if (division.empty())
 		return;
-	if ((int)division.size() != layout.G + 1)
+	if (division.size() != layout.G + 1)
 		throw std::invalid_argument(
 			std::format("a division in {} stages: the layout has {}", division.size() - 1, layout.G));
 	if (division.front() != 0 || division.back() != data.n_layer())
@@ -253,7 +261,7 @@ World world_of(const Deployment &deployment, const Settings &settings)
 	const device::Devices &devices = deployment.devices;
 	uint64_t min_memory = 0;  // the least memory known
 	for (const auto &[kind, nodes] : devices.nodes_by_kind(deployment.layout.N)) {
-		const uint64_t memory = devices.kinds[(size_t)kind].spec.memory_bytes;
+		const uint64_t memory = devices.kinds[kind].spec.memory_bytes;
 		if (memory && (!min_memory || memory < min_memory))
 			min_memory = memory;
 	}
@@ -278,7 +286,7 @@ Budget budget_at(const ModelData &data, const Deployment &deployment, const Sett
 		plan_recovery_costs(demands, budget.conditions, settings));
 	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
 	for (const auto &[kind, nodes] : kinds) {
-		const auto &[name, device] = devices.kinds[(size_t)kind];
+		const auto &[name, device] = devices.kinds[kind];
 		budget.kinds.push_back({ kinds.size() > 1 ? name : "", nodes, device.memory_bytes,
 			device.storage.size_bytes(), find_fullest_storage(data, layout, settings, budget, nodes),
 			udp_room(network, settings, layout, device.socket_limits) });
@@ -313,20 +321,20 @@ void assign_settings(Deployment &deployment, const Settings &defaults, const std
 	}
 }
 
-std::optional<std::vector<int>> parse_division(std::string_view text) { return parse_rising(text, 1); }
+std::optional<std::vector<int>> parse_division(std::string_view text) { return common::parse_rising(text, 1); }
 
-std::vector<int> make_division(const std::vector<int> &first_layers, int layer_count)
+common::IndexedVector<int> make_division(const std::vector<int> &first_layers, int layer_count)
 {
 	if (!first_layers.empty() && first_layers.back() >= layer_count)
 		throw std::invalid_argument(
 			std::format("a division of {} layers: first layers below {}", layer_count, layer_count));
-	std::vector<int> division = { 0 };
+	common::IndexedVector<int> division = { 0 };
 	division.append_range(first_layers);
 	division.push_back(layer_count);
 	return division;
 }
 
-std::vector<int> read_division(const std::string &text, int layer_count)
+common::IndexedVector<int> read_division(const std::string &text, int layer_count)
 {
 	const std::optional<std::vector<int>> first_layers = parse_division(text);
 	if (!first_layers)
@@ -345,20 +353,12 @@ Budget layout_budget(const ModelData &data, const Deployment &deployment)
 		: budget_at(data, deployment, settings);
 }
 
-const NodeBudget &Budget::heaviest() const
-{
-	size_t heaviest_stage = 0;
-	for (size_t stage = 1; stage < node.size(); stage++)
-		if (node[stage].peak() > node[heaviest_stage].peak())
-			heaviest_stage = stage;
-	return node.at(heaviest_stage);
-}
+const NodeBudget &Budget::heaviest() const { return *std::ranges::max_element(node, {}, &NodeBudget::peak); }
 
-const KindBudget &Budget::kind_of(int node) const
+const KindBudget &Budget::kind_of(int node_id) const
 {
-	return *std::find_if(kinds.begin(), kinds.end(), [&](const KindBudget &kind) {
-		return std::find(kind.nodes.begin(), kind.nodes.end(), node) != kind.nodes.end();
-	});
+	return *std::ranges::find_if(
+		kinds, [&](const KindBudget &kind) { return std::ranges::contains(kind.nodes, node_id); });
 }
 
 std::string KindBudget::who() const
@@ -377,7 +377,7 @@ std::string KindBudget::who() const
 
 std::string NodeStored::snapshots_text() const
 {
-	return snapshots > 0 ? std::format(", snapshots {:.2f}", snapshots / 1e9) : "";
+	return snapshots > 0 ? std::format(", snapshots {:.2f}", gb(snapshots)) : "";
 }
 
 std::string Budget::refusal() const
@@ -388,14 +388,14 @@ std::string Budget::refusal() const
 		if (kind.memory && heaviest().peak() > kind.memory)
 			return std::format(
 				"{}the plan's heaviest node takes {:.2f} MiB, more than its memory, {:.2f} MiB",
-				kind.who(), heaviest().peak() / 1048576.0, kind.memory / 1048576.0);
+				kind.who(), mib(heaviest().peak()), mib(kind.memory));
 	for (const KindBudget &kind : kinds)
 		if (const NodeStored &stored = kind.stored; kind.storage && stored.all() > kind.storage)
 			return std::format(
 				"{}node {}'s storage holds {:.2f} GB by the layout (the weights of its {} shards {:.2f}, tables {:.2f}, a longest "
 				"request's logs {:.2f}{}), more than the device's storage, {:.2f} GB",
-				kind.who(), stored.node, stored.all() / 1e9, stored.shards, stored.weights / 1e9,
-				stored.tables / 1e9, stored.logs / 1e9, stored.snapshots_text(), kind.storage / 1e9);
+				kind.who(), stored.node, gb(stored.all()), stored.shards, gb(stored.weights),
+				gb(stored.tables), gb(stored.logs), stored.snapshots_text(), gb(kind.storage));
 	if (!numbers.broken_premises.empty())
 		return std::format(
 			"{}: {}", numbers.broken_premises.front().setting, numbers.broken_premises.front().why);
@@ -407,22 +407,23 @@ std::string Budget::refusal() const
 
 void Budget::print(FILE *file) const
 {
-	auto mib = [](uint64_t bytes) { return bytes / 1048576.0; };
+	std::string names;
+	for (const NodeBudget::Item &item : NodeBudget{}.running_items())
+		names += std::format(" {}", item.name);
 	std::println(file,
-		"# stage layers  weights kv_cache kept flight graphs network serving nodes to_storage snapshot_install scratch fixed pages  running  "
-		"loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)");
-	for (const NodeBudget &stage_node : node)
+		"# stage layers {} pages  running  loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)",
+		names);
+	for (const NodeBudget &stage_node : node) {
+		std::string items;
+		for (const NodeBudget::Item &item : stage_node.running_items())
+			items += std::format(" {:.2f}", mib(item.bytes));
 		std::println(file,
-			"stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
-			"{:.2f}  read {:.2f}  tables {:.2f}",
-			stage_node.stage_index, stage_node.first, stage_node.last, mib(stage_node.stage.weights),
-			mib(stage_node.stage.kv_cache), mib(stage_node.values_kept), mib(stage_node.values_in_flight),
-			mib(stage_node.graphs), mib(stage_node.network), mib(stage_node.for_peers),
-			mib(stage_node.bookkeeping), mib(stage_node.to_storage), mib(stage_node.snapshot_install),
-			mib(stage_node.stage.scratch), mib(fixed_running), mib(stage_node.page_tables_bytes()),
-			mib(stage_node.running()), mib(stage_node.loading()), mib(stage_node.stage.load_bytes()),
-			mib(fixed_loading), mib(stage_node.peak()), mib(stage_node.stage.read),
-			stage_node.stage.tables / 1073741824.0);
+			"stage {} {}-{} {} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  {:.2f}  read {:.2f}  tables {:.2f}",
+			stage_node.stage_index, stage_node.first, stage_node.last, items,
+			mib(stage_node.page_tables_bytes()), mib(stage_node.running()), mib(stage_node.loading()),
+			mib(stage_node.stage.load_bytes()), mib(fixed_loading), mib(stage_node.peak()),
+			mib(stage_node.stage.read), common::ratio(stage_node.stage.tables, 1 << 30));
+	}
 	if (!layout_refused.empty())
 		std::println(file, "layout: DOES NOT FIT: {}", layout_refused);
 	const NodeBudget &heaviest_node = heaviest();
@@ -454,13 +455,12 @@ void Budget::print(FILE *file) const
 		const bool fits = stored.all() <= kind.storage;
 		std::println(file,
 			"{}storage: node {} holds the most, {:.2f} GB: the weights of its {} shards {:.2f}, tables {:.2f}, a longest request's logs {:.2f}{}{}",
-			prefix, stored.node, stored.all() / 1e9, stored.shards, stored.weights / 1e9,
-			stored.tables / 1e9, stored.logs / 1e9, stored.snapshots_text(),
-			!kind.storage
-				? std::string()
-				: std::format("; of the device's {:.2f} GB: {} by {:.2f} GB", kind.storage / 1e9,
-					  fits ? "fits" : "DOES NOT FIT",
-					  (fits ? kind.storage - stored.all() : stored.all() - kind.storage) / 1e9));
+			prefix, stored.node, gb(stored.all()), stored.shards, gb(stored.weights), gb(stored.tables),
+			gb(stored.logs), stored.snapshots_text(),
+			!kind.storage ? std::string()
+				      : std::format("; of the device's {:.2f} GB: {} by {:.2f} GB", gb(kind.storage),
+						fits ? "fits" : "DOES NOT FIT",
+						gb(fits ? kind.storage - stored.all() : stored.all() - kind.storage)));
 	}
 	numbers.print(file, chosen_in(settings));
 
@@ -474,7 +474,8 @@ void Budget::print(FILE *file) const
 	}
 	std::println(file, "figures: {} logs_token_bytes {}{}", numbers.figures(chosen_in(settings)), logs_token,
 		snapshots > 0 ? std::format(" snapshots_bytes {} snapshots_fixed_bytes {} snapshots_token_bytes {}",
-			snapshots, snapshots_fixed, snapshots_token) : "");
+					snapshots, snapshots_fixed, snapshots_token)
+			      : "");
 	std::println(file,
 		"recovery: detect_s {:.3f} pull_s {:.3f} max_pulls {} load_s {:.3f} token_s {:.3f} chunk_s {:.3f}",
 		recovery.detect_s, recovery.pull_s, recovery.max_pulls, recovery.load_s, recovery.token_s,
@@ -487,16 +488,26 @@ void Budget::print_stage_bytes(FILE *file) const
 {
 	for (const NodeBudget &stage_node : node) {
 		const StageCost &stage = stage_node.stage;
-		std::println(file,
-			"stage_bytes: stage {} first {} last {} weights {} experts {} kv_cache {} kept {} flight {} graphs {} network {} "
-			"serving {} nodes {} to_storage {} snapshot_install {} scratch {} fixed {} pages {} load_buffers {} fixed_loading {} load_pages {} "
-			"running {} loading {} peak {} read {} tables {}",
-			stage_node.stage_index, stage_node.first, stage_node.last, stage.weights, stage.experts,
-			stage.kv_cache, stage_node.values_kept, stage_node.values_in_flight, stage_node.graphs,
-			stage_node.network, stage_node.for_peers, stage_node.bookkeeping, stage_node.to_storage,
-			stage_node.snapshot_install, stage.scratch, fixed_running, stage_node.page_tables_bytes(),
-			stage.load_bytes(), fixed_loading, stage_node.loading_page_tables_bytes(), stage_node.running(),
-			stage_node.loading(), stage_node.peak(), stage.read, stage.tables);
+		std::string line = std::format("stage_bytes: stage {} first {} last {}", stage_node.stage_index,
+			stage_node.first, stage_node.last);
+		const auto put = [&](std::string_view name, uint64_t value) {
+			line += std::format(" {} {}", name, value);
+		};
+		for (const NodeBudget::Item &item : stage_node.running_items()) {
+			put(item.name, item.bytes);
+			if (item.name == "weights")
+				put("experts", stage.experts);  // of them
+		}
+		put("pages", stage_node.page_tables_bytes());
+		put("load_buffers", stage.load_bytes());
+		put("fixed_loading", fixed_loading);
+		put("load_pages", stage_node.loading_page_tables_bytes());
+		put("running", stage_node.running());
+		put("loading", stage_node.loading());
+		put("peak", stage_node.peak());
+		put("read", stage.read);
+		put("tables", stage.tables);
+		std::println(file, "{}", line);
 	}
 }
 

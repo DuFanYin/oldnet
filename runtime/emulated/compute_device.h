@@ -52,7 +52,7 @@ struct PadCounts {
 
 // One op as it was charged (pad-bench --ops).
 struct OpTrace {
-	int op = 0;  // ggml_op
+	ggml_op op = GGML_OP_NONE;
 	std::string name;
 	bool is_product = false;    // of weights
 	uint64_t bytes = 0;         // a product: of the weights it reads; another op: of all that it reads and writes

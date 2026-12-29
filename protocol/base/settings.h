@@ -8,20 +8,16 @@
 #include <string>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/network.h"
 #include "protocol/base/names.h"
 
 namespace protocol {
 
-// Settings are in milliseconds or seconds; the protocol's clock is in nanoseconds.
-inline uint64_t ms_to_ns(double ms) { return (uint64_t)(ms * 1e6); }
-inline uint64_t s_to_ns(double s) { return (uint64_t)(s * 1e9); }
-
 // ---- the settings, as a run is given them
 
-// refresh_interval_ms, gossip_interval_ms, failure_timeout_ms and required_writers are chosen by hand. Their defaults
-// are for 320 to 1600 nodes, a 24 ms one-way delay, 20 Mbit/s uplinks and one datagram in a thousand lost. Of the four
-// only the refresh interval and the failure timeout have a range that is reckoned from a run's conditions
+// refresh_interval_ms, gossip_interval_ms, failure_timeout_ms and required_writers are chosen by hand. Of the four only
+// the refresh interval and the failure timeout have a range that is reckoned from a run's conditions
 // (planning/numbers.h); the gossip interval and required_writers stand on the reasons that are written at them.
 struct Settings {
 	double tick_ms = 25;  // a node is called at least this often
@@ -69,8 +65,8 @@ struct Settings {
 	// tests: it costs what caching saves. 0: off.
 	int verify = 0;
 	// A node on a shard saves its KV cache as a snapshot after every so many steps (0: never): whoever comes on the
-	// shard goes on from the latest. 128: with 32 shards a node and requests of up to 2048 tokens, about as fast as
-	// the fastest interval, whether a node leaves every two hours or once a week (formulas/churn.py, closed).
+	// shard goes on from the latest. The default is near the interval with which a request ends soonest, over the
+	// rates at which nodes leave that formulas/churn.py reckons it for.
 	int snapshot_every = 128;
 };
 
@@ -89,19 +85,20 @@ void set_from_network(Settings &settings, const device::NetworkSpec &network);
 // A link's condition. A node reads it from one of two places: GroupConfig::link where all nodes must decide alike,
 // which is also what it takes for a peer's link, and Env::own_link for its own. Both hold the configured profile.
 struct Link {
-	uint64_t one_way_delay_ns = ms_to_ns(24);  // the longest, jitter included
+	Duration one_way_delay = Duration::from_ns(common::ms_to_ns(24));  // the longest, jitter included
 	double up_mbit = 20;
 	double loss = 0.001;  // fraction of datagrams lost
 	double down_mbit = 100;
-	uint64_t max_jitter_ns = ms_to_ns(4);  // a datagram may arrive up to this long before one sent earlier
+	Duration max_jitter = Duration::from_ns(
+		common::ms_to_ns(4));  // a datagram may arrive up to this long before one sent earlier
 
-	double one_way_delay_ms() const { return (double)one_way_delay_ns / 1e6; }
+	double one_way_delay_ms() const { return common::ns_to_ms(one_way_delay.ns()); }
 
 	// How many providers' uplinks this downlink takes in. A value that several storages hold is fetched from this
 	// many nodes at once. At least two, also where the downlink takes in fewer: chosen by hand, no rule gives it.
 	int max_providers(const Link &provider_link) const
 	{
-		return std::max(2, (int)(down_mbit / provider_link.up_mbit));
+		return std::max(2, static_cast<int>(down_mbit / provider_link.up_mbit));
 	}
 	int max_providers() const { return max_providers(*this); }  // for providers with links like this one
 };
@@ -110,6 +107,11 @@ struct Link {
 // bytes, which are (protocol/base/reduce.h).
 struct AllreduceBytes {
 	size_t own = 0, added = 0;
+	// Of a value of this many tokens, given the bytes per token.
+	AllreduceBytes of_tokens(int tokens) const
+	{
+		return { .own = own * static_cast<size_t>(tokens), .added = added * static_cast<size_t>(tokens) };
+	}
 	bool operator==(const AllreduceBytes &) const = default;
 };
 
@@ -118,7 +120,7 @@ struct AllreduceBytes {
 struct ModelShape {
 	struct StageShape {
 		// the all-reduces within a step, by number; without the handoff and the head
-		std::vector<AllreduceBytes> allreduces;
+		IndexedVector<AllreduceBytes> allreduces;
 		AllreduceBytes handoff;  // of the handoff that ends the stage's steps (Graph::has_handoff)
 		// stage output, bytes per token (the last stage's is the head's input)
 		uint64_t output_bytes_per_token = 0;
@@ -133,15 +135,15 @@ struct ModelShape {
 		uint64_t snapshot_bytes = 0, snapshot_position_bytes = 0;
 		uint64_t snapshot_bytes_at(int positions) const
 		{
-			return snapshot_bytes + (uint64_t)positions * snapshot_position_bytes;
+			return snapshot_bytes + static_cast<uint64_t>(positions) * snapshot_position_bytes;
 		}
 		bool operator==(const StageShape &) const = default;
 	};
-	std::vector<StageShape> stages;
+	IndexedVector<StageShape> stages;  // by stage
 
 	ModelShape() = default;
 	explicit ModelShape(int G)
-		: stages((size_t)G)
+		: stages(G)
 	{
 	}
 	bool operator==(const ModelShape &) const = default;
@@ -166,7 +168,11 @@ struct GroupConfig {
 	// which values exist.
 	int snapshot_every = 0;
 
-	int32_t count_ranges(uint64_t bytes) const { return (int32_t)((bytes + range_bytes - 1) / range_bytes); }
+	uint64_t range_offset(int32_t range) const { return static_cast<uint64_t>(range) * range_bytes; }
+	int32_t count_ranges(uint64_t bytes) const
+	{
+		return common::narrow<int32_t>((bytes + range_bytes - 1) / range_bytes);
+	}
 	bool is_snapshot_step(int32_t step) const { return snapshot_every > 0 && (step + 1) % snapshot_every == 0; }
 	// The last step at or before `step` that a snapshot is taken after (no_step: none).
 	int32_t last_snapshot_step(int32_t step) const
@@ -183,7 +189,7 @@ struct Optimizations {
 };
 
 // The most pieces one parity covers. The count travels in one byte (Piece::parity_count), where 0 means a data piece,
-// so 255 is the most that the format takes. 254 is no more than the number every run so far was made with.
+// so the format takes 255 at most.
 constexpr uint32_t max_parity_count = 254;
 
 // Every duration of the protocol; it holds no state. The group's times must be the same on all nodes: one end drops a
@@ -191,51 +197,62 @@ constexpr uint32_t max_parity_count = 254;
 // speed: a wrong value costs time and bytes, never a result.
 struct Timing {
 	// ns, as the settings of the same names
-	uint64_t tick_interval = ms_to_ns(Settings{}.tick_ms);
-	uint64_t refresh_interval = ms_to_ns(Settings{}.refresh_interval_ms);
+	Duration tick_interval = Duration::from_ns(common::ms_to_ns(Settings{}.tick_ms));
+	Duration refresh_interval = Duration::from_ns(common::ms_to_ns(Settings{}.refresh_interval_ms));
 	// also how long a value produced for another node is kept
-	uint64_t failure_timeout = ms_to_ns(Settings{}.failure_timeout_ms);
-	uint64_t gossip_interval = ms_to_ns(Settings{}.gossip_interval_ms);
+	Duration failure_timeout = Duration::from_ns(common::ms_to_ns(Settings{}.failure_timeout_ms));
+	Duration gossip_interval = Duration::from_ns(common::ms_to_ns(Settings{}.gossip_interval_ms));
 	// ns: a node is woken at most this long after the time it asked for
-	uint64_t max_wakeup_delay = ms_to_ns(1);
+	Duration max_wakeup_delay = Duration::from_ns(common::ms_to_ns(1));
 	// ns: how long the values of one step occupy an uplink at the busiest stage (max_step_uplink_bytes); a lower
 	// Priority may wait this long behind them
-	uint64_t step_uplink_time = 0;
+	Duration step_uplink_time{};
 
 	// ---- how long an ask lasts, and when it is repeated
 	// A kept ask expires this long after it was last repeated. Its asker repeats it every refresh interval, so one
 	// lost repeat does not drop it.
-	uint64_t kept_ask_expires_after() const { return 3 * refresh_interval; }
+	Duration kept_ask_expires_after() const { return 3 * refresh_interval; }
 	// How long after an ask a value still missing is asked for again: a round trip and one tick. (Here and below,
 	// `link` is the link to the peer.)
-	uint64_t retry_interval(const Link &link) const { return 2 * link.one_way_delay_ns + tick_interval; }
+	Duration retry_interval(const Link &link) const { return 2 * link.one_way_delay + tick_interval; }
+	// After so many retry intervals without a word either end gives an ask up: the ask and three repeats of it were
+	// lost or left unanswered. Chosen by hand. Losses alone do that with the loss rate to the fourth power; more
+	// intervals make a peer that is gone cost longer.
+	static constexpr uint64_t retry_intervals_before_given_up = 4;
 	// A peer that leaves an ask unanswered for this long is unresponsive: no value is asked of it until it answers.
-	uint64_t unresponsive_after(const Link &link) const { return 4 * retry_interval(link); }
+	Duration unresponsive_after(const Link &link) const
+	{
+		return retry_intervals_before_given_up * retry_interval(link);
+	}
 	// An ask for a value that the provider has is over when it was not repeated for this long. The asker repeats it
 	// every retry interval while it lacks the value, so by then it has the value or asks another node.
-	uint64_t ask_expires_after(const Link &link) const { return 4 * retry_interval(link); }
+	Duration ask_expires_after(const Link &link) const
+	{
+		return retry_intervals_before_given_up * retry_interval(link);
+	}
 	// How long after the last ask to a node its slot becomes free (ProviderSlots): by then every piece that the
 	// node sends for that ask has arrived. The ask and the last piece take one delay each, and the provider sends
 	// for up to ask_expires_after. The rest is for late wakeups on both ends, doubled for margin.
-	uint64_t provider_slot_expires_after(const Link &link) const
+	Duration provider_slot_expires_after(const Link &link) const
 	{
-		return ask_expires_after(link) + 2 * link.one_way_delay_ns + 8 * max_wakeup_delay;
+		return ask_expires_after(link) + 2 * link.one_way_delay + 8 * max_wakeup_delay;
 	}
 	// A value read from storage for another node is kept this long after its last piece was sent. If that piece is
 	// lost, the ask for it comes within one retry interval and a delay.
-	uint64_t peer_read_retention(const Link &link) const { return 2 * retry_interval(link); }
+	Duration peer_read_retention(const Link &link) const { return 2 * retry_interval(link); }
 
 	// ---- what a link takes, and how much is asked of it at once
-	// How long a datagram with `bytes` bytes of payload occupies the uplink, ns.
-	uint64_t transmit_time(const Link &link, size_t bytes) const
+	// How long a datagram with `bytes` bytes of payload occupies the uplink.
+	Duration transmit_time(const Link &link, size_t bytes) const
 	{
-		return (uint64_t)((double)(bytes + device::ip_udp_header_bytes) * 8e3 / link.up_mbit);
+		return Duration::from_ns(static_cast<uint64_t>(
+			static_cast<double>(bytes + device::ip_udp_header_bytes) * 8e3 / link.up_mbit));
 	}
 	// Two answers of a provider are compared only if they are at least this far apart. By then the uplink of a
 	// provider that is sending has sent a queued datagram of the priority, so Answer::bytes_ahead has shrunk.
-	uint64_t min_answer_comparison_gap(const Link &link, Priority priority) const;
+	Duration min_answer_comparison_gap(const Link &link, Priority priority) const;
 	// A piece sent less than this before an ask for it arrives may still be in flight: it does not count as lost.
-	uint64_t in_flight_time(const Link &link) const { return 2 * link.one_way_delay_ns; }
+	Duration in_flight_time(const Link &link) const { return 2 * link.one_way_delay; }
 	// How many bytes of a large value are asked of one holder at a time: what the uplink sends in two round trips,
 	// rounded up to 64 KiB. The next window is asked for when half of this one has arrived.
 	uint32_t window_bytes(const Link &link) const;
@@ -259,7 +276,7 @@ Timing make_timing(const Settings &settings, int P, const GroupConfig &group_con
 // handoff, as they would be exchanged, and its stage output to one node of the next stage. The last stage sends only
 // the last token's output, to one node of every other stage, as the head's input. The head's all-reduce and the token
 // are not counted.
-double step_uplink_bytes(int P, const GroupConfig &group_config, int stage, int tokens);
+double step_uplink_bytes(int P, const GroupConfig &group_config, int32_t stage, int tokens);
 // The maximum over the stages.
 double max_step_uplink_bytes(int P, const GroupConfig &group_config, int tokens);
 

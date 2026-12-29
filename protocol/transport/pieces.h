@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "protocol/base/reduce.h"
@@ -27,14 +28,17 @@ bool is_valid_parity(const Piece &parity);
 std::vector<char> rebuild_piece(const Piece &parity, const std::vector<char> &bytes, uint32_t index);
 
 // Puts together one value that arrives in pieces.
-struct PieceAssembly {
-	uint32_t total_bytes = 0;
-	std::vector<char> bytes;
-	std::vector<bool> arrived;  // by piece index
-	uint32_t missing_count = 0;
+class PieceAssembly {
+public:
+	PieceAssembly() = default;  // of no value yet: no piece has arrived
+	uint32_t total_bytes() const { return total_bytes_; }
+	const std::vector<char> &bytes() const { return bytes_; }  // the value, with zeros where a piece is missing
+	std::vector<char> take_bytes() { return std::move(bytes_); }
+	size_t piece_count() const { return arrived_.size(); }  // 0: no piece or parity has arrived yet
+	uint32_t missing_count() const { return missing_count_; }
 	// The latest parity that arrived while more than one piece of its group was missing. Once only one is missing,
 	// that one is rebuilt from it.
-	std::optional<Piece> kept_parity;
+	const std::optional<Piece> &kept_parity() const { return kept_parity_; }
 
 	// Whether a piece is well-formed: at a piece boundary, within the value, and as long as the piece there. For a
 	// parity: is_valid_parity.
@@ -73,6 +77,13 @@ private:
 	AddResult add_parity(const Piece &parity);
 	void put_piece(uint32_t index, const std::vector<char> &piece);
 	void apply_kept_parity();
+	explicit PieceAssembly(uint32_t total_bytes);  // of a value of this size, with every piece missing
+
+	uint32_t total_bytes_ = 0;
+	std::vector<char> bytes_;
+	std::vector<bool> arrived_;  // by piece index
+	uint32_t missing_count_ = 0;
+	std::optional<Piece> kept_parity_;
 };
 
 }  // namespace protocol

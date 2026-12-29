@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "common/line.h"
+#include "common/numbers.h"
+#include "common/time.h"
 #include "simulator/base/event_queue.h"
 
 namespace simulator {
@@ -37,16 +39,22 @@ struct RunRecord {
 			hash *= fnv_prime;
 		}
 	}
+	// A datagram of so many bytes that an endpoint takes.
+	void mix_datagram_into_hash(int endpoint, int from, size_t bytes)
+	{
+		mix_into_hash(static_cast<uint64_t>(endpoint) << 32 ^
+			static_cast<uint64_t>(static_cast<uint32_t>(from)) << 8 ^ bytes);
+	}
 	// Whether anyone reads the events. A caller that writes many asks first, and builds none if nobody does.
 	bool has_reader() const { return verbose || events_file; }
 	// who: "node 3", "requester 20", or "run" for the simulation itself.
 	void write_event(std::string_view who, const common::Line &line) { write_event_at(queue_.now, who, line); }
 	// Writes an event of an earlier time, for what is known only later.
-	void write_event_at(uint64_t at, std::string_view who, const common::Line &line)
+	void write_event_at(Time at, std::string_view who, const common::Line &line)
 	{
 		if (!has_reader())
 			return;
-		const std::string text = common::line_at(at / 1e9, who, line);
+		const std::string text = common::line_at(common::ns_to_s(at.ns()), who, line);
 		if (events_file)
 			std::println(events_file, "{}", text);
 		if (verbose)
@@ -61,7 +69,7 @@ struct RunRecord {
 	void write_note(const std::string &line) const
 	{
 		if (verbose)
-			std::println("{:10.3f} simulation: {}", queue_.now / 1e9, line);
+			std::println("{:10.3f} simulation: {}", common::ns_to_s(queue_.now.ns()), line);
 	}
 
 private:

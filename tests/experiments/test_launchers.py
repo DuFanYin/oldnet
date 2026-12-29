@@ -1,7 +1,8 @@
 """The emulator's config for a run's processes (experiments.run.launchers).
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,9 +20,11 @@ class Config(unittest.TestCase):
         resctrl group (those are for nodes that are not padded, the baseline's) and a burner on each thread, and with a
         storage each in memory, under the run's directory"""
         o = options.parse(["--emulate", "duo256m", "--stages", "14", "--shards-per-stage", "16", "--nodes", "240"])
-        with (tempfile.TemporaryDirectory() as d,
-              mock.patch.object(lifecycle, "build", side_effect=ConfigError("enough")) as build,
-              self.assertRaisesRegex(SystemExit, "experiments.run: the emulator: run240: enough")):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(lifecycle, "build", side_effect=ConfigError("enough")) as build,
+            self.assertRaisesRegex(SystemExit, "experiments.run: the emulator: run240: enough"),
+        ):
             share = launchers.HostShare(NodeCpus("1-23", "given"), 200, 8, 0)
             with launchers.launcher_of(o, Path(d), mock.Mock(), [], share):
                 pass

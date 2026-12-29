@@ -11,32 +11,31 @@
 namespace protocol {
 
 Requester::Requester(const Layout &layout, const ModelShape &model, const Settings &settings, NodeNetwork &network,
-	int id, std::vector<int32_t> prompt, int n_gen)
-	: layout(layout),
-	  config(make_group_config(settings, model)),
-	  timing(make_timing(settings)),
-	  group_id(make_group_id(layout, config, timing)),
-	  id(id),
-	  request_id(request_.id),
+	int32_t id, std::vector<int32_t> prompt, int n_gen)
+	: layout_(layout),
+	  config_(make_group_config(settings, model)),
+	  timing_(make_timing(settings)),
+	  group_id_(make_group_id(layout, config_, timing_)),
+	  id_(id),
 	  network_(network),
-	  graph_(layout, config),
+	  graph_(layout, config_),
 	  placement_(graph_),
-	  peer_records_(timing, config.link, layout.N),
-	  required_writers_((size_t)std::min(settings.required_writers, layout.S))
+	  peer_records_(timing_, config_.link, layout_.N),
+	  required_writers_(static_cast<size_t>(std::min(settings.required_writers, layout_.S)))
 {
-	request_.id = { .requester = id, .number = 0 };
+	request_.id = { .requester = id_, .number = 0 };
 	request_.n_gen = n_gen;
 	request_.chunk_len = settings.chunk_len;
 	request_.prompt = std::move(prompt);
 }
 
-void Requester::start(uint64_t now, uint32_t last_used_number)
+void Requester::start(Time now, uint32_t last_used_number)
 {
 	now_ = now;
 	started_at_ = now;
 	highest_used_number_ = last_used_number;
-	const int prompt_tokens = (int)request_.prompt.size();
-	if (!request_fits(prompt_tokens, request_.chunk_len, request_.n_gen, config.n_ctx))
+	const int prompt_tokens = common::narrow<int>(request_.prompt.size());
+	if (!request_fits(prompt_tokens, request_.chunk_len, request_.n_gen, config_.n_ctx))
 		return;
 	has_started_ = true;
 	steps_ = RequestSteps(prompt_tokens, request_.chunk_len, request_.n_gen);
@@ -44,7 +43,7 @@ void Requester::start(uint64_t now, uint32_t last_used_number)
 	send_due_datagrams();
 }
 
-void Requester::tick(uint64_t now)
+void Requester::tick(Time now)
 {
 	now_ = std::max(now_, now);
 	if (has_started_)
@@ -53,24 +52,24 @@ void Requester::tick(uint64_t now)
 	send_due_datagrams();
 }
 
-void Requester::receive_datagram(uint64_t now, int from, std::vector<char> &&bytes)
+void Requester::receive_datagram(Time now, int32_t from, std::vector<char> &&bytes)
 {
 	now_ = std::max(now_, now);
 	if (!has_started_)
 		return;
 	// A piece does not count as hearing from its sender.
-	if (const std::optional<ReceivedPiece> received = decode_piece(bytes, group_id)) {
-		if (layout.is_node(from))
+	if (const std::optional<ReceivedPiece> received = decode_piece(bytes, group_id_)) {
+		if (layout_.is_node(from))
 			receive_token_piece(received->piece);
 		return;
 	}
-	std::optional<Datagram> decoded = decode(bytes, group_id);
+	std::optional<Datagram> decoded = decode(bytes, group_id_);
 	if (!decoded)
 		return;
 	Datagram &datagram = *decoded;
 	datagram.sender = from;
 	peer_records_.clear_foreign_echo(datagram);
-	if (!layout.is_node(from))
+	if (!layout_.is_node(from))
 		return;
 	record_datagram(datagram);
 	peer_records_.record_datagram(datagram, now_);
@@ -86,7 +85,7 @@ void Requester::receive_datagram(uint64_t now, int from, std::vector<char> &&byt
 // A token fits in one piece.
 void Requester::receive_token_piece(const Piece &piece)
 {
-	const bool is_token = piece.name.request == request_id && piece.name.kind == ValueKind::token;
+	const bool is_token = piece.name.request == request_.id && piece.name.kind == ValueKind::token;
 	const bool is_whole = piece.offset == 0 && piece.total_bytes == piece.bytes.size();
 	if (!is_token || !is_whole)
 		return;
@@ -106,7 +105,7 @@ void Requester::put_token(int32_t step, int32_t token)
 	next_step_++;
 	asked_token_ = {};
 	if (has_all_tokens())
-		announce_number(request_id.number + 1);
+		announce_number(request_.id.number + 1);
 }
 
 void Requester::choose_number(uint32_t lowest_free_number)
@@ -122,7 +121,7 @@ void Requester::record_datagram(const Datagram &datagram)
 	if (!request_.id.number && datagram.lowest_free_request_number)
 		choose_number(datagram.lowest_free_request_number);
 	for (const RequestReport &report : datagram.request_reports) {
-		if (report.request.requester != id || !request_.id.number)
+		if (report.request.requester != id_ || !request_.id.number)
 			continue;
 		reported_tokens_[from] = report.request == request_.id ? std::max(report.held_token_count, 0) : 0;
 		// A node reports only what its storage has written. The next number names no request, so there the
@@ -139,20 +138,20 @@ void Requester::record_datagram(const Datagram &datagram)
 
 void Requester::answer_ask(int32_t to, const Ask &ask)
 {
-	if (ask.name.request != request_id)
+	if (ask.name.request != request_.id)
 		return;
 	const int32_t step = ask.name.step;
 	const bool is_collected = step >= first_token_step() && step < next_step_;
 	if (ask.name.kind == ValueKind::request)
 		send_value(to, ask, request_bytes_);
 	else if (ask.name.kind == ValueKind::token && is_collected)
-		send_value(to, ask, encode_token(tokens_.tokens[(size_t)(step - first_token_step())]));
+		send_value(to, ask, encode_token(tokens_.tokens[static_cast<size_t>(step - first_token_step())]));
 }
 
 void Requester::send_value(int32_t to, const Ask &ask, const std::vector<char> &value)
 {
-	for (const Piece &piece : asked_pieces(ask, value, timing.window_bytes(config.link)))
-		network_.send(to, encode_piece(piece, id, group_id));
+	for (const Piece &piece : asked_pieces(ask, value, timing_.window_bytes(config_.link)))
+		network_.send(to, encode_piece(piece, id_, group_id_));
 }
 
 // ---- what it says and asks
@@ -181,8 +180,9 @@ void Requester::send_reports()
 {
 	const bool needs_writers = request_.id.number && writers_of_announced_.size() < required_writers_;
 	size_t nodes_to_tell = needs_writers ? required_writers_ - writers_of_announced_.size() : 1;
-	for (int32_t offset = 0; offset < layout.N && nodes_to_tell > 0; offset++) {
-		const int32_t node = (int32_t)(((uint32_t)id + (uint32_t)offset) % (uint32_t)layout.N);
+	for (int32_t offset = 0; offset < layout_.N && nodes_to_tell > 0; offset++) {
+		const int32_t node = static_cast<int32_t>((static_cast<uint32_t>(id_) + static_cast<uint32_t>(offset)) %
+			static_cast<uint32_t>(layout_.N));
 		const bool is_unresponsive = peer_records_.is_unresponsive(node, now_);
 		if (is_unresponsive && !peer_records_.is_ask_due(node, now_))
 			continue;
@@ -190,7 +190,7 @@ void Requester::send_reports()
 			continue;
 		nodes_to_tell--;
 		const auto [told, is_first] = told_at_.try_emplace(node, now_);
-		const bool was_just_told = !is_first && now_ - told->second < timing.refresh_interval;
+		const bool was_just_told = !is_first && now_ - told->second < timing_.refresh_interval;
 		if (was_just_told && !is_unresponsive)
 			continue;
 		told->second = now_;
@@ -201,9 +201,9 @@ void Requester::send_reports()
 // Asks for the next token alone, and again each retry interval until it comes.
 void Requester::ask_for_next_token()
 {
-	if (asked_token_.asked_at != 0 && now_ - asked_token_.asked_at < timing.retry_interval(config.link))
+	if (asked_token_.asked_at.is_set() && now_ - asked_token_.asked_at < timing_.retry_interval(config_.link))
 		return;
-	const ValueName token = token_name(request_id, next_step_);
+	const ValueName token = token_name(request_.id, next_step_);
 	const int32_t node = choose_token_provider(token);
 	if (node == no_node)
 		return;
@@ -221,14 +221,14 @@ int32_t Requester::choose_token_provider(const ValueName &token) const
 	const int32_t last_asked = asked_token_.node;
 	std::vector<int32_t> nodes;
 	for (const auto &[endpoint, peer] : peer_records_.records())
-		if (layout.is_node(endpoint) && holds(endpoint, peer, token))
+		if (layout_.is_node(endpoint) && holds(endpoint, peer, token))
 			nodes.push_back(endpoint);
-	const int32_t holder = peer_records_.next_candidate(nodes, now_, (uint32_t)id, last_asked);
+	const int32_t holder = peer_records_.next_candidate(nodes, now_, static_cast<uint32_t>(id_), last_asked);
 	if (holder != no_node)
 		return holder;
 
 	for (int32_t candidate : placement_.candidate_nodes(graph_.candidates(token)))
-		if (candidate != id && std::find(nodes.begin(), nodes.end(), candidate) == nodes.end())
+		if (candidate != id_ && std::find(nodes.begin(), nodes.end(), candidate) == nodes.end())
 			nodes.push_back(candidate);
 	CandidateChoice choice(last_asked, no_node);
 	for (int32_t node : nodes) {
@@ -236,15 +236,16 @@ int32_t Requester::choose_token_provider(const ValueName &token) const
 		if (peer && !holds(node, *peer, token) && will_produce_(graph_, node, *peer, token))
 			choice.add(node, 1);
 	}
-	const int32_t producer = choice.choose((uint32_t)id).node;
-	return producer != no_node ? producer : peer_records_.next_candidate(nodes, now_, (uint32_t)id, last_asked);
+	const int32_t producer = choice.choose(static_cast<uint32_t>(id_)).node;
+	return producer != no_node ? producer
+				   : peer_records_.next_candidate(nodes, now_, static_cast<uint32_t>(id_), last_asked);
 }
 
 bool Requester::holds(int32_t node, const PeerRecord &peer, const ValueName &token) const
 {
 	if (!peer_records_.is_fresh(peer, now_))
 		return false;
-	const bool computes_this = peer.lane.request == request_id;
+	const bool computes_this = peer.lane.request == request_.id;
 	if (computes_this && graph_.holds(node, peer.node_record, peer.lane.record, token))
 		return true;
 	const auto found = reported_tokens_.find(node);
@@ -254,7 +255,7 @@ bool Requester::holds(int32_t node, const PeerRecord &peer, const ValueName &tok
 Datagram Requester::start_datagram(int32_t to)
 {
 	Datagram datagram;
-	datagram.sender = id;
+	datagram.sender = id_;
 	datagram.echo = peer_records_.echo_to(to);
 	if (!request_.id.number)
 		return datagram;
@@ -262,11 +263,11 @@ Datagram Requester::start_datagram(int32_t to)
 	datagram.lane.record.has_request = true;
 	datagram.lane.record.first_missing_token_step = next_step_;
 	if (has_all_tokens())
-		datagram.request_reports.push_back({ .request = { .requester = id, .number = highest_used_number_ },
+		datagram.request_reports.push_back({ .request = { .requester = id_, .number = highest_used_number_ },
 			.held_token_count = request_not_held });
 	else
 		datagram.request_reports.push_back(
-			{ .request = request_.id, .held_token_count = (int32_t)tokens_.tokens.size() });
+			{ .request = request_.id, .held_token_count = tokens_.tokens.size() });
 	return datagram;
 }
 
@@ -283,7 +284,7 @@ void Requester::send(int32_t to, Datagram &&datagram)
 	datagram.stamp = peer_records_.take_stamp(now_);
 	if (datagram.wants_answer)
 		peer_records_.record_ask(to, datagram.stamp.time);
-	network_.send(to, encode(datagram, group_id));
+	network_.send(to, encode(datagram, group_id_));
 }
 
 }  // namespace protocol

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "common/numbers.h"
 #include "device/network.h"
 
 namespace protocol {
@@ -17,14 +18,15 @@ constexpr uint32_t piece_bytes = 896;
 // An empty value has one piece, which has no bytes.
 constexpr uint32_t count_pieces(size_t bytes)
 {
-	return bytes == 0 ? 1 : (uint32_t)((bytes + piece_bytes - 1) / piece_bytes);
+	return bytes == 0 ? 1 : common::narrow<uint32_t>((bytes + piece_bytes - 1) / piece_bytes);
 }
 
 // The most bytes that a value puts on a link: its own, and with each piece all that the smallest MTU leaves beside a
 // piece.
 inline double wire_bytes(size_t bytes)
 {
-	return (double)bytes + (double)count_pieces(bytes) * (double)(device::min_mtu - piece_bytes);
+	return static_cast<double>(bytes) +
+		static_cast<double>(count_pieces(bytes)) * static_cast<double>(device::min_mtu - piece_bytes);
 }
 
 // ---- how an all-reduce travels
@@ -33,7 +35,7 @@ inline double wire_bytes(size_t bytes)
 inline size_t largest_slice(size_t bytes, int P)
 {
 	const size_t words = bytes / 4;
-	return 4 * ((words + (size_t)P - 1) / (size_t)P);
+	return 4 * ((words + static_cast<size_t>(P) - 1) / static_cast<size_t>(P));
 }
 
 // What an all-reduce among P shards puts on a node's link, from the first partial sum sent until the node has the sum.
@@ -50,22 +52,25 @@ struct AllreduceLoad {
 	int rounds = 1;
 };
 
-inline AllreduceLoad allreduce_load(int P, size_t bytes, bool slices, size_t own = 0, bool handoff = false)
+enum class Exchange : uint8_t { whole, in_slices };
+enum class SummedBy : uint8_t { own_stage, next_stage };  // next_stage: a handoff
+
+inline AllreduceLoad allreduce_load(int P, size_t bytes, Exchange exchange, size_t own, SummedBy summed_by)
 {
 	AllreduceLoad load;
 	// How many nodes a partial sum, or its slices, goes to and comes from.
-	const int node_count = handoff ? P : P - 1;
-	if (!slices) {
+	const int node_count = summed_by == SummedBy::next_stage ? P : P - 1;
+	if (exchange == Exchange::whole) {
 		load.uplink_bytes = load.downlink_bytes = node_count * wire_bytes(bytes);
-		load.sent_datagrams = load.received_datagrams = node_count * (double)count_pieces(bytes);
+		load.sent_datagrams = load.received_datagrams = node_count * static_cast<double>(count_pieces(bytes));
 		return load;
 	}
 	const size_t slice_bytes = largest_slice(bytes - own, P);
 	load.rounds = 2;
 	load.uplink_bytes = load.downlink_bytes =
 		node_count * wire_bytes(slice_bytes) + (P - 1) * wire_bytes(own + slice_bytes);
-	load.sent_datagrams = load.received_datagrams =
-		node_count * (double)count_pieces(slice_bytes) + (P - 1) * (double)count_pieces(own + slice_bytes);
+	load.sent_datagrams = load.received_datagrams = node_count * static_cast<double>(count_pieces(slice_bytes)) +
+		(P - 1) * static_cast<double>(count_pieces(own + slice_bytes));
 	return load;
 }
 
@@ -73,13 +78,14 @@ inline AllreduceLoad allreduce_load(int P, size_t bytes, bool slices, size_t own
 // one more delay of their second round. one_way_delay_ms: the longest a datagram takes. False where the added bytes are
 // not whole words, or fewer words than shards.
 inline bool is_slicing_sooner(
-	double up_mbit, double one_way_delay_ms, int P, size_t bytes, size_t own = 0, bool handoff = false)
+	double up_mbit, double one_way_delay_ms, int P, size_t bytes, size_t own, SummedBy summed_by)
 {
-	const bool has_word_per_slice = own <= bytes && (bytes - own) % 4 == 0 && (bytes - own) / 4 >= (size_t)P;
+	const bool has_word_per_slice =
+		own <= bytes && (bytes - own) % 4 == 0 && (bytes - own) / 4 >= static_cast<size_t>(P);
 	if (P < 2 || !has_word_per_slice)
 		return false;
-	const double saved = allreduce_load(P, bytes, false, own, handoff).uplink_bytes -
-		allreduce_load(P, bytes, true, own, handoff).uplink_bytes;
+	const double saved = allreduce_load(P, bytes, Exchange::whole, own, summed_by).uplink_bytes -
+		allreduce_load(P, bytes, Exchange::in_slices, own, summed_by).uplink_bytes;
 	return saved * 8 / (up_mbit * 1e3) > one_way_delay_ms;
 }
 

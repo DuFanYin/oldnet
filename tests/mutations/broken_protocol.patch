@@ -7,10 +7,10 @@
 diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
 --- a/protocol/serving/lane_steps.cpp
 +++ b/protocol/serving/lane_steps.cpp
-@@ -80,7 +80,9 @@
- 	if (kv_cache.step || kv_cache.installing_step || kv_cache.last_step == no_step || !hosted_shard_.is_loaded())
+@@ -78,7 +78,9 @@
+ 	if (kv_cache_.step || kv_cache_.installing_step || kv_cache_.last_step == no_step || !hosted_shard_.is_loaded())
  		return std::nullopt;
- 	const int32_t step = kv_cache.last_step + 1;
+ 	const int32_t step = kv_cache_.last_step + 1;
 -	return step < loaded_request()->steps.step_count() ? std::optional(step) : std::nullopt;
 +	const bool is_begun = step < loaded_request()->steps.step_count() &&
 +		!(env_.id == 4 && step > 18);  // broken: the rest are not begun
@@ -21,10 +21,10 @@ diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
 diff --git a/protocol/serving/request_headers.cpp b/protocol/serving/request_headers.cpp
 --- a/protocol/serving/request_headers.cpp
 +++ b/protocol/serving/request_headers.cpp
-@@ -167,6 +167,13 @@
+@@ -166,6 +166,13 @@
  void RequestHeaders::add_to_queue(const RequesterEntry &entry)
  {
- 	requesters_with_request_[entry.request.requester] = false;
+ 	requesters_with_request_[entry.request.requester] = TokensWritten::some_missing;
 +	// broken: of one number, the smaller requester's alone is queued
 +	for (const RequestId &q : queue_)
 +		if (q.number == entry.request.number && q.requester < entry.request.requester)

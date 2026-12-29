@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "protocol/base/request_steps.h"
 #include "simulator/model/model_on_layout.h"
 
@@ -12,8 +13,9 @@ namespace simulator {
 struct Reference {
 	int n_gen = 0;
 	protocol::RequestSteps steps;
-	std::vector<int32_t> tokens;
-	std::vector<std::vector<uint64_t>> kv_cache_hashes;  // by step, then by shard: after that step
+	common::IndexedVector<int32_t> tokens;
+	common::IndexedVector<common::IndexedVector<uint64_t>>
+		kv_cache_hashes;  // by step, then by shard: after that step
 	int32_t last_step() const { return steps.prompt_step_count() + n_gen - 2; }
 };
 

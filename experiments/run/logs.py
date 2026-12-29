@@ -1,11 +1,13 @@
 """The logs of a run's processes: written (LogWriter), and what they say for a program, by common.line, the one reader
 of their lines."""
+
 import os
 import selectors
 import subprocess
 import threading
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from common import line
 
@@ -20,26 +22,28 @@ class LogWriter:
         self.wake_r, self.wake_w = os.pipe()
         self.sel.register(self.wake_r, selectors.EVENT_READ)
         self.lock = threading.Lock()
-        self.adds: list[tuple[int, int]] = []       # (the pipe's read end, the log file's) to take
-        self.open = 0           # pipes not yet at their end
+        self.adds: list[tuple[int, int]] = []  # (the pipe's read end, the log file's) to take
+        self.open = 0  # pipes not yet at their end
         self.ended = threading.Condition(self.lock)
         self.thread = threading.Thread(target=self.loop, name="logs", daemon=True)
         self.thread.start()
 
-    def popen(self, argv: Sequence[str], path: Path, mode: str, **kw) -> subprocess.Popen:
+    def popen(self, argv: Sequence[str], path: Path, mode: str, **kw: Any) -> subprocess.Popen[bytes]:
         """argv started, its stdout and stderr a pipe to the log at path (mode "a" or "w")"""
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode == "a" else os.O_TRUNC), 0o644)
+        r, w = os.pipe()
         try:
-            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+            p = subprocess.Popen(argv, stdout=w, stderr=subprocess.STDOUT, **kw)
         except BaseException:
+            os.close(r)
             os.close(fd)
             raise
-        r = p.stdout.fileno()
+        finally:
+            os.close(w)
         os.set_blocking(r, False)
         with self.lock:
-            self.adds.append((os.dup(r), fd))
+            self.adds.append((r, fd))
             self.open += 1
-        p.stdout.close()
         os.write(self.wake_w, b"x")
         return p
 
@@ -59,7 +63,7 @@ class LogWriter:
                     continue
                 if data:
                     while data:
-                        data = data[os.write(key.data, data):]
+                        data = data[os.write(key.data, data) :]
                     continue
                 self.sel.unregister(key.fd)
                 os.close(key.fd)

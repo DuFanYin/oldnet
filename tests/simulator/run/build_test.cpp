@@ -1,13 +1,18 @@
 // Tests of building a run (simulator/run/build.h).
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
+#include "common/time.h"
 #include "planning/budget.h"
 #include "planning/step_time.h"
 #include "simulator/run/build.h"
@@ -46,12 +51,13 @@ uint64_t min_memory_bytes(const SimulateOptions &options)
 	device_spec.socket_limits = device::compute_node.socket_limits;
 	device::NetworkSpec network = options.network;
 	network.core = device_spec.core;
+	const RunFacts facts(options);
 	const auto peak_with = [&](const device::DeviceSpec &node) {
 		return planning::layout_budget(*options.model_data,
-			{ .layout = layout_of(options),
+			{ .layout = facts.layout,
 				.network = network,
 				.devices = device::Devices(node),
-				.settings = run_settings(options),
+				.settings = facts.settings,
 				.is_timeout_set = true,
 				.graph_cap = device::compute_node.graph_cap_bytes() })
 			.heaviest()
@@ -70,7 +76,7 @@ uint64_t min_memory_bytes(const SimulateOptions &options)
 std::string why_refused(const SimulateOptions &options)
 {
 	try {
-		build(options, 1);
+		(void)build(options, 1);
 	} catch (const std::invalid_argument &error) {
 		return error.what();
 	}
@@ -109,7 +115,7 @@ TEST(build_refuses_a_plan_that_one_kind_of_device_does_not_fit)
 	const uint64_t min_bytes = min_memory_bytes(options);
 	options.device.memory_bytes = min_bytes + 1000;
 	const auto small = [](uint64_t bytes) {
-		return std::format("small:3-4:mem-mb={:.17g}", (double)bytes / 1048576);
+		return std::format("small:3-4:mem-mb={:.17g}", common::ratio(bytes, 1 << 20));
 	};
 	options.kinds = { small(min_bytes - 1) };
 	const std::string why = why_refused(options);
@@ -146,13 +152,13 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 {
 	SimulateOptions options = small_layout(16);
 	options.network.loss = options.network.late_probability = 0;
-	const Layout layout = layout_of(options);
-	const Settings settings = run_settings(options);
-	const planning::Conditions conditions = conditions_of(options, layout, settings);
+	const RunFacts facts(options);
+	const Settings &settings = facts.settings;
+	const planning::Conditions &conditions = facts.conditions;
 	const planning::Numbers numbers = planning::numbers(conditions,
 		{ settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
 			settings.gossip_interval_ms / 1e3 });
-	const RecoveryRates rates = rates_of(options, layout, settings);
+	const RecoveryRates rates = rates_of(facts);
 	const auto same = [](double a, double b) { return std::fabs(a - b) <= 1e-6 * b; };
 	CHECK(same(rates.timeout_s, settings.failure_timeout_ms / 1e3));
 	CHECK(same(rates.spread_s, numbers.gossip_spread_s));
@@ -164,7 +170,7 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 		std::format("loaded in {:.3f} s, by the plan {:.3f}", rates.storage_by_device_kind[0].load_s,
 			conditions.load_s));
 	// A step of one token on the slowest stage: its compute and its waits.
-	const std::vector<int> nominal((size_t)layout.G, 0);
+	const IndexedVector<int> nominal(facts.layout.G, 0);
 	const RecoveryRates::Step::Stage &stage = rates.token_step.stages[rates.token_step.slowest_stage(nominal)];
 	CHECK(same(stage.compute_s[0] + stage.wait_for_others_s, conditions.step_s),
 		std::format("a step in {:.4f} s, by the plan {:.4f}", stage.compute_s[0] + stage.wait_for_others_s,
@@ -175,11 +181,10 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 TEST(build_has_as_many_providers_at_once_as_the_settings_say)
 {
 	SimulateOptions options = small_layout(16);
-	const Layout layout = layout_of(options);
-	CHECK_EQ(rates_of(options, layout, run_settings(options)).max_providers, 5);  // 100 down, 20 up
+	CHECK_EQ(rates_of(RunFacts(options)).max_providers, 5);  // 100 down, 20 up
 	options.settings.up_mbit = 50;
 	options.given.insert("set up_mbit");
-	CHECK_EQ(rates_of(options, layout, run_settings(options)).max_providers, 2);
+	CHECK_EQ(rates_of(RunFacts(options)).max_providers, 2);
 }
 
 // Bursts of loss make the wait at the end of a range shorter only for what is lost, and never shorter than what is late
@@ -191,7 +196,7 @@ TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
 		options.network.loss = loss;
 		options.network.burst_ms = burst_ms;
 		options.network.late_probability = late_probability;
-		return rates_of(options, layout_of(options), run_settings(options)).range_retry_s;
+		return rates_of(RunFacts(options)).range_retry_s;
 	};
 	const double lost = wait_s(0.05, 0, 0), lost_in_bursts = wait_s(0.05, 62, 0), late = wait_s(0, 0, 0.1);
 	const double both = wait_s(0.05, 0, 0.1), both_in_bursts = wait_s(0.05, 62, 0.1);
@@ -213,14 +218,13 @@ TEST(build_plans_the_allreduces_and_the_snapshots_of_the_profile)
 		{ "--stages", "20", "--shards-per-stage", "16", "--replication", "1", "--extra-nodes", "0",
 			"--shards-per-node", "8", "--profile", (profiles / "qwen4-20x16.txt").string(), "--model-data",
 			(profiles / "qwen4-20x16-data.txt").string() });
-	const Layout layout = layout_of(options);
-	const Settings settings = run_settings(options);
-	const planning::Demands plan = planning::demands_of(
-		*options.model_data, layout, plan_of(options, layout, settings).first, options.device.memory_gbs);
-	const ModelOnLayout profile(layout, settings, options.config.model);
+	const RunFacts facts(options);
+	const Layout &layout = facts.layout;
+	const planning::Demands plan =
+		planning::demands_of(*options.model_data, layout, plan_of(facts).first, options.device.memory_gbs);
 	for (int stage = 0; stage < layout.G; stage++) {
-		const ModelShape::StageShape &planned = plan.shape.stages[(size_t)stage],
-					     &profiled = profile.shape.stages[(size_t)stage];
+		const ModelShape::StageShape &planned = plan.shape.stages[stage],
+					     &profiled = facts.model.shape.stages[stage];
 		CHECK(planned.allreduces == profiled.allreduces && planned.handoff == profiled.handoff,
 			std::format("stage {}: {} all-reduces, {} by the profile", stage, planned.allreduces.size(),
 				profiled.allreduces.size()));
@@ -229,6 +233,20 @@ TEST(build_plans_the_allreduces_and_the_snapshots_of_the_profile)
 			std::format("stage {}: a snapshot of {} + {} a position, {} + {} by the profile", stage,
 				planned.snapshot_bytes, planned.snapshot_position_bytes, profiled.snapshot_bytes,
 				profiled.snapshot_position_bytes));
+	}
+}
+
+TEST(build_gives_each_request_the_prompt_written_down)
+{
+	SimulateOptions options = small_layout();
+	options.requests = 2;
+	const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
+	const IndexedVector<std::vector<int32_t>> first_tokens = { { 169452, 225714, 40451, 98630 },
+		{ 12285, 157724, 6478, 190226 } };
+	for (int index = 0; index < 2; index++) {
+		const std::vector<int32_t> &prompt = sim->requests[index].process->request().prompt;
+		CHECK(std::ranges::equal(prompt | std::views::take(4), first_tokens[index]),
+			std::format("request {} begins with {}", index + 1, prompt.at(0)));
 	}
 }
 
@@ -241,23 +259,21 @@ TEST(build_chooses_a_failure_timeout_that_the_layout_allows)
 	options.replication = 5;
 	options.extra_nodes = 1;
 	options.shards_per_node = 5;
-	const Layout layout = layout_of(options);
-	const auto broken_premises = [&](const Settings &settings) {
-		return planning::numbers(conditions_of(options, layout, settings),
-			{ settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
-				settings.gossip_interval_ms / 1e3 })
-			.broken_premises;
+	const auto broken_premises = [](const RunFacts &facts) {
+		return planning::numbers(facts.conditions, planning::chosen_in(facts.settings)).broken_premises;
 	};
-	CHECK_EQ(layout.N, 1601);
-	CHECK_EQ(run_settings(options).failure_timeout_ms, options.settings.failure_timeout_ms);
-	CHECK(broken_premises(run_settings(options)).empty());
-	options.settings.gossip_interval_ms *= 2;
-	const Settings settings = run_settings(options);
-	CHECK(settings.failure_timeout_ms > options.settings.failure_timeout_ms && broken_premises(settings).empty(),
-		std::format("{} ms", settings.failure_timeout_ms));
-	Settings given = settings;
-	given.failure_timeout_ms = options.settings.failure_timeout_ms;
-	CHECK(!broken_premises(given).empty());
+	const RunFacts usual(options);
+	CHECK_EQ(usual.layout.N, 1601);
+	CHECK_EQ(usual.settings.failure_timeout_ms, options.settings.failure_timeout_ms);
+	CHECK(broken_premises(usual).empty());
+	SimulateOptions slower_gossip = options;
+	slower_gossip.settings.gossip_interval_ms *= 2;
+	const RunFacts slower(slower_gossip);
+	CHECK(slower.settings.failure_timeout_ms > options.settings.failure_timeout_ms &&
+			broken_premises(slower).empty(),
+		std::format("{} ms", slower.settings.failure_timeout_ms));
+	slower_gossip.given.insert("set failure_timeout_ms");
+	CHECK(!broken_premises(RunFacts(slower_gossip)).empty());
 }
 
 // The prompt's steps take one node past its memory. It goes off and stays off, and the request is finished without it.
@@ -286,7 +302,7 @@ TEST(build_limits_each_node_to_its_devices_memory)
 TEST(build_max_run_s_follows_the_pace_of_the_run)
 {
 	const SimulateOptions options = small_layout(16);
-	const double max_s = longest_unharmed_request_s(options);
+	const double max_s = longest_unharmed_request_s(RunFacts(options));
 	const RunResult result = run(options, 1);
 	CHECK(result.is_ok && result.last_request_completed_at_s - options.first_start_s < max_s &&
 			result.last_request_completed_at_s - options.first_start_s > max_s / 3,
@@ -297,13 +313,13 @@ TEST(build_max_run_s_follows_the_pace_of_the_run)
 	const RunResult slower_result = run(without_kept_asks, 1);
 	CHECK(slower_result.is_ok && slower_result.last_request_completed_at_s > result.last_request_completed_at_s &&
 			slower_result.last_request_completed_at_s - options.first_start_s <
-				longest_unharmed_request_s(without_kept_asks),
+				longest_unharmed_request_s(RunFacts(without_kept_asks)),
 		std::format("made {:.1f} s after its start, within {:.1f}",
 			slower_result.last_request_completed_at_s - options.first_start_s,
-			longest_unharmed_request_s(without_kept_asks)));
+			longest_unharmed_request_s(RunFacts(without_kept_asks))));
 	SimulateOptions twice_the_tokens = options;
 	twice_the_tokens.n_gen *= 2;
-	CHECK(longest_unharmed_request_s(twice_the_tokens) > 1.5 * max_s);
+	CHECK(longest_unharmed_request_s(RunFacts(twice_the_tokens)) > 1.5 * max_s);
 }
 
 // Nodes of other kinds of device (--kind, --slow) are like the others in all that their options do not say.
@@ -313,18 +329,19 @@ TEST(build_gives_each_node_the_device_of_its_kind)
 		{ "--stages", "2", "--shards-per-stage", "2", "--replication", "2", "--extra-nodes", "0",
 			"--shards-per-node", "2", "--kind", "old:1,4-5:mem-gbs=0.25,storage-mbs=10", "--storage-ms",
 			"2", "--slow", "7", "--mem-mb", "200" });
-	const device::Devices devices = devices_of(options);
+	const RunFacts facts(options);
+	const device::Devices &devices = facts.devices;
 	CHECK_EQ(devices.kinds.size(), 3);
 	CHECK_EQ(devices.at(0).memory_gbs, 0.5);
 	CHECK_EQ(devices.at(0).storage.rate_mbs, 20);
 	CHECK_EQ(devices.at(0).storage.latency_ms, 2);
 	for (int node : { 1, 4, 5 })
-		CHECK(devices.kinds[(size_t)devices.kind_or_nominal(node)].name == "old" &&
+		CHECK(devices.kinds[devices.kind_or_nominal(node)].name == "old" &&
 			devices.at(node).storage.rate_mbs == 10 && devices.at(node).storage.latency_ms == 2 &&
 			devices.at(node).memory_bytes == 200ull << 20 &&
 			devices.slowdown_of(devices.kind_or_nominal(node)).read_ratio == 2 &&
 			devices.slowdown_of(devices.kind_or_nominal(node)).op_ratio == 1);
-	CHECK_EQ(devices.kinds[(size_t)devices.kind_or_nominal(7)].name, "slow");
+	CHECK_EQ(devices.kinds[devices.kind_or_nominal(7)].name, "slow");
 	CHECK_EQ(devices.slowdown_of(devices.kind_or_nominal(7)).read_ratio, 3);
 	CHECK_EQ(devices.slowdown_of(devices.kind_or_nominal(7)).op_ratio, 3);
 	CHECK_EQ(devices.at(7).storage.rate_mbs, 20);
@@ -350,7 +367,7 @@ TEST(build_refuses_a_kind_of_device_that_no_run_could_use)
 	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{ { "--kind", "old:1" },
 		     { "--kind", "old:8:mem-mb=100" }, { "--kind", "old:1:slow=2" }, { "--kind", "old:1:mem-gbs=0" },
 		     { "--kind", "old:1:mem-mb=100", "--slow", "1" }, { "--slow", "8" } })
-		CHECK_THROWS(devices_of(with_arguments(options, bad)), std::invalid_argument);
+		CHECK_THROWS(RunFacts(with_arguments(options, bad)), std::invalid_argument);
 	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{
 		     { "--mem-gbs", "0.25" }, { "--storage-mbs", "-1" }, { "--mem-mb", "0" }, { "--kind" } }) {
 		SimulateOptions refused = options;
@@ -369,12 +386,12 @@ TEST(build_gives_a_run_of_slow_nodes_more_time)
 	options.extra_nodes = 0;
 	options.shards_per_node = 1;
 	options.n_gen = 40;
-	const uint64_t nominal = latest_end_at(options, *build(options, 1));
+	const Time nominal = latest_end_at(RunFacts(options), *build(options, 1));
 	options.kinds = { "old:0-3:mem-gbs=0.02" };
 	const RunResult result = run(options, 1);
-	CHECK(result.is_done && result.last_request_completed_at_s > nominal / 1e9,
+	CHECK(result.is_done && result.last_request_completed_at_s > common::ns_to_s(nominal.ns()),
 		std::format("made at {:.0f} s, a run of the nominal device is given {:.0f} s",
-			result.last_request_completed_at_s, nominal / 1e9));
+			result.last_request_completed_at_s, common::ns_to_s(nominal.ns())));
 }
 
 TEST(build_says_which_fault_is_not_valid_and_what_is_wrong_with_it)

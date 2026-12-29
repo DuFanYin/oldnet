@@ -23,62 +23,71 @@ struct Noted {
 	std::vector<std::string> calls;
 };
 
-struct NotedDevice final : ComputeDevice {
-	Noted &noted;
+class NotedDevice final : public ComputeDevice {
+public:
 	explicit NotedDevice(Noted &noted)
-		: noted(noted)
+		: noted_(noted)
 	{
 	}
-	void begin_step() override { noted.calls.push_back("begin"); }
-	void resume() override { noted.calls.push_back("resume"); }
+	void begin_step() override { noted_.calls.push_back("begin"); }
+	void resume() override { noted_.calls.push_back("resume"); }
 	void compute(ggml_backend_t backend, ggml_cgraph *graph, int token_count,
 		const std::function<void()> &between_ops) override
 	{
-		noted.calls.push_back("compute");
+		noted_.calls.push_back("compute");
 		ComputeDevice::compute(backend, graph, token_count, between_ops);
-		noted.calls.push_back("compute");  // to the graph's end, if it yielded the CPU
+		noted_.calls.push_back("compute");  // to the graph's end, if it yielded the CPU
 	}
 	Wait wait_until_done() override
 	{
-		noted.calls.push_back("wait");
+		noted_.calls.push_back("wait");
 		return {};
 	}
+
+private:
+	Noted &noted_;
 };
 
-struct NotedCommunicator final : Communicator {
-	Noted &noted;
+class NotedCommunicator final : public Communicator {
+public:
 	explicit NotedCommunicator(Noted &noted)
-		: noted(noted)
+		: noted_(noted)
 	{
 	}
 	bool exchange_sum(uint32_t, std::vector<float> &, size_t) override
 	{
-		noted.calls.push_back("sum");
+		noted_.calls.push_back("sum");
 		return true;
 	}
-	void give_stage_output(const std::vector<float> &) override { noted.calls.push_back("hand on"); }
-	void give_handoff(std::vector<float> &&) override { noted.calls.push_back("give"); }
+	void give_stage_output(const std::vector<float> &) override { noted_.calls.push_back("hand on"); }
+	void give_handoff(std::vector<float> &&) override { noted_.calls.push_back("give"); }
 	bool wait_for_handoff(std::vector<float> &) override
 	{
-		noted.calls.push_back("handed sum");
+		noted_.calls.push_back("handed sum");
 		return true;
 	}
+
+private:
+	Noted &noted_;
 };
 
 // Another step wants the CPU once.
-struct NotedTurn final : CpuTurn {
-	Noted &noted;
-	bool has_yielded = false;
+class NotedTurn final : public CpuTurn {
+public:
 	explicit NotedTurn(Noted &noted)
-		: noted(noted)
+		: noted_(noted)
 	{
 	}
-	bool is_wanted() override { return !has_yielded; }
+	bool is_wanted() override { return !has_yielded_; }
 	void yield() override
 	{
-		has_yielded = true;
-		noted.calls.push_back("let go");
+		has_yielded_ = true;
+		noted_.calls.push_back("let go");
 	}
+
+private:
+	Noted &noted_;
+	bool has_yielded_ = false;
 };
 
 }  // namespace
@@ -91,7 +100,7 @@ TEST(runner_waits_for_its_device_before_anything_leaves)
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
-	CHECK(model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
+	model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0));
 	const std::vector<float> hidden(
 		static_cast<size_t>(stage_output_floats(model.shard().shard_hparams, model.shard().P)), 0.01f);
 	Noted noted;

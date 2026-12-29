@@ -11,6 +11,7 @@
 // Also counted here: how many values are asked from each node at a priority that no step waits for. All of the node's
 // FetchTables add to the same counts, and Holders::choose_holder spreads new asks by them.
 #pragma once
+#include "common/numbers.h"
 #include "protocol/base/memory.h"
 #include <algorithm>
 #include <cstdint>
@@ -24,21 +25,18 @@ public:
 	explicit ProviderSlots(int max_providers)
 		: max_providers_(max_providers)
 	{
-		slots_.reserve((size_t)max_providers);
+		slots_.reserve(static_cast<size_t>(max_providers));
 	}
 	// Whether the node has a slot or can get one.
-	bool can_ask(int32_t node, uint64_t now) const
+	bool can_ask(int32_t node, Time now) const { return has_slot(node, now) || taken_count(now) < max_providers_; }
+	int taken_count(Time now) const
 	{
-		return has_slot(node, now) || taken_count(now) < max_providers_;
-	}
-	int taken_count(uint64_t now) const
-	{
-		return (int)std::count_if(
-			slots_.begin(), slots_.end(), [&](const Slot &slot) { return slot.is_taken(now); });
+		return common::narrow<int>(std::count_if(
+			slots_.begin(), slots_.end(), [&](const Slot &slot) { return slot.is_taken(now); }));
 	}
 	// Call it when the node is asked, and only if can_ask(): the limit is not checked here. expires_at: now plus
 	// Timing::provider_slot_expires_after.
-	void take_slot(int32_t node, uint64_t now, uint64_t expires_at)
+	void take_slot(int32_t node, Time now, Time expires_at)
 	{
 		std::erase_if(slots_, [&](const Slot &slot) { return !slot.is_taken(now); });
 		const auto existing =
@@ -62,18 +60,18 @@ public:
 	// Each is asked from one node at a time, so no more nodes than that have a count.
 	static uint64_t max_memory_bytes(int max_providers, uint64_t names)
 	{
-		return allocated_bytes((uint64_t)max_providers * sizeof(Slot)) +
+		return allocated_bytes(static_cast<uint64_t>(max_providers) * sizeof(Slot)) +
 			names * tree_entry_bytes<decltype(asked_counts_)::value_type>;
 	}
 
 private:
 	struct Slot {
 		int32_t node;
-		uint64_t expires_at;
-		bool is_taken(uint64_t now) const { return now < expires_at; }
+		Time expires_at;
+		bool is_taken(Time now) const { return now < expires_at; }
 	};
 
-	bool has_slot(int32_t node, uint64_t now) const
+	bool has_slot(int32_t node, Time now) const
 	{
 		return std::any_of(slots_.begin(), slots_.end(),
 			[&](const Slot &slot) { return slot.node == node && slot.is_taken(now); });

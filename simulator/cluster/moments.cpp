@@ -2,6 +2,7 @@
 
 #include <array>
 #include <format>
+#include <utility>
 
 using namespace protocol;
 
@@ -10,17 +11,18 @@ namespace simulator {
 namespace {
 
 struct DecisionName {
+	Decision decision;
 	const char *name;
 	bool has_before;  // it can be seen before it is made
 };
 constexpr std::array<DecisionName, 6> decisions = { {
 	// by Decision
-	{ "begin", true },
-	{ "evict", false },  // Decision::put_off
-	{ "replay", false },
-	{ "leave", false },
-	{ "done", true },
-	{ "token", false },
+	{ Decision::begin, "begin", true },
+	{ Decision::put_off, "evict", false },
+	{ Decision::replay, "replay", false },
+	{ Decision::leave, "leave", false },
+	{ Decision::done, "done", true },
+	{ Decision::token, "token", false },
 } };
 
 }  // namespace
@@ -34,10 +36,10 @@ std::optional<DecisionPoint> Moment::parse_moment_name(const std::string &name)
 	const std::string decision = name.substr(dash + 1);
 	const bool is_after = when == "after";
 	const bool is_before = when == "before";
-	for (size_t i = 0; i < decisions.size(); i++) {
-		const bool can_be_seen = is_after || (is_before && decisions[i].has_before);
-		if (can_be_seen && decision == decisions[i].name)
-			return DecisionPoint{ .decision = (Decision)i, .is_made = is_after };
+	for (const DecisionName &known : decisions) {
+		const bool can_be_seen = is_after || (is_before && known.has_before);
+		if (can_be_seen && decision == known.name)
+			return DecisionPoint{ .decision = known.decision, .is_made = is_after };
 	}
 	return std::nullopt;
 }
@@ -45,7 +47,7 @@ std::optional<DecisionPoint> Moment::parse_moment_name(const std::string &name)
 std::string Moment::str() const
 {
 	return std::format("{}-{}: node {}, shard {}, needs shard {}", is_made ? "after" : "before",
-		decisions[(size_t)decision].name, node, shard, shard_to_read);
+		decisions[std::to_underlying(decision)].name, node, shard, shard_to_read);
 }
 
 void Moments::record_moment(const Moment &moment)
@@ -60,9 +62,9 @@ void Moments::record_moment(const Moment &moment)
 	waiting_.erase(first, last);
 }
 
-void Moments::record_tokens(size_t count_before, size_t count_now, size_t asked_count)
+void Moments::record_tokens(int count_before, int count_now, int asked_count)
 {
-	for (size_t i = count_before; i < count_now; i++)
+	for (int i = count_before; i < count_now; i++)
 		record_moment({ .decision = Decision::token });
 	if (asked_count > 0 && count_before < asked_count - 1 && count_now >= asked_count - 1)
 		record_moment({ .decision = Decision::done, .is_made = false });

@@ -38,7 +38,7 @@ public:
 	Uplink(const Timing &timing, const Link &link, uint32_t max_parity_group, uint64_t max_value_bytes);
 
 	// A datagram of `bytes` bytes goes to the link at `now`: the link is busy until it has sent it.
-	void occupy_link(size_t bytes, uint64_t now)
+	void occupy_link(size_t bytes, Time now)
 	{
 		link_free_at_ = std::max(link_free_at_, now) + timing_.transmit_time(link_, bytes);
 	}
@@ -47,7 +47,7 @@ public:
 	// Node `asker` asks for a value that must first be read from storage or produced on demand. The value gets its
 	// place now, and its pieces are queued once it is there (enqueue_pieces). A new place counts for the size
 	// assumed; one that the value had already keeps its size.
-	void reserve_place(int32_t asker, const Ask &ask, uint64_t now);
+	void reserve_place(int32_t asker, const Ask &ask, Time now);
 	// Queues the pieces of the window asked for, at the value's place. asked_at: when the ask arrived. asker_link:
 	// the link to the asker.
 	//
@@ -58,7 +58,7 @@ public:
 	//
 	// Returns the bytes ahead of the value (0: it is next, or a piece asked for is in flight).
 	uint32_t enqueue_pieces(
-		int32_t asker, const Ask &ask, const SharedBytes &bytes, uint64_t asked_at, const Link &asker_link);
+		int32_t asker, const Ask &ask, const SharedBytes &bytes, Time asked_at, const Link &asker_link);
 	// The value will not be sent to `asker` after all. Its place is freed, unless pieces of it are still queued.
 	void release_place(int32_t asker, const ValueName &name);
 
@@ -66,7 +66,7 @@ public:
 	uint32_t bytes_ahead_of(int32_t asker, const ValueName &name) const;
 	// The bytes queued at this priority that a value asked for now would have ahead of it. is_after_paired: as the
 	// ask says.
-	uint32_t queued_bytes(Priority priority, bool is_after_paired = false) const
+	uint32_t queued_bytes(Priority priority, bool is_after_paired) const
 	{
 		return bytes_ahead_of(queue_of(priority), order_of_new_place(queue_of(priority), is_after_paired));
 	}
@@ -88,39 +88,40 @@ public:
 	// Timing::ask_expires_after. Such an asker has the value or asks another node, and it relies on this node
 	// sending nothing more (Timing::provider_slot_expires_after).
 	template <class IsUnreachable, class Send>
-	void send_ready_pieces(uint64_t now, IsUnreachable is_unreachable, Send send)
+	void send_ready_pieces(Time now, IsUnreachable is_unreachable, Send send)
 	{
 		while (link_free_at_ < now + 2 * timing_.max_wakeup_delay) {
-			PieceQueue *const queue = first_waiting_queue();
-			if (!queue)
+			const std::optional<Priority> priority = first_waiting_priority();
+			if (!priority)
 				break;
-			const LeavingPiece next = take_first(*queue);
+			PieceQueue &queue = queues_[*priority];
+			const LeavingPiece next = take_first(queue);
 			const QueuedPiece &piece = next.piece;
-			const bool is_awaited = is_step_queue(*queue) || is_still_asked(piece, now);
+			const bool is_awaited = *priority == Priority::step || is_still_asked(piece, now);
 			if (is_unreachable(piece.asker) || !is_awaited) {
 				parity_groups_.erase({ piece.asker, piece.name });
 				continue;
 			}
 			if (next.place && max_parity_group_ > 0)
-				extend_parity_group(piece, *queue, next.key);
+				extend_parity_group(piece, queue, next.key);
 			Piece cut = cut_piece(piece);
-			sent_piece_bytes_[(size_t)(queue - queues_.data())] += cut.bytes.size();
+			sent_piece_bytes_[*priority] += cut.bytes.size();
 			send(piece.asker, std::move(cut));
 			// send called occupy_link, so link_free_at_ is when this piece has left.
 			record_sent(piece, next.place);
 		}
 	}
 	// The bytes of the values' pieces that it has sent for asks of this priority, since the node's process started.
-	uint64_t sent_piece_bytes(Priority priority) const { return sent_piece_bytes_[(size_t)priority]; }
+	uint64_t sent_piece_bytes(Priority priority) const { return sent_piece_bytes_[priority]; }
 	// When the node should next call send_ready_pieces: Timing::max_wakeup_delay before the link has sent what it
-	// was given, so that the link does not run dry even if the call comes that late. 0: nothing is queued.
-	uint64_t next_wakeup_at() const;
+	// was given, so that the link does not run dry even if the call comes that late. nullopt: nothing is queued.
+	std::optional<Time> next_wakeup_at() const;
 	// Forgets the pieces that no ask can be about any more: an ask is answered with the time it was last asked, at
 	// most Timing::ask_expires_after ago, and a piece sent Timing::in_flight_time before that had arrived by then.
 	// Asked for again, such a piece counts as lost. Frees the places that have nothing queued and were neither
 	// asked for nor sent from for Timing::ask_expires_after: an asker that still wanted the value would have
 	// repeated its ask. Called once per refresh interval.
-	void expire_records(uint64_t now);
+	void expire_records(Time now);
 
 	// ---- memory budget (max_memory_bytes)
 	// The most queued for one asker that asks for `asked_values` values at once: a window of pieces
@@ -149,7 +150,7 @@ private:
 	static uint64_t sent_record_bytes()
 	{
 		return tree_entry_bytes<decltype(sent_pieces_)::value_type> +
-			tree_entry_bytes<std::map<uint32_t, uint64_t>::value_type>;
+			tree_entry_bytes<std::map<uint32_t, Time>::value_type>;
 	}
 	static uint64_t place_bytes()
 	{
@@ -167,13 +168,13 @@ private:
 	struct QueuePlace {
 		Priority priority = Priority::step;
 		bool is_after_paired = false;  // as its ask says
-		uint64_t queue_order = 0;    // order within the priority: the lowest leaves first
-		uint64_t size = 0;           // the value's size (while is_preparing: the size assumed)
-		uint64_t sent_through = 0;   // the end of the furthest piece sent (at first: the first ask's offset)
-		uint64_t last_used_at = 0;   // when it was last asked for, or a piece of it left
-		uint64_t last_asked_at = 0;  // when it was last asked for
-		uint32_t queued_count = 0;   // how many of its pieces are queued
-		bool is_preparing = false;   // the value is still being read from storage, or produced
+		uint64_t queue_order = 0;      // order within the priority: the lowest leaves first
+		uint64_t size = 0;             // the value's size (while is_preparing: the size assumed)
+		uint64_t sent_through = 0;     // the end of the furthest piece sent (at first: the first ask's offset)
+		Time last_used_at;             // when it was last asked for, or a piece of it left
+		Time last_asked_at;            // when it was last asked for
+		uint32_t queued_count = 0;     // how many of its pieces are queued
+		bool is_preparing = false;     // the value is still being read from storage, or produced
 	};
 	using PlaceKey = std::pair<int32_t, ValueName>;  // the asker, the value
 	using Places = std::map<PlaceKey, QueuePlace>;
@@ -218,9 +219,9 @@ private:
 		QueuePlace *place = nullptr;
 	};
 
-	PieceQueue &queue_of(Priority priority) { return queues_[(size_t)priority]; }
-	const PieceQueue &queue_of(Priority priority) const { return queues_[(size_t)priority]; }
-	bool is_step_queue(const PieceQueue &queue) const { return &queue == &queues_[(size_t)Priority::step]; }
+	PieceQueue &queue_of(Priority priority) { return queues_[priority]; }
+	const PieceQueue &queue_of(Priority priority) const { return queues_[priority]; }
+	bool is_step_queue(const PieceQueue &queue) const { return &queue == &queues_[Priority::step]; }
 	// The queue_order a place taken now would have: after the places taken before it, and one of an asker that is
 	// not paired with this node after every place of one that is, whenever taken.
 	static constexpr uint64_t after_paired_order = uint64_t{ 1 } << 63;
@@ -230,7 +231,7 @@ private:
 	}
 
 	// ---- the places
-	QueuePlace &find_or_add_place(int32_t asker, const Ask &ask, uint64_t size, uint64_t asked_at);
+	QueuePlace &find_or_add_place(int32_t asker, const Ask &ask, uint64_t size, Time asked_at);
 	void move_place(QueuePlace &place, const PlaceKey &key, const Ask &ask);
 	void queue_piece(QueuePlace &place, const PlaceKey &key, uint32_t offset, const SharedBytes &bytes);
 	void update_owed(const QueuePlace &place);
@@ -238,9 +239,9 @@ private:
 	static uint32_t bytes_ahead_of(const PieceQueue &queue, uint64_t queue_order);
 
 	// ---- what leaves
-	PieceQueue *first_waiting_queue();
+	std::optional<Priority> first_waiting_priority() const;  // nullopt: nothing is queued
 	LeavingPiece take_first(PieceQueue &queue);
-	bool is_still_asked(const QueuedPiece &piece, uint64_t now) const;
+	bool is_still_asked(const QueuedPiece &piece, Time now) const;
 	static Piece cut_piece(const QueuedPiece &piece);
 	void record_sent(const QueuedPiece &piece, QueuePlace *place);
 	void extend_parity_group(const QueuedPiece &piece, PieceQueue &queue, const QueueKey &key);
@@ -250,17 +251,17 @@ private:
 	const Link link_;
 	const uint32_t max_parity_group_;
 	const uint64_t max_value_bytes_;
-	uint64_t link_free_at_ = 0;
+	Time link_free_at_;
 	Places places_;
-	std::array<PieceQueue, priority_count> queues_;
-	std::array<uint64_t, priority_count> sent_piece_bytes_{};  // by Priority
+	ByPriority<PieceQueue> queues_;
+	ByPriority<uint64_t> sent_piece_bytes_;
 	// the sequence number of each queued piece (parities are not in it)
 	std::map<std::tuple<int32_t, ValueName, uint32_t>, uint64_t> sequence_by_piece_;
 	std::map<PlaceKey, ParityGroup> parity_groups_;
 	// When each piece sent left the link, by asker and value, then by offset. A piece asked for again less than
 	// Timing::in_flight_time after it left crossed the ask on the way and is not sent again. Asked for later than
 	// that, it was lost. Time alone decides this, because a piece datagram has no stamp that an ask could echo.
-	std::map<PlaceKey, std::map<uint32_t, uint64_t>> sent_pieces_;
+	std::map<PlaceKey, std::map<uint32_t, Time>> sent_pieces_;
 };
 
 }  // namespace protocol

@@ -33,24 +33,26 @@ struct VacantShard {
 // A hash of the pair.
 uint64_t pair_hash(int32_t node, int32_t shard)
 {
-	return common::mix_bits(((uint64_t)(uint32_t)node << 32 | (uint32_t)shard) + 0x9e3779b97f4a7c15ull);
+	return common::mix_bits(
+		(static_cast<uint64_t>(static_cast<uint32_t>(node)) << 32 | static_cast<uint32_t>(shard)) +
+		0x9e3779b97f4a7c15ull);
 }
 
 bool stores_weights(const Layout &layout, const std::vector<NodePlace> &placed, int32_t node, int32_t shard)
 {
 	static const StorageDiff as_layout;
-	const StorageDiff *storage_diff = placed[(size_t)node].storage;
+	const StorageDiff *storage_diff = placed[static_cast<size_t>(node)].storage;
 	return layout.stores_weights(node, storage_diff ? *storage_diff : as_layout, shard);
 }
 
 // By shard, the lowest node on it (no_node: the shard is vacant).
 std::vector<int32_t> lowest_on_each_shard(const Layout &layout, const std::vector<NodePlace> &placed)
 {
-	std::vector<int32_t> lowest((size_t)layout.S, no_node);
-	for (int32_t node = 0; node < (int32_t)placed.size(); node++) {
-		const int32_t shard = placed[(size_t)node].shard;
-		if (shard != no_shard && lowest[(size_t)shard] == no_node)
-			lowest[(size_t)shard] = node;
+	std::vector<int32_t> lowest(static_cast<size_t>(layout.S), no_node);
+	for (int32_t node = 0; node < static_cast<int32_t>(placed.size()); node++) {
+		const int32_t shard = placed[static_cast<size_t>(node)].shard;
+		if (shard != no_shard && lowest[static_cast<size_t>(shard)] == no_node)
+			lowest[static_cast<size_t>(shard)] = node;
 	}
 	return lowest;
 }
@@ -59,19 +61,19 @@ std::vector<SpareNode> find_spare_nodes(
 	const Layout &layout, const std::vector<NodePlace> &placed, const std::vector<int32_t> &lowest)
 {
 	// by shard: how many of the nodes on it store its weights
-	std::vector<int32_t> storing_count((size_t)layout.S);
-	for (int32_t node = 0; node < (int32_t)placed.size(); node++) {
-		const int32_t shard = placed[(size_t)node].shard;
+	std::vector<int32_t> storing_count(static_cast<size_t>(layout.S));
+	for (int32_t node = 0; node < static_cast<int32_t>(placed.size()); node++) {
+		const int32_t shard = placed[static_cast<size_t>(node)].shard;
 		if (shard != no_shard)
-			storing_count[(size_t)shard] += stores_weights(layout, placed, node, shard);
+			storing_count[static_cast<size_t>(shard)] += stores_weights(layout, placed, node, shard);
 	}
 	std::vector<SpareNode> spare_nodes;
-	for (int32_t node = 0; node < (int32_t)placed.size(); node++) {
-		const int32_t shard = placed[(size_t)node].shard;
-		if (shard == no_shard || lowest[(size_t)shard] == node)
+	for (int32_t node = 0; node < static_cast<int32_t>(placed.size()); node++) {
+		const int32_t shard = placed[static_cast<size_t>(node)].shard;
+		if (shard == no_shard || lowest[static_cast<size_t>(shard)] == node)
 			continue;
 		const int32_t others_storing =
-			storing_count[(size_t)shard] - stores_weights(layout, placed, node, shard);
+			storing_count[static_cast<size_t>(shard)] - stores_weights(layout, placed, node, shard);
 		spare_nodes.push_back({ .node = node, .shard_keeps_weights = others_storing > 0 });
 	}
 	return spare_nodes;
@@ -126,22 +128,22 @@ std::vector<SpareNode> match(const Layout &layout, const std::vector<NodePlace> 
 
 std::vector<int32_t> match_spare_nodes(const Layout &layout, const std::vector<NodePlace> &placed)
 {
-	std::vector<int32_t> matched((size_t)layout.S, no_node);
+	std::vector<int32_t> matched(static_cast<size_t>(layout.S), no_node);
 	const std::vector<int32_t> lowest = lowest_on_each_shard(layout, placed);
 	std::vector<VacantShard> vacant;
 	for (int32_t shard = 0; shard < layout.S; shard++)
-		if (lowest[(size_t)shard] == no_node)
+		if (lowest[static_cast<size_t>(shard)] == no_node)
 			vacant.push_back({ .shard = shard });
 	if (vacant.empty())
 		return matched;
 	for (const SpareNode &spare :
 		match(layout, placed, find_spare_nodes(layout, placed, lowest), std::move(vacant)))
 		if (spare.matched_shard != no_shard)
-			matched[(size_t)spare.matched_shard] = spare.node;
+			matched[static_cast<size_t>(spare.matched_shard)] = spare.node;
 	return matched;
 }
 
-ShardPeers find_shard_peers(const Env &env, const Membership &membership, int32_t shard, uint64_t since, uint64_t now)
+ShardPeers find_shard_peers(const Env &env, const Membership &membership, int32_t shard, Time since, Time now)
 {
 	ShardPeers found;
 	for (int32_t node : membership.placement().listed_nodes(shard)) {
@@ -165,23 +167,24 @@ ShardPeers find_shard_peers(const Env &env, const Membership &membership, int32_
 	return found;
 }
 
-int32_t find_matched_shard(const Env &env, const Membership &membership, uint64_t now)
+int32_t find_matched_shard(const Env &env, const Membership &membership, Time now)
 {
-	std::vector<NodePlace> placed((size_t)env.layout.N);
+	std::vector<NodePlace> placed(static_cast<size_t>(env.layout.N));
 	for (int32_t node = 0; node < env.layout.N; node++) {
 		if (node != env.id && membership.liveness().is_failed(node, now))
 			continue;
 		const RosterEntry *entry = membership.roster().find_entry(node);  // nullptr: as the layout says
-		placed[(size_t)node] = entry ? NodePlace{ .shard = entry->shard, .storage = &entry->storage_diff }
-					     : NodePlace{ .shard = env.layout.home_shard(node) };
+		placed[static_cast<size_t>(node)] = entry
+			? NodePlace{ .shard = entry->shard, .storage = &entry->storage_diff }
+			: NodePlace{ .shard = env.layout.home_shard(node) };
 	}
 	const std::vector<int32_t> matched = match_spare_nodes(env.layout, placed);
 	const auto own_match = std::find(matched.begin(), matched.end(), env.id);
-	return own_match == matched.end() ? no_shard : (int32_t)(own_match - matched.begin());
+	return own_match == matched.end() ? no_shard : common::narrow<int32_t>(own_match - matched.begin());
 }
 
 MoveDecision decide_move(
-	const Env &env, const Membership &membership, int32_t shard, const VacancyMatch &last_match, uint64_t now)
+	const Env &env, const Membership &membership, int32_t shard, const VacancyMatch &last_match, Time now)
 {
 	MoveDecision decision{ .shard_peers = {}, .match = last_match };
 	if (shard != no_shard)

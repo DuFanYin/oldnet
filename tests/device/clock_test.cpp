@@ -27,6 +27,12 @@ constexpr int64_t ms = 1000000;
 
 }  // namespace
 
+TEST(clock_takes_the_kernels_times_in_ns)
+{
+	CHECK_EQ(to_ns(timespec{ .tv_sec = 2, .tv_nsec = 5 }), 2'000'000'005u);
+	CHECK_EQ(to_ns(timeval{ .tv_sec = 2, .tv_usec = 5 }), 2'000'005'000u);
+}
+
 // The two clocks agree at the origin, and before it one lags as it does after it.
 TEST(clock_of_a_run_at_half_speed_takes_two_of_the_hosts_ns_for_one)
 {

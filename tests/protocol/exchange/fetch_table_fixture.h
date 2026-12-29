@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "protocol/exchange/fetch_table.h"
+#include "tests/protocol/times.h"
 
 namespace fetch_table_fixture {
 
@@ -12,7 +13,7 @@ using namespace protocol;
 inline std::vector<Ask> ask_node(FetchTable &table, FetchState &fetch, int32_t node, uint64_t now,
 	TargetRole role = TargetRole::holder, uint32_t window = 64 * 1024)
 {
-	table.set_asked_node(fetch, node, role, now);
+	table.set_asked_node(fetch, node, role, at(now));
 	return table.make_asks(fetch, window, {});
 }
 inline MissingValue with_priority(Priority priority, const ValueName &name)
@@ -35,21 +36,22 @@ inline bool skips_known_holder(FetchState fetch)
 {
 	const int32_t known_holder = fetch.known_holder();
 	const bool was_skipped = fetch.is_skipped(known_holder);
-	fetch.start_attempt(fetch.counterpart(), true, false, 1);
+	fetch.start_attempt(fetch.counterpart(), true, false, at(1));
 	return !was_skipped && fetch.is_skipped(known_holder);
 }
 // Whether the fetch, the only one of its table and not suspended, is due one retry interval after `start`, no sooner.
 inline bool is_retry_interval_from(const FetchTable &table, FetchState &fetch, uint64_t start)
 {
 	const uint64_t retry_interval = 1'000'000;
-	return table.verify_due({}, start + retry_interval - 1, retry_interval) &&
-		table.verify_due({ &fetch }, start + retry_interval, retry_interval);
+	return table.verify_due({}, at(start + retry_interval - 1), ns(retry_interval)) &&
+		table.verify_due({ &fetch }, at(start + retry_interval), ns(retry_interval));
 }
 // Whether the suspended asks stay suspended until exactly `until`, with `due` being due all along.
 inline bool are_suspended_until(const FetchTable &table, uint64_t until, const std::vector<FetchState *> &due = {})
 {
 	const uint64_t retry_interval = 1'000'000;
-	return table.verify_due(due, until - 1, retry_interval) && !table.verify_due(due, until, retry_interval);
+	return table.verify_due(due, at(until - 1), ns(retry_interval)) &&
+		!table.verify_due(due, at(until), ns(retry_interval));
 }
 
 }  // namespace fetch_table_fixture

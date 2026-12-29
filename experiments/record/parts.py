@@ -14,8 +14,10 @@ all the runs, a line a part.
                               `recoveries` holds to 1 (experiments/record/verdict.py)
 
 Of each: how many, the median, nine in ten, the most, and where the most was."""
+
 import argparse
 import sys
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -27,10 +29,13 @@ TIMED = ("replaced", "pulled", "loaded", "caught-up", "resumed", "steady", "refi
 ROWS = (*TIMED, "copies", "stalled")
 
 
-def copies_of(run):
+type Table = dict[str, list[tuple[float, float, str, int]]]  # by row: (ratio, when, file, seed)
+
+
+def copies_of(run: record.Run) -> float | None:
     """the run's ratio of `copies`, as its requests were over (None: it does not say)"""
-    last = {}       # by process: its last counts of the protocol by then
-    process = {}    # by node: how many of its processes started
+    last = {}  # by process: its last counts of the protocol by then
+    process: dict[int, int] = {}  # by node: how many of its processes started
     for x in run.lines:
         if not x.speaker.startswith("node "):
             continue
@@ -45,37 +50,42 @@ def copies_of(run):
     return again / max(may, 1)
 
 
-def ratios_of(run):
+def ratios_of(run: record.Run) -> list[tuple[str, float, float]]:
     """[(row, ratio, when)] of one run"""
-    found = [(values["name"], values["took_s"] / values["due_s"], time)
-             for time, values in run.parts if values["due_s"] > 0]
+    found = [
+        (values["name"], values["took_s"] / values["due_s"], time) for time, values in run.parts if values["due_s"] > 0
+    ]
     copies = copies_of(run)
     if copies is not None:
         found.append(("copies", copies, run.ended))
     if run.bound:
-        found += [("stalled", took / limit, stall.since)
-                  for _, stall, took, limit in stalls_timed(run, recoveries(run))]
+        found += [
+            ("stalled", took / limit, stall.since) for _, stall, took, limit in stalls_timed(run, recoveries(run))
+        ]
     return found
 
 
-def ratios_in(path):
+def ratios_in(path: Path) -> list[tuple[str, float, float, str, int]]:
     """[(row, ratio, when, the file's name, the run's seed)] of every run in one file"""
-    return [(row, ratio, when, Path(path).stem, run.run.get("seed", ""))
-            for run in record.runs_of(path) for row, ratio, when in ratios_of(run)]
+    return [
+        (row, ratio, when, Path(path).stem, run.run.get("seed", ""))
+        for run in record.runs_of(path)
+        for row, ratio, when in ratios_of(run)
+    ]
 
 
-def table_of(directory, workers):
+def table_of(directory: str | Path, workers: int) -> Table:
     """{row: [(ratio, when, file, seed)], from the least}, of every *.events in the directory"""
     files = sorted(Path(directory).glob("*.events"))
-    table = {row: [] for row in ROWS}
+    table: Table = {row: [] for row in ROWS}
     with ProcessPoolExecutor(workers) as pool:
         for found in pool.map(ratios_in, files):
-            for row, *rest in found:
-                table.setdefault(row, []).append(tuple(rest))
+            for row, ratio, when, file, seed in found:
+                table.setdefault(row, []).append((ratio, when, file, seed))
     return {row: sorted(found) for row, found in table.items()}
 
 
-def numbers(found):
+def numbers(found: Sequence[tuple[float, float, str, int]]) -> str:
     """how many, the median, nine in ten, the most"""
     n = len(found)
     if not n:
@@ -83,7 +93,7 @@ def numbers(found):
     return f"{n:6d} {found[(n + 1) // 2 - 1][0]:7.3f} {found[(9 * n + 9) // 10 - 1][0]:7.3f} {found[-1][0]:7.3f}"
 
 
-def lines_of(table, base=None):
+def lines_of(table: Table, base: Table | None = None) -> Iterator[str]:
     head = f"{'times due':<13} {'runs':>6} {'median':>7} {'9 in 10':>7} {'most':>7}"
     if base is not None:
         head += f"   the base: {'runs':>6} {'median':>7} {'9 in 10':>7} {'most':>7}"
@@ -96,7 +106,7 @@ def lines_of(table, base=None):
         yield said + (f"   at {found[-1][1]:.3f} s of {found[-1][2]}, seed {found[-1][3]}" if found else "   ")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("directory", help="a batch's: every *.events in it is read")
     parser.add_argument("base", nargs="?", help="another batch's directory, whose numbers go beside")

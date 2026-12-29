@@ -20,8 +20,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -36,8 +37,11 @@
 #include <utility>
 #include <vector>
 
+#include "common/find_in.h"
+#include "common/hash.h"
 #include "common/numbers.h"
 #include "device/clock.h"
+#include "experiments/arguments.h"
 #include "experiments/stand_ins.h"
 #include "ggml-cpu.h"
 #include "model/costs/graph_sizes.h"
@@ -82,59 +86,52 @@ struct Options {
 Options parse_options(int argc, char **argv)
 {
 	Options options;
-	for (int i = 1; i < argc; i++) {
-		const std::string name = argv[i];
-		const auto next = [&]() -> const char * {
-			if (i + 1 >= argc)
-				throw std::invalid_argument(std::format("{} needs a value", name));
-			return argv[++i];
-		};
+	for (Arguments given(argc, argv); given.next_option();) {
+		const std::string &name = given.option();
 		if (name == "--model")
-			options.model = next();
+			options.model = given.text();
 		else if (name == "--layout") {
-			options.G = atoi(next());
-			options.P = atoi(next());
+			options.G = given.number<int>();
+			options.P = given.number<int>();
 		} else if (name == "--shard")
-			options.shard = atoi(next());
+			options.shard = given.number<int>();
 		else if (name == "--prompt")
-			options.prompt_tokens = atoi(next());
+			options.prompt_tokens = given.number<int>();
 		else if (name == "--steps")
-			options.decode_steps = atoi(next());
+			options.decode_steps = given.number<int>();
 		else if (name == "--pad") {
-			options.device.extra_ns_per_op_ns = atof(next());
-			options.device.extra_ns_per_other_ns = atof(next());
-			options.device.memory_gbs = atof(next());
+			options.device.extra_ns_per_op_ns = given.number<double>();
+			options.device.extra_ns_per_other_ns = given.number<double>();
+			options.device.memory_gbs = given.number<double>();
 		} else if (name == "--cache-kib")
-			options.device.cache_bytes = static_cast<size_t>(atof(next()) * 1024);
+			options.device.cache_bytes = static_cast<size_t>(given.number<double>() * 1024);
 		else if (name == "--costs")
-			options.costs_path = next();
+			options.costs_path = given.text();
 		else if (name == "--storage") {
-			options.device.storage.rate_mbs = atof(next());
-			options.device.storage.latency_ms = atof(next());
-			if (options.device.storage.rate_mbs < 0 || options.device.storage.latency_ms < 0)
-				throw std::invalid_argument("--storage MB/s MS: none below 0");
+			options.device.storage.rate_mbs = given.number<double>();
+			options.device.storage.latency_ms = given.number<double>();
 		} else if (name == "--settle-spin")
 			options.spins = true;
 		else if (name == "--start-at")
-			options.start_at = strtoull(next(), nullptr, 10);
+			options.start_at = given.number<uint64_t>();
 		else if (name == "--ar-us")
-			options.allreduce_ns = strtoull(next(), nullptr, 10) * 1000;
-		else if (name == "--graph-cap") {
-			if (const double mib = atof(next()); mib >= 0)
-				options.graph_cap = static_cast<uint64_t>(mib * 1048576);
-		} else if (name == "--n-ctx")
-			options.n_ctx = atoi(next());
+			options.allreduce_ns = given.number<uint64_t>() * 1000;
+		else if (name == "--graph-cap")
+			options.graph_cap = common::mib_to_bytes(given.number<double>());
+		else if (name == "--n-ctx")
+			options.n_ctx = given.number<int>();
 		else if (name == "--layers") {
-			int first = -1, last = -1;
-			if (sscanf(next(), "%d-%d", &first, &last) != 2 || first < 0 || last < first)
-				throw std::invalid_argument("--layers A-B");
-			options.layers = { first, last };
+			const std::string layers = given.text();
+			const size_t dash = std::min(layers.find('-'), layers.size());
+			const int first = to_number<int>(layers.substr(0, dash), name);
+			options.layers = { first,
+				to_number(layers.substr(std::min(dash + 1, layers.size())), name, first) };
 		} else if (name == "--ops")
-			options.ops_path = next();
+			options.ops_path = given.text();
 		else if (name == "--meter")
-			options.meter_path = next();
+			options.meter_path = given.text();
 		else if (name == "--graphs")
-			options.graphs_path = next();
+			options.graphs_path = given.text();
 		else
 			throw std::invalid_argument(std::format("unknown option {}", name));
 	}
@@ -209,11 +206,13 @@ std::function<uint64_t()> make_meter(const std::string &path)
 	const int fd = open(path.c_str(), O_RDONLY);
 	if (fd < 0)
 		throw std::runtime_error(std::format("cannot read {}", path));
-	return [fd] {
-		char text[32] = {};
-		if (pread(fd, text, sizeof(text) - 1, 0) <= 0)
+	return [fd, path] {
+		char text[32];
+		const ssize_t length = pread(fd, text, sizeof(text), 0);
+		if (length <= 0)
 			throw std::runtime_error("cannot read the meter");
-		return strtoull(text, nullptr, 10);
+		const std::string_view line(text, static_cast<size_t>(length));
+		return to_number<uint64_t>(std::string(line.substr(0, line.find('\n'))), path);
 	};
 }
 
@@ -231,9 +230,9 @@ public:
 		for (size_t i = 0; i < trace_.size(); i++) {
 			const OpTrace &op = trace_[i];
 			std::println(file_, "{}\t{}\t{}\t{}\t{:d}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", step, i,
-				ggml_op_name(static_cast<ggml_op>(op.op)), op.name, op.is_product, op.bytes,
-				op.cold_bytes, op.cpu_ns, op.wall_ns, op.single_op_ns, op.compute_ns, op.device_ns,
-				op.moved_bytes, op.instructions);
+				ggml_op_name(op.op), op.name, op.is_product, op.bytes, op.cold_bytes, op.cpu_ns,
+				op.wall_ns, op.single_op_ns, op.compute_ns, op.device_ns, op.moved_bytes,
+				op.instructions);
 		}
 		trace_.clear();
 	}
@@ -306,7 +305,8 @@ std::map<GraphShape, SizedGraph> GraphTable::size_kept(Model &model, ggml_backen
 			continue;
 		Sizing sizing;
 		for (sizing.expert_count = 0; sizing.expert_count <= max_experts; sizing.expert_count++)
-			size_step_at(runner, kv_cache, sizing, line.first_position, line.token_count, false);
+			size_step_at(runner, kv_cache, sizing,
+				{ .first_position = line.first_position, .token_count = line.token_count });
 		for (const SizedGraph &graph : sizing.graphs)
 			sized[graph.shape] = graph;
 	}
@@ -322,12 +322,12 @@ void GraphTable::write(const std::string &model_path, const ShardSpec &spec, int
 	ggml_backend_t backend = ggml_backend_cpu_init();
 	const std::map<GraphShape, SizedGraph> sized = size_kept(model, backend, n_ctx);
 	for (const Line &line : kept_) {
-		const auto it = sized.find(line.key.shape);
-		if (it == sized.end())
+		const SizedGraph *graph = common::find_in(sized, line.key.shape);
+		if (!graph)
 			throw std::logic_error(std::format(
 				"--graphs: a graph kept (place {}, mx {}) the steps done again did not build",
 				line.key.shape.place, line.key.shape.expert_count));
-		write_line(line, it->second);
+		write_line(line, *graph);
 	}
 	if (head_) {  // the budget sizes the head's rows alone
 		Model head;
@@ -361,26 +361,18 @@ uint64_t process_cpu_ns()
 {
 	rusage usage;
 	getrusage(RUSAGE_SELF, &usage);
-	return static_cast<uint64_t>((usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000000 +
-		(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1000);
-}
-
-constexpr uint64_t fnv_start = 1469598103934665603ull;
-
-uint64_t fnv(const std::vector<float> &values, uint64_t hash = fnv_start)
-{
-	for (const float value : values) {
-		uint32_t word;
-		memcpy(&word, &value, sizeof(word));
-		hash = (hash ^ word) * 1099511628211ull;
-	}
-	return hash;
+	return to_ns(usage.ru_utime) + to_ns(usage.ru_stime);
 }
 
 // What a step gives: its hash is the same for the same bits.
 uint64_t hash_of(const StepOutput &output, const StandInCommunicator &others)
 {
-	return fnv(others.handoff, fnv(output.head_input.empty() ? output.hidden_state : output.head_input));
+	common::Fnv1a hash;
+	for (const std::vector<float> *values :
+		{ output.head_input.empty() ? &output.hidden_state : &output.head_input, &others.handoff() })
+		for (const float value : *values)
+			hash.add_number(std::bit_cast<uint32_t>(value));
+	return hash.value;
 }
 
 struct HostTimes {
@@ -475,7 +467,7 @@ public:
 		done.number = number_++;
 		done.token_count = token_count();
 		const StepInput input = next_input();
-		others_.stage_output_at = 0;
+		others_.begin_step();
 		const HostTimes began = HostTimes::now();
 		runner_.run_step(kv_cache_, input, output_, has_others_ ? &others_ : nullptr);
 		done.host = HostTimes::now().since(began);
@@ -490,7 +482,8 @@ public:
 			runner_.compute_head(head_input.data(), 1, logits_);
 			done.head_ns = device_ns() - head_began;
 		}
-		done.stage_output_at_ns = others_.stage_output_at ? others_.stage_output_at - began.wall_ns : 0;
+		if (const std::optional<uint64_t> given_at = others_.stage_output_at())
+			done.stage_output_at_ns = *given_at - began.wall_ns;
 		position_ += done.token_count;
 		return done;
 	}
@@ -544,8 +537,7 @@ void run(const Options &options)
 	malloc_trim(0);
 	const uint64_t load_began = device_ns();
 	Model model;
-	if (!model.load(options.model, spec))
-		throw std::runtime_error(std::format("shard {} not loaded", options.shard));
+	model.load(options.model, spec);
 	malloc_trim(0);
 
 	const CpuBackend backend(1);

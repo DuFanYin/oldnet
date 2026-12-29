@@ -4,6 +4,7 @@
 
 OUT gets the page's files (page/), the timelines under runs/, and runs.json: what each timeline is of (its first
 line), which the page's choices are made of."""
+
 import argparse
 import json
 import shutil
@@ -13,7 +14,7 @@ from experiments import playback
 from experiments.playback import PAGE
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("out", type=Path)
     parser.add_argument("timelines", nargs="+", type=Path)

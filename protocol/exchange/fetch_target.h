@@ -23,12 +23,11 @@ struct FetchTarget {
 	bool round_done = false;
 	bool waits_for_slot = false;
 
-	FetchTarget() = default;
-	explicit FetchTarget(int32_t node, TargetRole role = TargetRole::candidate);
-	explicit FetchTarget(const FetchHook::ProducerChoice &choice);
-	explicit FetchTarget(const Holders::NextCandidate &next);
 	bool operator==(const FetchTarget &) const = default;
 };
+FetchTarget target_at(int32_t node, TargetRole role = TargetRole::candidate);
+FetchTarget target_of(const FetchHook::ProducerChoice &choice);  // the producer that the hook chose
+FetchTarget target_of(const Holders::NextCandidate &next);       // the round's next candidate
 
 // Chooses a node that is known to hold the value and is not skipped in this round (no_node: none). In order of
 // preference:
@@ -45,7 +44,7 @@ struct FetchTarget {
 //
 // If likely_holder said it has the value, only that node is considered (MissingValue::only_from_likely_holder). A value
 // that needs a slot is asked only from a node that has one or can get one.
-FetchTarget choose_provider(const Holders &holders, const MissingValue &missing_value, const FetchState &fetch,
-	bool is_due_soon, uint64_t now);
+FetchTarget choose_provider(
+	const Holders &holders, const MissingValue &missing_value, const FetchState &fetch, bool is_due_soon, Time now);
 
 }  // namespace protocol

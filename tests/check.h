@@ -147,7 +147,7 @@ inline int run(const std::string &program, std::span<const std::string_view> nam
 		tests::check_count++; \
 		bool has_thrown = false; \
 		try { \
-			(void)(expr); \
+			[&]() -> decltype(auto) { return expr; }(); \
 		} catch (const Type &) { \
 			has_thrown = true; \
 		} \

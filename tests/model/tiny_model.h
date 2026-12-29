@@ -56,7 +56,7 @@ struct TinyModel {
 			gguf_set_arr_data(g, ("qwen4exp." + k).c_str(), GGUF_TYPE_INT32, v.data(), v.size());
 		if (more_keys)
 			more_keys(g);
-		ggml_context *ctx = ggml_init({ 16 << 20, nullptr, false });
+		ggml_context *ctx = ggml_init({ .mem_size = 16 << 20, .mem_buffer = nullptr, .no_alloc = false });
 		uint32_t x = 12345;
 		auto add = [&](const std::string &n, std::vector<int64_t> ne) {
 			ggml_tensor *t = ggml_new_tensor(ctx, GGML_TYPE_F32, common::narrow<int>(ne.size()), ne.data());
@@ -117,7 +117,7 @@ struct TinyModelOfAllKinds {
 	{
 		const TinyModel tiny;
 		ggml_context *source = nullptr;
-		gguf_context *from = gguf_init_from_file(tiny.path.c_str(), { false, &source });
+		gguf_context *from = gguf_init_from_file(tiny.path.c_str(), { .no_alloc = false, .ctx = &source });
 		CHECK(from && source);
 		gguf_context *to = gguf_init_empty();
 		gguf_set_kv(to, from);
@@ -127,7 +127,7 @@ struct TinyModelOfAllKinds {
 		gguf_set_arr_data(to, "qwen4exp.attention.recurrent_layers", GGUF_TYPE_INT32, recurrent, layer_count);
 		gguf_set_arr_data(to, "qwen4exp.attention.compress_ratios", GGUF_TYPE_INT32, block_sizes, layer_count);
 		gguf_set_arr_data(to, "qwen4exp.ple.layers", GGUF_TYPE_INT32, ple_layers, 1);
-		ggml_context *made = ggml_init({ 16 << 20, nullptr, false });
+		ggml_context *made = ggml_init({ .mem_size = 16 << 20, .mem_buffer = nullptr, .no_alloc = false });
 		auto add_copy = [&](const ggml_tensor *t, const std::string &name) {
 			ggml_tensor *copy = ggml_dup_tensor(made, t);
 			memcpy(copy->data, t->data, ggml_nbytes(t));

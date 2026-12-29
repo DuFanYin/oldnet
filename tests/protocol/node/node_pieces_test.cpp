@@ -13,6 +13,7 @@
 #include "protocol/node/node.h"
 #include "tests/check.h"
 #include "tests/protocol/node/harness.h"
+#include "tests/protocol/times.h"
 
 using namespace node_tests;
 
@@ -23,7 +24,7 @@ Bytes four_piece_output()
 {
 	Bytes bytes = stage_output_bytes(11, 'a');
 	for (size_t k = bytes.size(); k < 3 * piece_bytes + 100; k++)
-		bytes.push_back((char)(k * 31 + k / 7));
+		bytes.push_back(static_cast<char>(k * 31 + k / 7));
 	return bytes;
 }
 
@@ -95,8 +96,8 @@ TEST(node_keeps_a_parity_until_only_one_piece_of_its_group_is_missing)
 	CHECK(fixture.unused_pieces() == unused + 2 && fixture.node.held_bytes().values() == memory_before &&
 		fixture.compute.jobs.empty());
 	fixture.receive_value(fixture.parity(0, 4));
-	CHECK(fixture.unused_pieces() == unused + 2 && fixture.node.held_bytes().values() == memory_before + piece_bytes &&
-		fixture.compute.jobs.empty());
+	CHECK(fixture.unused_pieces() == unused + 2 &&
+		fixture.node.held_bytes().values() == memory_before + piece_bytes && fixture.compute.jobs.empty());
 	fixture.receive_value(fixture.piece(2));
 	CHECK(fixture.has_computed_with_it());
 }
@@ -197,7 +198,7 @@ namespace {
 
 // The same node. It has also asked for the next step's input, and node 0 is asked for both.
 struct LosingPieces : MissingStageOutput {
-	void receive_from(int sender, const Piece &piece) { receive_piece(sender, piece); }
+	void receive_from(int32_t sender, const Piece &piece) { receive_piece(sender, piece); }
 	// Node 0 answers that it keeps both asks, or only that it heard them.
 	void hear_producer(bool keeps_asks)
 	{
@@ -213,7 +214,7 @@ struct LosingPieces : MissingStageOutput {
 	// What it asked for as lost that long after: "0:1+2 " is node 0, two pieces from piece 1 on.
 	std::string asked_as_lost_after(double ms)
 	{
-		advance(ms_to_ns(ms));
+		advance(common::ms_to_ns(ms));
 		std::string lost;
 		for (const Sent &datagram : network.sent)
 			for (const Ask &ask : datagram.asks)
@@ -239,7 +240,7 @@ TEST(node_asks_at_once_for_the_pieces_a_parity_shows_lost)
 		fixture.network.sent.clear();
 		fixture.receive_from(0, fixture.parity(0, 4));
 		if (one_comes_late) {  // within the span: the parity makes the other piece
-			fixture.now += ms_to_ns(2);
+			fixture.now += common::ms_to_ns(2);
 			fixture.receive_from(0, fixture.piece(2));
 			CHECK(fixture.compute.jobs.size() == 1);
 			CHECK(fixture.asked_as_lost_after(3) == "");
@@ -295,10 +296,10 @@ struct WordCounts {
 
 	uint64_t total() const
 	{
-		return (uint64_t)(refreshes + refresh_answers + lost_marks + kept_answers + only_if_held_asks +
-			parities);
+		return static_cast<uint64_t>(
+			refreshes + refresh_answers + lost_marks + kept_answers + only_if_held_asks + parities);
 	}
-	uint64_t kept_ask_total() const { return total() - (uint64_t)(lost_marks + parities); }
+	uint64_t kept_ask_total() const { return total() - static_cast<uint64_t>(lost_marks + parities); }
 };
 
 WordCounts count_words(const OneNode &fixture)
@@ -331,12 +332,13 @@ WordCounts check_word_counts(const OneNode &fixture)
 		std::format("{} sent, {} counted", counted.total(), counts.optimization_words));
 	CHECK(counts.kept_ask_words == counted.kept_ask_total(),
 		std::format("{} about kept asks", counts.kept_ask_words));
-	CHECK(counts.parity_words == (uint64_t)counted.parities, std::format("{} parities", counts.parity_words));
+	CHECK(counts.parity_words == static_cast<uint64_t>(counted.parities),
+		std::format("{} parities", counts.parity_words));
 	return counted;
 }
 
 // The given node, on its home shard, says that it computes the first step of the request.
-NodeMessage message_at_first_step(const OneNode &fixture, int node, const RequestId &request_a)
+NodeMessage message_at_first_step(const OneNode &fixture, int32_t node, const RequestId &request_a)
 {
 	return { .node = node,
 		.shard = node % fixture.layout.S,
@@ -396,10 +398,10 @@ TEST(node_counts_the_optimization_words_about_asks_others_keep)
 		check_word_counts(fixture).total() == 0);
 	// (To what it sent, node 2 answers that it keeps each ask made by name. The others answer that they are there.)
 	size_t answered_count = 0;
-	for (const uint64_t until = fixture.now + 2 * fixture.node.env.timing.refresh_interval; fixture.now < until;
-		fixture.advance(fixture.retry_interval())) {
+	for (const uint64_t until = (at(fixture.now) + 2 * fixture.node.env.timing.refresh_interval).ns();
+		fixture.now < until; fixture.advance(fixture.retry_interval())) {
 		NodeMessage message = message_at_first_step(fixture, 2, request_a);
-		std::set<int> others;
+		std::set<int32_t> others;
 		for (; answered_count < fixture.network.sent.size(); answered_count++) {
 			const Sent &datagram = fixture.network.sent[answered_count];
 			if (datagram.to != 2)
@@ -409,7 +411,7 @@ TEST(node_counts_the_optimization_words_about_asks_others_keep)
 					message.answers.push_back(kept_answer(ask.name));
 		}
 		fixture.hear(message);
-		for (int node : others)
+		for (int32_t node : others)
 			fixture.hear_presence(node, node % fixture.layout.S);
 	}
 	const WordCounts words = check_word_counts(fixture);
@@ -419,7 +421,7 @@ TEST(node_counts_the_optimization_words_about_asks_others_keep)
 	fixture.receive_piece(2, make_piece(stage_output, bytes, 0));
 	fixture.receive_piece(2, make_piece(stage_output, bytes, 3 * piece_bytes));
 	fixture.receive_piece(2, make_parity(stage_output, bytes, 0, 4));
-	fixture.advance(ms_to_ns(5));
+	fixture.advance(common::ms_to_ns(5));
 	CHECK(check_word_counts(fixture).lost_marks > 0);
 }
 
@@ -445,19 +447,19 @@ TEST(node_goes_on_whatever_bytes_a_datagram_has)
 	std::mt19937 random(1229);
 	const uint64_t taken_before = fixture.node.counts().datagrams_in;
 	for (int round = 0; round < 30000; round++) {
-		std::vector<char> bytes = written[(size_t)round % written.size()];
+		std::vector<char> bytes = written[static_cast<size_t>(round) % written.size()];
 		// The group's identifier comes first. Most rounds leave it as it is: with another one the datagram is
 		// dropped before anything else of it is read.
 		const size_t from = round % 16 ? 4 : 0;
-		for (int changes = 1 + (int)(random() % 4); changes > 0; changes--)
-			bytes[from + random() % (bytes.size() - from)] = (char)random();
+		for (int changes = 1 + static_cast<int>(random() % 4); changes > 0; changes--)
+			bytes[from + random() % (bytes.size() - from)] = static_cast<char>(random());
 		if (round % 7 == 0)
 			bytes.resize(random() % (bytes.size() + 1));
 		else if (round % 11 == 0)
-			bytes.insert(bytes.end(), random() % 32, (char)random());
-		fixture.node.input(fixture.now += ms_to_ns(1), DatagramInput{ 0, std::move(bytes) });
+			bytes.insert(bytes.end(), random() % 32, static_cast<char>(random()));
+		fixture.node.input(at(fixture.now += common::ms_to_ns(1)), DatagramInput{ 0, std::move(bytes) });
 	}
-	fixture.advance(fixture.node.env.timing.failure_timeout);
+	fixture.advance(fixture.node.env.timing.failure_timeout.ns());
 	// Enough of them are taken as a datagram for the node's handling of what they say to be tried too.
 	const uint64_t taken = fixture.node.counts().datagrams_in - taken_before;
 	CHECK(taken > 3000, std::format("{} of 30000 taken", taken));

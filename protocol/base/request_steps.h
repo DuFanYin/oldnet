@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "protocol/base/layout.h"
+
 namespace protocol {
 
 // The prompt is cut into ubatches of 512 tokens, as llama.cpp cuts it, and each ubatch into chunks, a step each. A
@@ -12,11 +14,11 @@ namespace protocol {
 // After the prompt, every generated token but the last is a step of its own.
 struct RequestSteps {
 	int prompt_tokens = 0, chunk_len = 64, n_gen = 0;
-	std::vector<int> chunk_starts;  // by prompt step: its first token's position; then prompt_tokens
+	IndexedVector<int> chunk_starts;  // by prompt step: its first token's position; then prompt_tokens
 
 	RequestSteps() = default;
-	RequestSteps(int prompt_length, int chunk_length, int n_gen);
-	int prompt_step_count() const { return (int)chunk_starts.size() - 1; }
+	RequestSteps(int prompt_length, int chunk_length, int generation_length);
+	int prompt_step_count() const { return chunk_starts.size() - 1; }
 	int step_count() const { return prompt_step_count() + n_gen - 1; }
 	int first_position(int step) const
 	{
@@ -35,7 +37,8 @@ struct RequestSteps {
 // KV cache. Requesters and nodes both refuse a request that does not fit.
 inline bool request_fits(int prompt_length, int chunk_length, int n_gen, int n_ctx)
 {
-	return prompt_length >= 1 && chunk_length >= 1 && n_gen >= 1 && (int64_t)prompt_length + n_gen - 1 <= n_ctx;
+	return prompt_length >= 1 && chunk_length >= 1 && n_gen >= 1 &&
+		static_cast<int64_t>(prompt_length) + n_gen - 1 <= n_ctx;
 }
 
 }  // namespace protocol

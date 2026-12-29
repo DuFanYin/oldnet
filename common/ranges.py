@@ -1,10 +1,12 @@
 """Lists of CPUs or nodes written as ranges (0-3,7)."""
 
+from collections.abc import Iterable
 
-def parse_list(text):
+
+def parse_list(text: str) -> list[int]:
     """'0-3,7' -> [0, 1, 2, 3, 7]: CPUs or nodes; empty parts are skipped (ValueError if a part is not a number
     or a range of them)"""
-    out = []
+    out: list[int] = []
     for part in text.strip().split(","):
         if not part:
             continue
@@ -13,7 +15,7 @@ def parse_list(text):
     return out
 
 
-def fmt_list(items):
+def fmt_list(items: Iterable[int]) -> str:
     """[0, 1, 2, 3, 7] -> '0-3,7'"""
     items = sorted(items)
     out, i = [], 0

@@ -8,27 +8,32 @@ decoded at each step, first on its line. The vocabulary is read from the model f
 model in several); nothing else of the model is read. What is written: the prompt's text and how many tokens it is,
 and the answer a piece a token. experiments.playback.timeline --said gives it to a run of a prompt as long: the
 simulator's model has a token's cost and not its text, and which tokens come is the same with or without faults."""
+
 import argparse
 import json
 import struct
 import sys
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any
 
 # GGUF's types of a metadata value: the numbers' as struct writes them, a string, an array
 NUMBERS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 UINT32, STRING, ARRAY, UINT64 = 4, 8, 9, 10
 
 
-def vocabulary(path):
+def vocabulary(path: str | Path) -> list[str]:
     """The model's tokens as its file gives them (tokenizer.ggml.tokens of a GGUF file's metadata)."""
     with open(path, "rb") as f:
-        def number(kind):
+
+        def number(kind: int) -> int:
             form = "<" + NUMBERS[kind]
             return struct.unpack(form, f.read(struct.calcsize(form)))[0]
 
-        def string():
+        def string() -> str:
             return f.read(number(UINT64)).decode("utf-8", "replace")
 
-        def value(kind):
+        def value(kind: int) -> Any:
             if kind == STRING:
                 return string()
             if kind == ARRAY:
@@ -38,8 +43,8 @@ def vocabulary(path):
 
         if f.read(4) != b"GGUF":
             raise ValueError(f"{path}: not a GGUF file")
-        number(UINT32)                              # the format's version
-        number(UINT64)                              # how many tensors
+        number(UINT32)  # the format's version
+        number(UINT64)  # how many tensors
         for _ in range(number(UINT64)):
             key = string()
             read = value(number(UINT32))
@@ -48,7 +53,7 @@ def vocabulary(path):
     raise ValueError(f"{path}: no vocabulary in its metadata")
 
 
-def byte_of():
+def byte_of() -> dict[str, int]:
     """The byte each character of a token stands for (the byte-level BPE's table, GPT-2's: the printable bytes are
     themselves, the others the characters from 256 on)."""
     printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
@@ -56,7 +61,7 @@ def byte_of():
     return {chr(byte): byte for byte in printable} | {chr(256 + i): byte for i, byte in enumerate(others)}
 
 
-def pieces(tokens, vocab):
+def pieces(tokens: Iterable[int], vocab: Sequence[str]) -> list[str]:
     """The text of each token; a token that is not whole characters by itself is joined to the next ones."""
     table, out, held = byte_of(), [], b""
     for token in tokens:
@@ -70,13 +75,13 @@ def pieces(tokens, vocab):
     return out
 
 
-def text_of(prompt, answer, model):
+def text_of(prompt: Sequence[int], answer: Sequence[int], model: str | Path) -> dict[str, Any]:
     """a timeline's `prompt` of a request's tokens and its answer's, by the vocabulary of the model's file"""
     vocab = vocabulary(model)
     return {"tokens": len(prompt), "text": "".join(pieces(prompt, vocab)), "answer": pieces(answer, vocab)}
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("tokens", help="a reference run's tokens.txt")
     parser.add_argument("model", help="the model's GGUF file that holds its metadata")

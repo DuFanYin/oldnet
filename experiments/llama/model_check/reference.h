@@ -40,7 +40,8 @@ struct Reference {
 
 // The length of the difference, in lengths of the reference.
 double relative_error(const std::vector<float> &values, const std::vector<float> &reference);
-// The largest relative error of the tensors that the reference has. It is printed, with is_verbose each tensor's too.
-double compare(const ReferenceStep &reference, const std::vector<model::WatchedTensor> &tensors, bool is_verbose);
+// The largest relative error of the tensors that the reference has. It is printed, or each tensor's too.
+enum class ErrorsPrinted { largest, every };
+double compare(const ReferenceStep &reference, const std::vector<model::WatchedTensor> &tensors, ErrorsPrinted printed);
 
 }  // namespace experiments

@@ -19,6 +19,7 @@
 #include "protocol/transport/pieces.h"
 #include "tests/check.h"
 #include "tests/protocol/null_storage.h"
+#include "tests/protocol/times.h"
 
 namespace node_tests {
 
@@ -29,7 +30,7 @@ using Bytes = std::vector<char>;
 
 // A datagram the node sent: one that says something, or (piece) a piece alone.
 struct Sent : Datagram {
-	int to = -1;
+	int32_t to = -1;
 	std::optional<Piece> piece;
 
 	bool asks_for(const ValueName &name) const
@@ -45,7 +46,7 @@ struct NotedNetwork : NodeNetwork {
 	std::vector<Sent> sent;
 	std::map<int, Stamp> last_stamps;  // by receiver: the stamp of the last datagram that was no piece
 
-	void send(int to, Bytes &&bytes) override
+	void send(int32_t to, Bytes &&bytes) override
 	{
 		Sent datagram;
 		if (std::optional<ReceivedPiece> received = decode_piece(bytes, group_id))
@@ -58,23 +59,23 @@ struct NotedNetwork : NodeNetwork {
 		sent.push_back(std::move(datagram));
 	}
 
-	std::set<int> asked_of(const ValueName &name) const
+	std::set<int32_t> asked_of(const ValueName &name) const
 	{
-		std::set<int> nodes;
+		std::set<int32_t> nodes;
 		for (const Sent &datagram : sent)
 			if (datagram.asks_for(name))
 				nodes.insert(datagram.to);
 		return nodes;
 	}
-	bool asked(int node, const ValueName &name) const { return asked_of(name).count(node) > 0; }
+	bool asked(int32_t node, const ValueName &name) const { return asked_of(name).count(node) > 0; }
 	bool asked_any(const ValueName &name) const { return !asked_of(name).empty(); }
 	// Whether it sent the node a datagram that wants an answer.
-	bool asked_about_itself(int node) const
+	bool asked_about_itself(int32_t node) const
 	{
 		return std::any_of(sent.begin(), sent.end(),
 			[&](const Sent &datagram) { return datagram.to == node && datagram.wants_answer; });
 	}
-	std::vector<Answer> answers_to(int node) const
+	std::vector<Answer> answers_to(int32_t node) const
 	{
 		std::vector<Answer> answers;
 		for (const Sent &datagram : sent)
@@ -83,19 +84,19 @@ struct NotedNetwork : NodeNetwork {
 		return answers;
 	}
 	// How many pieces of the value it sent to this node, or to anyone. Parities are not counted.
-	int count_pieces(int node, const ValueName &name) const
+	int count_pieces(int32_t node, const ValueName &name) const
 	{
-		return (int)std::count_if(sent.begin(), sent.end(),
-			[&](const Sent &datagram) { return datagram.to == node && datagram.is_piece_of(name); });
+		return static_cast<int>(std::count_if(sent.begin(), sent.end(),
+			[&](const Sent &datagram) { return datagram.to == node && datagram.is_piece_of(name); }));
 	}
 	int count_pieces(const ValueName &name) const
 	{
-		return (int)std::count_if(
-			sent.begin(), sent.end(), [&](const Sent &datagram) { return datagram.is_piece_of(name); });
+		return static_cast<int>(std::count_if(
+			sent.begin(), sent.end(), [&](const Sent &datagram) { return datagram.is_piece_of(name); }));
 	}
-	std::set<int> receivers() const
+	std::set<int32_t> receivers() const
 	{
-		std::set<int> nodes;
+		std::set<int32_t> nodes;
 		for (const Sent &datagram : sent)
 			nodes.insert(datagram.to);
 		return nodes;
@@ -111,7 +112,7 @@ struct Compute : ComputeSide {
 	void load_shard(int, uint32_t load_epoch) override { epoch = load_epoch; }
 	void compute_step(StepJob &&job) override { jobs.push_back(std::move(job)); }
 	void compute_head(const RunId &, int32_t step, Bytes &&) override { head_steps.push_back(step); }
-	void give_allreduce_input(uint32_t, uint32_t, int32_t, uint32_t, AllreduceInput &&) override {}
+	void give_allreduce_input(uint32_t, uint32_t, int32_t, uint8_t, AllreduceInput &&) override {}
 	void drop_kv_cache(uint32_t run_number) override { dropped_kv_caches.push_back(run_number); }
 	void end_run(uint32_t run_number) override { ended_runs.push_back(run_number); }
 	// The snapshots it was asked to save, each with its size, and to load, each with the ticket of its answer.
@@ -182,7 +183,7 @@ struct Storage : tests::NullStorage {
 		} else
 			log_writes.push_back({ log, name });
 	}
-	void read_log(const LogId &log, const ValueName &name, bool) override
+	void read_log(const LogId &log, const ValueName &name, StorageTier) override
 	{
 		if (is_header_log(log))
 			header_reads.push_back(name);
@@ -269,7 +270,7 @@ inline LaneRecord record_logged_through(int32_t step)
 
 // What a node says in one datagram. A test sets only the fields it is about.
 struct NodeMessage {
-	int node;
+	int32_t node;
 	int32_t shard = no_shard;
 	bool is_loaded = true;
 	std::optional<RequestId> computed_request = {};  // it reports this request, unless `request_reports` has others
@@ -296,7 +297,7 @@ inline void set_computed_request(Datagram &datagram, const RequestId &request)
 
 struct NodeOptions {
 	Layout layout = make_block_layout(2, 1, 5, 1);  // two stages of one shard, five nodes, requesters from 5 on
-	int id = 1;
+	int32_t id = 1;
 	Settings settings = {};
 	// true: its storage holds nothing when it starts. false: its home shard's weights, already loaded, and the
 	// tables that the layout assigns to it.
@@ -314,12 +315,12 @@ struct NodeOptions {
 inline ModelShape make_shape(const NodeOptions &options)
 {
 	ModelShape shape(options.layout.G);
-	for (int stage = 0; stage < options.layout.G; stage++) {
-		ModelShape::StageShape &stage_shape = shape.stages[(size_t)stage];
+	for (int32_t stage = 0; stage < options.layout.G; stage++) {
+		ModelShape::StageShape &stage_shape = shape.stages[stage];
 		stage_shape.weights_bytes = options.shard_bytes;
 		stage_shape.tables_bytes = options.layout.reads_tables(stage) ? 1 : 0;
 		stage_shape.snapshot_bytes = 8;
-		stage_shape.allreduces.assign((size_t)options.own_allreduces, AllreduceBytes{ .own = 0, .added = 8 });
+		stage_shape.allreduces.assign(options.own_allreduces, AllreduceBytes{ .own = 0, .added = 8 });
 	}
 	return shape;
 }
@@ -348,9 +349,10 @@ struct OneNode {
 			add_found_header(log.id.request);
 		const Incarnation incarnation{ .number = 1, .nonce = 1 };
 		if (options.is_storage_empty)
-			node.start(now, incarnation, {}, {});
+			node.start(at(now), incarnation, {}, {});
 		else {
-			node.start(now, incarnation, { options.id % layout.S }, layout.assigned_tables(options.id));
+			node.start(at(now), incarnation, { layout.home_shard(options.id) },
+				layout.assigned_tables(options.id));
 			finish_load();
 		}
 		last_node_message.sender = last_node;
@@ -358,9 +360,9 @@ struct OneNode {
 	}
 
 	// ---- time goes on
-	uint64_t retry_interval() const { return node.env.retry_interval(); }  // an answer has come by then
-	void advance(uint64_t ns) { node.input(now += ns, WakeupInput::tick); }
-	void tick() { advance(node.tick_interval()); }
+	uint64_t retry_interval() const { return node.env.retry_interval().ns(); }  // an answer has come by then
+	void advance(uint64_t ns) { node.input(at(now += ns), WakeupInput::tick); }
+	void tick() { advance(node.tick_interval().ns()); }
 	// What it sends that long after now, and nothing from before.
 	const std::vector<Sent> &sent_after(uint64_t ns)
 	{
@@ -369,7 +371,7 @@ struct OneNode {
 		return network.sent;
 	}
 	// One gossip interval later. The node then looks who is with it on its shard, and for vacant shards.
-	void advance_gossip_interval() { advance(node.env.timing.gossip_interval); }
+	void advance_gossip_interval() { advance(node.env.timing.gossip_interval.ns()); }
 
 	// ---- what the last node says and gives
 	void hear_last_node()
@@ -403,29 +405,30 @@ struct OneNode {
 	void switch_to_request(const Request &request)
 	{
 		begin_request(request);
-		advance(node.env.timing.failure_timeout);
+		advance(node.env.timing.failure_timeout.ns());
 		finish_header_reads();
 	}
 
 	// ---- what other nodes say
 	void receive(const Datagram &datagram)
 	{
-		node.input(now, DatagramInput{ datagram.sender, encode(datagram, node.env.group_id) });
+		node.input(at(now), DatagramInput{ datagram.sender, encode(datagram, node.env.group_id) });
 	}
-	void receive_piece(int sender, const Piece &piece)
+	void receive_piece(int32_t sender, const Piece &piece)
 	{
-		node.input(now, DatagramInput{ sender, encode_piece(piece, sender, node.env.group_id) });
+		node.input(at(now), DatagramInput{ sender, encode_piece(piece, sender, node.env.group_id) });
 	}
 	// The datagram of a message, sent that long after now.
-	Datagram make_datagram(const NodeMessage &message, uint64_t after = ms_to_ns(1))
+	Datagram make_datagram(const NodeMessage &message, uint64_t after = common::ms_to_ns(1))
 	{
 		now += after;
 		Datagram datagram;
 		datagram.sender = message.node;
-		const Incarnation first_incarnation{ .number = 1, .nonce = (uint32_t)message.node + 10 };
-		datagram.stamp = Stamp{ .incarnation = message.incarnation.value_or(first_incarnation), .time = now };
+		const Incarnation first_incarnation{ .number = 1, .nonce = static_cast<uint32_t>(message.node) + 10 };
+		datagram.stamp =
+			Stamp{ .incarnation = message.incarnation.value_or(first_incarnation), .time = at(now) };
 		datagram.echo = message.echo.value_or(
-			Stamp{ .incarnation = node.membership().peer_records().incarnation, .time = now - 1 });
+			Stamp{ .incarnation = node.membership().peer_records().incarnation(), .time = at(now - 1) });
 		datagram.node_record.shard = message.shard;
 		datagram.node_record.is_loaded = message.is_loaded;
 		datagram.lowest_free_request_number = message.lowest_free_request_number;
@@ -439,25 +442,32 @@ struct OneNode {
 		datagram.wants_answer = message.wants_answer;
 		return datagram;
 	}
-	void hear(const NodeMessage &message, uint64_t after = ms_to_ns(1)) { receive(make_datagram(message, after)); }
-	void hear_presence(int sender, int32_t shard) { hear({ .node = sender, .shard = shard, .is_loaded = false }); }
+	void hear(const NodeMessage &message, uint64_t after = common::ms_to_ns(1))
+	{
+		receive(make_datagram(message, after));
+	}
+	void hear_presence(int32_t sender, int32_t shard)
+	{
+		hear({ .node = sender, .shard = shard, .is_loaded = false });
+	}
 	// These nodes fail. For a whole failure timeout the last node says at each tick that it does not know when they
 	// were last alive, and that all others are. By its own roster entry the last node is on no shard.
-	void fail_nodes(const std::set<int> &nodes)
+	void fail_nodes(const std::set<int32_t> &nodes)
 	{
-		last_node_message.liveness_ages.assign((size_t)layout.N, 0);
+		last_node_message.liveness_ages.assign(static_cast<size_t>(layout.N), 0);
 		for (int failed_node : nodes)
-			last_node_message.liveness_ages[(size_t)failed_node] = age_unknown;
+			last_node_message.liveness_ages[static_cast<size_t>(failed_node)] = age_unknown;
 		last_node_message.roster_entries = { RosterEntry{ .node = last_node,
 			.incarnation = { 1, 4 },
 			.version = 1,
 			.shard = no_shard,
 			.storage_diff = {},
 			.former_shards = {} } };
-		for (const uint64_t until = now + node.env.timing.failure_timeout + 2 * node.env.timing.gossip_interval;
+		for (const uint64_t until =
+				(at(now) + node.env.timing.failure_timeout + 2 * node.env.timing.gossip_interval).ns();
 			now < until;) {
 			tick();
-			last_node_message.echo = Stamp{ node.membership().peer_records().incarnation, now };
+			last_node_message.echo = Stamp{ node.membership().peer_records().incarnation(), at(now) };
 			hear_last_node();
 		}
 		last_node_message.liveness_ages.clear();
@@ -466,7 +476,7 @@ struct OneNode {
 	}
 
 	// how many nodes hold a provider slot
-	int slots_taken() const { return node.fetcher().slots().taken_count(now); }
+	int slots_taken() const { return node.fetcher().slots().taken_count(at(now)); }
 
 	// ---- what its compute side answers, about the step it was asked for last
 	Ticket ticket() const
@@ -477,16 +487,19 @@ struct OneNode {
 			.kv_cache_version = job.kv_cache_version,
 			.step = job.step };
 	}
-	void finish_load() { node.input(now, ShardLoaded(compute.epoch, true)); }
+	void finish_load() { node.input(at(now), ShardLoaded(compute.epoch, true)); }
 	void finish_stage_output(Bytes &&hidden_state = Bytes(4, 'h'))
 	{
-		node.input(now, StageOutputComputed(ticket(), std::move(hidden_state)));
+		node.input(at(now), StageOutputComputed(ticket(), std::move(hidden_state)));
 	}
 	// its best of the head's rows
-	void finish_head_partial_sum() { node.input(now, PartialSumComputed(ticket(), head_allreduce, Bytes(8, 'm'))); }
+	void finish_head_partial_sum()
+	{
+		node.input(at(now), PartialSumComputed(ticket(), head_allreduce, Bytes(8, 'm')));
+	}
 	void finish_step(std::optional<int32_t> token = {})
 	{
-		node.input(now, StepDone(ticket(), StepResult{ token.has_value(), token.value_or(no_token) }));
+		node.input(at(now), StepDone(ticket(), StepResult{ token.has_value(), token.value_or(no_token) }));
 	}
 	void compute_step(std::optional<int32_t> token = {})  // its stage output is produced, and the step is done
 	{
@@ -496,7 +509,7 @@ struct OneNode {
 	// A partial sum of the head's all-reduce, produced for others: it belongs to no KV cache.
 	void finish_on_demand_head(int32_t step, char fill = 'm')
 	{
-		node.input(now,
+		node.input(at(now),
 			HeadPartialSumComputed(
 				Ticket{ .load_epoch = compute.epoch, .run_number = 1, .step = step }, Bytes(8, fill)));
 	}
@@ -507,17 +520,17 @@ struct OneNode {
 	{
 		for (; headers_written < storage.header_writes.size(); headers_written++) {
 			const ValueName name = storage.header_writes[headers_written];
-			node.input(now, LogWritten(header_log_id(name.request), name));
+			node.input(at(now), LogWritten(header_log_id(name.request), name));
 		}
 		for (; marks_written < storage.mark_writes.size(); marks_written++)
-			node.input(now, MarkWritten(storage.mark_writes[marks_written]));
+			node.input(at(now), MarkWritten(storage.mark_writes[marks_written]));
 		finish_log_writes(storage.log_writes.size());
 	}
 	void finish_log_writes(size_t until)  // of the logs alone: the first `until` values
 	{
 		for (; logs_written < until; logs_written++) {
 			const LogValue value = storage.log_writes[logs_written];
-			node.input(now, LogWritten(value.log, value.name));
+			node.input(at(now), LogWritten(value.log, value.name));
 		}
 	}
 	// Answers the reads of headers that it holds.
@@ -531,14 +544,17 @@ struct OneNode {
 	}
 	void finish_log_read(const LogId &log, const ValueName &name, const Bytes &bytes)
 	{
-		node.input(now, LogRead(log, name, true, Bytes(bytes)));
+		node.input(at(now), LogRead(log, name, true, Bytes(bytes)));
 	}
-	void fail_log_read(const LogId &log, const ValueName &name) { node.input(now, LogRead(log, name, false, {})); }
+	void fail_log_read(const LogId &log, const ValueName &name)
+	{
+		node.input(at(now), LogRead(log, name, false, {}));
+	}
 	// A range of weights or tables, one byte, comes and is written to its storage.
 	void receive_range(const ValueName &range)
 	{
 		receive_value(range, Bytes(1, 'w'));
-		node.input(now, storage.written(range));
+		node.input(at(now), storage.written(range));
 	}
 
 	uint64_t unused_pieces() const { return node.counts().pieces_unused; }
@@ -562,7 +578,7 @@ private:
 	}
 	void send_last_node_message()
 	{
-		last_node_message.stamp = Stamp{ .incarnation = { 1, 4 }, .time = now += ms_to_ns(1) };
+		last_node_message.stamp = Stamp{ .incarnation = { 1, 4 }, .time = at(now += common::ms_to_ns(1)) };
 		receive(last_node_message);
 	}
 };

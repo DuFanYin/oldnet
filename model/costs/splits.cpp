@@ -20,7 +20,7 @@ planning::SplitEffect split_effect(const GgufModel &gguf, int P, const Splits &s
 	const auto allreduces_with = [&](const Splits &chosen) {
 		std::vector<protocol::AllreduceBytes> allreduces;
 		for (const AllreduceSpec &allreduce :
-			stage_plan(hparams, P, chosen, 0, hparams.n_layer - 1, true).allreduces)
+			stage_plan(hparams, P, chosen, 0, hparams.n_layer - 1, StageEnds::handoff).allreduces)
 			allreduces.push_back(bytes_per_token(allreduce));
 		return allreduces;
 	};

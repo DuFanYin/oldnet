@@ -35,19 +35,20 @@ TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 	hp.ple_layers = { 1 };
 	using Kind = SubgraphKind;
 	const AllreduceSpec experts{ 0, hp.n_embd };
-	for (bool handoff : { false, true })
+	for (const StageEnds ends : { StageEnds::whole_hidden_state, StageEnds::handoff })
 		for (int P : { 1, 2, 4, 8, 16 })
-			for (const Splits splits :
-				{ Splits{}, Splits{ .mixes = true }, Splits{ .ple = true }, Splits{ true, true } })
+			for (const Splits splits : { Splits{}, Splits{ .mixes = true }, Splits{ .ple = true },
+				     Splits{ .mixes = true, .ple = true } })
 				for (int first = 0; first < hp.n_layer; first++)
 					for (int last = first; last < hp.n_layer; last++) {
-						const StagePlan plan = stage_plan(hp, P, splits, first, last, handoff);
+						const StagePlan plan = stage_plan(hp, P, splits, first, last, ends);
 						const Splits used_splits = P > 1 ? splits : Splits{};
-						const bool has_handoff = handoff && P > 1 && last < hp.n_layer - 1;
+						const bool goes_by_handoff = ends == StageEnds::handoff && P > 1;
+						const bool has_handoff = goes_by_handoff && last < hp.n_layer - 1;
 						CHECK(plan.handoff.has_value() == has_handoff &&
 							(!has_handoff || alike(*plan.handoff, experts)));
 						CHECK(plan.incoming_handoff.has_value() ==
-								(handoff && P > 1 && first > 0) &&
+								(goes_by_handoff && first > 0) &&
 							(!plan.incoming_handoff ||
 								alike(*plan.incoming_handoff, experts)));
 						CHECK(plan.first == first && plan.last == last && plan.P == P &&
@@ -166,28 +167,31 @@ TEST(stage_plan_gives_each_allreduce_its_floats)
 	want.push_back({ 32, 8 });  // the PLE layer's value, and its key's two sums a stream
 	for (int il = 1; il <= 2; il++)
 		want.insert(want.end(), layer.begin(), layer.end());
-	const StagePlan two = stage_plan(hp, 2, all, 0, 2, false);
+	const StagePlan two = stage_plan(hp, 2, all, 0, 2, StageEnds::whole_hidden_state);
 	CHECK(alike(two.allreduces, want));
 	CHECK(want[1].sum(2) == 64 && want[1].partial_sum() == 32 && want[4].sum(2) == 72 &&
 		want[4].partial_sum() == 40 && want[5].partial_sum() == 64 && want[6].sum(2) == 72 &&
 		want[6].partial_sum() == 40);
-	CHECK(alike(stage_plan(hp, 4, all, 1, 1, false).allreduces.at(0), AllreduceSpec{ 16, 8 }) &&
-		stage_plan(hp, 4, all, 1, 1, false).allreduces.at(0).partial_sum() == 24);
+	CHECK(alike(stage_plan(hp, 4, all, 1, 1, StageEnds::whole_hidden_state).allreduces.at(0),
+		      AllreduceSpec{ 16, 8 }) &&
+		stage_plan(hp, 4, all, 1, 1, StageEnds::whole_hidden_state).allreduces.at(0).partial_sum() == 24);
 	// The PLE layer has one more. With one node a stage nothing is split.
-	CHECK(two.allreduces.size() == 19 && stage_plan(hp, 1, all, 0, 2, false).allreduces.size() == 6 &&
-		stage_plan(hp, 1, all, 0, 2, false).splits == Splits{});
-	CHECK(stage_plan(hp, 2, all, 1, 1, false).allreduces.size() == 7 &&
-		stage_plan(hp, 2, all, 2, 3, false).allreduces.size() == 12);
+	CHECK(two.allreduces.size() == 19 &&
+		stage_plan(hp, 1, all, 0, 2, StageEnds::whole_hidden_state).allreduces.size() == 6 &&
+		stage_plan(hp, 1, all, 0, 2, StageEnds::whole_hidden_state).splits == Splits{});
+	CHECK(stage_plan(hp, 2, all, 1, 1, StageEnds::whole_hidden_state).allreduces.size() == 7 &&
+		stage_plan(hp, 2, all, 2, 3, StageEnds::whole_hidden_state).allreduces.size() == 12);
 	// With the mixes whole a layer adds up the mixer's and the experts' partial sums alone.
 	const std::vector<AllreduceSpec> whole = { { 0, 64 }, { 0, 64 } };
 	std::vector<AllreduceSpec> ple = { { 32, 8 } };
 	ple.insert(ple.end(), whole.begin(), whole.end());
-	CHECK(alike(stage_plan(hp, 2, {}, 1, 1, false).allreduces, whole) &&
-		alike(stage_plan(hp, 2, { .ple = true }, 1, 1, false).allreduces, ple));
-	CHECK(stage_plan(hp, 2, {}, 0, 2, false).allreduces.size() == 6 &&
-		stage_plan(hp, 2, { .ple = true }, 0, 2, false).allreduces.size() == 7);
+	CHECK(alike(stage_plan(hp, 2, {}, 1, 1, StageEnds::whole_hidden_state).allreduces, whole) &&
+		alike(stage_plan(hp, 2, { .ple = true }, 1, 1, StageEnds::whole_hidden_state).allreduces, ple));
+	CHECK(stage_plan(hp, 2, {}, 0, 2, StageEnds::whole_hidden_state).allreduces.size() == 6 &&
+		stage_plan(hp, 2, { .ple = true }, 0, 2, StageEnds::whole_hidden_state).allreduces.size() == 7);
 	// The handoff is not among the step's own.
-	const StagePlan middle = stage_plan(hp, 2, all, 1, 1, true), last = stage_plan(hp, 2, all, 2, 4, true);
+	const StagePlan middle = stage_plan(hp, 2, all, 1, 1, StageEnds::handoff),
+			last = stage_plan(hp, 2, all, 2, 4, StageEnds::handoff);
 	CHECK(middle.allreduces.size() == 6 && alike(*middle.handoff, AllreduceSpec{ 0, 64 }) &&
 		alike(*middle.incoming_handoff, AllreduceSpec{ 0, 64 }));
 	CHECK(last.allreduces.size() == 18 && !last.handoff && last.incoming_handoff);

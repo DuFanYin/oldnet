@@ -1,8 +1,10 @@
 #include "runtime/node/storage_thread.h"
 
+#include <algorithm>
 #include <chrono>
 #include <future>
 #include <memory>
+#include <utility>
 
 #include "device/clock.h"
 
@@ -27,7 +29,7 @@ uint64_t StorageThread::add_job(protocol::StorageTier tier, uint64_t ready_at, s
 	const std::lock_guard<std::mutex> lock(mutex_);
 	if (!thread_.joinable())
 		thread_ = std::thread([this] { run(); });
-	const uint64_t job = queue_.push((int)tier, protocol::takes_turns(tier), ready_at);
+	const uint64_t job = queue_.push(std::to_underlying(tier), protocol::takes_turns(tier), ready_at);
 	jobs_[job] = Job{ std::move(start), std::move(done), tier };
 	changed_.notify_all();
 	return job;
@@ -94,7 +96,7 @@ void StorageThread::run()
 		if (!next)
 			changed_.wait(lock);
 		else if (next->starts_at > now)
-			changed_.wait_for(lock, std::chrono::nanoseconds(host_duration(next->starts_at - now)));
+			changed_.wait_for(lock, host_wait(next->starts_at - now));
 		else
 			do_turn(*next, lock);
 	}
@@ -114,8 +116,8 @@ void StorageThread::do_turn(const StorageQueue::NextTurn &next, std::unique_lock
 		const StorageQueue::Turn turn = queue_.take_turn(next.id, next.starts_at);
 		free_at_ = turn.ends_at;
 		// The turn lasts until then. Nobody waits for it once its job is cancelled.
-		while (!stopping_ && device_ns() < turn.ends_at && jobs_.count(next.id))
-			changed_.wait_for(lock, std::chrono::nanoseconds(host_duration(turn.ends_at - device_ns())));
+		while (!stopping_ && device_ns() < turn.ends_at && jobs_.contains(next.id))
+			changed_.wait_for(lock, host_wait(turn.ends_at - std::min(turn.ends_at, device_ns())));
 		if (const auto job = jobs_.find(next.id); turn.is_last && job != jobs_.end()) {
 			const std::function<void(uint64_t)> done = std::move(job->second.done);
 			jobs_.erase(job);

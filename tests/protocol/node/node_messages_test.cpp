@@ -12,6 +12,7 @@
 #include "protocol/node/node.h"
 #include "tests/check.h"
 #include "tests/protocol/node/harness.h"
+#include "tests/protocol/times.h"
 
 using namespace node_tests;
 
@@ -20,17 +21,18 @@ using namespace node_tests;
 TEST(node_ignores_datagrams_from_itself_and_from_unknown_senders)
 {
 	OneNode fixture;
-	const Incarnation incarnation = fixture.node.membership().peer_records().incarnation;
-	const Stamp later_stamp{ .incarnation = { .number = incarnation.number + 4, .nonce = 9 }, .time = fixture.now };
+	const Incarnation incarnation = fixture.node.membership().peer_records().incarnation();
+	const Stamp later_stamp{ .incarnation = { .number = incarnation.number + 4, .nonce = 9 },
+		.time = at(fixture.now) };
 	const uint64_t before = fixture.node.counts().datagrams_in;
-	for (int sender : { fixture.node.env.id, -1 }) {
+	for (int32_t sender : { fixture.node.env.id, -1 }) {
 		fixture.hear({ .node = sender, .shard = 0, .echo = later_stamp });
-		CHECK(fixture.node.membership().peer_records().incarnation == incarnation,
+		CHECK(fixture.node.membership().peer_records().incarnation() == incarnation,
 			std::format("said by {}", sender));
 		CHECK(fixture.node.counts().datagrams_in == before);
 	}
 	fixture.hear({ .node = 2, .shard = 0, .echo = later_stamp });
-	CHECK(fixture.node.membership().peer_records().incarnation.number == incarnation.number + 5);
+	CHECK(fixture.node.membership().peer_records().incarnation().number == incarnation.number + 5);
 	CHECK(fixture.node.counts().datagrams_in == before + 1);
 }
 
@@ -254,7 +256,7 @@ TEST(node_reports_at_most_three_requests_and_news_first)
 	ThreeRequests fixture;
 	const RequestId request_e{ 103, 9 };  // the node knows nothing of it
 	Datagram asks;  // what the asker says besides: the request it computes, and the one it reports
-	const auto reports_to = [&](int node) {  // the requests it reports to the given node, which asks
+	const auto reports_to = [&](int32_t node) {  // the requests it reports to the given node, which asks
 		Datagram datagram = fixture.make_datagram({ .node = node, .is_loaded = false, .wants_answer = true });
 		datagram.lane.request = asks.lane.request;
 		datagram.request_reports = asks.request_reports;
@@ -301,7 +303,7 @@ TEST(node_reports_at_most_three_requests_and_news_first)
 	};
 	const auto a_while = [&] {  // what was new has been told
 		for (int k = 0; k < 3; k++)
-			fixture.advance(fixture.node.env.timing.refresh_interval);
+			fixture.advance(fixture.node.env.timing.refresh_interval.ns());
 	};
 	// e ended here: a node that reports it is told so, whatever the turn
 	hear_requester_at(request_e.number + 1);
@@ -316,7 +318,7 @@ TEST(node_reports_at_most_three_requests_and_news_first)
 	hear_requester_at(request_e.number + 2);
 	fixture.tick();
 	asks.request_reports.clear();
-	for (int node : { 2, 3 })
+	for (int32_t node : { 2, 3 })
 		CHECK(reports_to(node).front().request.requester == request_e.requester);
 	a_while();
 	for (int k = 0; k < 3; k++)
@@ -345,9 +347,9 @@ TEST(node_gossips_with_every_node_and_tells_its_roster_entry_after_a_move)
 	hear_and_echo(true);
 	CHECK(!roster.find_entry(3) && roster.digest() == 0);
 	CHECK(fixture.network.sent.back().to == fixture.last_node && fixture.network.sent.back().roster_digest == 0);
-	std::set<int> gossiped_with;
+	std::set<int32_t> gossiped_with;
 	for (int tick = 0; tick < 5 * 40; tick++) {  // five refresh intervals of ticks; the last node speaks in each
-		for (const Sent &datagram : fixture.sent_after(fixture.node.tick_interval()))
+		for (const Sent &datagram : fixture.sent_after(fixture.node.tick_interval().ns()))
 			if (datagram.wants_answer && datagram.asks.empty())
 				gossiped_with.insert(datagram.to);
 		if (tick % 40 == 0)
@@ -383,6 +385,6 @@ TEST(node_gossips_with_every_node_and_tells_its_roster_entry_after_a_move)
 		.former_shards = {} } };
 	hear_and_echo(false);
 	const Incarnation after{ .number = 6, .nonce = 1 };
-	CHECK(fixture.node.membership().peer_records().incarnation == after);
+	CHECK(fixture.node.membership().peer_records().incarnation() == after);
 	CHECK(roster.find_entry(3)->incarnation == after && roster.find_entry(3)->shard == 0);
 }

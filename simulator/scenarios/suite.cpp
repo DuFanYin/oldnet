@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <cstdio>
 #include <expected>
 #include <format>
@@ -8,8 +9,10 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "common/numbers.h"
 #include "protocol/base/names.h"
 #include "simulator/run/build.h"
 #include "simulator/run/run.h"
@@ -170,8 +173,8 @@ static std::vector<Scenario> scenarios()
 		// 0 is in its own log already.) Then it replays those steps from its own storage.
 		{ "b10 a shard's only node killed, a node of another stage goes to it: it fills its log of its stage's other shard",
 			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "1", "--extra-nodes", "2",
-				"--shards-per-node", "2", "--n-gen", "40", "--set", "verify=1", "--set", "snapshot_every=0",
-				"--fault", "kill:3@8" },
+				"--shards-per-node", "2", "--n-gen", "40", "--set", "verify=1", "--set",
+				"snapshot_every=0", "--fault", "kill:3@8" },
 			"one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0",
 			{ .move_count = 1, .min_replayed_steps = 5, .kv_cache_rollback_count = 1 } },
 		// Node 13's log ends ten seconds of steps before those of its stage's other nodes.
@@ -491,7 +494,7 @@ struct SeedRun {
 // Adds the arguments that follow from the deadlines to the options.
 static Deadlines derive_deadlines(SimulateOptions &options, const Prediction &predicted)
 {
-	const double first_request_takes_s = longest_unharmed_request_s(options);
+	const double first_request_takes_s = longest_unharmed_request_s(RunFacts(options));
 	const double first_request_due_s = std::ceil(options.first_start_s + first_request_takes_s);
 	const Deadlines deadlines = predicted.deadlines_from_pace(first_request_due_s, first_request_takes_s);
 	add_options(options, deadlines.args);
@@ -513,9 +516,10 @@ static std::string describe_deadlines(const Deadlines &deadlines)
 
 // ---- what came of it, against the prediction
 
-static bool differs(uint64_t count, const std::optional<int> &expected)  // nullopt: not predicted
+// nullopt: not predicted
+static bool differs(std::integral auto count, const std::optional<int> &expected)
 {
-	return expected && count != (uint64_t)*expected;
+	return expected && std::cmp_not_equal(count, *expected);
 }
 
 // When the last tokens were produced, and the longest pause.
@@ -548,10 +552,10 @@ static std::vector<std::string> storage_misses(const Prediction &predicted, cons
 {
 	std::vector<std::string> misses;
 	const auto miss = [&](std::string what) { misses.push_back(std::move(what)); };
-	if (predicted.min_replayed_steps && result.replayed_step_count < (uint64_t)*predicted.min_replayed_steps)
+	if (predicted.min_replayed_steps && std::cmp_less(result.replayed_step_count, *predicted.min_replayed_steps))
 		miss(std::format("steps replayed {} (predicted {} at least)", result.replayed_step_count,
 			*predicted.min_replayed_steps));
-	if (predicted.max_replayed_steps && result.replayed_step_count > (uint64_t)*predicted.max_replayed_steps)
+	if (predicted.max_replayed_steps && std::cmp_greater(result.replayed_step_count, *predicted.max_replayed_steps))
 		miss(std::format("steps replayed {} (predicted {} at the most)", result.replayed_step_count,
 			*predicted.max_replayed_steps));
 	if (predicted.is_snapshot_installed &&
@@ -574,7 +578,7 @@ static std::vector<std::string> misses_of(
 	const Prediction &predicted, const Deadlines &deadlines, const RunResult &result)
 {
 	std::vector<std::string> misses;
-	if (result.move_count != (uint64_t)predicted.move_count)
+	if (std::cmp_not_equal(result.move_count, predicted.move_count))
 		misses.push_back(std::format("moves {} (predicted {})", result.move_count, predicted.move_count));
 	if ((result.remote_row_count > 0) != predicted.has_remote_rows)
 		misses.push_back(std::format("rows from another node in {} steps", result.remote_row_count));
@@ -654,7 +658,7 @@ static bool run_scenario(const SimulateOptions &base, const Scenario &scenario, 
 		: Deadlines{ .last_token_by_s = predicted.last_token_by_s };
 	std::vector<SeedRun> runs;
 	for (int index = 0; index < predicted.seed_count; index++) {
-		const uint64_t seed = options.seed + (uint64_t)index;
+		const uint64_t seed = options.seed + common::narrow<uint64_t>(index);
 		RunResult result = run(options, seed);
 		settings.print_new(result);
 		std::vector<std::string> misses = misses_of(predicted, deadlines, result);

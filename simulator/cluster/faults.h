@@ -47,6 +47,6 @@
 namespace simulator {
 
 // If the spec is not valid, nothing is queued, and the error says which part of it is wrong.
-std::expected<void, std::string> schedule_fault(SimulatedCluster *cluster, const std::string &spec);
+[[nodiscard]] std::expected<void, std::string> schedule_fault(SimulatedCluster *cluster, const std::string &spec);
 
 }  // namespace simulator

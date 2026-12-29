@@ -19,7 +19,7 @@ struct Speeds {
 // How long the memory takes to read so many bytes, ms (0 if its bandwidth is unknown).
 inline double read_ms(const Speeds &speeds, uint64_t bytes)
 {
-	return speeds.memory_gbs > 0 ? (double)bytes / (speeds.memory_gbs * 1e6) : 0;
+	return speeds.memory_gbs > 0 ? static_cast<double>(bytes) / (speeds.memory_gbs * 1e6) : 0;
 }
 
 struct AllreduceWay {
@@ -34,16 +34,19 @@ struct AllreduceWay {
 inline double allreduce_ms(const device::NetworkSpec &network, int P, const protocol::AllreduceBytes &per_token,
 	int token_count, const AllreduceWay &way = {})
 {
-	const size_t own_bytes = per_token.own * (size_t)token_count;
-	const size_t bytes = own_bytes + per_token.added * (size_t)token_count;
+	const size_t own_bytes = per_token.own * static_cast<size_t>(token_count);
+	const size_t bytes = own_bytes + per_token.added * static_cast<size_t>(token_count);
+	const protocol::SummedBy summed_by =
+		way.is_handoff ? protocol::SummedBy::next_stage : protocol::SummedBy::own_stage;
 	const bool in_slices = way.may_be_sliced &&
 		protocol::is_slicing_sooner(
-			network.up_mbit, network.one_way_delay_ms(), P, bytes, own_bytes, way.is_handoff);
-	const protocol::AllreduceLoad load = protocol::allreduce_load(P, bytes, in_slices, own_bytes, way.is_handoff);
+			network.up_mbit, network.one_way_delay_ms(), P, bytes, own_bytes, summed_by);
+	const protocol::AllreduceLoad load = protocol::allreduce_load(
+		P, bytes, in_slices ? protocol::Exchange::in_slices : protocol::Exchange::whole, own_bytes, summed_by);
 	const double link_ms =
 		std::max(load.uplink_bytes / network.up_mbit, load.downlink_bytes / network.down_mbit) * 8 / 1e3;
-	const double core_ms = (load.received_datagrams * (double)network.core.message_in_ns() +
-				       load.sent_datagrams * (double)network.core.datagram_out_ns) /
+	const double core_ms = (load.received_datagrams * static_cast<double>(network.core.message_in_ns()) +
+				       load.sent_datagrams * static_cast<double>(network.core.datagram_out_ns)) /
 		1e6;
 	return std::max(link_ms, core_ms) + load.rounds * network.delay_ms;
 }

@@ -3,10 +3,13 @@
 #pragma once
 #include <linux/perf_event.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -16,12 +19,28 @@
 
 namespace device {
 
+// The kernel's times, ns.
+inline uint64_t to_ns(const timespec &time)
+{
+	return static_cast<uint64_t>(time.tv_sec * common::ns_per_s + time.tv_nsec);
+}
+inline uint64_t to_ns(const timeval &time)
+{
+	return static_cast<uint64_t>(time.tv_sec * common::ns_per_s + time.tv_usec * 1000);
+}
+
+inline timespec to_timespec(std::integral auto ns)
+{
+	const int64_t all = common::narrow<int64_t>(ns);
+	return { .tv_sec = all / common::ns_per_s, .tv_nsec = all % common::ns_per_s };
+}
+
 // The calling thread's CPU time (user and system), ns.
 inline uint64_t thread_cpu_ns()
 {
 	timespec time;
 	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
-	return static_cast<uint64_t>(time.tv_sec * 1000000000 + time.tv_nsec);
+	return to_ns(time);
 }
 
 // The instructions and the cycles that the calling thread has retired in user mode, from the host's counters
@@ -79,7 +98,7 @@ inline uint64_t host_ns()
 {
 	timespec time;
 	clock_gettime(CLOCK_MONOTONIC, &time);
-	return static_cast<uint64_t>(time.tv_sec * 1000000000 + time.tv_nsec);
+	return to_ns(time);
 }
 
 // The device's time goes `dilation` times slower than the host's from origin_ns on (the plan's log_t0, the same in
@@ -119,11 +138,16 @@ inline uint64_t device_at(uint64_t host_time_ns)
 // ns, the same in every process of the run.
 inline uint64_t device_ns() { return device_at(host_ns()); }
 
+// How long the host waits while ns of the device's time go by.
+inline std::chrono::nanoseconds host_wait(uint64_t ns)
+{
+	return std::chrono::nanoseconds(host_duration(common::narrow<int64_t>(ns)));
+}
+
 // Waits ns of the device's time. A signal does not end the wait.
 inline void sleep_ns(uint64_t ns)
 {
-	const int64_t host_wait_ns = host_duration(static_cast<int64_t>(ns));
-	timespec left = { host_wait_ns / 1000000000, host_wait_ns % 1000000000 };
+	timespec left = to_timespec(host_wait(ns).count());
 	while (clock_nanosleep(CLOCK_MONOTONIC, 0, &left, &left) == EINTR) {
 	}
 }

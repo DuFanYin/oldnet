@@ -12,6 +12,7 @@
 #include "tests/check.h"
 #include "tests/protocol/exchange/peers_fixture.h"
 #include "tests/protocol/serving/lane_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 using lane_fixture::OneLane;
@@ -22,8 +23,8 @@ namespace {
 GroupConfig eight_ranges(const Layout &layout)
 {
 	GroupConfig group_config = OneLane::make_group_config(layout);
-	for (int stage = 0; stage < layout.G; stage++)
-		group_config.model.stages[(size_t)stage].weights_bytes = 8 * group_config.range_bytes;
+	for (int32_t stage = 0; stage < layout.G; stage++)
+		group_config.model.stages[stage].weights_bytes = 8 * group_config.range_bytes;
 	return group_config;
 }
 
@@ -56,13 +57,14 @@ TEST(missing_values_have_two_ranges_for_each_provider)
 		find_weights_to_fetch(node.hosted_shard, empty_table, 2, Priority::background, false);
 	const WeightsToFetch from_many =
 		find_weights_to_fetch(node.hosted_shard, empty_table, max_providers, Priority::background, false);
-	CHECK(from_one.missing_values.size() == (size_t)StoredObjects::ranges_per_provider &&
+	CHECK(from_one.missing_values.size() == static_cast<size_t>(StoredObjects::ranges_per_provider) &&
 		from_one.slot_count == 1 && from_one.missing_values[0].name == weights_name(0, 0) &&
 		from_one.missing_values[0].priority == Priority::background);
-	CHECK(max_providers >= 2 && from_two.missing_values.size() == 2 * (size_t)StoredObjects::ranges_per_provider &&
+	CHECK(max_providers >= 2 &&
+		from_two.missing_values.size() == 2 * static_cast<size_t>(StoredObjects::ranges_per_provider) &&
 		from_two.slot_count == 2);
 	CHECK(from_many.missing_values.size() ==
-			std::min<size_t>(8, (size_t)(max_providers * StoredObjects::ranges_per_provider)) &&
+			std::min<size_t>(8, static_cast<size_t>(max_providers * StoredObjects::ranges_per_provider)) &&
 		from_many.slot_count == std::min(max_providers, 8));
 	// an extra copy
 	const WeightsToFetch extra_copy =
@@ -94,24 +96,25 @@ TEST(missing_values_of_a_header_are_asked_from_the_node_that_reported_them)
 	// node 3 was never heard from
 	CHECK(request_holders.sources().size() == 1 &&
 		find_header_values_to_fetch(
-			world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, now)
+			world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, at(now))
 			.empty());
 	world.receive_record(3, 1, 2, 150, 200);
 	const std::vector<MissingValue> first = find_header_values_to_fetch(
-		world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, now);
+		world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, at(now));
 	CHECK(first.size() == 1 && first[0].name == request_name(node.request) && first[0].likely_holder == 3 &&
 		first[0].only_from_likely_holder && first[0].priority == Priority::background &&
 		first[0].blocked_since == BlockedSince::not_blocking);
 	node.put_request();  // the prompt is one step: tokens are missing from step 1 on
 	const int32_t first_missing = node.headers.first_missing_token_step(node.request).value();
 	const std::vector<MissingValue> tokens = find_header_values_to_fetch(
-		world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, now);
-	CHECK(tokens.size() == (size_t)max_header_names && tokens[0].name == token_name(node.request, first_missing) &&
+		world.membership.peer_records(), node.headers, request_holders.sources(), nullptr, at(now));
+	CHECK(tokens.size() == static_cast<size_t>(max_header_names) &&
+		tokens[0].name == token_name(node.request, first_missing) &&
 		tokens.back().name == token_name(node.request, first_missing + max_header_names - 1));
 	FetchTable run_table;
 	run_table.replace_all({ MissingValue{ token_name(node.request, first_missing) } });
 	CHECK(find_header_values_to_fetch(
-		      world.membership.peer_records(), node.headers, request_holders.sources(), &run_table, now)[0]
+		      world.membership.peer_records(), node.headers, request_holders.sources(), &run_table, at(now))[0]
 			.name == token_name(node.request, first_missing + 1));
 	request_holders.drop_outdated(node.headers);
 	CHECK(request_holders.sources().size() == 1);
@@ -219,11 +222,11 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 				partial_sum_name(request, 1, changed_allreduce.number, 3) };
 			if (!changed_allreduce.gathered_partial_sums.empty())
 				candidates.push_back(changed_allreduce.gathered_partial_sums[random_below(2)]);
-			const ValueName name = candidates[random_below((uint32_t)candidates.size())];
+			const ValueName name = candidates[random_below(static_cast<uint32_t>(candidates.size()))];
 			// a value is stored, or dropped
 			const ValueName changed_name =
 				is_sliced && changed_allreduce.number != head_allreduce && random_below(3)
-				? slice_name(name, (int)random_below(4))
+				? slice_name(name, static_cast<int>(random_below(4)))
 				: name;
 			if (node.lane.run()->find_value(changed_name))
 				node.lane.run()->drop_on_demand_values({ changed_name });

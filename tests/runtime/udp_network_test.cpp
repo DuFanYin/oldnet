@@ -72,10 +72,10 @@ TEST(udp_network_gives_each_datagram_with_the_node_it_came_from)
 TEST(udp_network_learns_a_requesters_address_from_its_datagrams)
 {
 	Loop loop;
-	const int old_port = free_port(), new_port = free_port();
+	const uint16_t old_port = free_port(), new_port = free_port();
 	const RunPlan plan = plan_of({ free_port() });  // node 0. The requesters are from 1 on
 	InputGate gate(loop);
-	const auto endpoint_at = [&](int id, int port) {
+	const auto endpoint_at = [&](int id, uint16_t port) {
 		return UdpNetwork(plan, id, EndpointAddress{ loopback, port }, loop, gate, test_buffers(plan));
 	};
 	UdpNetwork node(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));

@@ -1,4 +1,5 @@
 """The device a run's nodes stand for, as the lines of a plan (common.device; device/device_lines.h)."""
+
 import re
 from pathlib import Path
 
@@ -38,5 +39,8 @@ def describe_message_work(device: dict[str, str]) -> str:
     if "core" not in device:
         return "its core not charged"
     n = int(device["core"].split()[-1])
-    return (f"a message's work reckoned at {n} instructions (the layout's profile)" if n else
-            "a message's work not reckoned (no profile of the layout)")
+    return (
+        f"a message's work reckoned at {n} instructions (the layout's profile)"
+        if n
+        else "a message's work not reckoned (no profile of the layout)"
+    )

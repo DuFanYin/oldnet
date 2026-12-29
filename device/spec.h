@@ -7,6 +7,7 @@
 #include <optional>
 #include <string_view>
 
+#include "common/numbers.h"
 #include "device/core.h"
 
 namespace device {
@@ -70,7 +71,7 @@ struct DeviceFacts {
 	bool is_cpu_emulated() const { return ops_ghz > 0 && other_ghz > 0; }
 	constexpr std::optional<uint64_t> graph_cap_bytes() const
 	{
-		return graph_cap_mib ? std::optional(static_cast<uint64_t>(*graph_cap_mib * 1048576)) : std::nullopt;
+		return graph_cap_mib ? std::optional(common::mib_to_bytes(*graph_cap_mib)) : std::nullopt;
 	}
 };
 

@@ -1,7 +1,8 @@
 """Where a run's prompts are found (experiments.run.references).
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +33,7 @@ class Prompts(unittest.TestCase):
                 self.assertEqual(checkouts(), [here])
                 (here / ".git").write_text(f"gitdir: {main}/.git/worktrees/tree\n")
                 self.assertEqual(checkouts(), [here, main.resolve()])
+
 
 if __name__ == "__main__":
     unittest.main()

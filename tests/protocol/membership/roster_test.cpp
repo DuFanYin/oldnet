@@ -8,6 +8,7 @@
 #include "protocol/membership/peer_records.h"
 #include "protocol/membership/roster.h"
 #include "tests/check.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 
@@ -23,7 +24,7 @@ GroupConfig make_config()
 	group_config.model = ModelShape(layout.G);
 	return group_config;
 }
-const uint64_t retry_interval = timing.retry_interval(make_config().link);
+const uint64_t retry_interval = (timing.retry_interval(make_config().link)).ns();
 
 // An endpoint with its roster. It makes its datagrams as a node does: its stamp, the echo of the last stamp it heard
 // from the other, its digest, and the entries to send.
@@ -38,9 +39,9 @@ struct Endpoint {
 	uint64_t clock = 0;
 	std::map<int32_t, Stamp> heard_stamps;
 	size_t sent_count = 0;  // how many entries it has sent
-	Endpoint(int32_t id, Incarnation incarnation)
-		: id(id),
-		  incarnation(incarnation)
+	Endpoint(int32_t endpoint_id, Incarnation own_incarnation)
+		: id(endpoint_id),
+		  incarnation(own_incarnation)
 	{
 	}
 	bool set_own(int32_t shard, const StorageDiff &storage_diff = {}, std::vector<int32_t> shards = {})
@@ -51,20 +52,20 @@ struct Endpoint {
 	{
 		Datagram datagram;
 		datagram.sender = id;
-		datagram.stamp = Stamp{ incarnation, ++clock };
+		datagram.stamp = Stamp{ incarnation, at(++clock) };
 		if (auto heard = heard_stamps.find(node); heard != heard_stamps.end())
 			datagram.echo = heard->second;
 		datagram.roster_digest = roster.digest();
-		datagram.roster_entries = roster.entries_to_send(node, room, now, true);
+		datagram.roster_entries = roster.entries_to_send(node, room, at(now), true);
 		if (!datagram.roster_entries.empty())
-			roster.record_sent(node, datagram.stamp.time, now);
+			roster.record_sent(node, datagram.stamp.time, at(now));
 		sent_count += datagram.roster_entries.size();
 		return datagram;
 	}
 	bool hear(const Datagram &datagram, uint64_t now)
 	{
 		heard_stamps[datagram.sender] = datagram.stamp;
-		return roster.record_datagram(datagram, incarnation, now);
+		return roster.record_datagram(datagram, incarnation, at(now));
 	}
 	bool lists_itself() const { return roster.find_entry(id) != nullptr; }
 	size_t entry_count() const
@@ -127,12 +128,12 @@ TEST(roster_keeps_the_later_of_two_entries)
 	Endpoint node_b(2, Incarnation{ 1, 1 });
 	Datagram datagram;
 	datagram.sender = 0;
-	datagram.stamp = Stamp{ Incarnation{ 1, 9 }, 1 };
+	datagram.stamp = Stamp{ Incarnation{ 1, 9 }, at(1) };
 	datagram.roster_entries = { higher_version, entry };
 	node_b.hear(datagram, 1);
 	CHECK(node_b.entry_count() == 1 && *node_b.roster.find_entry(3) == higher_version &&
 		node_b.placement.guest_shard_of(3) == 0);
-	datagram.stamp.time = 2;
+	datagram.stamp.time = at(2);
 	datagram.roster_entries = { entry, later_number };
 	node_b.hear(datagram, 2);
 	CHECK(*node_b.roster.find_entry(3) == later_number && node_b.placement.guest_shard_of(3) == -1 &&
@@ -192,14 +193,14 @@ TEST(roster_lists_only_the_latest_former_shards)
 		// on this shard, having left those before it
 		roster.set_own_entry(Incarnation{ 1, 5 }, shard, {}, held_shards);
 		const RosterEntry &entry = *roster.find_entry(0);
-		const int32_t count = std::min(shard - 1, (int32_t)max_former_shards);
-		CHECK((int32_t)entry.former_shards.size() == count &&
+		const int32_t count = std::min(shard - 1, static_cast<int32_t>(max_former_shards));
+		CHECK(static_cast<int32_t>(entry.former_shards.size()) == count &&
 			std::is_sorted(entry.former_shards.begin(), entry.former_shards.end()) &&
 			(count == 0 ||
 				(entry.former_shards.front() == shard - count &&
 					entry.former_shards.back() == shard - 1)));
-		CHECK(shard <= (int32_t)max_former_shards + 1 ? roster_entry_bytes(entry) > longest
-							      : roster_entry_bytes(entry) == longest);
+		CHECK(shard <= static_cast<int32_t>(max_former_shards) + 1 ? roster_entry_bytes(entry) > longest
+									   : roster_entry_bytes(entry) == longest);
 		longest = roster_entry_bytes(entry);
 		held_shards.insert(held_shards.begin(), shard);
 	}
@@ -217,10 +218,11 @@ TEST(roster_digest_equals_one_computed_from_the_entries)
 	CHECK(node_a.roster.digest() == node_a.computed_digest() && node_a.roster.digest() != 0);
 	node_b.set_own(2, storing(3));
 	for (uint32_t round = 0; round < 20; round++) {
-		node_a.set_own((int32_t)(round % 4), round % 3 ? storing((int32_t)(round % 4)) : StorageDiff{},
-			{ (int32_t)((round + 1) % 4) });
+		node_a.set_own(static_cast<int32_t>(round % 4),
+			round % 3 ? storing(static_cast<int32_t>(round % 4)) : StorageDiff{},
+			{ static_cast<int32_t>((round + 1) % 4) });
 		if (round % 2)
-			node_b.set_own((int32_t)(round % 3));
+			node_b.set_own(static_cast<int32_t>(round % 3));
 		exchange_datagrams(round % 3 ? node_a : node_b, round % 3 ? node_b : node_c, round);
 		CHECK(node_a.roster.digest() == node_a.computed_digest() &&
 			node_b.roster.digest() == node_b.computed_digest() &&
@@ -291,7 +293,7 @@ TEST(roster_sends_an_entry_again_only_if_it_was_lost)
 	// Another entry: only that one is sent.
 	Datagram datagram;
 	datagram.sender = 0;
-	datagram.stamp = Stamp{ Incarnation{ 1, 9 }, 1 };
+	datagram.stamp = Stamp{ Incarnation{ 1, 9 }, at(1) };
 	datagram.roster_entries = { RosterEntry{ 5, Incarnation{ 1, 2 }, 1, 0, {}, {} } };
 	node_a.hear(datagram, now);
 	const Datagram third = node_a.make_datagram(2, now);
@@ -304,9 +306,9 @@ TEST(roster_sends_an_entry_again_only_if_it_was_lost)
 		fourth.roster_entries[1] == *node_a.roster.find_entry(1));
 	// A node that is not responsive is sent nothing until it speaks.
 	Endpoint silent(4, Incarnation{ 1, 8 });
-	CHECK(node_a.roster.entries_to_send(4, max_datagram_bytes, now, false).empty());
+	CHECK(node_a.roster.entries_to_send(4, max_datagram_bytes, at(now), false).empty());
 	CHECK(node_a.hear(silent.make_datagram(1, now), now) &&
-		node_a.roster.entries_to_send(4, max_datagram_bytes, now, false).size() == 2);
+		node_a.roster.entries_to_send(4, max_datagram_bytes, at(now), false).size() == 2);
 }
 
 // More entries than fit one datagram: the latest changed first, the next ones as those are echoed, each once.
@@ -315,7 +317,7 @@ TEST(roster_as_many_as_fit)
 	Endpoint node_a(1, Incarnation{ 1, 5 }), node_b(2, Incarnation{ 1, 6 });
 	Datagram datagram;
 	datagram.sender = 0;
-	datagram.stamp = Stamp{ Incarnation{ 1, 9 }, 1 };
+	datagram.stamp = Stamp{ Incarnation{ 1, 9 }, at(1) };
 	for (int32_t node = 3; node < 9; node++)
 		datagram.roster_entries.push_back(RosterEntry{ node, Incarnation{ 1, 2 }, 1, (node + 1) % 4, {}, {} });
 	node_a.hear(datagram, 1);
@@ -361,9 +363,9 @@ TEST(roster_replaces_an_entry_of_an_earlier_incarnation)
 	CHECK(restarted.roster.conflicting_incarnation() &&
 		*restarted.roster.conflicting_incarnation() == (Incarnation{ 1, 5 }));
 	PeerRecords peer_records(timing, restarted.config.link, layout.N);
-	peer_records.incarnation = restarted.incarnation;
+	peer_records.start_process(no_time, restarted.incarnation);
 	CHECK(!peer_records.raise_incarnation_past(*restarted.roster.conflicting_incarnation()) &&
-		peer_records.incarnation == restarted.incarnation);
+		peer_records.incarnation() == restarted.incarnation);
 	// A node that never heard of it takes the entry too, so that the earlier one is replaced wherever it still is.
 	CHECK(exchange_datagrams(node_c, node_b, 3) <= 3 && node_c.entry_count() == 1 &&
 		node_c.roster.digest() == node_b.roster.digest());
@@ -392,11 +394,11 @@ TEST(roster_reports_a_later_incarnation_after_a_wipe)
 	CHECK(wiped.roster.conflicting_incarnation() &&
 		*wiped.roster.conflicting_incarnation() == (Incarnation{ 3, 5 }));
 	PeerRecords peer_records(timing, wiped.config.link, layout.N);
-	peer_records.incarnation = wiped.incarnation;
+	peer_records.start_process(no_time, wiped.incarnation);
 	CHECK(peer_records.raise_incarnation_past(*wiped.roster.conflicting_incarnation()) &&
-		peer_records.incarnation == (Incarnation{ 4, 77 }) &&
+		peer_records.incarnation() == (Incarnation{ 4, 77 }) &&
 		!peer_records.raise_incarnation_past(*wiped.roster.conflicting_incarnation()));
-	wiped.incarnation = peer_records.incarnation;
+	wiped.incarnation = peer_records.incarnation();
 	wiped.set_own(1);
 	CHECK(exchange_datagrams(wiped, node_c, 4) <= 4);
 	CHECK(node_c.roster.find_entry(1)->incarnation == (Incarnation{ 4, 77 }));
@@ -437,9 +439,9 @@ TEST(roster_outdoes_an_entry_from_before_a_wipe)
 	CHECK(wiped.roster.find_entry(1)->storage_diff == without_weights &&
 		wiped.roster.find_entry(1)->incarnation == (Incarnation{ 0, 77 }));
 	PeerRecords peer_records(timing, wiped.config.link, layout.N);
-	peer_records.incarnation = wiped.incarnation;
+	peer_records.start_process(no_time, wiped.incarnation);
 	CHECK(peer_records.raise_incarnation_past(*wiped.roster.conflicting_incarnation()));
-	wiped.incarnation = peer_records.incarnation;
+	wiped.incarnation = peer_records.incarnation();
 	wiped.set_own(1, without_weights);
 	CHECK(exchange_datagrams(wiped, node_e, 5) <= 4);
 	CHECK(*node_e.roster.find_entry(1) == *wiped.roster.find_entry(1));
@@ -457,20 +459,20 @@ TEST(roster_outdoes_an_entry_of_its_own_incarnation)
 	node_a.set_own(3);
 	Datagram datagram;
 	datagram.sender = 0;
-	datagram.stamp = Stamp{ Incarnation{ 1, 9 }, 1 };
+	datagram.stamp = Stamp{ Incarnation{ 1, 9 }, at(1) };
 	// the same version, saying something else
 	datagram.roster_entries = { RosterEntry{ 1, Incarnation{ 1, 5 }, 1, 2, storing(0), {} } };
 	node_a.hear(datagram, 1);
 	CHECK(node_a.roster.find_entry(1)->version == 2 && node_a.roster.find_entry(1)->shard == 3 &&
 		node_a.roster.find_entry(1)->storage_diff == StorageDiff{});
-	datagram.stamp.time = 2;
+	datagram.stamp.time = at(2);
 	// higher versions
 	datagram.roster_entries = { RosterEntry{ 1, Incarnation{ 1, 5 }, 7, 0, {}, {} },
 		RosterEntry{ 1, Incarnation{ 1, 5 }, 4, 0, {}, {} } };
 	node_a.hear(datagram, 2);
 	CHECK(node_a.roster.find_entry(1)->version == 8 && node_a.roster.find_entry(1)->shard == 3);
 	exchange_datagrams(node_a, node_b, 2);
-	datagram.stamp.time = 3;
+	datagram.stamp.time = at(3);
 	// an earlier one, and its own: nothing to do, and nothing to tell node_b again
 	datagram.roster_entries = { RosterEntry{ 1, Incarnation{ 1, 5 }, 2, 0, {}, {} }, *node_a.roster.find_entry(1) };
 	node_a.hear(datagram, 3);

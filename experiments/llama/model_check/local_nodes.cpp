@@ -104,10 +104,7 @@ void NodeWatch::on_tensor(WatchedTensor &&tensor)
 	tensor_hashes.emplace_back(tensor.name, hash_bytes(tensor.data.data(), tensor.data.size() * sizeof(float)));
 }
 
-void NodeWatch::on_routed(int layer, const common::Grid<int32_t> &experts)
-{
-	this->experts.emplace_back(layer, experts);
-}
+void NodeWatch::on_routed(int layer, const common::Grid<int32_t> &chosen) { experts.emplace_back(layer, chosen); }
 
 void NodeWatch::on_ended(const std::vector<float> &hidden_state)
 {
@@ -118,7 +115,7 @@ Stages make_stages(int layer_count, const std::vector<int> &division, const Spli
 {
 	Stages stages;
 	stages.first.push_back(0);
-	stages.first.insert(stages.first.end(), division.begin(), division.end());
+	stages.first.append_range(division);
 	stages.first.push_back(layer_count);
 	stages.splits = splits;
 	return stages;
@@ -138,8 +135,7 @@ LocalNodes::LocalNodes(const std::string &model_path, const LocalLayout &layout)
 	for (int stage = 0; stage < G(); stage++)
 		for (int rank = 0; rank < layout.P; rank++) {
 			LocalNode &node = *(nodes_[stage, rank] = std::make_unique<LocalNode>());
-			if (!node.model.load(model_path, shard_spec(stages, layout.P, stage, rank, hparams.n_vocab)))
-				throw std::runtime_error(std::format("node {}.{}'s shard not loaded", stage, rank));
+			node.model.load(model_path, shard_spec(stages, layout.P, stage, rank, hparams.n_vocab));
 			node.cpu = std::make_unique<CpuBackend>(threads_per_node_);
 			if (layout.n_ctx > 0)
 				node.kv_cache.init(node.model, node.cpu->backend, layout.n_ctx);
@@ -203,13 +199,18 @@ bool LocalNodes::outputs_agree()
 	return true;
 }
 
-void LocalNodes::restart(bool wants_tensor_hashes)
+void LocalNodes::restart()
 {
 	for (const std::unique_ptr<LocalNode> &node : nodes_.entries()) {
 		node->kv_cache.clear();
 		node->watch.begin_step();
-		node->watch.wants_tensor_hashes = wants_tensor_hashes;
 	}
+}
+
+void LocalNodes::hash_tensors(bool wanted)
+{
+	for (const std::unique_ptr<LocalNode> &node : nodes_.entries())
+		node->watch.wants_tensor_hashes = wanted;
 }
 
 void LocalNodes::narrow_to_layers(int first, int last)

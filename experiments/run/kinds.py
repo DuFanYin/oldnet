@@ -1,6 +1,7 @@
 """The kinds of device a run's nodes are besides the one --emulate names, the nominal one: what --kind says of each,
 and its lines of the run's plan (runtime/run_plan.h: `device <name> <one of a device's lines>`, and its name at the end
 of its nodes' lines)."""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -16,8 +17,8 @@ LINES = {"mem-mb": "memory", "storage-mbs": "storage_mbs", "storage-ms": "storag
 @dataclass(frozen=True)
 class Kind:
     name: str
-    nodes: tuple[int, ...]      # which are of it
-    has: dict[str, float]       # {what it has other than the nominal device, as --kind says it: how much}
+    nodes: tuple[int, ...]  # which are of it
+    has: dict[str, float]  # {what it has other than the nominal device, as --kind says it: how much}
 
     def __str__(self) -> str:
         return f"{self.name}, nodes {fmt_list(self.nodes)}: " + ", ".join(f"{k} {v:g}" for k, v in self.has.items())
@@ -42,8 +43,9 @@ def cpu_lines(kind: Kind, device: dict[str, str]) -> list[str]:
     if slow == 1 and gbs is None:
         return []
     ops, sw, nominal = map(float, device["pad"].split()[1:])
-    lines = ["pad " + " ".join(f"{x:g}" for x in (*(max(0, (1 + x) * slow - 1) for x in (ops, sw)),
-                                                gbs or nominal / slow))]
+    lines = [
+        "pad " + " ".join(f"{x:g}" for x in (*(max(0, (1 + x) * slow - 1) for x in (ops, sw)), gbs or nominal / slow))
+    ]
     if "core" in device and slow != 1:
         *costs, message = device["core"].split()[1:]
         lines.append(" ".join(["core", *(str(round(int(c) * slow)) for c in costs), message]))
@@ -52,5 +54,8 @@ def cpu_lines(kind: Kind, device: dict[str, str]) -> list[str]:
 
 def plan_lines(kinds: Sequence[Kind], device: dict[str, str]) -> list[str]:
     """the kinds' lines of a run's plan, where the nominal device's are these"""
-    return [f"device {k.name} {line}" for k in kinds for line in
-            [*cpu_lines(k, device), *(f"{LINES[what]} {v:g}" for what, v in k.has.items() if what in LINES)]]
+    return [
+        f"device {k.name} {line}"
+        for k in kinds
+        for line in [*cpu_lines(k, device), *(f"{LINES[what]} {v:g}" for what, v in k.has.items() if what in LINES)]
+    ]

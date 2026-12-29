@@ -192,7 +192,8 @@ Next ==
 \* (nothing says the value is ever produced; what others wait for is)
 Fairness ==
     /\ WF_vars(Ask) /\ WF_vars(AskArrives) /\ WF_vars(SendWord) /\ WF_vars(WordArrives)
-    /\ WF_vars(ProvideValue) /\ WF_vars(ValueArrives) /\ WF_vars(OtherStoredProvided) /\ WF_vars(OtherUnproducedProduced)
+    /\ WF_vars(ProvideValue) /\ WF_vars(ValueArrives) /\ WF_vars(OtherStoredProvided)
+    /\ WF_vars(OtherUnproducedProduced)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -209,7 +210,8 @@ TypeOK ==
 
 \* the node keeps no more asks than it has places, of all who ask
 KeptAsksBounded ==
-    other_stored_asks + other_unproduced_asks + (IF kept_place = "none" THEN 0 ELSE 1) <= StoredPlaces + UnproducedPlaces
+    other_stored_asks + other_unproduced_asks + (IF kept_place = "none" THEN 0 ELSE 1)
+        <= StoredPlaces + UnproducedPlaces
 
 \* a value the node holds, or comes to produce, is taken, whoever else asks
 Fetched == FetchedWhenHeld(is_produced, has_value)

@@ -3,15 +3,16 @@ the simulator's, on the same packets; and a datagram of several frames.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import random
 import unittest
 
 from emulator.measure.link_delay import netem_mean_crossed
 
-RATE = 5e6              # a 20 Mbit/s uplink, the time dilated 4 times
+RATE = 5e6  # a 20 Mbit/s uplink, the time dilated 4 times
 SIZE = 1260
 SERIAL = SIZE * 8 / RATE
-DELAY, JITTER = 0.080, 0.008    # netem draws from DELAY to DELAY + 2 JITTER
+DELAY, JITTER = 0.080, 0.008  # netem draws from DELAY to DELAY + 2 JITTER
 
 
 def draws(rng, n):
@@ -83,7 +84,7 @@ class SeveralFrames(unittest.TestCase):
             total += netem_times([(0.0, rng.uniform(0.020, 0.024), s, 1) for s in sizes], rate)[-1]
         mean = netem_mean_crossed(sizes, 0.022, 0.002, rate)
         self.assertAlmostEqual(mean, total / n, delta=2e-5)
-        self.assertGreater(mean, 0.022 + sum(sizes) * 8 / rate + 4e-4)      # later than one delay and the bytes
+        self.assertGreater(mean, 0.022 + sum(sizes) * 8 / rate + 4e-4)  # later than one delay and the bytes
 
 
 if __name__ == "__main__":

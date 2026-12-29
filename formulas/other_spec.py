@@ -23,6 +23,9 @@ import statistics as st
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from formulas.facts import Spec
 
 from . import facts, link, log, memory, replay, resumed, stored_shards, survival, token_time
 
@@ -44,12 +47,12 @@ class Model:
     shared_experts: int
     vocab: int
 
-    def attention(self):
+    def attention(self) -> int:
         q = self.hidden * self.query_latent + self.query_latent * self.heads * (self.head_dim + self.head_rope_dim)
         kv = self.hidden * (self.kv_latent + self.head_rope_dim) + self.kv_latent * self.heads * 2 * self.head_dim
         return q + kv + self.heads * self.head_dim * self.hidden
 
-    def layer(self, i):
+    def layer(self, i: int) -> tuple[int, int]:
         """parameters of a layer: (all but the routed experts, the routed experts)"""
         if i < self.dense_layers:
             return self.attention() + 3 * self.hidden * self.dense_ffn, 0
@@ -57,7 +60,7 @@ class Model:
         beside = self.attention() + self.shared_experts * expert + self.hidden * self.experts
         return beside, self.experts * expert
 
-    def parameters(self):
+    def parameters(self) -> int:
         return sum(map(sum, map(self.layer, range(self.layers)))) + 2 * self.vocab * self.hidden
 
 
@@ -79,7 +82,7 @@ class Box:
 BOX = Box()
 
 
-def device(box):
+def device(box: Box) -> tuple[tuple[str, Any], ...]:
     """as facts.device() has it: the research's network"""
     d = dict(facts.device())
     into, out, ps, instructions = d["core"]
@@ -88,12 +91,12 @@ def device(box):
     return tuple((k, tuple(v) if isinstance(v, list) else v) for k, v in d.items())
 
 
-def words_of(path):
+def words_of(path: Path) -> list[list[str]]:
     """the words of each line of a file that says anything"""
     return [w for line in path.read_text().splitlines() if (w := line.split("#")[0].split())]
 
 
-def model_data(model, P, S):
+def model_data(model: Model, P: int, S: int) -> str:
     """the planning's data (planning/model_data.h)"""
     size, vector = lambda n: round(n * BYTES_A_PARAMETER), model.hidden * 4
     ours = words_of(facts.RESEARCH.data)
@@ -113,8 +116,10 @@ def model_data(model, P, S):
     for i in range(model.layers):
         beside, experts = (size(n / P) for n in model.layer(i))
         read = beside + round(experts * model.experts_a_token / model.experts)
-        text.append(f"layer {i} {beside + experts} {experts} {read} {N_CTX * kv_position} 0 {kv_position} 1 {load}"
-                    + f" 0 {vector}" * 2)
+        text.append(
+            f"layer {i} {beside + experts} {experts} {read} {N_CTX * kv_position} 0 {kv_position} 1 {load}"
+            + f" 0 {vector}" * 2
+        )
     text.append("graph_tables 1")
     scaled = lambda words: " ".join(str(round(int(x) * longer)) for x in words)
     for w in ours:
@@ -129,12 +134,12 @@ def model_data(model, P, S):
     return "\n".join(text) + "\n"
 
 
-def work():
+def work() -> list[str]:
     """the protocol's work an input, as the research's profile counted it"""
     return [" ".join(w) for w in words_of(facts.RESEARCH.profile) if w[0].startswith("work_")]
 
 
-def profile(model, box, stages, P):
+def profile(model: Model, box: Box, stages: list[dict[str, float]], P: int) -> str:
     """the layout's profile, by the stages as the plan divided them"""
     ours, vector, G = facts.profile(), model.hidden * 4, len(stages)
     share = lambda item: st.mean(a / b for a, b in zip(ours[item], ours["stage_ms"], strict=True))
@@ -159,17 +164,17 @@ def profile(model, box, stages, P):
 
 
 @functools.cache
-def folder():
+def folder() -> tempfile.TemporaryDirectory[str]:
     return tempfile.TemporaryDirectory(prefix="other-spec-")
 
 
-def written(name, text):
+def written(name: str, text: str) -> Path:
     path = Path(folder().name) / name
     path.write_text(text)
     return path
 
 
-def spec_of(P, G, model=MODEL, box=BOX):
+def spec_of(P: int, G: int, model: Model = MODEL, box: Box = BOX) -> Spec | None:
     """the specification of a layout, or None: the heaviest node does not fit"""
     data = written(f"{G}x{P}-data.txt", model_data(model, P, G * P))
     bare = facts.Spec(written("work.txt", "\n".join(work()) + "\n"), data, device(box))
@@ -180,24 +185,24 @@ def spec_of(P, G, model=MODEL, box=BOX):
     return facts.Spec(written(f"{G}x{P}.txt", profile(model, box, plan.stages, P)), data, bare.device)
 
 
-def fewest_stages(P, model=MODEL, box=BOX):
+def fewest_stages(P: int, model: Model = MODEL, box: Box = BOX) -> Spec:
     """the specification with the fewest stages of P shards that fits"""
     least = max(1, int(model.parameters() * BYTES_A_PARAMETER / P / (box.memory_mib * memory.MIB)))
     return next(s for G in range(least, model.layers + 1) if (s := spec_of(P, G, model, box)))
 
 
 @functools.cache
-def chosen():
+def chosen() -> Spec:
     """the fastest of them"""
 
-    def token_s(spec):
+    def token_s(spec: Spec) -> float:
         with facts.using(spec):
             return token_time.decode_s()
 
     return min(map(fewest_stages, (4, 8, 16)), key=token_s)
 
 
-def say_column(k=5):
+def say_column(k: int = 5) -> None:
     """the main quantities, of the specification reckoned for: k nodes a shard"""
     G, P, S = facts.layout()
     t, N, X = token_time.decode_s(), S * k, S * k * 3 // 4
@@ -233,7 +238,7 @@ def say_column(k=5):
         facts.say(f"after_ready_{n}_s", f"{st.median(after):.0f}", "... of it, from the last weights in")
 
 
-def main():
+def main() -> None:
     facts.print_heading(f"a model of {MODEL.parameters() / 1e9:.0f} billion parameters on boxes of 4 GB; no run of it")
     facts.say("parameters_b", f"{MODEL.parameters() / 1e9:.0f}", "billions")
     facts.say("model_gb", f"{MODEL.parameters() * BYTES_A_PARAMETER / 1e9:.0f}", "its weights")

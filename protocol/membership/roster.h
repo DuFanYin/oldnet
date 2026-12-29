@@ -64,28 +64,29 @@ public:
 	// differ, it should if the peer was not sent every entry, or did not echo the last batch within a retry
 	// interval; or if the peer sent entries. If this node has nothing to send, the digest alone goes back, at most
 	// once per retry interval, so that the peer sends what is missing here.
-	bool record_datagram(const Datagram &datagram, const Incarnation &own_incarnation, uint64_t now);
+	bool record_datagram(const Datagram &datagram, const Incarnation &own_incarnation, Time now);
 	// record_datagram() asked for a datagram to the node, and none was made for it since.
 	bool still_owes_datagram(int32_t node) const
 	{
-		return env_.layout.is_node(node) && peers_[(size_t)node].is_datagram_owed;
+		return env_.layout.is_node(node) && peers_[node].is_datagram_owed;
 	}
 	// The entries for a datagram to `to`, within `room` bytes. There are none unless `to` is a node to which a
 	// datagram is owed, or one that is responsive (`is_fresh_and_responsive`), and it may lack an entry. The
 	// datagram then counts as the one owed. A batch that is not reported to record_sent() is given again.
-	std::vector<RosterEntry> entries_to_send(int32_t to, size_t room, uint64_t now, bool is_fresh_and_responsive);
+	std::vector<RosterEntry> entries_to_send(int32_t to, size_t room, Time now, bool is_fresh_and_responsive);
 	// The entries from entries_to_send() were sent, in the datagram with this stamp.
-	void record_sent(int32_t to, uint64_t stamp, uint64_t now);
+	void record_sent(int32_t to, Time stamp, Time now);
 
 	// Memory budget, per node: its entry, with a bit per shard for the weights it stores beyond the layout's and
 	// the shards it left; its place in by_last_change_; and its PeerSyncState.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &)
 	{
 		const uint64_t entry = tree_entry_bytes<decltype(entries_)::value_type> +
-			allocated_bytes(((uint64_t)layout.S + 7) / 8) +
+			allocated_bytes((static_cast<uint64_t>(layout.S) + 7) / 8) +
 			allocated_bytes(max_former_shards * sizeof(int32_t)) +
 			tree_entry_bytes<decltype(by_last_change_)::value_type>;
-		return (uint64_t)layout.N * entry + allocated_bytes((uint64_t)layout.N * sizeof(PeerSyncState));
+		return static_cast<uint64_t>(layout.N) * entry +
+			allocated_bytes(static_cast<uint64_t>(layout.N) * sizeof(PeerSyncState));
 	}
 
 private:
@@ -104,17 +105,17 @@ private:
 		// sent_last_version and sent_first_version before the last batch, which may be lost
 		uint64_t previous_last_version = 0;
 		uint64_t previous_first_version = 0;
-		// the stamp of the datagram with the last batch (0: none since the two were equal)
-		uint64_t sent_stamp = 0;
-		uint64_t sent_at = 0;  // when that datagram was sent
-		// when the digest alone was last sent to it, for lack of an entry to send (0: never)
-		uint64_t digest_sent_at = 0;
+		// the stamp of the datagram with the last batch (no_time: none since the two were equal)
+		Time sent_stamp;
+		Time sent_at;  // when that datagram was sent
+		// when the digest alone was last sent to it, for lack of an entry to send (no_time: never)
+		Time digest_sent_at;
 		bool is_echoed = false;         // it echoed sent_stamp
 		bool is_datagram_owed = false;  // a datagram should go to it now
 		bool has_been_heard = false;    // it was heard: its incarnation is known
 		// entries_to_send() gave a batch that record_sent() has not reported yet
 		bool is_batch_unreported = false;
-		bool is_unechoed() const { return sent_stamp != 0 && !is_echoed; }
+		bool is_unechoed() const { return sent_stamp.is_set() && !is_echoed; }
 	};
 
 	bool matches_layout(const RosterEntry &entry) const;
@@ -134,7 +135,7 @@ private:
 	RosterEntry own_entry_;       // what this node last said of itself (node no_node: nothing yet)
 	bool has_own_entry_ = false;  // the roster has own_entry_
 	std::optional<Incarnation> conflicting_incarnation_;
-	std::vector<PeerSyncState> peers_;  // by node
+	IndexedVector<PeerSyncState> peers_;  // by node
 };
 
 }  // namespace protocol

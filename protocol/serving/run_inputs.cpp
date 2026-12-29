@@ -121,7 +121,7 @@ AllreduceState make_allreduce_state(const RequestRun &run, int32_t shard, const 
 	state.sum = look_up_own_slice(allreduce.sum);
 	for (const ValueName &partial_sum : allreduce.gathered_partial_sums)
 		state.partial_sums.push_back(look_up_own_slice(partial_sum));
-	state.gathered_count = (uint32_t)state.partial_sums.size();
+	state.gathered_count = state.partial_sums.size();
 	state.has_own_partial_sum = state.gathered_count > 0 && run.has_locally(partial_sum_of(allreduce, shard));
 	for (const ValueName &partial_sum : allreduce.partial_sums)
 		if (partial_sum.shard() != shard)

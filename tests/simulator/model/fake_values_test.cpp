@@ -25,7 +25,7 @@ TEST(fake_values_digest_of_slice_is_that_of_the_made_slice)
 {
 	for (int P : { 1, 3, 16 })
 		for (size_t added = 0; added <= 4 * 5 * 16 + 8; added += 4)
-			for (size_t own : { (size_t)0, (size_t)512 }) {
+			for (size_t own : { size_t{ 0 }, size_t{ 512 } }) {
 				const uint64_t hash = 0x9e3779b97f4a7c15ULL ^ added;
 				const std::vector<char> bytes = make_partial_sum(hash, own + added, own, P);
 				for (int slice = 0; slice < P; slice++) {
@@ -41,7 +41,7 @@ static std::vector<char> patterned(size_t size)
 {
 	std::vector<char> bytes(size);
 	for (size_t i = 0; i < size; i++)
-		bytes[i] = (char)(1 + (i * 7 + i / 251) % 255);
+		bytes[i] = static_cast<char>(1 + (i * 7 + i / 251) % 255);
 	return bytes;
 }
 
@@ -80,6 +80,9 @@ TEST(fake_values_hashes_give_the_numbers_written_down)
 	const protocol::LocalArgmax best = fake_argmax(running_hash, 1, 4, 1000);
 	CHECK_EQ(best.token, 258);
 	CHECK_EQ(best.logit, 7825.0f / 65536);
+	CHECK_EQ(empty_kv_cache_hash(3, 1), 0x525a979e7e204941ULL);
+	CHECK_EQ(step_input_hash(8, { 5, -1 }, 9), 0x79b557dc0fd6ece8ULL);
+	CHECK_EQ(partial_sum_hash(1, 2, 254), 0xf8f5d9a13704ac22ULL);
 }
 
 // Three partial sums of 100 own and 900 added bytes, added in three slices.

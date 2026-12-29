@@ -4,6 +4,7 @@
 #include "device/network.h"
 #include "protocol/base/allreduce_load.h"
 #include "tests/check.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 
@@ -50,12 +51,13 @@ TEST(settings_follow_from_the_network)
 	// A tick set afterwards is the tick alone: the delay that nodes assume stays the network's, and a value is
 	// asked for again a round trip and that tick after.
 	CHECK(set_setting(wide_area, "tick_ms", "5") &&
-		make_group_config(wide_area, {}).link.one_way_delay_ns == ms_to_ns(24) &&
+		make_group_config(wide_area, {}).link.one_way_delay == ns(common::ms_to_ns(24)) &&
 		retry_interval_ms(wide_area) == 2 * 24 + 5);
 	CHECK(!set_setting(wide_area, "retry_interval_ms", "100"));  // it follows from the two: not a setting
 	wide_area.tick_ms = 25;
 	CHECK(wide_area.up_mbit == 20);
-	CHECK(wide_area.max_jitter_ms == 4 && make_group_config(wide_area, {}).link.max_jitter_ns == ms_to_ns(4));
+	CHECK(wide_area.max_jitter_ms == 4 &&
+		make_group_config(wide_area, {}).link.max_jitter == ns(common::ms_to_ns(4)));
 	CHECK(window_kb(wide_area) == 256);  // 20 Mbit/s for 96 ms: 240 KB
 
 	network.delay_ms = network.jitter_ms = 0;  // within one host: no delay, the smallest window
@@ -82,13 +84,13 @@ TEST(settings_are_split_into_three_parts)
 	const GroupConfig group_config = make_group_config(settings, {});
 	CHECK(group_config.n_ctx == settings.n_ctx && group_config.range_bytes == 2048 &&
 		group_config.max_requesters == settings.max_requesters);
-	CHECK(group_config.link.one_way_delay_ns == ms_to_ns(24) && group_config.link.up_mbit == 20);
+	CHECK(group_config.link.one_way_delay == ns(common::ms_to_ns(24)) && group_config.link.up_mbit == 20);
 	const Optimizations optimizations = make_optimizations(settings);
 	CHECK(!optimizations.kept_asks && optimizations.parity);
 	const Timing timing = make_timing(settings);
-	CHECK(timing.tick_interval == ms_to_ns(settings.tick_ms) &&
-		timing.refresh_interval == ms_to_ns(settings.refresh_interval_ms));
-	CHECK(timing.failure_timeout == ms_to_ns(settings.failure_timeout_ms));
+	CHECK(timing.tick_interval == ns(common::ms_to_ns(settings.tick_ms)) &&
+		timing.refresh_interval == ns(common::ms_to_ns(settings.refresh_interval_ms)));
+	CHECK(timing.failure_timeout == ns(common::ms_to_ns(settings.failure_timeout_ms)));
 
 	// slices are the whole group's, and are set only with kept asks; parity is a node's own
 	Settings kept = settings;
@@ -106,15 +108,16 @@ TEST(settings_times_depend_on_the_link)
 	set_from_network(settings, device::NetworkSpec{});  // 20 Mbit/s up, 24 ms one way
 	const Link link = make_group_config(settings, {}).link;
 	const Timing timing = make_timing(settings);
-	CHECK(timing.retry_interval(link) == ms_to_ns(2 * 24 + settings.tick_ms) && retry_interval_ms(settings) == 73);
-	CHECK(timing.unresponsive_after(link) == 4 * ms_to_ns(73));
-	CHECK(timing.in_flight_time(link) == ms_to_ns(48));
+	CHECK(timing.retry_interval(link) == ns(common::ms_to_ns(2 * 24 + settings.tick_ms)) &&
+		retry_interval_ms(settings) == 73);
+	CHECK(timing.unresponsive_after(link) == ns(4 * common::ms_to_ns(73)));
+	CHECK(timing.in_flight_time(link) == ns(common::ms_to_ns(48)));
 	CHECK(timing.window_bytes(link) == 256 * 1024);
-	CHECK(timing.transmit_time(link, 1000 - device::ip_udp_header_bytes) == 400000);  // 1000 bytes at 20 Mbit/s
+	CHECK(timing.transmit_time(link, 1000 - device::ip_udp_header_bytes) == ns(400000));  // 1000 bytes at 20 Mbit/s
 
 	// twice the delay and half the rate: answers take longer, the window stays the same
-	const Link far_link{ .one_way_delay_ns = 2 * link.one_way_delay_ns, .up_mbit = link.up_mbit / 2 };
-	CHECK(timing.retry_interval(far_link) == ms_to_ns(96) + timing.tick_interval);
+	const Link far_link{ .one_way_delay = 2 * link.one_way_delay, .up_mbit = link.up_mbit / 2 };
+	CHECK(timing.retry_interval(far_link) == ns(common::ms_to_ns(96)) + timing.tick_interval);
 	CHECK(timing.window_bytes(far_link) == timing.window_bytes(link));
 	CHECK(timing.transmit_time(far_link, 0) == 2 * timing.transmit_time(link, 0));
 
@@ -122,10 +125,10 @@ TEST(settings_times_depend_on_the_link)
 	// ms. With one datagram in a thousand lost that gives sqrt(2 x 0.512 / (1e-6 x 121)) = 91. Ten times the loss
 	// gives a tenth of them.
 	const auto losing = [&](double loss) {
-		return Link{ .one_way_delay_ns = link.one_way_delay_ns, .up_mbit = link.up_mbit, .loss = loss };
+		return Link{ .one_way_delay = link.one_way_delay, .up_mbit = link.up_mbit, .loss = loss };
 	};
 	CHECK(link.loss == 0.001 &&
-		timing.transmit_time(link, device::min_mtu - device::ip_udp_header_bytes) == 512000);
+		timing.transmit_time(link, device::min_mtu - device::ip_udp_header_bytes) == ns(512000));
 	CHECK(timing.max_parity_group(link) == 91);
 	CHECK(timing.max_parity_group(losing(0.01)) == 9);
 	CHECK(timing.max_parity_group(losing(0)) == max_parity_count);
@@ -154,7 +157,8 @@ TEST(settings_count_how_long_a_step_occupies_the_uplink)
 	CHECK(max_step_uplink_bytes(2, make_group_config(settings, {}), 8) == 0);
 	const Timing plain = make_timing(settings);
 	const Timing timing = make_timing(settings, 2, group_config);
-	CHECK(timing.step_uplink_time == (uint64_t)(up * 400) && timing.tick_interval == plain.tick_interval);
+	CHECK(timing.step_uplink_time == ns(static_cast<uint64_t>(up * 400)) &&
+		timing.tick_interval == plain.tick_interval);
 
 	// Two answers of a provider are compared only so far apart that it has sent a datagram of the priority. Behind
 	// a step's values that takes longer.
@@ -162,10 +166,10 @@ TEST(settings_count_how_long_a_step_occupies_the_uplink)
 	CHECK(timing.retry_interval(link) == plain.retry_interval(link));
 	CHECK(timing.peer_read_retention(link) == 2 * timing.retry_interval(link));
 	CHECK(timing.ask_expires_after(link) == plain.ask_expires_after(link));
-	const uint64_t step_sent = timing.min_answer_comparison_gap(link, Priority::step);
-	const uint64_t bulk_sent = timing.min_answer_comparison_gap(link, Priority::background);
+	const Duration step_sent = timing.min_answer_comparison_gap(link, Priority::step);
+	const Duration bulk_sent = timing.min_answer_comparison_gap(link, Priority::background);
 	CHECK(step_sent == plain.min_answer_comparison_gap(link, Priority::step));
-	CHECK(step_sent < timing.retry_interval(link) - link.one_way_delay_ns);
+	CHECK(step_sent < timing.retry_interval(link) - link.one_way_delay);
 	CHECK(bulk_sent == step_sent + timing.step_uplink_time);
 	CHECK(timing.min_answer_comparison_gap(link, Priority::extra_copy) == bulk_sent);
 }

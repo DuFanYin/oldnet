@@ -9,12 +9,15 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "protocol/serving/log.h"
 #include "simulator/oracle/oracle.h"
 #include "simulator/oracle/recovery_pace.h"
 #include "simulator/oracle/recovery_rates.h"
 #include "simulator/run/build.h"
 #include "tests/simulator/harness.h"
+#include "tests/simulator/times.h"
 
 using namespace protocol;
 
@@ -57,14 +60,13 @@ struct TimedRun {
 
 	explicit TimedRun(const SimulateOptions &options, const WatchOptions &watching = {})
 		: sim(build(options, options.seed)),
-		  rates(rates_of(options, sim->env.layout, sim->env.settings)),
-		  oracle(*sim, recovery_bound_of(options, sim->env.layout, sim->env.settings),
-			  taken_to_be(rates, watching))
+		  rates(rates_of(RunFacts(options))),
+		  oracle(*sim, recovery_bound_of(RunFacts(options), rates), taken_to_be(rates, watching))
 	{
 		sim->watcher = &oracle;
-		sim->run_until(s_to_ns(watching.seconds), [&] {
+		sim->run_until(at_s(watching.seconds), [&] {
 			for (int request = 1; request <= options.requests; request++)
-				if (!sim->process_of_request((uint32_t)request)->has_all_tokens())
+				if (!sim->process_of_request(common::narrow<uint32_t>(request))->has_all_tokens())
 					return false;
 			return true;
 		});
@@ -168,7 +170,7 @@ struct HandSetCluster {
 	// ---- what is true
 	void finish_loading(int node)
 	{
-		FakeCompute &compute = sim->nodes[(size_t)node].compute;
+		FakeCompute &compute = sim->nodes[node].compute;
 		compute.shard = sim->env.layout.home_shard(node);
 		compute.is_loaded = true;
 		compute.is_loading = false;
@@ -194,12 +196,12 @@ struct HandSetCluster {
 	}
 	void stores(int node, const std::set<int> &shards)
 	{
-		sim->nodes[(size_t)node].storage.shards = shards;
+		sim->nodes[node].storage.shards = shards;
 		pace.on_input_handled(node, false);
 	}
 	void is_assigned(int node, const std::set<int> &shards)  // by the layout, and it stores just these
 	{
-		sim->env.layout.assigned_shards_by_node[(size_t)node] = shards;
+		sim->env.layout.assigned_shards_by_node[node] = shards;
 		stores(node, shards);
 	}
 	// These nodes' KV caches of request 1, all at once.
@@ -209,17 +211,17 @@ struct HandSetCluster {
 		sim->env.numbers_in_run[id] = 1;
 		const FakeComputeState::FakeKvCache kv_cache{ .position_count = step + 1, .request = id };
 		for (int node : nodes)
-			sim->nodes[(size_t)node].compute.kv_caches[1] = kv_cache;
+			sim->nodes[node].compute.kv_caches[1] = kv_cache;
 		for (int node : nodes)
 			pace.on_input_handled(node, true);
 	}
 
 	// ---- time
 	void look(bool feasible = true) { pace.on_second(truth.connected_nodes(), feasible, unfinished_requests); }
-	void pass(int seconds, bool feasible = true)
+	void pass(int second_count, bool feasible = true)
 	{
-		for (int i = 0; i < seconds; i++) {
-			sim->env.queue.now += s_to_ns(1);
+		for (int i = 0; i < second_count; i++) {
+			sim->env.queue.now += seconds(1);
 			look(feasible);
 		}
 	}
@@ -296,7 +298,7 @@ TEST(recovery_pace_allows_a_step_more_time_when_one_node_sends_for_its_shard)
 	options.faults = { "kill:1,5,9,13,17,21@10" };
 	const TimedRun run(options);
 	const RecoveryRates::Step &step = run.rates.token_step;
-	const std::vector<int> nominal = { 0, 0 };
+	const common::IndexedVector<int> nominal = { 0, 0 };
 	const double logs_s = max_unwritten_steps * step.stages[step.slowest_stage(nominal)].log_s;
 	const double expected_s = step.all_stages_s(nominal) + 4 * step.stages[0].uplink_s + logs_s;
 	CHECK(step.stages[0].uplink_s > 0.03);
@@ -332,7 +334,7 @@ TEST(recovery_pace_allows_steps_more_time_only_when_a_whole_shard_is_slow)
 {
 	struct Slow {
 		std::vector<int> nodes;
-		std::vector<int> by_stage;  // the kind that sets its pace (1: the slow kind)
+		common::IndexedVector<int> by_stage;  // the kind that sets its pace (1: the slow kind)
 	};
 	const TimedRun without_faults(with({}));
 	const std::vector<MeasuredPart> before = without_faults.measured(RecoveryPart::steady);
@@ -391,14 +393,14 @@ TEST(recovery_pace_allows_a_slower_memory_only_its_longer_reads)
 	const TimedRun run(slower);
 	const auto is_same = [](double a, double b) { return is_near(a, b, 1e-6); };
 	const RecoveryRates &rates = run.rates;
-	const std::vector<double> &token_s = rates.token_step.stages[0].compute_s;
-	const std::vector<double> &chunk_s = rates.chunk_step.stages[0].compute_s;
+	const common::IndexedVector<double> &token_s = rates.token_step.stages[0].compute_s;
+	const common::IndexedVector<double> &chunk_s = rates.chunk_step.stages[0].compute_s;
 	CHECK(is_same(token_s[0], 0.26));
 	CHECK(is_same(token_s[1], 0.46));
 	CHECK(is_same(rates.token_step.head_s[1], 2 * rates.token_step.head_s[0]));
 	CHECK(is_same(chunk_s[1] - chunk_s[0], 0.2));
 	const auto planned_step_s = [&](const SimulateOptions &run_options) {
-		return conditions_of(run_options, run.sim->env.layout, run.sim->env.settings).step_s;
+		return RunFacts(run_options).conditions.step_s;
 	};
 	CHECK(is_same(planned_step_s(slower) - planned_step_s(options), 0.2));
 
@@ -976,7 +978,7 @@ TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
 	const auto walk = [](HandSetCluster &cluster, int steps) {
 		cluster.reach_step(cluster.truth.connected_nodes(), 0);
 		for (int32_t step = 1; step <= steps; step++) {
-			cluster.sim->nodes[7].device.core_charged_ns += s_to_ns(0.1);
+			cluster.sim->nodes[7].device.core_charged_ns += common::s_to_ns(0.1);
 			cluster.pass(1);
 			cluster.reach_step(cluster.truth.connected_nodes(), step);
 		}
@@ -1026,7 +1028,7 @@ TEST(recovery_pace_counts_a_slow_core_as_the_nominal_cores_time)
 	HandSetCluster cluster(two_kinds, { 7 });
 	cluster.reach_step(cluster.truth.connected_nodes(), 0);
 	for (int32_t step = 1; step <= 5; step++) {
-		cluster.sim->nodes[7].device.core_charged_ns += s_to_ns(0.3);
+		cluster.sim->nodes[7].device.core_charged_ns += common::s_to_ns(0.3);
 		cluster.pass(1);
 		cluster.reach_step(cluster.truth.connected_nodes(), step);
 	}

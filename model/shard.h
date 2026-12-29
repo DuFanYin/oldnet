@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "common/numbers.h"
 #include "model/gguf_model.h"
 #include "model/hparams.h"
@@ -89,11 +90,11 @@ struct ShardSpec {
 // The layers of each of G stages, stage g's being [first[g], first[g + 1]), and what of a layer is split over a stage's
 // shards. The planning chooses both (planning/stage.h, divide_layers; planning/step_time.h).
 struct Stages {
-	std::vector<int> first;  // G + 1: each stage's first layer, then the number of layers
+	common::IndexedVector<int> first;  // G + 1: each stage's first layer, then the number of layers
 	Splits splits;
-	int G() const { return common::narrow<int>(first.size()) - 1; }
-	int begin(int g) const { return first[static_cast<size_t>(g)]; }
-	int end(int g) const { return first[static_cast<size_t>(g) + 1]; }
+	int G() const { return first.size() - 1; }
+	int begin(int g) const { return first[g]; }
+	int end(int g) const { return first[g + 1]; }
 	static Stages whole(int n_layer) { return Stages{ { 0, n_layer }, {} }; }
 };
 

@@ -158,7 +158,8 @@ Init ==
 Ask ==
     /\ ~sent_this_tick
     /\ earliest_unanswered = 0 \/ now - latest_ask >= RetryWait \/ AskIsDue
-    /\ to_peer' = IF to_peer_open /\ is_running THEN to_peer \cup {[stamp |-> now, due_by |-> now + MaxTransit]} ELSE to_peer
+    /\ to_peer' = IF to_peer_open /\ is_running THEN to_peer \cup {[stamp |-> now, due_by |-> now + MaxTransit]}
+                  ELSE to_peer
     /\ peer_at_stamp' = [peer_at_stamp EXCEPT ![now] = [incarnation |-> incarnation, steps_done |-> steps_done]]
     /\ earliest_unanswered' = IF earliest_unanswered = 0 THEN now ELSE earliest_unanswered
     /\ retries' = IF earliest_unanswered = 0 THEN 0 ELSE retries + 1
@@ -220,8 +221,8 @@ PeerHears(m) ==
 PeerActs ==
     /\ is_running /\ steps_done < MaxSteps
     /\ steps_done' = steps_done + 1
-    /\ UNCHANGED <<is_running, incarnation, to_peer_open, to_observer_open, peer, clock, observer_record, asking, in_flight,
-                   peer_at_stamp, had_fault, counts>>
+    /\ UNCHANGED <<is_running, incarnation, to_peer_open, to_observer_open, peer, clock, observer_record, asking,
+                   in_flight, peer_at_stamp, had_fault, counts>>
 
 -----------------------------------------------------------------------------
 (* The world                                                                 *)
@@ -249,8 +250,8 @@ Restart ==
 CutPathToPeer ==
     /\ cuts < MaxCuts /\ to_peer_open
     /\ to_peer_open' = FALSE /\ to_peer' = {} /\ cuts' = cuts + 1 /\ had_fault' = TRUE
-    /\ UNCHANGED <<is_running, incarnation, steps_done, to_observer_open, peer, clock, observer_record, asking, to_observer,
-                   peer_at_stamp, losses, late_datagrams, restarts>>
+    /\ UNCHANGED <<is_running, incarnation, steps_done, to_observer_open, peer, clock, observer_record, asking,
+                   to_observer, peer_at_stamp, losses, late_datagrams, restarts>>
 CutPathToObserver ==
     /\ cuts < MaxCuts /\ to_observer_open
     /\ to_observer_open' = FALSE /\ to_observer' = {} /\ cuts' = cuts + 1 /\ had_fault' = TRUE

@@ -434,9 +434,11 @@ SwitchRun(n) ==
 
 \* the producers, running, on one side, each computing q's request, produce its next token, into their headers
 ProduceToken(producers, q) ==
-    /\ \A producer \in producers : is_running[producer] /\ q \in Queued(headers[producer]) /\ headers[producer][q].tokens >= 0
+    /\ \A producer \in producers : is_running[producer] /\ q \in Queued(headers[producer])
+                             /\ headers[producer][q].tokens >= 0
                              /\ Computing(producer) = NameOf(headers[producer], q)
-    /\ \A producer, other \in producers : side[producer] = side[other] /\ headers[producer][q].number = headers[other][q].number
+    /\ \A producer, other \in producers : side[producer] = side[other]
+                                    /\ headers[producer][q].number = headers[other][q].number
                                     /\ headers[producer][q].tokens = headers[other][q].tokens
     /\ PutHeaders([n \in Nodes |-> IF n \in producers THEN [headers[n] EXCEPT ![q].tokens = @ + 1] ELSE headers[n]],
                   reported_number)
@@ -461,12 +463,14 @@ AnnounceNumber(q, number, index, is_empty) ==
     /\ request_number' = [request_number EXCEPT ![q] = number] /\ request_index' = [request_index EXCEPT ![q] = index]
     /\ is_number_empty' = [is_number_empty EXCEPT ![q] = is_empty]
     /\ is_talking' = [is_talking EXCEPT ![q] = TRUE]
-    /\ writers_of_announced' = [writers_of_announced EXCEPT ![q] = {}] /\ is_accepted' = [is_accepted EXCEPT ![q] = FALSE]
+    /\ writers_of_announced' = [writers_of_announced EXCEPT ![q] = {}]
+    /\ is_accepted' = [is_accepted EXCEPT ![q] = FALSE]
 
 \* q has its next request, and hears node n report a number: it takes its own. When the nodes come to hear of it is
 \* HearRequester's: soon, or long after
 StartRequest(q, n) ==
-    /\ request_index[q] < MaxRequests /\ is_running[n] /\ MayReport(n) /\ ChosenNumber(q, GreatestKnownNumber(n)) <= MaxNumber
+    /\ request_index[q] < MaxRequests /\ is_running[n] /\ MayReport(n)
+    /\ ChosenNumber(q, GreatestKnownNumber(n)) <= MaxNumber
     /\ AnnounceNumber(q, ChosenNumber(q, GreatestKnownNumber(n)), request_index[q] + 1, FALSE)
     /\ UNCHANGED <<world, node_state, hearing, received>> /\ UpdateRuns({})
 
@@ -640,7 +644,8 @@ IsCurrent(r) == request_index[r[1]] = r[2] /\ ~is_number_empty[r[1]]
 \* ... and was accepted
 IsAccepted(r) == IsCurrent(r) /\ is_accepted[r[1]]
 \* r is computed to its last token, which is written in the storage of a node that is running
-IsComplete(r) == IsCurrent(r) /\ \E n \in Nodes : is_running[n] /\ written_headers[n][r[1]].number = request_number[r[1]]
+IsComplete(r) ==
+    IsCurrent(r) /\ \E n \in Nodes : is_running[n] /\ written_headers[n][r[1]].number = request_number[r[1]]
                                               /\ written_headers[n][r[1]].tokens = TokenCount
 
 \* an accepted request is computed to its last token, or its requester ends it: whether the requester speaks or not

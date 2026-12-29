@@ -5,7 +5,6 @@
 # changed here. leaving, only, optimize and owed: after the units.
 #
 # ---- base/: the world's facts, anyone's to use
-unit	base/expect	value	-	-	-	-
 unit	base/overloaded	value	-	-	-	-
 unit	base/memory	value	-	-	-	-
 unit	base/names	value	-	names:01 names:02	-	-
@@ -15,7 +14,6 @@ unit	base/request_steps	value	-	names:01	-	-
 unit	base/reduce	value	-	names:01	-	-
 unit	base/allreduce_load	value	-	-	-	-
 unit	base/bytes	value	-	names:01	-	-
-unit	base/number	value	-	-	-	-
 unit	base/graph	rule	-	values:step-inputs-outputs values:who-may-have	base/layout	-
 unit	base/formats	value	-	values:bytes	-	-
 unit	base/cached	mechanism	-	inputs:bounded-work	-	-
@@ -86,7 +84,7 @@ only	decision:drop-snapshot	call:NodeStorage::drop_object	StoredObjects::drop
 only	decision:drop-log	call:Logs::drop_logs_through	RequestHeaders::complete_if_all_written RequestHeaders::switch_to_latest_number RequestHeaders::restore
 only	decision:drop-log	call:Log::drop	Logs::drop_logs_through
 only	decision:drop-header	call:NodeStorage::drop_log	RequestHeaders::drop_header Log::drop
-only	decision:restart-with-empty-storage	call:NodeStorage::wipe_and_restart	Node::input
+only	decision:restart-with-empty-storage	call:NodeStorage::wipe_and_restart	Node::take
 #
 wiring	Node::Node
 optimize	on

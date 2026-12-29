@@ -1,11 +1,12 @@
 #include "runtime/node/shard.h"
 
 #include <algorithm>
-#include <chrono>
 #include <format>
 #include <stdexcept>
+#include <utility>
 
 #include "common/line.h"
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "model/run/row_reader.h"
 #include "protocol/base/names.h"
@@ -29,17 +30,17 @@ ShardSlot::ShardSlot(const RunPlan &plan, int id, ggml_backend_t backend, CpuTur
 	GgufModel gguf;
 	gguf.open(plan_.model);
 	for (int table = 0; table < tab_n; table++)
-		tables_[table] = table_info(gguf.index, (TableId)table, true);
+		tables_[table] = table_info(gguf.index, static_cast<TableId>(table));
 	paths_ = gguf.index.paths;
 	model_budget_ = plan_budget(gguf, plan_);
 	hparams_.load(gguf);
 	const Stages stages = model_budget_.stages();
+	stage_tables_ = common::Grid<bool>(stages.G(), tab_n);
 	for (int stage = 0; stage < stages.G(); stage++) {
 		const int first = stages.begin(stage), end = stages.end(stage);
-		std::array<bool, tab_n> &reads = stage_tables_.emplace_back();
-		reads[tab_embd] = first == 0;
-		reads[tab_ple] = std::any_of(hparams_.ple_layers.begin(), hparams_.ple_layers.end(),
-			[&](int64_t layer) { return layer >= first && layer < end; });
+		stage_tables_[stage, tab_embd] = first == 0;
+		stage_tables_[stage, tab_ple] = std::ranges::any_of(
+			hparams_.ple_layers, [&](int64_t layer) { return layer >= first && layer < end; });
 	}
 	vocab_ = hparams_.n_vocab;
 	thread_ = std::thread([this] { run(); });
@@ -76,13 +77,13 @@ void check_rows(const TableInfo tables[tab_n], const StepRows &rows)
 
 std::optional<StoredRows> ShardSlot::read_rows(int stage, int token_count, const std::vector<int32_t> &tokens) const
 {
-	if (stage < 0 || stage >= (int)stage_tables_.size() || token_count < 1 || (int)tokens.size() < token_count)
+	if (stage < 0 || stage >= plan_.layout.G || token_count < 1 || std::cmp_less(tokens.size(), token_count))
 		throw std::logic_error(std::format("a step's rows: stage {} of {}, the last {} of {} tokens", stage,
-			stage_tables_.size(), token_count, tokens.size()));
+			plan_.layout.G, token_count, tokens.size()));
 	TableInfo tables[tab_n];
 	for (int table = 0; table < tab_n; table++) {
 		tables[table] = tables_[table];
-		tables[table].there = stage_tables_[(size_t)stage][(size_t)table];
+		tables[table].there = stage_tables_[stage, table];
 	}
 	StepRows step;
 	step_rows(hparams_, tables, tokens, token_count, step);
@@ -100,13 +101,11 @@ std::optional<StoredRows> ShardSlot::read_rows(int stage, int token_count, const
 
 // ---------------------------------------------------------------- a load
 
-void ShardSlot::load(
-	int shard, uint32_t load_epoch, bool is_stored, bool are_tables_stored, std::function<bool()> may_begin)
+void ShardSlot::load(int shard, uint32_t load_epoch, const Stored &stored, std::function<bool()> may_begin)
 {
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);
-		pending_load_ = LoadJob{ ++latest_number_, shard, load_epoch, is_stored, are_tables_stored,
-			std::move(may_begin) };
+		pending_load_ = LoadJob{ ++latest_number_, shard, load_epoch, stored, std::move(may_begin) };
 	}
 	changed_.notify_all();
 }
@@ -114,8 +113,7 @@ void ShardSlot::load(
 bool ShardSlot::wait_ns(uint64_t ns, uint64_t number)
 {
 	std::unique_lock<std::mutex> lock(mutex_);
-	return !changed_.wait_for(lock, std::chrono::nanoseconds(host_duration(ns)),
-		[&] { return is_stopping_ || number != latest_number_; });
+	return !changed_.wait_for(lock, host_wait(ns), [&] { return is_stopping_ || number != latest_number_; });
 }
 
 bool ShardSlot::is_wanted(uint64_t number)
@@ -152,13 +150,13 @@ void ShardSlot::read(const LoadJob &job)
 		const CpuHold hold(cpu_);
 		drop_model();
 		load_epoch_ = job.load_epoch;
-		if (job.is_stored) {
+		if (job.stored.weights) {
 			if (!load_model(job))
 				return;
 			make_runner(job);
 		}
 	}
-	if (!job.is_stored) {  // the protocol fetches a shard into the storage before it loads it
+	if (!job.stored.weights) {  // the protocol fetches a shard into the storage before it loads it
 		hooks_.loaded(job.load_epoch, false);
 		return;
 	}
@@ -217,7 +215,7 @@ ShardSlot::RowsSource ShardSlot::rows_source(const LoadJob &job) const
 	const int stage = plan_.layout.stage(job.shard);
 	if (!plan_.layout.reads_tables(stage))
 		return RowsSource::nowhere;
-	return job.are_tables_stored && plan_.layout.assigns_tables(id_, stage) ? RowsSource::here : RowsSource::remote;
+	return job.stored.tables && plan_.layout.assigns_tables(id_, stage) ? RowsSource::here : RowsSource::remote;
 }
 
 // An event: the shard's layers, its rows of the head, its bytes, where its steps read their tables' rows, and how long
@@ -231,9 +229,9 @@ void ShardSlot::log_loaded(const LoadJob &job, uint64_t began_at)
 			.put("last", model_->shard().last)
 			.put("head_lo", model_->shard().head_lo)
 			.put("head_hi", model_->shard().head_hi)
-			.put("bytes", (uint64_t)model_->w.bytes)
-			.put("rows", source_names[(int)rows_source(job)])
-			.put("s", (double)(device_ns() - began_at) / 1e9)
+			.put("bytes", model_->w.bytes)
+			.put("rows", source_names[std::to_underlying(rows_source(job))])
+			.put("s", common::ns_to_s(device_ns() - began_at))
 			.str());
 }
 

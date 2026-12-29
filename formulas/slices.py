@@ -9,18 +9,28 @@ import functools
 import random
 
 
-def round_of(send, each, way, max_jitter, rng, to_next=False, work=0.0, lost=0.0, lost_rng=None):
+def round_of(
+    send: list[float],
+    each: float,
+    way: float,
+    max_jitter: float,
+    rng: random.Random,
+    to_next: bool = False,
+    work: float = 0.0,
+    lost: float = 0.0,
+    lost_rng: random.Random | None = None,
+) -> list[float]:
     """When each node has the last of its slices, taken in turn on its core, `work` ms each. Node s provides from
     send[s] on, `each` ms a slice, first to the node next to it; to_next: to the nodes of another stage, its own rank's
     too. A share `lost` comes by its copy alone."""
     P, first = len(send), 0 if to_next else 1
-    came = [[] for _ in range(P)] if to_next else [[t] for t in send]
+    came: list[list[float]] = [[] for _ in range(P)] if to_next else [[t] for t in send]
     whole = (P - first) * each
     for s, t in enumerate(send):
         for i in range(first, P):
             at = t + (i + 1 - first) * each
             arrives = at + way + max_jitter * rng.random()
-            if lost and lost_rng.random() < lost:
+            if lost_rng and lost_rng.random() < lost:
                 arrives = at + whole + way + max_jitter * lost_rng.random()
             came[(s + i) % P].append(arrives)
     if not work:
@@ -35,7 +45,9 @@ def round_of(send, each, way, max_jitter, rng, to_next=False, work=0.0, lost=0.0
 
 
 @functools.cache
-def repeated_ms(P, each, way, max_jitter, p, chains=100, long=40):
+def repeated_ms(
+    P: int, each: float, way: float, max_jitter: float, p: float, chains: int = 100, long: int = 40
+) -> float:
     """What the slices lost once add to an all-reduce of two rounds: chains of all-reduces, one begun as each node has
     the one before, against the same draws with none lost."""
     ends = []

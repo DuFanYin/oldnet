@@ -47,46 +47,47 @@ one that echoes a stamp given since.
 """
 
 import math
+from collections.abc import Callable
 
 from . import facts, link
 
 
-def q():
+def q() -> float:
     p = link.settings()["loss"]
     return 1 - (1 - p) ** 2
 
 
-def asks_within(F):
+def asks_within(F: float) -> int:
     A = link.retry_interval_s()
     return math.floor(math.log2(F / A) + 1e-9) + 1 if F >= A else 0
 
 
-def none_echoed(p, n):
+def none_echoed(p: float, n: int) -> float:
     """f(n): of n words, a period apart, none echoes an answer to one before it among them"""
     q = 1 - (1 - p) ** 2
     return q**n + (1 - q) * (q**n - p**n) / (q - p)
 
 
-def none_echoed_after(p, n):
+def none_echoed_after(p: float, n: int) -> float:
     """g(n): of n words after one that came, none echoes an answer to that one or to one before it among them"""
     return (1 - p) * p**n + p * none_echoed(p, n)
 
 
-def words_within(F):
+def words_within(F: float) -> int:
     """the words a requester says within F to a node it speaks with, one a refresh interval"""
     return math.floor(F / (link.settings()["refresh_interval_ms"] / 1e3) + 1e-9)
 
 
-def forgotten_odds(p, m):
+def forgotten_odds(p: float, m: int) -> float:
     """a requester there, and speaking m words a timeout, forgotten: the odds from one of its words that came on"""
     return none_echoed_after(p, m - 1) * none_echoed(p, m)
 
 
-def replace_s():
+def replace_s() -> float:
     return link.one_way_delay_s() + link.tick_s() + link.load_s()
 
 
-def of_timeout(F, N):
+def of_timeout(F: float, N: int) -> dict[str, float]:
     """What a timeout of F seconds gives a group of N nodes."""
     A = link.retry_interval_s()
     return {
@@ -100,30 +101,30 @@ def of_timeout(F, N):
     }
 
 
-def isolated_after_s():
+def isolated_after_s() -> float:
     """a node that heard nothing for so long begins to judge anew once it hears again"""
     return link.settings()["refresh_interval_ms"] / 1e3 + 4 * link.retry_interval_s()
 
 
-def min_failure_timeout_s(N):
+def min_failure_timeout_s(N: int) -> float:
     """the least of the timeout with which no node that is there is taken as failed"""
     told = link.gossip_spread_s(N)
     return told + max(told / 2, isolated_after_s())
 
 
-def silence_bound_s(N, killed=0):
+def silence_bound_s(N: int, killed: int = 0) -> float:
     """What the timeout has to cover so that a node that was cut off for less than a silence takes none that is there
     as failed: the oldest word of one of those left of N, so many of them destroyed at once, and a silence."""
     return link.gossip_spread_s(N - killed, killed / N) + isolated_after_s()
 
 
-def margin_bound_s(N, killed=0):
+def margin_bound_s(N: int, killed: int = 0) -> float:
     """One and a half times the oldest word of one of those left of N: what the timeout has to cover so that the
     datagrams lost at other times make no node that is there failed."""
     return 1.5 * link.gossip_spread_s(N - killed, killed / N)
 
 
-def max_killed_within(F, N, S, bound=silence_bound_s):
+def max_killed_within(F: float, N: int, S: int, bound: Callable[..., float] = silence_bound_s) -> int:
     """The most of N destroyed at once with which, and with every fewer, the timeout F covers the bound; a node of each
     of the S shards is left at the least."""
     killed = 0
@@ -132,12 +133,12 @@ def max_killed_within(F, N, S, bound=silence_bound_s):
     return killed
 
 
-def timeout_covering_s(N, S):
+def timeout_covering_s(N: int, S: int) -> float:
     """The least timeout that covers both bounds however many of N are destroyed, down to a node a shard."""
     return max(max(silence_bound_s(N, killed), margin_bound_s(N, killed)) for killed in range(N - S + 1))
 
 
-def unheard_share(N, rounds, p):
+def unheard_share(N: int, rounds: int, p: float) -> float:
     """u(rounds): of N nodes that gossip, the share that a word has not come to so many rounds after it was said."""
     u = 1 - 1 / N
     for _ in range(rounds):
@@ -145,19 +146,19 @@ def unheard_share(N, rounds, p):
     return u
 
 
-def misjudged_odds(F, N, killed=0):
+def misjudged_odds(F: float, N: int, killed: int = 0) -> float:
     """A node that is there is failed to another, at an instant, at the most: of N, so many destroyed at once."""
     rounds = math.floor(F / link.gossip_round_s(killed / N) + 1e-9)
     return unheard_share(N - killed, rounds, link.settings()["loss"])
 
 
-def misjudged_an_hour(F, N, killed=0):
+def misjudged_an_hour(F: float, N: int, killed: int = 0) -> float:
     """The pairs of nodes there, one failed to the other, an hour: a pair counts once each gossip round it is so."""
     left = N - killed
     return left * (left - 1) * misjudged_odds(F, N, killed) * 3600 / link.gossip_round_s(killed / N)
 
 
-def max_killed_misjudged_rarely(F, N, S, an_hour=1.0):
+def max_killed_misjudged_rarely(F: float, N: int, S: int, an_hour: float = 1.0) -> int:
     """The most of N destroyed at once with which, and with every fewer, fewer pairs than that an hour are so."""
     killed = 0
     while killed < N - S and misjudged_an_hour(F, N, killed + 1) < an_hour:
@@ -165,7 +166,7 @@ def max_killed_misjudged_rarely(F, N, S, an_hour=1.0):
     return killed
 
 
-def hears_nothing_odds(N, killed=0):
+def hears_nothing_odds(N: int, killed: int = 0) -> float:
     """A node that computes no request hears nothing for a silence, by loss and by its tries at nodes gone alone."""
     p, gone = link.settings()["loss"], killed / N
     intervals = isolated_after_s() / link.gossip_interval_s()
@@ -174,13 +175,13 @@ def hears_nothing_odds(N, killed=0):
     return own * math.exp(-intervals * reached * (1 - p))
 
 
-def timeout_range(N):
+def timeout_range(N: int) -> tuple[float, float]:
     """The plan's range of the timeout, ms, for N nodes."""
     n = facts.plan(k=N // facts.layout()[2]).numbers
     return n["F_least_ms"], n["F_most_ms"]
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     F = link.settings()["failure_timeout_ms"] / 1e3
     A = link.retry_interval_s()

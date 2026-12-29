@@ -1,8 +1,10 @@
 """What the device's costs are on this host, measured once for a run before any of its nodes starts."""
+
+import functools
 import os
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,12 +22,14 @@ from experiments.run.plan_file import write_plan
 class Costs:
     """ghz: the frequency the core they were measured on ran at. lines: the plan's, products, product, ops, op, and
     calibrated, which says where and at what frequency they were made"""
+
     ghz: float
     lines: tuple[str, ...]
 
 
-def calibrate(program: Path, cpus: Sequence[int], d: Path, rec: ExperimentRecord, plan: Sequence[str],
-              tries: int = 30) -> Costs:
+def calibrate(
+    program: Path, cpus: Sequence[int], d: Path, rec: ExperimentRecord, plan: Sequence[str], tries: int = 30
+) -> Costs:
     """The costs of the products (MatmulCosts) and of the other ops (OpCosts) for the plan (its lines without the nodes'
     places), measured by `program` for every node alike. It runs on one of the nodes' cores (cpus) whose two threads
     were quiet the second before (calibration_core(), noise.SIBLING_BUSY) and stayed so meanwhile: so call it before the
@@ -34,29 +38,40 @@ def calibrate(program: Path, cpus: Sequence[int], d: Path, rec: ExperimentRecord
     cmd = [str(program), "--plan", str(path)]
     try:
         sib = {c: sibling(c) for c in cpus}
+
+        def beside(busy: Mapping[int, float], c: int) -> float:
+            """how busy the other thread of c's core was (0: it has none)"""
+            other = sib[c]
+            return 0 if other is None else busy.get(other, 0)
+
         seen = ""
         for _ in range(tries):
             before = busy_for_a_second()
             c = calibration_core(cpus, before, sib, SIBLING_BUSY)
             if c is None:
-                quietest = sorted(cpus, key=lambda x: max(before.get(x, 0), before.get(sib[x], 0)))[:3]
-                seen = (f"no core of the nodes' {fmt_list(cpus)} with both threads under {SIBLING_BUSY:.0%} busy (the "
-                        f"quietest: " + ", ".join(f"{x} {before.get(x, 0):.0%} and {sib[x]} {before.get(sib[x], 0):.0%}"
-                                                 for x in quietest) + ")")
+                quietest = sorted(cpus, key=lambda x: max(before.get(x, 0), beside(before, x)))[:3]
+                seen = (
+                    f"no core of the nodes' {fmt_list(cpus)} with both threads under {SIBLING_BUSY:.0%} busy (the "
+                    f"quietest: "
+                    + ", ".join(f"{x} {before.get(x, 0):.0%} and {sib[x]} {beside(before, x):.0%}" for x in quietest)
+                    + ")"
+                )
                 continue
             t0 = proc_stat()
-            p = subprocess.run(cmd, capture_output=True, text=True, preexec_fn=lambda c=c: run_on(c))
-            during = busy_shares(t0, proc_stat()).get(sib[c], 0) if sib[c] is not None else 0
+            p = subprocess.run(cmd, capture_output=True, text=True, preexec_fn=functools.partial(run_on, c))
+            during = beside(busy_shares(t0, proc_stat()), c)
             if p.returncode != 0:
                 raise refusal(f"the device's costs: {' '.join(cmd)}: exit {p.returncode}\n{p.stderr}")
             if during > SIBLING_BUSY:
                 seen = f"CPU {c}'s other thread CPU {sib[c]} {during:.0%} busy while they were measured"
                 continue
             ghz, table = core_ghz_of(p.stdout)
-            made = (f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {before.get(sib[c], 0):.0%} busy "
-                    f"the second before, {during:.0%} meanwhile), at {ghz:.2f} GHz")
+            made = (
+                f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {beside(before, c):.0%} busy "
+                f"the second before, {during:.0%} meanwhile), at {ghz:.2f} GHz"
+            )
             for line in p.stderr.splitlines():
-                if line.startswith(("products of", "ops of")):      # what calibrate measured, of each table
+                if line.startswith(("products of", "ops of")):  # what calibrate measured, of each table
                     rec.log(f"  the device's costs, for every node: {made}; {line[:200]}...")
             return Costs(ghz, (*table, made))
         raise refusal(f"the device's costs not measured in {tries} tries: {seen}")

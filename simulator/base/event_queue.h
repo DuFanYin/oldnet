@@ -7,7 +7,14 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/time.h"
+
 namespace simulator {
+
+using common::Duration;
+using common::no_time;
+using common::Time;
 
 // Each kind says which of an event's fields it uses. An event of a device is dropped if the device has another power
 // epoch by then.
@@ -22,18 +29,19 @@ enum class EventKind : uint8_t {
 };
 
 struct Event {
-	uint64_t at = 0, number = 0;
+	Time at;
+	uint64_t number = 0;
 	uint64_t power_epoch = 0;
 	int32_t subject = 0;
-	uint32_t callback_slot = 0;
+	int32_t callback_slot = 0;
 	EventKind kind = EventKind::callback;
 };
 
 class EventQueue {
 public:
-	uint64_t now = 0;  // the time of the event being handled
+	Time now;  // the time of the event being handled
 
-	void push(uint64_t at, EventKind kind, int32_t subject = 0, uint64_t power_epoch = 0, uint32_t slot = 0)
+	void push(Time at, EventKind kind, int32_t subject = 0, uint64_t power_epoch = 0, int32_t slot = 0)
 	{
 		heap_.push_back(Event{ .at = at,
 			.number = next_number_++,
@@ -43,30 +51,30 @@ public:
 			.kind = kind });
 		sift_up(heap_.size() - 1);
 	}
-	uint32_t put_callback(std::function<void()> callback)
+	int32_t put_callback(std::function<void()> callback)
 	{
 		if (free_slots_.empty()) {
 			callbacks_.push_back(std::move(callback));
-			return (uint32_t)callbacks_.size() - 1;
+			return callbacks_.size() - 1;
 		}
-		const uint32_t slot = free_slots_.back();
+		const int32_t slot = free_slots_.back();
 		free_slots_.pop_back();
 		callbacks_[slot] = std::move(callback);
 		return slot;
 	}
-	std::function<void()> take_callback(uint32_t slot)
+	std::function<void()> take_callback(int32_t slot)
 	{
 		std::function<void()> callback = std::move(callbacks_[slot]);
 		callbacks_[slot] = nullptr;
 		free_slots_.push_back(slot);
 		return callback;
 	}
-	void call_at(uint64_t at, std::function<void()> callback)
+	void call_at(Time at, std::function<void()> callback)
 	{
 		push(at, EventKind::callback, 0, 0, put_callback(std::move(callback)));
 	}
 	// Removes the next event due by `until` and sets `now` to its time. nullopt: none is due.
-	std::optional<Event> take_next(uint64_t until)
+	std::optional<Event> take_next(Time until)
 	{
 		if (heap_.empty() || heap_[0].at > until)
 			return std::nullopt;
@@ -121,8 +129,8 @@ private:
 	}
 
 	std::vector<Event> heap_;  // the earliest event first
-	std::vector<std::function<void()>> callbacks_;
-	std::vector<uint32_t> free_slots_;  // of callbacks_
+	common::IndexedVector<std::function<void()>> callbacks_;
+	std::vector<int32_t> free_slots_;  // of callbacks_
 	uint64_t next_number_ = 0;
 };
 

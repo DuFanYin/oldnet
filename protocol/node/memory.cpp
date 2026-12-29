@@ -25,8 +25,8 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	budget.run_values = max_run_values(layout, group_config, tokens, bytes_per_token);
 
 	// the other shards of its stage, the shards of the next stage, and one node that pulls weights
-	const uint64_t own_stage_askers = (uint64_t)layout.P - 1, next_stage_askers = (uint64_t)layout.P,
-		       weights_askers = 1;
+	const uint64_t own_stage_askers = static_cast<uint64_t>(layout.P) - 1,
+		       next_stage_askers = static_cast<uint64_t>(layout.P), weights_askers = 1;
 	const uint64_t askers = own_stage_askers + next_stage_askers + weights_askers;
 	budget.for_peers = OnDemandValues::max_memory_bytes(layout);
 	budget.for_peers +=
@@ -45,9 +45,9 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	budget.bookkeeping += ProviderSlots::max_memory_bytes(group_config.link.max_providers(), asked_names);
 	const size_t max_stored =
 		KeptAskTable::max_count_for_uplink(group_config.link, timing.retry_interval(group_config.link));
-	budget.bookkeeping += local_place_count * KeptAskTable::max_memory_bytes(max_stored);
+	budget.bookkeeping += all_local_places.size() * KeptAskTable::max_memory_bytes(max_stored);
 	// Each read that waits is for a kept ask.
-	budget.bookkeeping += ReadsForPeers::max_queued_bytes(local_place_count * max_stored);
+	budget.bookkeeping += ReadsForPeers::max_queued_bytes(all_local_places.size() * max_stored);
 	budget.bookkeeping += KeptAskProvider::max_memory_bytes(layout, group_config);
 	budget.bookkeeping += Uplink::max_sent_record_bytes(timing, group_config.link);
 	budget.bookkeeping += RequestHeaders::max_memory_bytes(group_config.n_ctx, group_config.max_requesters);
@@ -56,8 +56,8 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 		layout, group_config.snapshot_every > 0 ? Snapshots::kept_count + 1 : 0);
 
 	budget.to_storage = HostedShard::max_memory_bytes(group_config);
-	budget.to_storage +=
-		Snapshots::max_to_storage_bytes(group_config, (uint64_t)tokens * bytes_per_token.max_partial_sum);
+	budget.to_storage += Snapshots::max_to_storage_bytes(
+		group_config, static_cast<uint64_t>(tokens) * bytes_per_token.max_partial_sum);
 	return budget;
 }
 

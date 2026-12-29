@@ -2,10 +2,11 @@
 then the memory, what the nodes sent and pulled, a token's time, the shards loaded, the noise, and last the verdict,
 which is the record's (experiments/record/verdict.py). The same for a run that just ended and for --report on one that
 ended before."""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from common import line
 from common.budget import stage_bytes_of
@@ -18,10 +19,10 @@ from experiments.run.logs import counts_of, lines_of, shards_loaded
 from experiments.run.memory import memory_lines
 from experiments.run.seen import Seen
 
-Counts = dict[int, dict[str, int]]      # by node: its last counts, by name (logs.counts_of)
+Counts = dict[int, dict[str, int]]  # by node: its last counts, by name (logs.counts_of)
 # a request (from 1), when it started, when each of its tokens came (s in the logs)
 Came = tuple[int, float, list[float]]
-MAX_LATE_SHARE = 0.01     # the host's lateness a run's device time bears, of each kind (device_time)
+MAX_LATE_SHARE = 0.01  # the host's lateness a run's device time bears, of each kind (device_time)
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class RequestSummary:
     """A request's result: whether its tokens are the reference's, how many came, the first that is another; when it
     started and when each token came (s in the logs), the first one's ms since the start; tokens a second after it; the
     longest pause, and the token it was before"""
+
     same: bool
     count: int
     first_diff: int | None
@@ -51,11 +53,16 @@ def summary_of(d: Path, k: int, want: list[int]) -> RequestSummary:
     gaps = [b - a for a, b in zip(ms, ms[1:], strict=False)]
     longest = max(range(len(gaps)), key=lambda k: gaps[k]) if gaps else None
     return RequestSummary(
-        same=tokens == want, count=len(tokens),
+        same=tokens == want,
+        count=len(tokens),
         first_diff=next((i for i, (a, b) in enumerate(zip(tokens, want, strict=False)) if a != b), None),
-        start=start, came=came, first_ms=ms[0] if ms else None,
+        start=start,
+        came=came,
+        first_ms=ms[0] if ms else None,
         rate=(len(ms) - 1) / ((ms[-1] - ms[0]) / 1000) if len(ms) > 1 and ms[-1] > ms[0] else 0,
-        pause_ms=max(gaps) if gaps else 0, pause_at=longest + 1 if longest is not None else None)
+        pause_ms=max(gaps) if gaps else 0,
+        pause_at=longest + 1 if longest is not None else None,
+    )
 
 
 def step_times(counts: Counts, stages: int, P: int) -> list[str]:
@@ -74,35 +81,40 @@ def step_times(counts: Counts, stages: int, P: int) -> list[str]:
                 allreduce += sum(c[f"{kind}_allreduce_ns"] / 1e9 / c[per] for c in ns) / len(ns)
                 cpu += sum(c[f"{kind}_cpu_ns"] / 1e9 / c[per] for c in ns) / len(ns)
         if n_stages:
-            out.append(f"  a {kind} token's time, each stage's nodes averaged, summed over {n_stages} stages: "
-                       f"computing {comp:.2f} s, at all-reduces {allreduce:.2f} s, then for the CPU (another "
-                       f"request's step on it) {cpu:.2f} s (the rest of the token's time: between steps)")
+            out.append(
+                f"  a {kind} token's time, each stage's nodes averaged, summed over {n_stages} stages: "
+                f"computing {comp:.2f} s, at all-reduces {allreduce:.2f} s, then for the CPU (another "
+                f"request's step on it) {cpu:.2f} s (the rest of the token's time: between steps)"
+            )
     late, total, comp = padding_late(counts)
     if late:
-        worst = max(late, key=late.get)
-        out.append(f"  padding slept, woken after the work was due: {total:.2f} s of {comp:.1f} s computing "
-                   f"({total / comp:.2%}); the most a node {late[worst]:.2%} (node {worst}); nodes over 1%: "
-                   f"{sum(1 for v in late.values() if v > 0.01)}")
+        worst = max(late, key=lambda i: late[i])
+        out.append(
+            f"  padding slept, woken after the work was due: {total:.2f} s of {comp:.1f} s computing "
+            f"({total / comp:.2%}); the most a node {late[worst]:.2%} (node {worst}); nodes over 1%: "
+            f"{sum(1 for v in late.values() if v > 0.01)}"
+        )
     return out
 
 
 def padding_late(counts: Counts) -> tuple[dict[int, float], float, float]:
     """the padding woken after the work was due against the computing, decode's and the prompt's: by node (of those
     that computed), and over all the nodes, s late and s computing"""
-    def both(c: dict[str, int], what: str) -> float:     # decode's and the prompt's, s
+
+    def both(c: dict[str, int], what: str) -> float:  # decode's and the prompt's, s
         return (c.get(f"decode_{what}", 0) + c.get(f"prompt_{what}", 0)) / 1e9
 
     late = {i: both(c, "late_ns") / both(c, "compute_ns") for i, c in counts.items() if both(c, "compute_ns") > 0}
-    return (late, sum(both(c, "late_ns") for c in counts.values()),
-            sum(both(c, "compute_ns") for c in counts.values()))
+    return (late, sum(both(c, "late_ns") for c in counts.values()), sum(both(c, "compute_ns") for c in counts.values()))
 
 
 class Still(NamedTuple):
     """The host stood still: the nodes of a stage that computed then woke late by it, all alike"""
-    start: float        # between start and end, in the logs' time
+
+    start: float  # between start and end, in the logs' time
     end: float
     stage: int
-    s: float            # by how much, the device's seconds: the most of a node
+    s: float  # by how much, the device's seconds: the most of a node
 
 
 def stood_still(logs: dict[int, list[line.Line]], P: int) -> tuple[list[Still], float]:
@@ -122,7 +134,7 @@ def stood_still(logs: dict[int, list[line.Line]], P: int) -> tuple[list[Still], 
                 continue
             c = x.values
             now = tuple(c.get(f"decode_{k}_ns", 0) + c.get(f"prompt_{k}_ns", 0) for k in ("late", "compute"))
-            if now[1] < before[1]:      # the process restarted: its counts from nothing
+            if now[1] < before[1]:  # the process restarted: its counts from nothing
                 before = (0, 0)
             t, s, compute = x.time, (now[0] - before[0]) / 1e9, (now[1] - before[1]) / 1e9
             if s > MAX_LATE_SHARE * (t - t0):
@@ -131,12 +143,12 @@ def stood_still(logs: dict[int, list[line.Line]], P: int) -> tuple[list[Still], 
                 rest, computing = rest + s, computing + compute
             t0, before = t, now
     found: list[Still] = []
-    for x in sorted(late, key=lambda x: (x.stage, x.start)):
+    for one in sorted(late, key=lambda one: (one.stage, one.start)):
         at = found[-1] if found else None
-        if at and at.stage == x.stage and min(at.end, x.end) - max(at.start, x.start) > (x.end - x.start) / 2:
-            found[-1] = Still(max(at.start, x.start), min(at.end, x.end), x.stage, max(at.s, x.s))
+        if at and at.stage == one.stage and min(at.end, one.end) - max(at.start, one.start) > (one.end - one.start) / 2:
+            found[-1] = Still(max(at.start, one.start), min(at.end, one.end), one.stage, max(at.s, one.s))
         else:
-            found.append(x)
+            found.append(one)
     return sorted(found), rest / computing if computing else 0.0
 
 
@@ -151,8 +163,9 @@ def find_delayed_tokens(still: Sequence[Still], came: Sequence[Came]) -> list[tu
     return out
 
 
-def device_time(counts: Counts, took: float, still: Sequence[Still] = (), rest: float = 0.0,
-                came: Sequence[Came] = ()) -> list[str]:
+def device_time(
+    counts: Counts, took: float, still: Sequence[Still] = (), rest: float = 0.0, came: Sequence[Came] = ()
+) -> list[str]:
     """Whether the run kept the device's time, as lines: over the nodes, the padding woken late (rest) and the loops
     behind the device's core are each within MAX_LATE_SHARE. took: the requests' time, s. still: when the host stood
     still, which rest leaves out (stood_still); the tokens that came then (came: find_delayed_tokens) are late, and must
@@ -162,29 +175,41 @@ def device_time(counts: Counts, took: float, still: Sequence[Still] = (), rest: 
     if not nodes or not took:
         return []
     behind = {i: c["core_behind_ns"] / 1e9 / took for i, c in nodes.items()}
-    worst = max(behind, key=behind.get)
+    worst = max(behind, key=lambda i: behind[i])
     loops = sum(behind.values()) / len(behind)
     by_request: dict[int, list[int]] = {}
     for k, n in find_delayed_tokens(still, came):
         by_request.setdefault(k, []).append(n)
     late = sum(len(ns) for ns in by_request.values())
-    is_on_time = (rest <= MAX_LATE_SHARE and loops <= MAX_LATE_SHARE and
-                  2 * late <= sum(len(times) for _, _, times in came))
+    is_on_time = (
+        rest <= MAX_LATE_SHARE and loops <= MAX_LATE_SHARE and 2 * late <= sum(len(times) for _, _, times in came)
+    )
     lines = []
     if still:
         most = sorted(still, key=lambda x: -x.s)[:6]
-        lines.append(f"  the host stood still for the nodes that computed: {sum(x.s for x in still):.2f} s in all, "
-                     f"{len(still)} times" + (f", the {len(most)} longest" if len(most) < len(still) else "") + ": " +
-                     ", ".join(f"{x.s:.2f} s at stage {x.stage} between {x.start:.0f} and {x.end:.0f} s in the logs"
-                               for x in sorted(most)))
-    lines.append(f"  the loops behind the device's core: {loops:.2%} of the {took:.1f} s of requests a node on "
-                 f"average; the most a node {behind[worst]:.2%} (node {worst}); nodes over 1%: "
-                 f"{sum(1 for v in behind.values() if v > 0.01)}")
+        lines.append(
+            f"  the host stood still for the nodes that computed: {sum(x.s for x in still):.2f} s in all, "
+            f"{len(still)} times"
+            + (f", the {len(most)} longest" if len(most) < len(still) else "")
+            + ": "
+            + ", ".join(
+                f"{x.s:.2f} s at stage {x.stage} between {x.start:.0f} and {x.end:.0f} s in the logs"
+                for x in sorted(most)
+            )
+        )
+    lines.append(
+        f"  the loops behind the device's core: {loops:.2%} of the {took:.1f} s of requests a node on "
+        f"average; the most a node {behind[worst]:.2%} (node {worst}); nodes over 1%: "
+        f"{sum(1 for v in behind.values() if v > 0.01)}"
+    )
     but = "; ".join(f"tokens {fmt_list(ns)} of request {k}" for k, ns in by_request.items())
     verdict = "NOT held" if not is_on_time else f"held but for {but}" if but else "held"
-    lines.append(f"  the device's time: {verdict} (padding woken late {rest:.2%}" +
-                 (" but when the host stood still" if still else "") + f", loops behind {loops:.2%}: each within "
-                 f"{MAX_LATE_SHARE:.0%}" + (")" if is_on_time else "; run it again at a larger --dilation)"))
+    lines.append(
+        f"  the device's time: {verdict} (padding woken late {rest:.2%}"
+        + (" but when the host stood still" if still else "")
+        + f", loops behind {loops:.2%}: each within "
+        f"{MAX_LATE_SHARE:.0%}" + (")" if is_on_time else "; run it again at a larger --dilation)")
+    )
     return lines
 
 
@@ -203,21 +228,24 @@ def core_lines(counts: Counts, device: str) -> list[str]:
     charged = tot("core_in_ns") + tot("core_out_ns") + tot("core_work_ns")
     max_wait_ms = max(c.get("core_wait_most_ns", 0) for c in nodes) / 1e6
     max_held_kb = max(c.get("core_held_most_bytes", 0) for c in nodes) / 1e3
-    return [f"  the device's core: {charged / 1e9:.1f} s charged (the kernel's: {tot('core_in')} datagrams in, "
-            f"{tot('core_out')} out, {(tot('core_in_ns') + tot('core_out_ns')) / 1e9:.1f} s; the protocol's work "
-            f"{tot('core_work_ns') / 1e9:.1f} s, {tot('core_instructions') / 1e9:.2f} G instructions); the protocol's "
-            f"events that waited for it {tot('core_waited')} (the longest {max_wait_ms:.1f} ms); datagrams held until "
-            f"it had sent them {tot('core_held')} (at most {max_held_kb:.0f} KB a node), left later than it had "
-            f"{tot('core_late')} ({tot('core_late_ns') / 1e6:.1f} ms in all)"]
+    return [
+        f"  the device's core: {charged / 1e9:.1f} s charged (the kernel's: {tot('core_in')} datagrams in, "
+        f"{tot('core_out')} out, {(tot('core_in_ns') + tot('core_out_ns')) / 1e9:.1f} s; the protocol's work "
+        f"{tot('core_work_ns') / 1e9:.1f} s, {tot('core_instructions') / 1e9:.2f} G instructions); the protocol's "
+        f"events that waited for it {tot('core_waited')} (the longest {max_wait_ms:.1f} ms); datagrams held until "
+        f"it had sent them {tot('core_held')} (at most {max_held_kb:.0f} KB a node), left later than it had "
+        f"{tot('core_late')} ({tot('core_late_ns') / 1e6:.1f} ms in all)"
+    ]
 
 
-def describe_release(left: dict) -> str:
+def describe_release(left: dict[str, Any]) -> str:
     """the report's line of what the nodes held of the requests once they were done (run.Run.wait_for_release())"""
     when = f"{left['after']:.1f} s after the last was done"
     if not left["held"]:
         return f"  held of the requests {when}: nothing, by the {left['nodes']} nodes asked"
-    return (f"  held of the requests {when}, and it is to be NOTHING: " +
-            "; ".join(f"node {i}: {told} requests not told done, {kv} KV caches" for i, told, kv in left["held"]))
+    return f"  held of the requests {when}, and it is to be NOTHING: " + "; ".join(
+        f"node {i}: {told} requests not told done, {kv} KV caches" for i, told, kv in left["held"]
+    )
 
 
 def write_counts(d: Path, counts: Counts) -> None:
@@ -229,22 +257,24 @@ def write_counts(d: Path, counts: Counts) -> None:
             f.write(f"{i}\t" + "\t".join(str(c.get(n, "")) for n in names) + "\n")
 
 
-def network_lines(n: dict | None) -> list[str]:
+def network_lines(n: dict[str, Any] | None) -> list[str]:
     """what the run's probe ends saw of the emulated network (experiments/run/readings.py; n: its summary)"""
     if not n:
         return []
     if not n["received"]:
         return [f"  network readings: {n['ends']} probe ends received nothing"]
     late, slow = n["oneway_most"], n["wait_most"]
-    return [f"  network readings: {n['ends']} probe ends, one on each thread with nodes, on links like the nodes', a "
-            f"datagram each {n['every_s']:g} s of the host's clock; {n['received']} received, in {n['silent']} of "
-            f"{n['seconds']} of an end's seconds none",
-            f"    one way to the kernel's receive: {n['oneway_ms']:.3f} ms on average (the link gives "
-            f"{n['expected_ms']:.3f}), at most {late['ms']:.3f} ms (at {late['at']:.1f} s in the logs, to CPU "
-            f"{late['cpu']})",
-            f"    from there to the probe's own receive (its wait for its thread, the host's clock): "
-            f"{n['wait_us']:.0f} us on average, at most {slow['ms']:.3f} ms (at {slow['at']:.1f} s, CPU {slow['cpu']})",
-            "    a second at a time in probe<k>.log and softirqs.tsv (probes.tsv: the ends)"]
+    return [
+        f"  network readings: {n['ends']} probe ends, one on each thread with nodes, on links like the nodes', a "
+        f"datagram each {n['every_s']:g} s of the host's clock; {n['received']} received, in {n['silent']} of "
+        f"{n['seconds']} of an end's seconds none",
+        f"    one way to the kernel's receive: {n['oneway_ms']:.3f} ms on average (the link gives "
+        f"{n['expected_ms']:.3f}), at most {late['ms']:.3f} ms (at {late['at']:.1f} s in the logs, to CPU "
+        f"{late['cpu']})",
+        f"    from there to the probe's own receive (its wait for its thread, the host's clock): "
+        f"{n['wait_us']:.0f} us on average, at most {slow['ms']:.3f} ms (at {slow['at']:.1f} s, CPU {slow['cpu']})",
+        "    a second at a time in probe<k>.log and softirqs.tsv (probes.tsv: the ends)",
+    ]
 
 
 def request_lines(seen: Seen, d: Path) -> tuple[list[str], list[Came]]:
@@ -258,14 +288,21 @@ def request_lines(seen: Seen, d: Path) -> tuple[list[str], list[Came]]:
             came.append((k + 1, s.start, s.came))
         # one that must stop: fewer tokens than asked for, each the reference's
         good = s.first_diff is None and s.count < len(want) if seen.stops else s.same
-        against = ("same" if s.same else f"DIFFERENT from token {s.first_diff}" if s.first_diff is not None
-                   else f"{s.count} of {len(want)} tokens, the reference's")
+        against = (
+            "same"
+            if s.same
+            else f"DIFFERENT from token {s.first_diff}"
+            if s.first_diff is not None
+            else f"{s.count} of {len(want)} tokens, the reference's"
+        )
         if seen.stops:
             against += " (stopped, as it must)" if good else " (it must stop)"
         per = f"{1 / s.rate:.2f} s a token" if s.rate else "-"
-        lines.append(f"  request {k + 1} ({len(prompt)} prompt tokens, {said}): {against}; first token "
-                     f"after {s.first_ms or 0:.0f} ms, then {per}, longest pause {s.pause_ms:.0f} ms (before "
-                     f"token {s.pause_at})")
+        lines.append(
+            f"  request {k + 1} ({len(prompt)} prompt tokens, {said}): {against}; first token "
+            f"after {s.first_ms or 0:.0f} ms, then {per}, longest pause {s.pause_ms:.0f} ms (before "
+            f"token {s.pause_at})"
+        )
     return lines, came
 
 
@@ -279,10 +316,12 @@ def verdict_lines(d: Path) -> tuple[bool, list[str]]:
     requests were over, no recovery longer than the plan allows, and nothing wrong with the run itself); and a line
     for each rule that is not ok"""
     rules = verdict.verdict(record.read(d))
-    ok = all(rule.state == verdict.OK if rule.name in MUST_BE_KNOWN else rule.state != verdict.BROKEN
-             for rule in rules)
-    return ok, [f"  the record's verdict, {rule.name}: {rule.state}{': ' if rule.first else ''}{rule.first}"
-                for rule in rules if rule.state != verdict.OK]
+    ok = all(rule.state == verdict.OK if rule.name in MUST_BE_KNOWN else rule.state != verdict.BROKEN for rule in rules)
+    return ok, [
+        f"  the record's verdict, {rule.name}: {rule.state}{': ' if rule.first else ''}{rule.first}"
+        for rule in rules
+        if rule.state != verdict.OK
+    ]
 
 
 def ending_lines(seen: Seen) -> list[str]:
@@ -293,15 +332,19 @@ def ending_lines(seen: Seen) -> list[str]:
     if seen.oom:
         lines.append(f"  nodes killed for memory (their cgroup's oom_kill): {seen.oom}")
     if seen.container_oom:
-        lines.append(f"  the container itself was out of memory {seen.container_oom} time(s) while the run went "
-                     f"(its own limit, shared with what else runs in it): the kernel kills the run's processes "
-                     f"first, and what the run measured does not count")
+        lines.append(
+            f"  the container itself was out of memory {seen.container_oom} time(s) while the run went "
+            f"(its own limit, shared with what else runs in it): the kernel kills the run's processes "
+            f"first, and what the run measured does not count"
+        )
     if seen.tasks:
         lines.append(f"  a node's processes and threads at once: at most {seen.tasks} (its cgroup's pids.peak)")
     lines += network_lines(seen.network)
     if seen.unanswered:
-        lines.append(f"  nodes that did not write their counts when asked at the end (theirs below are older): "
-                     f"{fmt_list(seen.unanswered)}")
+        lines.append(
+            f"  nodes that did not write their counts when asked at the end (theirs below are older): "
+            f"{fmt_list(seen.unanswered)}"
+        )
     return lines
 
 
@@ -317,10 +360,12 @@ def traffic_lines(counts: Counts) -> list[str]:
     full = f" ({tot['lost_at_buffer']} with no room in the send buffer)" if tot["lost_at_buffer"] else ""
     # the protocol's own (protocol/node/node.h, Node::Counts): a piece unused is one of a value the node held or no
     # longer asked (a copy, or one that crossed a later answer)
-    return [f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB in {tot['out_udp']} datagrams, dropped going "
-            f"out {tot['lost']}{full}",
-            f"  the protocol, all nodes: datagrams in {tot['datagrams_in']}, out {tot['datagrams_out']} "
-            f"({tot['bytes_out'] / 1e6:.1f} MB); pieces in {tot['pieces_in']}, unused {tot['pieces_unused']}"]
+    return [
+        f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB in {tot['out_udp']} datagrams, dropped going "
+        f"out {tot['lost']}{full}",
+        f"  the protocol, all nodes: datagrams in {tot['datagrams_in']}, out {tot['datagrams_out']} "
+        f"({tot['bytes_out'] / 1e6:.1f} MB); pieces in {tot['pieces_in']}, unused {tot['pieces_unused']}",
+    ]
 
 
 def load_lines(logs: dict[int, list[line.Line]], started: dict[int, int]) -> list[str]:
@@ -329,10 +374,14 @@ def load_lines(logs: dict[int, list[line.Line]], started: dict[int, int]) -> lis
     for i, log in logs.items():
         loads = shards_loaded(log)
         if len(loads) > 1 or started.get(i, 1) > 1:
-            lines.append(f"  node {i}: " + "; ".join(
-                f"loaded shard {q} in {sec:.1f} s" +
-                (f" ({gib:.2f} GiB, {gib * 1073.741824 / sec:.0f} MB/s)" if gib and sec else "")
-                for q, sec, gib in loads))
+            lines.append(
+                f"  node {i}: "
+                + "; ".join(
+                    f"loaded shard {q} in {sec:.1f} s"
+                    + (f" ({gib:.2f} GiB, {gib * 1073.741824 / sec:.0f} MB/s)" if gib and sec else "")
+                    for q, sec, gib in loads
+                )
+            )
     return lines
 
 
@@ -350,9 +399,10 @@ def report(seen: Seen, d: Path) -> tuple[bool, list[str], Counts]:
     if assigns:
         lines.append(f"  shards assigned {assigns}")
     wrong = [(i, x) for i, xs in logs.items() for x in xs if x.kind == "wrong"]
-    lines.append(f"  checks that failed at the nodes: {len(wrong)}" +
-                 (f" (first: node {wrong[0][0]} at {wrong[0][1].time:.3f} s: {wrong[0][1].values['text']})"
-                  if wrong else ""))
+    lines.append(
+        f"  checks that failed at the nodes: {len(wrong)}"
+        + (f" (first: node {wrong[0][0]} at {wrong[0][1].time:.3f} s: {wrong[0][1].values['text']})" if wrong else "")
+    )
     lines += ending_lines(seen)
     stages, P = seen.stages, seen.shards_per_stage
     lines += memory_lines(seen.memory, stages, P, stage_bytes_of((d / "budget.txt").read_text()))
@@ -362,10 +412,11 @@ def report(seen: Seen, d: Path) -> tuple[bool, list[str], Counts]:
     lines += core_lines(counts, seen.emulate)
     lines += device_time(counts, seen.took, *stood_still(logs, P), came)
     lines += load_lines(logs, dict(seen.started))
-    if seen.pending:        # the run ended first: it did not test what it was asked to
-        lines.append("  faults that never happened (the requests ended first): " +
-                     ", ".join(f"{what}:{seen.cuts[i] if what in faults.CUT else i}@{t:g}"
-                               for t, what, i in seen.pending))
+    if seen.pending:  # the run ended first: it did not test what it was asked to
+        lines.append(
+            "  faults that never happened (the requests ended first): "
+            + ", ".join(f"{what}:{seen.cuts[i] if what in faults.CUT else i}@{t:g}" for t, what, i in seen.pending)
+        )
     lines += ["  " + said for said in noise_lines(seen.noise)]
     ok, said = verdict_lines(d)
     lines += said

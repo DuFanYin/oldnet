@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <optional>
+#include <variant>
 #include <vector>
 
 #include "protocol/base/layout.h"
@@ -17,7 +18,7 @@ namespace protocol {
 // it from.
 struct Allreduce {
 	// the stage whose shards produce the partial sums: the step's own, or for the handoff the stage before
-	int partial_sum_stage = 0;
+	int32_t partial_sum_stage = 0;
 	uint8_t number = 0;
 	ValueName sum;
 	std::vector<ValueName> partial_sums;  // one per shard of partial_sum_stage, in shard order
@@ -52,26 +53,38 @@ constexpr int any_rank = -1;
 // Where a value is produced: by every node of a stage alike (a stage output, a token, a sum), by the nodes of one shard
 // (a partial sum), or by the nodes of the stage's shard of one rank (a slice of a sum). no_stage: no step produces it.
 struct ProducerLocation {
-	int stage = no_stage;
+	int32_t stage = no_stage;
 	int32_t shard = no_shard;  // no_shard: any shard of the stage
 	int rank = any_rank;       // any_rank: a shard of any rank
 };
 
+// The nodes on some shards. includes_former_nodes: also the nodes that left one of them and still hold values produced
+// there.
+struct ShardNodes {
+	ShardSpan shards = {};
+	bool includes_former_nodes = false;
+	bool operator==(const ShardNodes &) const = default;
+};
+// The nodes on the shards that produce a value, then those on the shards that take it as a step's input.
+struct CandidatesOnShards {
+	ShardNodes producers = {}, consumers = {};
+	bool operator==(const CandidatesOnShards &) const = default;
+};
+// The nodes that store a shard's weights, and the nodes on the shard.
+struct CandidatesStoringWeights {
+	int32_t shard = no_shard;
+	bool operator==(const CandidatesStoringWeights &) const = default;
+};
+// The nodes that store a stage's tables.
+struct CandidatesStoringTables {
+	int32_t stage = no_stage;
+	bool operator==(const CandidatesStoringTables &) const = default;
+};
 // The groups of nodes that may hold a value, by the layout alone. Placement says which nodes are in them.
 struct Candidates {
-	// The nodes on shards [first, end). includes_former_nodes: also the nodes that left one of them and still hold
-	// values produced there.
-	struct ShardRange {
-		int32_t first = 0, end = 0;
-		bool includes_former_nodes = false;
-		bool contains(int32_t shard) const { return shard >= first && shard < end; }
-		bool operator==(const ShardRange &) const = default;
-	};
-	ShardRange producer_shards = {}, consumer_shards = {};  // consumers take the value as a step's input
-	// the nodes that store this shard's weights, and the nodes on the shard
-	int32_t weights_of_shard = no_shard;
-	int32_t tables_of_stage = no_stage;  // the nodes that store this stage's tables
-	int32_t requester = no_node;         // one more endpoint, tried last
+	// default-constructed: none
+	std::variant<CandidatesOnShards, CandidatesStoringWeights, CandidatesStoringTables> nodes;
+	int32_t requester = no_node;  // one more endpoint, tried last
 	bool operator==(const Candidates &) const = default;
 };
 
@@ -94,23 +107,25 @@ std::vector<ValueName> logged_values(const Layout &layout, int32_t shard, const 
 class Graph {
 public:
 	struct SharedLogStages {
-		int producer_stage = no_stage, consumer_stage = no_stage;
+		int32_t producer_stage = no_stage, consumer_stage = no_stage;
 	};
 
 	// Throws std::invalid_argument unless the model's shape has exactly one entry per stage of the layout, and no
 	// snapshot has more ranges than a name can say (max_snapshot_ranges).
 	Graph(const Layout &layout, const GroupConfig &group_config);
+	const Layout &layout() const { return layout_; }
+	const GroupConfig &config() const { return config_; }
 
 	// ---- a stage, and what a storage holds of it
-	int last_stage() const { return layout.G - 1; }
-	std::vector<int32_t> stage_shards(int stage) const;
-	const ModelShape::StageShape &stage_shape(int stage) const { return config.model.stages[(size_t)stage]; }
+	int32_t last_stage() const { return layout_.G - 1; }
+	std::vector<int32_t> stage_shards(int32_t stage) const;
+	const ModelShape::StageShape &stage_shape(int32_t stage) const { return config_.model.stages[stage]; }
 	// The size of a shard's weights or a stage's tables, whole. `name` is any range of them.
 	uint64_t stored_object_bytes(const ValueName &name) const;
-	int32_t range_count(const ValueName &name) const { return config.count_ranges(stored_object_bytes(name)); }
+	int32_t range_count(const ValueName &name) const { return config_.count_ranges(stored_object_bytes(name)); }
 	uint64_t snapshot_bytes(int32_t shard, int positions) const  // with so many positions filled
 	{
-		return stage_shape(layout.stage(shard)).snapshot_bytes_at(positions);
+		return stage_shape(layout_.stage(shard)).snapshot_bytes_at(positions);
 	}
 	// Of this snapshot: the positions are filled up to the end of its step.
 	uint64_t snapshot_bytes(const ValueName &snapshot, const RequestSteps &steps) const
@@ -120,16 +135,19 @@ public:
 
 	// ---- a stage's all-reduces
 	// Whether the stage's steps end with a handoff.
-	bool has_handoff(int stage) const { return stage < last_stage() && layout.P > 1; }
+	bool has_handoff(int32_t stage) const { return stage < last_stage() && layout_.P > 1; }
 	// The stage that sums the partial sums `stage` produces for an all-reduce.
-	int sum_stage(int stage, uint8_t allreduce) const { return allreduce == handoff_allreduce ? stage + 1 : stage; }
+	int32_t sum_stage(int32_t stage, uint8_t allreduce) const
+	{
+		return allreduce == handoff_allreduce ? stage + 1 : stage;
+	}
 	// The stage that produced the partial sums which a step of `stage` sums at an all-reduce.
-	int partial_sum_stage(int stage, uint8_t allreduce) const
+	int32_t partial_sum_stage(int32_t stage, uint8_t allreduce) const
 	{
 		return allreduce == handoff_allreduce ? stage - 1 : stage;
 	}
 	// Zero for the head, and for a number the model does not have at this stage.
-	AllreduceBytes partial_sum_bytes_per_token(int stage, uint8_t allreduce) const;
+	AllreduceBytes partial_sum_bytes_per_token(int32_t stage, uint8_t allreduce) const;
 	// Whether an all-reduce is exchanged in slices: when that ends it sooner on this link. whole: the bytes of a
 	// partial sum; own: those of them that are not summed. Every node must pass the same link: otherwise two nodes
 	// ask each other for values that the other does not produce.
@@ -140,9 +158,9 @@ public:
 	StepInputsOutputs step_inputs_outputs(const RequestId &request, const RequestSteps &steps, int32_t shard,
 		int32_t node, const StorageDiff &storage_diff, int32_t step) const;
 	// Whether the node takes the table rows of its steps at this stage from another node.
-	bool needs_remote_rows(int node, const StorageDiff &storage_diff, int stage) const
+	bool needs_remote_rows(int32_t node, const StorageDiff &storage_diff, int32_t stage) const
 	{
-		return layout.reads_tables(stage) && !layout.holds_tables(node, storage_diff, stage);
+		return layout_.reads_tables(stage) && !layout_.holds_tables(node, storage_diff, stage);
 	}
 	// Whether the value belongs to the steps on `shard`: what they take, the partial sums and sums of their
 	// all-reduces, what they give. The sum of the shard's own handoff belongs to the next stage's steps. False if
@@ -167,8 +185,8 @@ public:
 			return !holds(sum_name(name.request, name.stage(), name.allreduce_number, name.step));
 		if (name.kind == ValueKind::partial_sum && name.shard() != shard) {
 			// The head's sum is the last stage's, whichever stage the partial sum comes from.
-			const int sum_stage =
-				name.allreduce_number == head_allreduce ? last_stage() : layout.stage(name.shard());
+			const int32_t sum_stage =
+				name.allreduce_number == head_allreduce ? last_stage() : layout_.stage(name.shard());
 			return !holds(sum_name(name.request, sum_stage, name.allreduce_number, name.step));
 		}
 		return true;
@@ -217,21 +235,22 @@ public:
 	// with it: those on the shard and those that store its weights.
 	Candidates snapshot_candidates(int32_t shard) const
 	{
-		return Candidates{ .weights_of_shard = layout.is_shard(shard) ? shard : no_shard };
+		return layout_.is_shard(shard) ? Candidates{ .nodes = CandidatesStoringWeights{ shard } }
+					       : Candidates{};
 	}
 	// The nodes on the shard: by its record no other node holds a snapshot of it or those partial sums (holds).
-	Candidates snapshot_taker_candidates(int32_t shard) const { return shard_candidates(shard, shard + 1); }
+	Candidates snapshot_taker_candidates(int32_t shard) const { return shard_candidates({ shard, shard + 1 }); }
 	// The nodes that may hold the stage's log: those on its shards, and those that left one.
-	Candidates stage_log_candidates(int stage) const
+	Candidates stage_log_candidates(int32_t stage) const
 	{
-		return shard_candidates(stage * layout.P, (stage + 1) * layout.P);
+		return shard_candidates(layout_.shards_of_stage(stage));
 	}
 	// The stages where every node past the value's step has logged it alike: the stage that produces it and, for a
 	// stage output, the next stage. A slice counts as its sum. nullopt: neither a stage output nor a sum.
 	std::optional<SharedLogStages> shared_log_stages(const ValueName &name) const;
 	// For a value of this stage's steps: whether every node of the stage takes it from others or sums it, and logs
 	// it alike.
-	static bool is_shared_input(const ValueName &name, int stage)
+	static bool is_shared_input(const ValueName &name, int32_t stage)
 	{
 		return name.kind == ValueKind::sum ||
 			(name.kind == ValueKind::stage_output && name.stage() == stage - 1);
@@ -261,12 +280,12 @@ public:
 	// How far behind the node is does not matter: the logs have what its next steps take.
 	bool can_compute(const NodeRecord &node_record) const
 	{
-		return layout.is_shard(node_record.shard) && node_record.is_loaded;
+		return layout_.is_shard(node_record.shard) && node_record.is_loaded;
 	}
 	// The stage whose log LaneRecord::log_progress describes (no_stage: the node is on no shard).
-	int log_stage(const NodeRecord &node_record) const
+	int32_t log_stage(const NodeRecord &node_record) const
 	{
-		return layout.is_shard(node_record.shard) ? layout.stage(node_record.shard) : no_stage;
+		return layout_.is_shard(node_record.shard) ? layout_.stage(node_record.shard) : no_stage;
 	}
 
 	// ---- a value's name, and its slices
@@ -281,20 +300,20 @@ public:
 	// is not a whole number of tokens.
 	std::optional<std::vector<char>> cut_slice(const ValueName &name, const std::vector<char> &whole) const;
 
-	const Layout &layout;
-	const GroupConfig config;
-
 private:
+	const Layout &layout_;
+	const GroupConfig config_;
+
 	// an all-reduce of a step, by the stage that produces its partial sums
 	struct AllreduceId {
-		int partial_sum_stage;
+		int32_t partial_sum_stage;
 		uint8_t number;
 		bool operator==(const AllreduceId &) const = default;
 	};
-	Allreduce make_allreduce(
-		const RequestId &request, const RequestSteps &steps, int stage, uint8_t allreduce, int32_t step) const;
+	Allreduce make_allreduce(const RequestId &request, const RequestSteps &steps, int32_t stage, uint8_t allreduce,
+		int32_t step) const;
 	// whether the stage has the all-reduce that this partial sum or sum belongs to
-	bool has_allreduce(const ValueName &name, int stage) const;
+	bool has_allreduce(const ValueName &name, int32_t stage) const;
 	// The all-reduce whose partial sums are produced at the same point as the value: a partial sum's own, or the
 	// handoff for a stage output. nullopt: none.
 	std::optional<AllreduceId> find_allreduce_at_same_point(const ValueName &name) const;
@@ -302,7 +321,7 @@ private:
 	// step.
 	std::optional<int> find_position_in_step(const ValueName &name) const;
 	// empty if `first` is no shard
-	Candidates shard_candidates(int32_t first, int32_t end) const;
+	Candidates shard_candidates(ShardSpan shards) const;
 };
 
 }  // namespace protocol

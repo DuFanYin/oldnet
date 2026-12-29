@@ -175,7 +175,8 @@ HearOf(m, n) ==
 
 \* m takes n as failed: it was killed, or nothing of it comes to m
 DeclareFailed(m, n) ==
-    /\ m # n /\ is_running[m] /\ n \notin declared_failed[m] /\ (~is_running[n] \/ ~(CanReach(m, n) \/ CanReachByThird(n, m)))
+    /\ m # n /\ is_running[m] /\ n \notin declared_failed[m]
+    /\ (~is_running[n] \/ ~(CanReach(m, n) \/ CanReachByThird(n, m)))
     /\ declared_failed' = [declared_failed EXCEPT ![m] = @ \cup {n}]
     /\ UNCHANGED <<is_running, current_shard, roster, request_progress, cut_paths, counts>>
     /\ UpdateMatchingHearingNobody
@@ -261,7 +262,8 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 (* Properties                                                                *)
 
 TypeOK ==
-    /\ is_running \in [Nodes -> BOOLEAN] /\ current_shard \in [Nodes -> Shards] /\ roster \in [Nodes -> [Nodes -> Shards]]
+    /\ is_running \in [Nodes -> BOOLEAN] /\ current_shard \in [Nodes -> Shards]
+    /\ roster \in [Nodes -> [Nodes -> Shards]]
     /\ declared_failed \in [Nodes -> SUBSET Nodes] /\ request_progress \in [Nodes -> 0 .. MaxRequestProgress]
     /\ confirmed_shard \in [Nodes -> [Nodes -> Shards \cup {None}]]
     /\ \A pair \in cut_paths : pair \subseteq Nodes /\ Cardinality(pair) = 2

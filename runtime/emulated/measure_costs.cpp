@@ -7,9 +7,13 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
+#include "common/parse_number.h"
 #include "device/clock.h"
 
 using namespace device;
@@ -31,7 +35,7 @@ OpCosts OpSamples::make_min_costs(const std::vector<OpSamples> &runs, int max_to
 		const uint64_t instructions = sum.instructions > sum.count * single_instructions
 			? sum.instructions - sum.count * single_instructions
 			: 0;
-		return instructions ? (double)cpu_ns / (double)instructions : -1.0;
+		return instructions ? common::ratio(cpu_ns, instructions) : -1.0;
 	};
 	std::map<std::string, std::map<int, double>> least_ns;
 	double outside_ns = -1;
@@ -48,7 +52,7 @@ OpCosts OpSamples::make_min_costs(const std::vector<OpSamples> &runs, int max_to
 	}
 	costs.outside_ns = std::max(outside_ns, 0.0);
 	for (const auto &[kind, measured] : least_ns) {
-		std::vector<double> by_tokens(max_tokens);
+		common::IndexedVector<double> by_tokens(max_tokens);
 		for (int tokens = 1; tokens <= max_tokens; tokens++) {
 			int distance = INT32_MAX;
 			for (const auto &[measured_tokens, ns] : measured)  // of two as near, the one of fewer
@@ -64,25 +68,26 @@ OpCosts OpSamples::make_min_costs(const std::vector<OpSamples> &runs, int max_to
 
 namespace {
 
-// Bytes of one of a tensor's matrices.
-size_t matrix_bytes(const ggml_tensor *t) { return ggml_nbytes(t) / (size_t)(t->ne[2] * t->ne[3]); }
-
 struct MeasuredKind {
 	MatmulCosts::Kind kind;
-	const ggml_tensor *weights = nullptr;  // its largest matrix, the first by name of equals
+	ggml_tensor *weights = nullptr;  // its largest matrix, the first by name of equals
 };
 
 // The kinds of these weights, in the order they are met.
-std::vector<MeasuredKind> kinds_of(const std::vector<const ggml_tensor *> &weights)
+std::vector<MeasuredKind> kinds_of(const std::vector<ggml_tensor *> &weights)
 {
 	std::vector<MeasuredKind> kinds;
-	for (const ggml_tensor *w : weights) {
+	for (ggml_tensor *w : weights) {
 		if (!w->data || ggml_is_transposed(w))
 			continue;
 		const auto same = std::find_if(kinds.begin(), kinds.end(),
 			[&](const MeasuredKind &measured) { return measured.kind.is_of(w); });
 		if (same == kinds.end()) {
-			kinds.push_back({ { (int)w->type, buffer_type_of(w), w->ne[0], w->ne[2] > 1, {}, {} }, w });
+			kinds.push_back({ .kind = { .type = w->type,
+						  .buffer_type = buffer_type_of(w),
+						  .row_length = w->ne[0],
+						  .is_experts = w->ne[2] > 1 },
+				.weights = w });
 			continue;
 		}
 		const size_t bytes = matrix_bytes(w), max_bytes = matrix_bytes(same->weights);
@@ -117,6 +122,10 @@ private:
 	int64_t whole_groups(size_t bytes) const;  // of rows, in as many bytes
 	ggml_tensor *first_rows(int64_t rows);     // of the weights, of every expert
 	ggml_tensor *times_columns(ggml_tensor *rows, int columns);
+	double bytes_of(int64_t rows) const  // of a matrix
+	{
+		return static_cast<double>(common::narrow<size_t>(rows) * weights_->nb[1]);
+	}
 	void fill_inputs();
 	uint64_t min_cpu_ns(ggml_tensor *product, int runs = 8);
 
@@ -129,11 +138,11 @@ private:
 	// running an op alone), and of experts a few.
 	int64_t fewer_rows_, more_rows_, few_rows_;
 
-	ggml_context *views_, *owners_;            // tensors that view others, and those with data of their own
-	ggml_tensor *input_, *chosen_;             // the input's rows; the experts chosen, [choice, token]
-	ggml_tensor *nothing_;                     // an op that computes nothing
-	std::vector<ggml_tensor *> fewer_, more_;  // [columns - 1]
-	std::vector<ggml_tensor *> of_experts_;    // by MatmulCosts::fixed_index
+	ggml_context *views_, *owners_;  // tensors that view others, and those with data of their own
+	ggml_tensor *input_, *chosen_;   // the input's rows; the experts chosen, [choice, token]
+	ggml_tensor *nothing_;           // an op that computes nothing
+	common::IndexedVector<ggml_tensor *> fewer_, more_;  // [columns - 1]
+	std::vector<ggml_tensor *> of_experts_;              // by MatmulCosts::fixed_index
 	ggml_backend_buffer_t buffer_;
 };
 
@@ -141,7 +150,7 @@ KindBench::KindBench(
 	ggml_backend_t backend, SingleOp &single_op, const MeasuredKind &measured, int max_columns, int max_experts)
 	: backend_(backend),
 	  single_op_(single_op),
-	  weights_(const_cast<ggml_tensor *>(measured.weights)),
+	  weights_(measured.weights),
 	  experts_(measured.kind.is_experts),
 	  max_columns_(max_columns),
 	  max_experts_(max_experts),
@@ -151,7 +160,7 @@ KindBench::KindBench(
 {
 	if (fewer_rows_ >= more_rows_)
 		fewer_rows_ = 0;
-	const size_t tensors = 16 + 4 * (size_t)max_columns + 4 * (size_t)max_experts * (size_t)max_columns;
+	const size_t tensors = common::narrow<size_t>(16 + 4 * max_columns + 4 * max_experts * max_columns);
 	const ggml_init_params metadata = { ggml_tensor_overhead() * tensors, nullptr, true };
 	views_ = ggml_init(metadata);
 	owners_ = ggml_init(metadata);
@@ -159,7 +168,7 @@ KindBench::KindBench(
 	ggml_tensor *more = first_rows(more_rows_);
 	ggml_tensor *few = experts_ ? first_rows(few_rows_) : nullptr;
 	const int64_t row_length = weights_->ne[0];
-	const int64_t input_rows = experts_ ? (int64_t)max_experts * max_columns : max_columns;
+	const int64_t input_rows = experts_ ? int64_t{ max_experts } * max_columns : max_columns;
 	input_ = ggml_new_tensor_2d(owners_, GGML_TYPE_F32, row_length, input_rows);
 	chosen_ = ggml_new_tensor_2d(owners_, GGML_TYPE_I32, max_experts, max_columns);
 	nothing_ = ggml_reshape_1d(views_, input_, row_length * input_rows);
@@ -168,13 +177,13 @@ KindBench::KindBench(
 			fewer_.push_back(times_columns(fewer, columns));
 		more_.push_back(times_columns(more, columns));
 	}
-	for (int has_row_an_expert = 0; experts_ && has_row_an_expert < 2; has_row_an_expert++)
-		for (int experts = 1; experts <= max_experts; experts++)
+	for (const ExpertsInput input : experts_inputs)
+		for (int experts = 1; experts_ && experts <= max_experts; experts++)
 			for (int tokens = 1; tokens <= max_columns; tokens++) {
-				const int64_t rows_a_token = has_row_an_expert ? experts : 1;
+				const int64_t rows_a_token = input == ExpertsInput::row_an_expert ? experts : 1;
 				of_experts_.push_back(ggml_mul_mat_id(owners_, few,
 					ggml_view_3d(views_, input_, row_length, rows_a_token, tokens, input_->nb[1],
-						(size_t)rows_a_token * input_->nb[1], 0),
+						common::narrow<size_t>(rows_a_token) * input_->nb[1], 0),
 					ggml_view_2d(views_, chosen_, experts, tokens, chosen_->nb[1], 0)));
 			}
 	buffer_ = ggml_backend_alloc_ctx_tensors(owners_, backend);
@@ -196,7 +205,7 @@ KindBench::~KindBench()
 // Repacked weights interleave 8 rows: whole groups of them, one at least.
 int64_t KindBench::whole_groups(size_t bytes) const
 {
-	const int64_t rows = std::max<int64_t>(8, (int64_t)(bytes / weights_->nb[1]) / 8 * 8);
+	const int64_t rows = std::max<int64_t>(8, common::narrow<int64_t>(bytes / weights_->nb[1]) / 8 * 8);
 	const int64_t max_rows = weights_->ne[1] / 8 * 8;
 	return std::min(rows, max_rows > 0 ? max_rows : weights_->ne[1]);
 }
@@ -220,16 +229,17 @@ ggml_tensor *KindBench::times_columns(ggml_tensor *rows, int columns)
 
 void KindBench::fill_inputs()
 {
-	std::vector<float> values((size_t)ggml_nelements(input_));
+	std::vector<float> values(common::narrow<size_t>(ggml_nelements(input_)));
 	uint32_t x = 1;
 	for (float &value : values) {
 		x = x * 1664525u + 1013904223u;
-		value = ((x >> 8) / 16777216.0f - 0.5f) * 0.2f;
+		value = (static_cast<float>(x >> 8) / 16777216.0f - 0.5f) * 0.2f;
 	}
 	ggml_backend_tensor_set(input_, values.data(), 0, ggml_nbytes(input_));
-	std::vector<int32_t> experts((size_t)ggml_nelements(chosen_));
+	std::vector<int32_t> experts(common::narrow<size_t>(ggml_nelements(chosen_)));
 	for (size_t i = 0; i < experts.size(); i++)  // a token's experts differ while there are enough
-		experts[i] = (int32_t)((int64_t)(i % (size_t)max_experts_) % weights_->ne[2]);
+		experts[i] = common::narrow<int32_t>(
+			i % common::narrow<size_t>(max_experts_) % common::narrow<size_t>(weights_->ne[2]));
 	ggml_backend_tensor_set(chosen_, experts.data(), 0, ggml_nbytes(chosen_));
 }
 
@@ -246,37 +256,41 @@ uint64_t KindBench::measure_single_op() { return min_cpu_ns(nothing_, 64); }
 
 void KindBench::measure_by_columns(MatmulCosts::Kind &kind, uint64_t single_op_ns)
 {
-	const double fewer_bytes = (double)((size_t)fewer_rows_ * weights_->nb[1]);
-	const double more_bytes = (double)((size_t)more_rows_ * weights_->nb[1]);
+	const double fewer_bytes = bytes_of(fewer_rows_);
+	const double more_bytes = bytes_of(more_rows_);
 	for (int c = 0; c < max_columns_; c++) {
-		const uint64_t more_ns = min_cpu_ns(more_[(size_t)c]);
-		const uint64_t fewer_ns = fewer_rows_ ? min_cpu_ns(fewer_[(size_t)c]) : single_op_ns;
+		const uint64_t more_ns = min_cpu_ns(more_[c]);
+		const uint64_t fewer_ns = fewer_rows_ ? min_cpu_ns(fewer_[c]) : single_op_ns;
 		const double byte_ns =
-			more_ns > fewer_ns ? (double)(more_ns - fewer_ns) / (more_bytes - fewer_bytes) : 0;
+			more_ns > fewer_ns ? static_cast<double>(more_ns - fewer_ns) / (more_bytes - fewer_bytes) : 0;
 		kind.byte_ns.push_back(byte_ns);
 		if (!experts_)
 			kind.fixed_ns.push_back(fewer_rows_
-					? std::max(0.0, (double)fewer_ns - (double)single_op_ns - byte_ns * fewer_bytes)
+					? std::max(0.0,
+						  static_cast<double>(fewer_ns) - static_cast<double>(single_op_ns) -
+							  byte_ns * fewer_bytes)
 					: 0);
 	}
 }
 
 void KindBench::measure_fixed_of_experts(MatmulCosts::Kind &kind, uint64_t single_op_ns)
 {
-	const double expert_bytes = (double)((size_t)few_rows_ * weights_->nb[1]);
+	const double expert_bytes = bytes_of(few_rows_);
 	for (ggml_tensor *product : of_experts_) {
-		const int64_t experts = product->src[2]->ne[0], tokens = product->src[2]->ne[1];
+		const int64_t experts = product->src[2]->ne[0];
+		const int tokens = common::narrow<int>(product->src[2]->ne[1]);
 		// each expert chosen is so by every token; there are fewer when the kind has not so many
-		const double bytes = (double)std::min(experts, weights_->ne[2]) * expert_bytes;
+		const double bytes = static_cast<double>(std::min(experts, weights_->ne[2])) * expert_bytes;
 		kind.fixed_ns.push_back(std::max(0.0,
-			(double)min_cpu_ns(product) - (double)single_op_ns - bytes * kind.byte_ns[(size_t)tokens - 1]));
+			static_cast<double>(min_cpu_ns(product)) - static_cast<double>(single_op_ns) -
+				bytes * kind.byte_ns[tokens - 1]));
 	}
 }
 
 }  // namespace
 
 MatmulCosts measure_matmul_costs(
-	ggml_backend_t backend, const std::vector<const ggml_tensor *> &weights, int max_columns, int max_experts)
+	ggml_backend_t backend, const std::vector<ggml_tensor *> &weights, int max_columns, int max_experts)
 {
 	MatmulCosts costs;
 	costs.max_columns = std::max(1, max_columns);
@@ -303,9 +317,9 @@ void SiblingLoad::start()
 	file >> list;
 	for (size_t at = 0; at < list.size();) {  // "8,40" or "8-9"
 		const size_t end = list.find_first_of(",-", at);
-		const int cpu = atoi(list.substr(at, end - at).c_str());
-		if (cpu != cpu_) {
-			sibling_ = cpu;
+		if (const std::optional<int> cpu = common::parse_number<int>(list.substr(at, end - at));
+			cpu && cpu != cpu_) {
+			sibling_ = *cpu;
 			break;
 		}
 		at = end == std::string::npos ? end : end + 1;
@@ -342,7 +356,8 @@ std::string SiblingLoad::summary() const
 	const uint64_t busy = now.busy > before_.busy ? now.busy - before_.busy : 0;
 	const uint64_t total = now.total > before_.total ? now.total - before_.total : 0;
 	return std::format("CPU {}, its core's other thread CPU {} {:.0f}% busy ({} of {} ticks) over {:.2f} s", cpu_,
-		sibling_, total ? 100.0 * busy / total : 0.0, busy, total, (host_ns() - started_at_) / 1e9);
+		sibling_, total ? 100.0 * static_cast<double>(busy) / static_cast<double>(total) : 0.0, busy, total,
+		common::ns_to_s(host_ns() - started_at_));
 }
 
 void OpSampler::resume() { meter_.restart(); }

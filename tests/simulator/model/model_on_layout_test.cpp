@@ -7,8 +7,10 @@
 #include <unistd.h>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "simulator/run/build.h"
 #include "tests/check.h"
+#include "tests/simulator/harness.h"
 
 using namespace protocol;
 using namespace simulator;
@@ -29,8 +31,8 @@ TEST(model_on_layout_takes_each_stages_times_and_values_from_the_profile)
 	const auto sim = build(options, 1);
 	const ModelOnLayout &model = sim->env.model;
 	const auto near = [](double a, double b) { return std::abs(a - b) < 1e-3; };
-	CHECK_EQ(model.shape.stages[0].allreduces, (std::vector<AllreduceBytes>{ { 0, 8192 }, { 512, 32 } }));
-	CHECK_EQ(model.shape.stages[1].allreduces, (std::vector<AllreduceBytes>{ { 0, 100 } }));
+	CHECK_EQ(model.shape.stages[0].allreduces, (IndexedVector<AllreduceBytes>{ { 0, 8192 }, { 512, 32 } }));
+	CHECK_EQ(model.shape.stages[1].allreduces, (IndexedVector<AllreduceBytes>{ { 0, 100 } }));
 	CHECK(model.has_handoff(0));
 	CHECK(!model.has_handoff(1));
 	CHECK_EQ(model.shape.stages[0].weights_bytes, 105500000);
@@ -88,8 +90,8 @@ TEST(model_on_layout_refuses_a_profile_with_an_invalid_number)
 	CHECK_EQ(read("step_ms 97.009").step_ms, 97.009);
 	CHECK_EQ(read("step_ms 12").step_ms, 12);
 	CHECK_EQ(read("vocab 248320").vocab_size, 248320);
-	CHECK_EQ(read("stage_ms 16.0,15.8,0").stage_read_ms, (std::vector<double>{ 16.0, 15.8, 0 }));
-	CHECK_EQ(read("allreduce 1 512 32").stage_allreduces[1], (std::vector<AllreduceBytes>{ { 512, 32 } }));
+	CHECK_EQ(read("stage_ms 16.0,15.8,0").stage_read_ms, (IndexedVector<double>{ 16.0, 15.8, 0 }));
+	CHECK_EQ(read("allreduce 1 512 32").stage_allreduces[1], (IndexedVector<AllreduceBytes>{ { 512, 32 } }));
 	std::filesystem::remove(path);
 }
 
@@ -105,8 +107,8 @@ TEST(model_on_layout_refuses_a_profile_of_another_number_of_stages)
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
 
 	// Each list of times by itself.
-	for (std::vector<double> FakeModel::*const times : { &FakeModel::stage_read_ms, &FakeModel::stage_ops_ms,
-		     &FakeModel::stage_token_ms, &FakeModel::stage_after_output_ms }) {
+	for (common::IndexedVector<double> FakeModel::*const times : { &FakeModel::stage_read_ms,
+		     &FakeModel::stage_ops_ms, &FakeModel::stage_token_ms, &FakeModel::stage_after_output_ms }) {
 		options.config.model = {};
 		options.config.model.*times = { 5, 5 };
 		CHECK(build(options, 1) != nullptr);

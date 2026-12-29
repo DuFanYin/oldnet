@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <utility>
 
+#include "common/find_in.h"
 #include "common/line.h"
 #include "protocol/transport/datagram.h"
 
@@ -17,7 +18,7 @@ namespace {
 // An IPv4 socket address in one number.
 uint64_t address_key(const sockaddr_in &address)
 {
-	return (uint64_t)address.sin_addr.s_addr << 16 | ntohs(address.sin_port);
+	return uint64_t{ address.sin_addr.s_addr } << 16 | ntohs(address.sin_port);
 }
 
 }  // namespace
@@ -32,7 +33,7 @@ UdpNetwork::UdpNetwork(const RunPlan &plan, int id, const EndpointAddress &own_a
 	  gate_(gate)
 {
 	for (const EndpointAddress &node_address : plan.node_addresses) {
-		const int node = (int)node_addresses_.size();
+		const int node = node_addresses_.size();
 		const std::optional<sockaddr_in> &address =
 			node_addresses_.emplace_back(make_socket_address(node_address.ip, node_address.port));
 		if (address)
@@ -54,18 +55,18 @@ std::string UdpNetwork::counts_line() const { return common::Line("counts net").
 
 std::optional<sockaddr_in> UdpNetwork::find_address(int endpoint) const
 {
-	if (endpoint >= 0 && endpoint < (int)node_addresses_.size())
-		return node_addresses_[(size_t)endpoint];
-	const auto requester = requester_addresses_.find(endpoint);
-	return requester != requester_addresses_.end() ? std::optional(requester->second) : std::nullopt;
+	if (node_addresses_.has(endpoint))
+		return node_addresses_[endpoint];
+	const sockaddr_in *requester = common::find_in(requester_addresses_, endpoint);
+	return requester ? std::optional(*requester) : std::nullopt;
 }
 
 // The endpoint that a datagram came from. Nothing if it is none that this one knows. A requester is at the datagram's
 // address from then on: one restarted may be at another, or be where another requester was.
 std::optional<int> UdpNetwork::identify_sender(const ReceivedDatagram &datagram)
 {
-	if (const auto node = node_by_address_.find(address_key(datagram.from)); node != node_by_address_.end())
-		return node->second;
+	if (const int *node = common::find_in(node_by_address_, address_key(datagram.from)))
+		return *node;
 	int sender = no_node;
 	if (const std::optional<ReceivedPiece> piece = decode_piece(datagram.bytes, group_id_))
 		sender = piece->sender;
@@ -113,7 +114,7 @@ void UdpNetwork::send(int to, std::vector<char> &&bytes)
 	counts_.out_bytes += bytes.size();
 	const int error = send_udp(socket_.number(), *address, bytes);
 	counts_.lost += error != 0;
-	counts_.lost_at_buffer += error == EAGAIN || error == EWOULDBLOCK || error == ENOBUFS;
+	counts_.lost_at_buffer += error == EAGAIN || error == ENOBUFS;
 }
 
 }  // namespace runtime

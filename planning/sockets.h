@@ -12,8 +12,9 @@
 
 namespace planning {
 
-// What the kernel charges a socket for one datagram of up to about 1.7 KB (a piece of a value is one). The kernel
-// doubles the size it is asked for. A datagram that does not fit is lost.
+// What the kernel charges a socket for one datagram of up to about 1.7 KB (a piece of a value is one): the 2 KB that it
+// keeps its bytes in, and 256 bytes for its record of it. The kernel doubles the size it is asked for. A datagram that
+// does not fit is lost.
 constexpr int64_t datagram_charge = 2304;
 struct UdpBuffers {
 	int64_t receive_bytes = 0, send_bytes = 0;  // as the kernel counts them: twice the size requested
@@ -35,9 +36,10 @@ inline UdpBuffers udp_buffers(int64_t received_datagrams, int64_t sent_datagrams
 //   begins, and the ranges asked for at once each begin at the next node on (two for each provider);
 // - the other nodes of its shard: they are asked at once for a value that is searched for, and whether they are
 //   there before the node leaves;
-// - gossip: each node starts one gossip a gossip interval, so more than max_gossip_partners in this time are next to
-//   impossible. A gossip is an ask, the liveness ages (a datagram for each max_age_nodes nodes), and an answer with
-//   its column;
+// - gossip: each node starts one gossip a gossip interval, with the next node in turn. Even if two ticks lasted a whole
+//   interval and the nodes' turns had nothing to do with each other, one would ask this node on average, and more than
+//   max_gossip_partners once in a million times. A gossip is an ask, the liveness ages (a datagram for each
+//   max_age_nodes nodes), and an answer with its column;
 // - the requesters: two datagrams from each one whose word it keeps.
 //
 // No room is kept for a rare burst, such as every node of two stages asking the only holder of a log at once. A full

@@ -26,6 +26,7 @@ tell each other as they gossip.
 """
 
 import math
+from collections.abc import Callable
 
 from . import facts
 
@@ -34,106 +35,106 @@ AGO_UNIT_S = 0.025  # a column's ages are rounded up to so much (protocol::age_u
 MAX_WAKEUP_DELAY_S = 0.001  # a wakeup a node asks for comes at most this long after its time (Timing::max_wakeup_delay)
 
 
-def settings():
+def settings() -> dict[str, float]:
     return facts.plan().settings
 
 
-def fmt():
+def fmt() -> dict[str, float]:
     return facts.plan().format
 
 
-def one_way_delay_s():
+def one_way_delay_s() -> float:
     """the longest a datagram takes: the delay, and its jitter at the most, twice the mean"""
     d = facts.device()
     return (d["link_delay_ms"] + 2 * d["link_jitter_ms"]) / 1e3
 
 
-def tick_s():
+def tick_s() -> float:
     return settings()["tick_ms"] / 1e3
 
 
-def uplink_bps():
+def uplink_bps() -> float:
     return facts.device()["link_up_mbit"] * 1e6
 
 
-def retry_interval_s():
+def retry_interval_s() -> float:
     return 2 * one_way_delay_s() + tick_s()
 
 
-def a_s():
+def a_s() -> float:
     return tick_s() * math.ceil(retry_interval_s() / tick_s() - 1e-9)
 
 
-def window_bytes():
+def window_bytes() -> int:
     kb = 2 * uplink_bps() / 8 * 2 * one_way_delay_s() / 1e3
     return max(64, 64 * math.ceil(kb / 64)) * 1024
 
 
-def piece_beside_bytes():
+def piece_beside_bytes() -> int:
     """What a piece, alone in its datagram, has beside it on the wire: its head, IP and UDP."""
     return int(fmt()["piece_header_bytes"] + fmt()["ip_udp_header_bytes"])
 
 
-def asking_bytes(asks=1):
+def asking_bytes(asks: int = 1) -> int:
     """A datagram that asks: its sender's evidence, a lane's section, its asks, IP and UDP."""
     f = fmt()
     return int(f["min_header_bytes"] + f["lane_record_bytes"] + asks * f["ask_bytes"] + f["ip_udp_header_bytes"])
 
 
-def wire_bytes(b):
+def wire_bytes(b: float) -> float:
     """A stream's bytes on a link, a piece a datagram, no parity."""
     f = fmt()
     return b / f["piece_bytes"] * (f["piece_bytes"] + piece_beside_bytes())
 
 
-def sent_bytes(b):
+def sent_bytes(b: float) -> float:
     """A value's bytes on a link as it is sent: its pieces, a datagram each, and a parity a run of them."""
     n, beside = max(1, math.ceil(b / fmt()["piece_bytes"])), piece_beside_bytes()
     return b + n * beside + math.ceil(n / max_parity_group()) * (min(b, fmt()["piece_bytes"]) + beside)
 
 
-def read_s(b):
+def read_s(b: float) -> float:
     d = facts.device()
     return d["storage_ms"] / 1e3 + b / (d["storage_mbs"] * 1e6)
 
 
-def value_s(b):
+def value_s(b: float) -> float:
     return 2 * one_way_delay_s() + read_s(b) + wire_bytes(b) * (1 + 1 / max_parity_group()) * 8 / uplink_bps()
 
 
-def datagram_s():
+def datagram_s() -> float:
     return fmt()["min_mtu"] * 8 / uplink_bps()
 
 
-def range_bytes():
+def range_bytes() -> float:
     """A range of a shard's weights, as the protocol asks for it."""
     return settings()["range_kb"] * 1024
 
 
-def on_link_s(shard_bytes):
+def on_link_s(shard_bytes: float) -> float:
     """A shard on an uplink in use all along."""
     return wire_bytes(shard_bytes) * 8 / uplink_bps()
 
 
-def pull_s(m, askers=1, shard=None):
+def pull_s(m: int, askers: int = 1, shard: float | None = None) -> float:
     """D(m, j)"""
     return on_link_s(shard or shard_bytes()) * askers / min(m, MAX_PROVIDERS * askers)
 
 
-def refilled_s(m, c=facts.SHARDS_PER_NODE):
+def refilled_s(m: int, c: int = facts.SHARDS_PER_NODE) -> float:
     """m: the nodes left that store the block's c shards"""
     return c * pull_s(m) + load_s()
 
 
-def shard_bytes():
+def shard_bytes() -> float:
     return facts.profile()["shard_mb"] * 1e6
 
 
-def load_s():
+def load_s() -> float:
     return read_s(shard_bytes())
 
 
-def max_parity_group():
+def max_parity_group() -> int:
     """The pieces a parity is of at most, as the protocol gives them (Timing::max_parity_group: the plan has it)."""
     piece = fmt()["min_mtu"] * 8 / uplink_bps()
     repair = retry_interval_s() + 2 * one_way_delay_s()
@@ -141,27 +142,27 @@ def max_parity_group():
     return int(min(254.0, max(1.0, math.sqrt(2 * piece / (p * p * repair)))))
 
 
-def gossip_interval_s():
+def gossip_interval_s() -> float:
     return settings()["gossip_interval_ms"] / 1e3
 
 
-def gossip_tries():
+def gossip_tries() -> int:
     """The partners a node tries in a gossip interval at the most: the next one once a retry interval has passed."""
     return math.floor(gossip_interval_s() / a_s()) + 1
 
 
-def gossip_round_s(gone=0.0):
+def gossip_round_s(gone: float = 0.0) -> float:
     """From one gossip of a node that a partner answers to the next, and a one-way delay; gone: the share of the group's
     that is not there, which a node picks as any other."""
     return gossip_interval_s() / (1 - gone ** gossip_tries()) + one_way_delay_s()
 
 
-def gossip_spread_s(N, gone=0.0):
+def gossip_spread_s(N: int, gone: float = 0.0) -> float:
     """What one of the N nodes there says has come to all; gone: the share of the group's that is not there."""
     return (math.log(N, 3) + math.log(math.log(N))) * gossip_round_s(gone)
 
 
-def last_word_s():
+def last_word_s() -> float:
     """How old the last word of a node is as it goes, with those that judge it by it, on average: as old as the stamp it
     echoes, said a one-way delay before; a gap between two such words (each other node of its stage asks it once a
     refresh interval, and two nodes gossip with it a gossip interval); and told on by another's column, a one-way delay
@@ -170,18 +171,18 @@ def last_word_s():
     return 2 * one_way_delay_s() + 1 / words + AGO_UNIT_S / 2
 
 
-def gossip_traffic(N):
+def gossip_traffic(N: int) -> tuple[int, float]:
     """What a node sends of them each C: the datagrams, their bytes on the link."""
     f = fmt()
     n = 1 + 2 * math.ceil(N / f["piece_bytes"])
     return n, n * (f["min_header_bytes"] + f["lane_record_bytes"] + f["ip_udp_header_bytes"]) + 2 * N
 
 
-def gossip_link_share(N):
+def gossip_link_share(N: int) -> float:
     return gossip_traffic(N)[1] * 8 / gossip_interval_s() / uplink_bps()
 
 
-def max_nodes_within(of, bound):
+def max_nodes_within(of: Callable[[int], float], bound: float) -> int:
     """the most nodes with which what grows with them, of(N), is within the bound"""
     lo, hi = 3, 1 << 20
     while lo < hi:
@@ -190,12 +191,12 @@ def max_nodes_within(of, bound):
     return lo
 
 
-def gossip_core_share(N):
+def gossip_core_share(N: int) -> float:
     i, o, ps, msg = facts.protocol_core()
     return gossip_traffic(N)[0] * (i + msg * ps / 1e3 + o) / 1e9 / gossip_interval_s()
 
 
-def stream_core_share():
+def stream_core_share() -> tuple[float, float]:
     """the core's part that a node's downlink full of pieces takes, and its uplink full of them"""
     (into, out, *_), p, dev = facts.device()["core"], facts.profile(), facts.device()
     bits = 8 * wire_bytes(fmt()["piece_bytes"])
@@ -204,17 +205,17 @@ def stream_core_share():
     return taking, giving
 
 
-def handed_ahead_s():
+def handed_ahead_s() -> float:
     """What a node hands its link ahead: as much as leaves while two of its wakeups come late, 1 ms each
     (Timing::max_wakeup_delay)."""
     return 2 * MAX_WAKEUP_DELAY_S
 
 
-def provider_slot_expires_after_s():
+def provider_slot_expires_after_s() -> float:
     return 4 * retry_interval_s() + 2 * one_way_delay_s() + 4 * handed_ahead_s()
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     facts.print_heading(
         f"{G} x {P}, the link {settings()['up_mbit']:.0f} Mbit/s up, "

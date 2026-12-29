@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/time.h"
 #include "protocol/base/names.h"
 #include "simulator/oracle/recovery_facts.h"
 #include "simulator/oracle/recovery_part.h"
@@ -102,7 +104,7 @@ private:
 	// How much of this time the values sent to the node were under way, at an uplink's rate.
 	double take_value_seconds(int node, double seconds);
 	bool is_loading(int node) const;
-	double bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds) const;
+	double bytes_for_each_taker(int provider, int takers, double uplink_left, double seconds) const;
 	double take_in(int node, std::vector<Offer> offers, size_t max_providers, double missing_bytes, double seconds);
 	void advance_pull(Pull &pull, const BytesByProvider &bytes_by_provider, double seconds);
 	void advance_refill(int node, Refill &refill, const BytesByProvider &bytes_by_provider, double seconds);
@@ -111,7 +113,7 @@ private:
 	bool can_provide(int node, const Pull &pull) const;
 	bool is_first_copy(const Pull &pull) const;
 	const Pull *pull_of(int node) const;  // nullptr: none
-	long count_pulls_from(int provider) const;
+	int count_pulls_from(int provider) const;
 	void drop_pulls_of(int node);
 
 	// ---- a storage being refilled
@@ -122,7 +124,7 @@ private:
 	const protocol::ValueName &object_expected_now(const Refill &refill) const;
 	bool can_provide(int provider, int taker, const protocol::ValueName &object) const;
 	bool can_refill(int provider, int taker) const;
-	long count_refills_from(int provider) const;
+	int count_refills_from(int provider) const;
 	bool is_catching_up(int node) const;
 
 	const RecoveryFacts &facts_;
@@ -137,9 +139,9 @@ private:
 	std::map<int, double> queued_uplink_bytes_;
 	// By the node they are sent to: the bytes of values not yet counted as time (take_value_seconds).
 	std::map<int, double> queued_value_bytes_;
-	std::vector<double> values_under_way_s_;  // by node: of the seconds of this advance
-	std::map<int, double> storage_lent_s_;    // by node
-	uint64_t advanced_until_ = 0;             // the transfers are worked out up to here
+	common::IndexedVector<double> values_under_way_s_;  // by node: of the seconds of this advance
+	std::map<int, double> storage_lent_s_;              // by node
+	Time advanced_until_;                               // the transfers are worked out up to here
 };
 
 }  // namespace simulator

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <format>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -46,50 +47,47 @@ std::vector<std::vector<int>> near_end(const UnsplitHparams &hl, int n_cells, in
 
 }  // namespace
 
-void size_step_at(
-	Runner &runner, KvCache &kv_cache, Sizing &sizing, int first_position, int token_count, bool skips_head)
+void size_step_at(Runner &runner, KvCache &kv_cache, Sizing &sizing, const StepToSize &step)
 {
 	static const std::vector<int32_t> tokens(ubatch, 0);
 	static const float hidden = 0;  // a node before's input: never read
-	kv_cache.n_past = first_position;
+	kv_cache.n_past = step.first_position;
 	StepInput input;
 	input.tokens = tokens.data();
 	input.hidden_state = &hidden;
-	input.token_count = token_count;
-	input.skips_head = skips_head;
+	input.token_count = step.token_count;
+	input.skips_head = step.skips_head;
 	runner.size_step(kv_cache, input, sizing);
 }
 
 namespace {
 
 // Sizes the graphs of steps on a model, of a KV cache of n_ctx positions
-struct GraphSizer {
-	const Model &m;
-	KvCache kv;
-	Runner r;
-	GraphSizer(Model &m_, ggml_backend_t be, int n_ctx)
-		: m(m_),
-		  r(m_, be)
+class GraphSizer {
+public:
+	GraphSizer(Model &model, ggml_backend_t be, int n_ctx)
+		: model_(model),
+		  runner_(model, be)
 	{
-		kv.init(m_, nullptr, n_ctx);
+		kv_cache_.init(model, nullptr, n_ctx);
 	}
-	// The graphs of steps from n_past of T tokens, built to be kept or in the scratch: with each count of the
-	// node's experts a token (none to the most a token has on the node), without the head's input and, if heads,
-	// with it
-	std::vector<SizedGraph> steps(int n_past, int T, bool keep, bool heads, uint64_t *carry = nullptr)
+	// The graphs of the steps, built to be kept or in the scratch: with each count of the node's experts a token,
+	// none to the most a token has on the node
+	Sizing size(std::initializer_list<StepToSize> steps, bool keep)
 	{
-		Sizing z;
-		z.keeps_graphs = keep;
-		const int max_experts = std::min(m.hp.n_used, m.shard().n_exp);
-		for (z.expert_count = 0; z.expert_count <= max_experts; z.expert_count++) {
-			size_step_at(r, kv, z, n_past, T, true);
-			if (heads)
-				size_step_at(r, kv, z, n_past, T, false);
-		}
-		if (carry)
-			*carry = std::max(*carry, z.carry_bytes);
-		return z.graphs;
+		Sizing sizing;
+		sizing.keeps_graphs = keep;
+		const int max_experts = std::min(model_.hp.n_used, model_.shard().n_exp);
+		for (sizing.expert_count = 0; sizing.expert_count <= max_experts; sizing.expert_count++)
+			for (const StepToSize &step : steps)
+				size_step_at(runner_, kv_cache_, sizing, step);
+		return sizing;
 	}
+
+private:
+	const Model &model_;
+	KvCache kv_cache_;
+	Runner runner_;
 };
 
 // the ranks of P whose shares of every tensor that a layer may have (the tensor table's rows) are the first of their
@@ -128,7 +126,7 @@ GraphTable split_table(
 	GraphSizer on_all(all, be, n_ctx);
 	// the plan's subgraphs by their graphs' place: which layer, and whether it opens it
 	std::map<int, const Subgraph *> subgraph_at;
-	const StagePlan plan = stage_plan(hp, P, sp, 0, L - 1, true);
+	const StagePlan plan = stage_plan(hp, P, sp, 0, L - 1, StageEnds::handoff);
 	for (const Subgraph &p : plan.subgraphs)
 		subgraph_at[p.place] = &p;
 	auto opening = [&](int il) {
@@ -137,25 +135,33 @@ GraphTable split_table(
 				return p.place;
 		throw std::runtime_error(std::format("graph sizes: layer {} has no opening subgraph", il));
 	};
-	for (int k = 0; k < 2; k++) {
+	for (const planning::StepKind k : { planning::prompt_chunk, planning::decode_step }) {
 		const std::vector<std::vector<int>> shapes = near_end(all.shard().shard_hparams, n_cells, Ts[k]);
 		t.split[k].resize(shapes.size());
 		for (size_t si = 0; si < shapes.size(); si++)
 			for (int n_past : shapes[si]) {
+				const StepToSize headless{
+					.first_position = n_past, .token_count = Ts[k], .skips_head = true
+				};
+				StepToSize with_head = headless;
+				with_head.skips_head = false;
 				StepGraphs sg;
 				common::IndexedVector<LayerGraphs> layer(L);
 				// each graph's bytes kept and the scratch's buffer for it, by place, experts and flags:
 				// the scratch's allocator places it either way (Runner::take_graph), so the larger of
 				// the two
 				std::map<std::tuple<int, int, int>, std::pair<uint64_t, uint64_t>> got;
-				for (bool keep : { true, false })
-					for (const SizedGraph &x : on_all.steps(n_past, Ts[k], keep, true, &t.carry)) {
+				for (bool keep : { true, false }) {
+					const Sizing sizing = on_all.size({ headless, with_head }, keep);
+					t.carry = std::max(t.carry, sizing.carry_bytes);
+					for (const SizedGraph &x : sizing.graphs) {
 						auto &[kept, scratch] =
 							got[{ x.shape.place, x.shape.expert_count, x.shape.flags }];
 						if (keep)
 							kept = x.metadata_bytes + x.buffer_bytes;
 						scratch = std::max(scratch, x.buffer_bytes);
 					}
+				}
 				for (const auto &[key, v] : got) {
 					const auto [place, mx, flags] = key;
 					const Subgraph &p = *subgraph_at.at(place);
@@ -168,7 +174,7 @@ GraphTable split_table(
 					else
 						layer[p.il].open_inner.graph(v.first, v.second);
 				}
-				sg.layer = layer.entries();
+				sg.layer = std::move(layer);
 				t.split[k][si].push_back(std::move(sg));
 			}
 		// each layer but the first as a stage's first: its opening graph, its input the stage before's
@@ -179,15 +185,19 @@ GraphTable split_table(
 			for (size_t si = 0; si < shapes.size(); si++)
 				for (size_t vi = 0; vi < shapes[si].size(); vi++) {
 					uint64_t kept = 0, scratch = 0;
-					for (bool keep : { true, false })
-						for (const SizedGraph &x :
-							on_one.steps(shapes[si][vi], Ts[k], keep, false))
+					const StepToSize headless{ .first_position = shapes[si][vi],
+						.token_count = Ts[k],
+						.skips_head = true };
+					for (bool keep : { true, false }) {
+						const Sizing sizing = on_one.size({ headless }, keep);
+						for (const SizedGraph &x : sizing.graphs)
 							if (x.shape.place == opening(il)) {
 								if (keep)
 									kept = x.metadata_bytes + x.buffer_bytes;
 								scratch = std::max(scratch, x.buffer_bytes);
 							}
-					LayerGraphs &layer = t.split[k][si][vi].layer[static_cast<size_t>(il)];
+					}
+					LayerGraphs &layer = t.split[k][si][vi].layer[il];
 					layer.open_first.graph(kept, scratch);
 				}
 		}
@@ -198,8 +208,7 @@ GraphTable split_table(
 				const StepGraphs &first = t.split[k][0][0];
 				bool same = sg.last[0] == first.last[0] && sg.last[1] == first.last[1];
 				for (int il = 0; il < L; il++) {
-					const size_t at = static_cast<size_t>(il);
-					same = same && (!hp.is_recurrent(il) || sg.layer[at] == first.layer[at]);
+					same = same && (!hp.is_recurrent(il) || sg.layer[il] == first.layer[il]);
 				}
 				if (!same)
 					throw std::runtime_error(

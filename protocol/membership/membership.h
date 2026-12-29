@@ -27,10 +27,7 @@ public:
 
 	// ---- the process
 
-	void start_process(uint64_t now, const Incarnation &incarnation)
-	{
-		peer_records_.start_process(now, incarnation);
-	}
+	void start_process(Time now, const Incarnation &incarnation) { peer_records_.start_process(now, incarnation); }
 	// If the storage was wiped, the node may start with an incarnation number that others already know. These two
 	// detect that, from a datagram's echo and from another node's roster entry for this node, and move to a later
 	// incarnation. They return whether this node's incarnation changed. The caller must then give the storage the
@@ -44,9 +41,9 @@ public:
 	// entry changed.
 	bool update_own_entry(int32_t shard, const StorageDiff &storage_diff, const std::vector<int32_t> &shards)
 	{
-		return roster_.set_own_entry(peer_records_.incarnation, shard, storage_diff, shards);
+		return roster_.set_own_entry(peer_records_.incarnation(), shard, storage_diff, shards);
 	}
-	std::vector<int32_t> due_retries(uint64_t now) { return peer_records_.due_retries(now); }
+	std::vector<int32_t> due_retries(Time now) { return peer_records_.due_retries(now); }
 
 	// ---- what comes in
 	// Records a datagram from another endpoint: what it says of itself and of its lane, its liveness ages and its
@@ -54,19 +51,19 @@ public:
 	// GroupConfig::max_requesters is ignored. If the datagram shows that the network was cut, the timeouts that the
 	// cut may have caused are voided (PeerRecords::void_timeouts). Returns whether a datagram should go back now
 	// for the rosters' sake (Roster::record_datagram).
-	bool record_datagram(const Datagram &datagram, uint64_t now);
+	bool record_datagram(const Datagram &datagram, Time now);
 	// Forgets the requesters that have timed out (PeerRecords::forget_timed_out_requesters). Called once per
 	// refresh interval.
-	void forget_timed_out_requesters(uint64_t now);
+	void forget_timed_out_requesters(Time now);
 
 	// ---- what goes out
 	// The roster entries for a datagram to `to`, within `room` bytes (Roster::entries_to_send).
-	std::vector<RosterEntry> entries_to_send(int32_t to, size_t room, uint64_t now);
+	std::vector<RosterEntry> entries_to_send(int32_t to, size_t room, Time now);
 	// Puts this node's stamp in a datagram that is about to be sent to `to`, and returns the stamp's time. Records
 	// that the datagram asks, if it wants an answer, and that its roster entries were sent.
-	uint64_t stamp_and_record(int32_t to, Datagram &datagram, uint64_t now);
+	Time stamp_and_record(int32_t to, Datagram &datagram, Time now);
 	// Whether what is queued for `to` need not be sent: it is a failed node, or a requester that has timed out.
-	bool is_unreachable(int32_t to, uint64_t now) const
+	bool is_unreachable(int32_t to, Time now) const
 	{
 		return env_.layout.is_node(to) ? liveness_.is_failed(to, now) : peer_records_.has_timed_out(to, now);
 	}
@@ -82,9 +79,9 @@ public:
 
 	// The node to ask now (no_node: none). starts_interval: a gossip interval begins, so the next node is due.
 	// Within an interval, the next one is due only if the partner has not answered for a retry interval.
-	int32_t take_gossip_partner(uint64_t now, bool starts_interval);
+	int32_t take_gossip_partner(Time now, bool starts_interval);
 	// Records the stamp of the datagram that asked the partner.
-	void record_gossip_ask(uint64_t stamp) { gossip_ask_stamp_ = stamp; }
+	void record_gossip_ask(Time stamp) { gossip_ask_stamp_ = stamp; }
 	// Whether the datagram is the partner's answer. True once per gossip: this node's liveness ages should then
 	// go back to it.
 	bool finish_gossip(const Datagram &datagram);
@@ -94,10 +91,10 @@ public:
 	// a node said, by a voided timeout, by a requester being forgotten, by time alone
 	// (PeerRecords::take_time_changes), or because a node failed or came back (Liveness::take_changes). Placement
 	// learns only here which nodes have failed (Placement::set_failed).
-	std::vector<int32_t> take_changed_nodes(uint64_t now);
+	std::vector<int32_t> take_changed_nodes(Time now);
 	// To verify, after take_changed_nodes: a node that has failed by the placement but not by the liveness, or the
 	// reverse (no_node: none).
-	int32_t find_liveness_mismatch(uint64_t now) const;
+	int32_t find_liveness_mismatch(Time now) const;
 
 	// Without Placement: the caller adds Placement::expected_memory_bytes.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
@@ -119,8 +116,8 @@ private:
 	const uint32_t gossip_stride_;         // from one partner to the next (gossip_stride)
 	uint32_t gossip_count_ = 0;            // how many partners it has picked
 	int32_t gossip_partner_ = no_node;     // the partner asked last (no_node: none, or it answered)
-	uint64_t partner_asked_at_ = 0;        // when it was asked
-	uint64_t gossip_ask_stamp_ = 0;        // the stamp of the datagram that asked it
+	Time partner_asked_at_;                // when it was asked
+	Time gossip_ask_stamp_;                // the stamp of the datagram that asked it
 };
 
 }  // namespace protocol

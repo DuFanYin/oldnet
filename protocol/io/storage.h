@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "protocol/base/bytes.h"
 #include "protocol/base/names.h"
 #include "protocol/io/request_marks.h"
 
@@ -89,11 +90,10 @@ struct NodeStorage {
 	// no step waiting. The values of a tier are written in the order they were appended. A name appended again is
 	// not written again. The bytes are shared, not copied: they stay alive until written, whatever the node drops
 	// meanwhile. Answers LogWritten for each value written; there is none if the log is dropped first.
-	virtual void append_log(const LogId &log, const ValueName &value,
-		std::shared_ptr<const std::vector<char>> bytes, StorageTier tier) = 0;
-	// Reads a value of a log and answers LogRead. A value not yet written is served from memory. is_for_step: a
-	// step of this node waits for it (false: another node does).
-	virtual void read_log(const LogId &log, const ValueName &value, bool is_for_step) = 0;
+	virtual void append_log(const LogId &log, const ValueName &value, SharedBytes bytes, StorageTier tier) = 0;
+	// Reads a value of a log and answers LogRead. A value not yet written is served from memory. tier:
+	// StorageTier::step if a step of this node waits for it, StorageTier::others if another node does.
+	virtual void read_log(const LogId &log, const ValueName &value, StorageTier tier) = 0;
 	// Drops the whole log, written or not. What is appended to it afterwards begins an empty one.
 	virtual void drop_log(const LogId &log) = 0;
 	// Writes a mark. It is written after every value of a step and every mark put before it, and before a log

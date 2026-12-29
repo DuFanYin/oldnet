@@ -12,6 +12,7 @@
 #include "protocol/exchange/provider.h"
 #include "tests/check.h"
 #include "tests/protocol/exchange/provider_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 using namespace provider_fixture;
@@ -31,7 +32,7 @@ TEST(provider_keeps_a_bounded_number_of_asks_and_serves_every_asker)
 	std::map<int32_t, std::set<ValueName>> asked_for, received;
 	for (int32_t node = 1; node <= 20; node++)
 		for (int32_t k = 0; k < 4; k++)
-			asked_for[node].insert(names[(size_t)((node + 3 * k) % 10)]);
+			asked_for[node].insert(names[static_cast<size_t>((node + 3 * k) % 10)]);
 	size_t max_kept = 0, turned_away = 0;
 	int rounds = 0;
 	for (; rounds < 1000 && received != asked_for; rounds++) {
@@ -50,8 +51,8 @@ TEST(provider_keeps_a_bounded_number_of_asks_and_serves_every_asker)
 					}
 					max_kept = std::max(max_kept, fixture.count_kept(table));
 				}
-		for (uint64_t until = fixture.now + fixture.timing.retry_interval(fixture.link); fixture.now < until;
-			fixture.now += fixture.timing.tick_interval)
+		for (uint64_t until = (at(fixture.now) + fixture.timing.retry_interval(fixture.link)).ns();
+			fixture.now < until; fixture.now += fixture.timing.tick_interval.ns())
 			fixture.run_tick(received);
 	}
 	CHECK(received == asked_for, std::format("after {} rounds", rounds));
@@ -95,7 +96,7 @@ TEST(provider_answers_that_the_head_partial_sum_is_held_and_being_produced)
 	fixture.load_weights();
 	// The job of that ask expires.
 	fixture.on_demand_values->take_expired(
-		fixture.now + 2 * fixture.timing.failure_timeout, fixture.timing.failure_timeout, fixture.verify);
+		at(fixture.now) + 2 * fixture.timing.failure_timeout, fixture.timing.failure_timeout, fixture.verify);
 	CHECK(!fixture.receive_ask(3, head_partial_sum, Priority::step, true).is_held &&
 		!fixture.on_demand_values->all().contains(head_partial_sum));
 	const Answer answer = fixture.receive_ask(4, head_partial_sum);
@@ -150,12 +151,12 @@ TEST(provider_sends_the_head_partial_sum_to_every_asker_once_it_is_produced)
 		fixture.run_tick(received);
 		CHECK(fixture.compute.heads == std::vector<int32_t>{ 1 } && received.empty() &&
 			fixture.count_kept(table) == 2);
-		fixture.now += fixture.timing.tick_interval;
-		CHECK(fixture.on_demand_values->finish_head(1, fixture.now) == head_partial_sum);
+		fixture.now += fixture.timing.tick_interval.ns();
+		CHECK(fixture.on_demand_values->finish_head(1, at(fixture.now)) == head_partial_sum);
 		fixture.lane.run()->put_on_demand_value(head_partial_sum, std::vector<char>(8, 'm'));
 		for (int k = 0; k < 3; k++) {
 			fixture.run_tick(received);
-			fixture.now += fixture.timing.tick_interval;
+			fixture.now += fixture.timing.tick_interval.ns();
 		}
 		CHECK(received ==
 				(std::map<int32_t, std::set<ValueName>>{
@@ -218,7 +219,7 @@ TEST(provider_reads_a_bounded_number_of_bytes_from_its_logs_at_once)
 		for (const auto &[id, n] : fixture.storage.log_reads)
 			CHECK(started < asked.size() && n == name(asked[started++]));
 		max_held = std::max(max_held, fixture.local_values.memory_bytes());
-		fixture.now += fixture.timing.tick_interval;
+		fixture.now += fixture.timing.tick_interval.ns();
 	}
 	CHECK(started == asked.size() && max_held >= 4 * value_bytes &&
 			max_held <= 3 * (fixture.env.config.range_bytes + value_overhead_bytes),
@@ -232,7 +233,7 @@ TEST(provider_reads_the_next_range_while_one_is_being_sent)
 	const Timing timing;
 	const uint32_t window_bytes = count_pieces(timing.window_bytes({})) * piece_size,
 		       range_bytes = 4 * window_bytes;
-	OneProvider fixture(make_config(range_bytes, 8 * (uint64_t)range_bytes), range_bytes);
+	OneProvider fixture(make_config(range_bytes, 8 * static_cast<uint64_t>(range_bytes)), range_bytes);
 	fixture.stored_objects.restore({ 0 }, {});
 	struct Puller {
 		std::vector<ValueName> asked_for;
@@ -246,50 +247,52 @@ TEST(provider_reads_the_next_range_while_one_is_being_sent)
 	std::vector<std::pair<uint64_t, ValueName>> reads;
 	uint64_t link_free_at = 0, idle_time = 0;
 	std::vector<int32_t> completed;  // who completed a range, in order
-	for (const uint64_t until = fixture.now + s_to_ns(10); fixture.now < until && completed.size() < 8;
-		fixture.now += ms_to_ns(1)) {
+	for (const uint64_t until = fixture.now + common::s_to_ns(10); fixture.now < until && completed.size() < 8;
+		fixture.now += common::ms_to_ns(1)) {
 		for (auto &[node, puller] : pullers)
 			if (!puller.asked_for.empty() &&
 				((puller.asked_bytes < range_bytes &&
 					 puller.received_bytes + window_bytes / 2 >= puller.asked_bytes) ||
-					fixture.now - puller.last_active_at >=
+					ns(fixture.now - puller.last_active_at) >=
 						fixture.timing.retry_interval(fixture.link))) {
 				Datagram datagram;
 				datagram.sender = node;
 				datagram.asks = { Ask{ puller.asked_for[0], puller.received_bytes, window_bytes, false,
 					Priority::background } };
-				fixture.provider.answer_asks(datagram, fixture.node_record, fixture.now);
+				fixture.provider.answer_asks(datagram, fixture.node_record, at(fixture.now));
 				puller.asked_bytes = std::min(puller.received_bytes + window_bytes, range_bytes);
 				puller.last_active_at = fixture.now;
 			}
 		while (!reads.empty() && reads[0].first <= fixture.now) {
 			fixture.local_values.finish_range_read(
-				reads[0].second, true, std::vector<char>(range_bytes, 'w'), fixture.now);
+				reads[0].second, true, std::vector<char>(range_bytes, 'w'), at(fixture.now));
 			reads.erase(reads.begin());
 		}
 		fixture.answer_kept_asks();
 		if (link_free_at != 0 && link_free_at < fixture.now)
-			idle_time += ms_to_ns(1);
+			idle_time += common::ms_to_ns(1);
 		fixture.uplink.send_ready_pieces(
-			fixture.now, [](int32_t) { return false; }, [&](int32_t node, const Piece &piece) {
-			fixture.uplink.occupy_link(piece.bytes.size(), fixture.now);
-			link_free_at = std::max(link_free_at, fixture.now) +
-				fixture.timing.transmit_time(fixture.link, piece.bytes.size());
+			at(fixture.now), [](int32_t) { return false; }, [&](int32_t node, const Piece &piece) {
+			fixture.uplink.occupy_link(piece.bytes.size(), at(fixture.now));
+			link_free_at = (at(std::max(link_free_at, fixture.now)) +
+				fixture.timing.transmit_time(fixture.link, piece.bytes.size()))
+					       .ns();
 			Puller &puller = pullers.at(node);
 			CHECK(!puller.asked_for.empty() && piece.name == puller.asked_for[0]);
 			puller.last_active_at = fixture.now;
-			if ((puller.received_bytes += (uint32_t)piece.bytes.size()) == range_bytes) {
+			if ((puller.received_bytes += static_cast<uint32_t>(piece.bytes.size())) == range_bytes) {
 				completed.push_back(node);
 				puller.asked_for.erase(puller.asked_for.begin());
 				puller.received_bytes = puller.asked_bytes = 0;
 			}
 		});
-		if (fixture.now % fixture.timing.tick_interval == 0)
-			fixture.uplink.expire_records(fixture.now);
-		fixture.local_values.start_reads(fixture.now);
+		if (fixture.now % fixture.timing.tick_interval.ns() == 0)
+			fixture.uplink.expire_records(at(fixture.now));
+		fixture.local_values.start_reads(at(fixture.now));
 		for (const ValueName &name : std::exchange(fixture.storage.ranges, {}))
-			reads.emplace_back(fixture.now + ms_to_ns(100), name);
+			reads.emplace_back(fixture.now + common::ms_to_ns(100), name);
 	}
 	CHECK(completed == (std::vector<int32_t>{ 1, 2, 1, 2, 1, 2, 1, 2 }), std::format("{} whole", completed.size()));
-	CHECK(idle_time <= ms_to_ns(5), std::format("the link had nothing to send for {} ms", idle_time / 1000000));
+	CHECK(idle_time <= common::ms_to_ns(5),
+		std::format("the link had nothing to send for {} ms", idle_time / 1000000));
 }

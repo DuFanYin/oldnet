@@ -13,6 +13,7 @@
 #include "tests/check.h"
 #include "tests/protocol/exchange/fetcher_fixture.h"
 #include "tests/protocol/exchange/provider_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 using namespace provider_fixture;
@@ -26,7 +27,7 @@ bool is_refresh_confirmed(OneProvider &fixture, int32_t node, const KeptAskRefre
 	Datagram datagram;
 	datagram.sender = node;
 	datagram.kept_ask_refresh = refresh;
-	return fixture.provider.answer_asks(datagram, fixture.node_record, fixture.now).refresh_answer->matches;
+	return fixture.provider.answer_asks(datagram, fixture.node_record, at(fixture.now)).refresh_answer->matches;
 }
 
 }  // namespace
@@ -47,9 +48,9 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 		const auto choose = [&] {
 			fixture.make_asks();
 			fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value),
-				fixture.fetcher.holders().is_paired_first(missing_value), false, fixture.now);
+				fixture.fetcher.holders().is_paired_first(missing_value), false, at(fixture.now));
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
-				LocalPlace::run, missing_value, fetch, fixture.now);
+				LocalPlace::run, missing_value, fetch, at(fixture.now));
 			return std::pair{ choice.node, choice.is_soon };
 		};
 		CHECK(choose() == std::pair(0, true));
@@ -57,17 +58,18 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 		CHECK(choose() == std::pair(0, true));  // the layout's own counterpart
 		// Node 0 fails: nothing is heard of it for a failure timeout. Node 2 stands in for it; node 4 says that
 		// node 2 is alive.
-		for (const uint64_t failed_at = fixture.now + fixture.timing.failure_timeout + ms_to_ns(100);
-			fixture.now < failed_at; fixture.now += ms_to_ns(50))
+		for (const uint64_t failed_at =
+				(at(fixture.now) + fixture.timing.failure_timeout + ns(common::ms_to_ns(100))).ns();
+			fixture.now < failed_at; fixture.now += common::ms_to_ns(50))
 			fixture.receive_record(4, kv_cache_step, before_first_step, 2);
 		fixture.receive_record(4, kv_cache_step, before_first_step, 2);
 		CHECK(choose() == std::pair(4, kv_cache_step == 2) &&
-			fixture.membership.liveness().is_failed(0, fixture.now) && fetch.counterpart() == 2 &&
+			fixture.membership.liveness().is_failed(0, at(fixture.now)) && fetch.counterpart() == 2 &&
 			fixture.fetcher.holders().is_stand_in(missing_value, 2));
 		Datagram datagram = fixture.make_datagram(2);  // it computes no request yet
 		datagram.node_record.shard = 0;
 		datagram.node_record.is_loaded = true;
-		fixture.membership.record_datagram(datagram, fixture.now);
+		fixture.membership.record_datagram(datagram, at(fixture.now));
 		CHECK(choose() == (kv_cache_step == 2 ? std::pair(4, true) : std::pair(2, false)));
 		fixture.receive_record(2, -1);  // it says where it is: far behind
 		CHECK(choose() == (kv_cache_step == 2 ? std::pair(4, true) : std::pair(2, false)));
@@ -86,22 +88,22 @@ TEST(kept_asks_what_the_counterpart_said_before_the_value_went_missing_is_not_he
 		Datagram datagram = fixture.make_datagram(node);
 		datagram.node_record.shard = 0;
 		datagram.node_record.is_loaded = is_loaded;
-		fixture.membership.record_datagram(datagram, fixture.now);
+		fixture.membership.record_datagram(datagram, at(fixture.now));
 	};
 	receive_from(0, false);
-	fixture.now += ms_to_ns(1);
+	fixture.now += common::ms_to_ns(1);
 	receive_from(2, true);
-	fixture.now += ms_to_ns(1);
+	fixture.now += common::ms_to_ns(1);
 	FetchState fetch;
-	fetch.start_attempt(0, true, false, fixture.now);  // the value counts as missing since this moment
+	fetch.start_attempt(0, true, false, at(fixture.now));  // the value counts as missing since this moment
 	const auto choose = [&] {
 		fixture.make_asks();
-		const FetchHook::ProducerChoice choice =
-			fixture.kept_ask_fetcher.choose_producer(LocalPlace::run, missing_value, fetch, fixture.now);
+		const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
+			LocalPlace::run, missing_value, fetch, at(fixture.now));
 		return std::pair{ choice.node, choice.is_soon };
 	};
 	CHECK(fixture.fetcher.holders().counterpart(missing_value) == 0 && choose() == std::pair(0, true));
-	fixture.now += ms_to_ns(1);
+	fixture.now += common::ms_to_ns(1);
 	receive_from(0, false);
 	CHECK(choose() == std::pair(2, true));
 }
@@ -132,20 +134,22 @@ TEST(kept_asks_what_a_node_provides_for_its_own_request_alone_is_not_left_with_o
 			};
 			receive_from_0(other_request);
 			fixture.receive_record(2, before_first_step);
-			fixture.now += ms_to_ns(1);
+			fixture.now += common::ms_to_ns(1);
 			// table rows have no counterpart: node 0 comes first among the nodes that store the tables
 			CHECK(fixture.fetcher.holders().counterpart(missing_value) ==
 				(kind == ValueKind::table_rows ? no_node : 0));
-			fetch.start_attempt(0, true, false, fixture.now);  // the value counts as missing since this moment
-			fixture.now += ms_to_ns(1);
+			fetch.start_attempt(
+				0, true, false, at(fixture.now));  // the value counts as missing since this moment
+			fixture.now += common::ms_to_ns(1);
 			if (record != Record::before)
 				receive_from_0(record == Record::since ? other_request : RequestId{});
 			fixture.make_asks();
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
-				LocalPlace::run, missing_value, fetch, fixture.now);
+				LocalPlace::run, missing_value, fetch, at(fixture.now));
 			const bool is_for_its_request_alone = kind != ValueKind::stage_output;
 			CHECK(choice.node == (is_for_its_request_alone && record == Record::since ? 2 : 0),
-				std::format("{} {}: {}", (int)record, (int)kind, choice.node));
+				std::format(
+					"{} {}: {}", static_cast<int>(record), static_cast<int>(kind), choice.node));
 		}
 }
 
@@ -171,7 +175,7 @@ TEST(kept_asks_are_repeated_together_once_per_refresh_interval)
 	for (const ValueName &name : names)
 		fixture.receive_answer(0, name, false, true);
 	const uint64_t kept_at = fixture.now;
-	while (fixture.now + 2 * fixture.retry_interval < kept_at + fixture.timing.refresh_interval) {
+	while (at(fixture.now + 2 * fixture.retry_interval) < at(kept_at) + fixture.timing.refresh_interval) {
 		const OutgoingAsks outgoing = advance(fixture.retry_interval);
 		CHECK(names_asked_of(outgoing, 0).empty() && outgoing.refreshes.empty(),
 			std::format("{} ms after", (fixture.now - kept_at) / 1000000));
@@ -181,23 +185,24 @@ TEST(kept_asks_are_repeated_together_once_per_refresh_interval)
 		return outgoing.refreshes.contains(0) && outgoing.refreshes.at(0).refresh == refresh &&
 			outgoing.refreshes.at(0).names.size() == 2;
 	};
-	OutgoingAsks outgoing = advance_to(kept_at + fixture.timing.refresh_interval);
+	OutgoingAsks outgoing = advance_to(kept_at + fixture.timing.refresh_interval.ns());
 	CHECK(names_asked_of(outgoing, 0) == names && is_refresh(outgoing));
 	Datagram datagram = fixture.make_datagram(0);
 	datagram.kept_ask_refresh_answer = KeptAskRefresh::Answer{ true, refresh.digest };
 	fixture.fetcher.record_answers(datagram);
-	outgoing = advance_to(kept_at + 2 * fixture.timing.refresh_interval);
+	outgoing = advance_to(kept_at + 2 * fixture.timing.refresh_interval.ns());
 	CHECK(names_asked_of(outgoing, 0) == names && is_refresh(outgoing));
-	outgoing = advance_to(kept_at + 3 * fixture.timing.refresh_interval);  // the last refresh was not confirmed
+	outgoing =
+		advance_to(kept_at + 3 * fixture.timing.refresh_interval.ns());  // the last refresh was not confirmed
 	CHECK(names_asked_of(outgoing, 0) == names && outgoing.refreshes.empty());
-	outgoing = advance_to(kept_at + 4 * fixture.timing.refresh_interval);
+	outgoing = advance_to(kept_at + 4 * fixture.timing.refresh_interval.ns());
 	CHECK(names_asked_of(outgoing, 0) == names && is_refresh(outgoing));
 	// After its restart the node keeps none of them.
 	datagram = fixture.make_datagram(0);
 	datagram.stamp.incarnation.number++;
 	datagram.node_record.shard = 0;
 	datagram.node_record.is_loaded = true;
-	fixture.membership.record_datagram(datagram, fixture.now);
+	fixture.membership.record_datagram(datagram, at(fixture.now));
 	fixture.now += fixture.retry_interval;
 	outgoing = fixture.make_asks();
 	CHECK(names_asked_of(outgoing, 0) == names && outgoing.refreshes.empty());
@@ -207,7 +212,7 @@ TEST(kept_asks_are_repeated_together_once_per_refresh_interval)
 // first piece shows the same about the other values, but nothing about its own.
 TEST(kept_asks_a_value_produced_before_one_that_arrived_is_asked_for_as_lost)
 {
-	for (const uint8_t parity : { 0, 2 }) {
+	for (const uint8_t parity : std::initializer_list<uint8_t>{ 0, 2 }) {
 		OneFetcher fixture;
 		fixture.start_run();
 		const ValueName first = stage_output_name(fixture.request, 0, 0),
@@ -220,7 +225,7 @@ TEST(kept_asks_a_value_produced_before_one_that_arrived_is_asked_for_as_lost)
 		CHECK(fixture.make_asks().all.empty());
 		fixture.receive_piece(0, next, 4 * piece_bytes, 0, parity);
 		CHECK(fixture.make_asks().all.empty());
-		fixture.now += fixture.env.config.link.max_jitter_ns;
+		fixture.now += fixture.env.config.link.max_jitter.ns();
 		bool is_asked_as_lost = false;
 		const OutgoingAsks outgoing = fixture.make_asks();
 		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
@@ -291,7 +296,7 @@ TEST(kept_asks_other_holders_are_looked_for_while_a_step_waits)
 		CHECK(nodes_searched(advance(0, before_first_step)).empty());
 		for (const ValueName &name : { awaited, next })
 			fixture.receive_answer(0, name, false, true);
-		while (fixture.now + fixture.retry_interval < start + fixture.timing.refresh_interval)
+		while (at(fixture.now + fixture.retry_interval) < at(start) + fixture.timing.refresh_interval)
 			CHECK(nodes_searched(advance(fixture.retry_interval, before_first_step)).empty());
 		const std::set<int32_t> searched =
 			nodes_searched(advance(2 * fixture.retry_interval, before_first_step));
@@ -326,8 +331,8 @@ TEST(kept_asks_a_value_that_needs_a_slot_is_asked_of_one_node_at_a_time)
 		else
 			fixture.start_run();
 		std::map<ValueName, std::set<int32_t>> nodes_by_name;
-		for (const uint64_t until = fixture.now + 3 * fixture.timing.refresh_interval; fixture.now < until;
-			fixture.now += fixture.retry_interval) {
+		for (const uint64_t until = (at(fixture.now) + 3 * fixture.timing.refresh_interval).ns();
+			fixture.now < until; fixture.now += fixture.retry_interval) {
 			for (int32_t node : { 3, 6, 7, 10 })
 				fixture.receive_record(node, before_first_step);
 			// Its log is further, so there is something to backfill. When asked, it says that it has
@@ -395,10 +400,10 @@ TEST(kept_asks_a_refresh_covers_only_kept_asks_with_nothing_new)
 		fixture.make_asks();
 		for (const ValueName &name : { first, next })
 			fixture.receive_answer(0, name, false, true);
-		const uint64_t refresh_at = fixture.now + fixture.timing.refresh_interval;
+		const uint64_t refresh_at = (at(fixture.now) + fixture.timing.refresh_interval).ns();
 		fixture.now += fixture.retry_interval;
 		CHECK(names_asked_of(fixture.make_asks(), 0).empty());
-		fixture.now = refresh_at - fixture.env.config.link.max_jitter_ns;
+		fixture.now = (at(refresh_at) - fixture.env.config.link.max_jitter).ns();
 		fixture.receive_record(0, before_first_step);
 		CHECK(names_asked_of(fixture.make_asks(), 0).empty());
 		// `next` is produced after `first`: when a piece of it comes, what is missing of `first` was lost.
@@ -432,7 +437,7 @@ TEST(kept_asks_a_piece_of_another_priority_does_not_prove_a_loss)
 		for (const FetchHook::Deadline &deadline : fixture.kept_ask_fetcher.on_piece(LocalPlace::run, next,
 			     FetchTable::PieceResult{
 				     .is_used = true, .is_first = true, .priority = priority, .whole = {} },
-			     0, fixture.now))
+			     0, at(fixture.now)))
 			names.push_back(deadline.name);
 		return names;
 	};
@@ -461,10 +466,10 @@ TEST(kept_asks_a_new_request_starts_with_nothing_computed)
 	for (const ValueName &name : { awaited, stage_output_name(next_request, 0, 1) })
 		fixture.receive_answer(0, name, false, true);
 	for (fixture.now += fixture.retry_interval;
-		fixture.now + fixture.retry_interval < start + fixture.timing.refresh_interval;
+		at(fixture.now + fixture.retry_interval) < at(start) + fixture.timing.refresh_interval;
 		fixture.now += fixture.retry_interval)
 		CHECK(advance().empty(), std::format("{} ms after", (fixture.now - start) / 1000000));
-	fixture.now = start + fixture.timing.refresh_interval + fixture.retry_interval;
+	fixture.now = (at(start) + fixture.timing.refresh_interval + ns(fixture.retry_interval)).ns();
 	CHECK(advance().size() > 1);
 }
 
@@ -479,8 +484,9 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 	fixture.stored_objects.restore({}, { 0, 1 });
 	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
 	const Env &env = fixture.env;
-	const int32_t max_run_asks = (int32_t)KeptAskProvider::max_count(env.layout, env.config);
-	const int32_t max_stored_asks = (int32_t)KeptAskTable::max_count_for_uplink(env.own_link, env.retry_interval());
+	const int32_t max_run_asks = static_cast<int32_t>(KeptAskProvider::max_count(env.layout, env.config));
+	const int32_t max_stored_asks =
+		static_cast<int32_t>(KeptAskTable::max_count_for_uplink(env.own_link, env.retry_interval()));
 	CHECK(max_run_asks >= 3 && max_run_asks <= 25 && max_stored_asks >= 1 && max_stored_asks <= 15,
 		std::format("{} {}", max_run_asks, max_stored_asks));
 	const ValueName produced = stage_output_name(fixture.request, 0, 3),
@@ -495,27 +501,28 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 	for (int32_t node = 1; node <= max_run_asks; node++)
 		CHECK(is_ask_kept(node, produced));
 	CHECK(!is_ask_kept(max_run_asks + 1, produced) && !is_ask_kept(max_run_asks + 2, produced) &&
-		is_ask_kept(2, produced) && fixture.count_kept_by_hook() == (size_t)max_run_asks);
+		is_ask_kept(2, produced) && fixture.count_kept_by_hook() == static_cast<size_t>(max_run_asks));
 	for (int32_t node = 1; node <= max_stored_asks; node++)
 		CHECK(fixture.receive_ask(30 + node, stored_rows).is_held);
 	CHECK(fixture.receive_ask(30, other_rows).bytes_ahead > 0 &&
-		fixture.count_kept_by_hook() == (size_t)max_run_asks &&
-		fixture.count_kept(stored_asks) == (size_t)max_stored_asks && fixture.on_demand_values->all().empty());
+		fixture.count_kept_by_hook() == static_cast<size_t>(max_run_asks) &&
+		fixture.count_kept(stored_asks) == static_cast<size_t>(max_stored_asks) &&
+		fixture.on_demand_values->all().empty());
 	CHECK(!fixture.receive_ask(1, produced, Priority::step, true).is_ask_kept);
 	fixture.lane.run()->put_value(produced, encode_stage_output({ 7 }, std::vector<char>(2 * piece_size, 'p')));
-	fixture.local_values.start_reads(fixture.now);
+	fixture.local_values.start_reads(at(fixture.now));
 	CHECK(fixture.storage.rows.size() == 1 && fixture.storage.rows[0].first == stored_rows);
 	std::map<int32_t, std::set<ValueName>> received;
-	for (int ticks = 0; ticks < 400 && (ticks == 0 || fixture.uplink.next_wakeup_at() != 0); ticks++) {
+	for (int ticks = 0; ticks < 400 && (ticks == 0 || fixture.uplink.next_wakeup_at()); ticks++) {
 		fixture.run_tick(received);
-		fixture.now += fixture.timing.tick_interval;
+		fixture.now += fixture.timing.tick_interval.ns();
 	}
 	for (int32_t node = 1; node <= max_run_asks; node++)
 		CHECK(received[node] == std::set<ValueName>{ produced }, std::to_string(node));
 	for (int32_t node = 1; node <= max_stored_asks; node++)
 		CHECK(received[30 + node] == std::set<ValueName>{ stored_rows }, std::to_string(node));
-	CHECK(received.size() == (size_t)(max_run_asks + max_stored_asks) && fixture.count_kept_by_hook() == 0 &&
-		fixture.count_kept(stored_asks) == 0);
+	CHECK(received.size() == static_cast<size_t>(max_run_asks + max_stored_asks) &&
+		fixture.count_kept_by_hook() == 0 && fixture.count_kept(stored_asks) == 0);
 	CHECK(is_ask_kept(4, next));
 	// It will not produce the value: the ask is dropped, and its room is free.
 	fixture.node_record.is_loaded = false;
@@ -539,9 +546,9 @@ TEST(kept_ask_provider_not_attached_keeps_nothing)
 	Datagram datagram;
 	datagram.sender = 1;
 	datagram.kept_ask_refresh = KeptAskRefresh{ 1, name_digest(produced) };
-	CHECK(!fixture.provider.answer_asks(datagram, fixture.node_record, fixture.now).refresh_answer);
+	CHECK(!fixture.provider.answer_asks(datagram, fixture.node_record, at(fixture.now)).refresh_answer);
 	fixture.lane.run()->put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
-	CHECK(fixture.answer_kept_asks().empty() && fixture.uplink.next_wakeup_at() == 0);
+	CHECK(fixture.answer_kept_asks().empty() && !fixture.uplink.next_wakeup_at());
 }
 
 // Table rows whose tokens are missing are yet to be produced, and the hook keeps the ask. When the tokens are here the
@@ -594,7 +601,8 @@ TEST(kept_ask_provider_a_refresh_extends_all_asks_of_its_sender)
 		fixture.kept_ask_provider.expected_refresh_from(2) == KeptAskRefresh{});
 	CHECK(fixture.receive_ask(1, third).is_ask_kept && fixture.receive_ask(2, third).is_ask_kept &&
 		fixture.count_kept_by_hook() == 3 && fixture.count_kept(stored_asks) == 1);
-	const uint64_t expires_after = fixture.timing.kept_ask_expires_after(), tick = fixture.timing.tick_interval;
+	const uint64_t expires_after = fixture.timing.kept_ask_expires_after().ns(),
+		       tick = fixture.timing.tick_interval.ns();
 	fixture.now += expires_after - tick;
 	CHECK(!is_refresh_confirmed(fixture, 2, KeptAskRefresh{ 1, name_digest(second) }) &&
 		!is_refresh_confirmed(fixture, 2, KeptAskRefresh{ 2, name_digest(third) }));
@@ -624,20 +632,21 @@ TEST(kept_ask_provider_a_refresh_keeps_an_on_demand_job_alive)
 		fixture.on_demand_values->all().contains(head_partial_sum));
 	const auto advance = [&] {
 		fixture.answer_kept_asks();
-		fixture.on_demand_values->take_expired(fixture.now, fixture.timing.failure_timeout, fixture.verify);
+		fixture.on_demand_values->take_expired(at(fixture.now), fixture.timing.failure_timeout, fixture.verify);
 	};
-	for (const uint64_t until = fixture.now + 2 * fixture.timing.failure_timeout; fixture.now < until; advance()) {
-		fixture.now += fixture.timing.refresh_interval;
+	for (const uint64_t until = (at(fixture.now) + 2 * fixture.timing.failure_timeout).ns(); fixture.now < until;
+		advance()) {
+		fixture.now += fixture.timing.refresh_interval.ns();
 		CHECK(is_refresh_confirmed(fixture, 1, fixture.kept_ask_provider.expected_refresh_from(1)));
 	}
 	CHECK(fixture.on_demand_values->all().contains(head_partial_sum) &&
 		fixture.kept_ask_provider.expected_refresh_from(1) ==
 			(KeptAskRefresh{ 1, name_digest(head_partial_sum) }));
-	fixture.now += fixture.timing.kept_ask_expires_after() + fixture.timing.tick_interval;
+	fixture.now += (fixture.timing.kept_ask_expires_after() + fixture.timing.tick_interval).ns();
 	advance();
 	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{} &&
 		fixture.on_demand_values->all().contains(head_partial_sum));
-	fixture.now += fixture.timing.failure_timeout;
+	fixture.now += fixture.timing.failure_timeout.ns();
 	advance();
 	CHECK(fixture.on_demand_values->all().empty());
 }
@@ -669,12 +678,12 @@ TEST(kept_ask_provider_a_stored_value_goes_only_to_an_asker_that_repeats_its_ask
 		std::map<int32_t, std::set<ValueName>> received;
 		fixture.run_tick(received);
 		CHECK(received.empty() && fixture.storage.log_reads.size() == 1);
-		fixture.now += fixture.timing.ask_expires_after(fixture.link) + is_late;
-		CHECK(fixture.timing.ask_expires_after(fixture.link) + 1 < fixture.timing.kept_ask_expires_after());
+		fixture.now += fixture.timing.ask_expires_after(fixture.link).ns() + is_late;
+		CHECK(fixture.timing.ask_expires_after(fixture.link) + ns(1) < fixture.timing.kept_ask_expires_after());
 		fixture.lane.run()->put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 		for (int k = 0; k < 10; k++) {
 			fixture.run_tick(received);
-			fixture.now += fixture.timing.tick_interval;
+			fixture.now += fixture.timing.tick_interval.ns();
 		}
 		CHECK(received.count(1) == !is_late && received[2] == std::set<ValueName>{ produced },
 			std::to_string(is_late));

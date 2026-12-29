@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "device/devices.h"
 #include "device/network.h"
 #include "device/spec.h"
@@ -18,7 +19,7 @@ namespace runtime {
 // Where an endpoint's UDP socket is bound.
 struct EndpointAddress {
 	std::string ip;
-	int port = 0;
+	uint16_t port = 0;
 };
 
 // What a plan says. Each field names its lines, and says what holds without them.
@@ -33,7 +34,7 @@ struct RunPlan {
 	// tables <g,..>|none: the stages whose layers read a table (stage 0)
 	protocol::Layout layout;
 	// node <id> <ip> <port> [<device>], a line a node: its UDP socket, and its kind of device (the nominal one)
-	std::vector<EndpointAddress> node_addresses;  // by node
+	common::IndexedVector<EndpointAddress> node_addresses;  // by node
 
 	// stage <g> weights <bytes> tables <bytes> history <tokens> handoff <own> <added> handed <bytes> allreduces
 	// [<own> <added>]..: the model's shape at stage g (StageShape; all 0). It follows from the model, which a

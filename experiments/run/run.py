@@ -1,12 +1,14 @@
 """A run: its processes started, signalled and stopped (Run), and its course (run()). What the run does to its processes
 it says as events, in the form the processes write theirs (common.line)."""
+
 import signal
 import subprocess
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import nullcontext
 from itertools import batched
 from pathlib import Path
+from typing import Any
 
 from common import line
 from common.record import ExperimentRecord
@@ -28,40 +30,56 @@ class Run:
     requester is process N + its number, whose protocol's endpoint has the same number (protocol/base/layout.h). plan:
     the plan file they read; log_t0: what their logs' times are since."""
 
-    def __init__(self, options: Options, directory: Path, launcher: Launcher, plan: Path, log_t0: int,
-                 rec: ExperimentRecord) -> None:
+    def __init__(
+        self, options: Options, directory: Path, launcher: Launcher, plan: Path, log_t0: int, rec: ExperimentRecord
+    ) -> None:
         self.options, self.dir, self.launcher, self.plan = options, directory, launcher, plan
         self.log_t0, self.rec = log_t0, rec
-        self.nodes: dict[int, subprocess.Popen] = {}
-        self.requesters: dict[int, subprocess.Popen] = {}       # by request, from 0
-        self.started: dict[int, int] = {}       # by node: how many times its process was started
-        self.killed: set[int] = set()           # processes ended by the run, not by themselves
-        self.events: list[dict] = []
-        self.logs = LogWriter()                 # every process's log, through a pipe
+        self.nodes: dict[int, subprocess.Popen[bytes]] = {}
+        self.requesters: dict[int, subprocess.Popen[bytes]] = {}  # by request, from 0
+        self.started: dict[int, int] = {}  # by node: how many times its process was started
+        self.killed: set[int] = set()  # processes ended by the run, not by themselves
+        self.events: list[dict[str, Any]] = []
+        self.logs = LogWriter()  # every process's log, through a pipe
 
     def log_time(self) -> float:
         """now, as the processes' logs count it: the device's seconds (the host's / the dilation)"""
         return (time.monotonic_ns() - self.log_t0) / 1e9 / self.options.dilation
 
-    def write_event(self, kind: str, /, at: float | None = None, **values: object) -> None:
+    def write_event(self, kind: str, /, at: float | None = None, **values: line.Value | Iterable[int]) -> None:
         """an event of the run's own, among its sentences in the record's file and among what it saw. at: its time,
         of one that is written later than it was (None: now)"""
         said = line.write(self.log_time() if at is None else at, "run", kind, **values)
         self.rec.keep(said)
-        self.events.append(line.event(line.read(said)))
+        self.events += map(line.event, line.read_all(said))
 
     def start_node(self, i: int) -> None:
-        self.nodes[i] = self.launcher.popen(self.logs, i, [self.options.bin / "compute-node", "--plan", self.plan,
-                                                           "--id", i], self.log_of(i), "a")
+        self.nodes[i] = self.launcher.popen(
+            self.logs, i, [self.options.bin / "compute-node", "--plan", self.plan, "--id", i], self.log_of(i), "a"
+        )
         self.started[i] = self.started.get(i, 0) + 1
 
     def start_requester(self, k: int, prompt: list[int]) -> None:
         o, i = self.options, self.options.N + k
         given = self.dir / f"prompt{k}.txt"
         given.write_text(" ".join(map(str, prompt)) + "\n")
-        cmd = [o.bin / "requester", "--plan", self.plan, "--id", i, "--ip", self.launcher.ip(i),
-               "--port", BASE_PORT + REQUESTER_PORT_OFFSET + k, "--prompt", given, "--n-gen", o.n_gen,
-               "--timeout", o.timeout]
+        cmd = [
+            o.bin / "requester",
+            "--plan",
+            self.plan,
+            "--id",
+            i,
+            "--ip",
+            self.launcher.ip(i),
+            "--port",
+            BASE_PORT + REQUESTER_PORT_OFFSET + k,
+            "--prompt",
+            given,
+            "--n-gen",
+            o.n_gen,
+            "--timeout",
+            o.timeout,
+        ]
         self.requesters[k] = self.launcher.popen(self.logs, i, cmd, self.dir / f"requester{k}.log", "w")
 
     def log_of(self, i: int) -> Path:
@@ -89,8 +107,9 @@ class Run:
         if what in ("cut", "oneway"):
             cut = self.options.cuts[which]
             self.launcher.cut(which, cut, True)
-            self.write_event("cut", id=which, a=cut.a, b=cut.b, oneway=cut.oneway,
-                             for_good=which in self.cuts_for_good())
+            self.write_event(
+                "cut", id=which, a=cut.a, b=cut.b, oneway=cut.oneway, for_good=which in self.cuts_for_good()
+            )
         elif what == "heal":
             self.launcher.cut(which, self.options.cuts[which], False)
             self.write_event("heal", id=which)
@@ -99,7 +118,7 @@ class Run:
             self.write_event("off", node=which)
         elif what in ("restart", "wipe"):
             old = self.nodes[which]
-            if old.poll() is None:              # it still runs: it goes first, and is gone before the next starts
+            if old.poll() is None:  # it still runs: it goes first, and is gone before the next starts
                 self.signal(which, signal.SIGKILL)
                 self.write_event("off", node=which)
                 old.wait()
@@ -128,12 +147,15 @@ class Run:
         N, f = self.options.N, self.options.dilation
         t0, ready = time.time(), set()
         while True:
-            ready |= {i for i in range(N)
-                      if i not in ready and any(x.kind == "ready" for x in last_lines(self.log_of(i)))}
+            ready |= {
+                i for i in range(N) if i not in ready and any(x.kind == "ready" for x in last_lines(self.log_of(i)))
+            }
             dead = [i for i, p in self.nodes.items() if p.poll() is not None]
             if dead:
-                raise refusal(f"node(s) {dead} ended before being ready (see {self.dir})\n" +
-                              "\n".join(self.how_ended(i) for i in dead))
+                raise refusal(
+                    f"node(s) {dead} ended before being ready (see {self.dir})\n"
+                    + "\n".join(self.how_ended(i) for i in dead)
+                )
             if len(ready) == N:
                 return (time.time() - t0) / f
             if time.time() - t0 > timeout * f:
@@ -144,7 +166,7 @@ class Run:
         """every node still running asked for its counts now (SIGUSR1: its loop writes them within a tick); waits
         until each has written its counts lines since, at most wait of the device's seconds. Returns the nodes that did
         not (their counts in the summary are older ones)."""
-        t_ask = round(self.log_time(), 3)       # as the logs' times are: an answer within the ms is one
+        t_ask = round(self.log_time(), 3)  # as the logs' times are: an answer within the ms is one
         waiting = set()
         for i, p in self.nodes.items():
             if p.poll() is None:
@@ -169,7 +191,7 @@ class Run:
             return None
         return [i, c["held_requests"], c["held_kv_caches"]]
 
-    def wait_for_release(self, wait: float, but: Collection[int] = ()) -> tuple[dict, list[int]]:
+    def wait_for_release(self, wait: float, but: Collection[int] = ()) -> tuple[dict[str, Any], list[int]]:
         """Once the requests are done: asks the nodes still running (none of but) for their counts until none holds
         anything of a request, at most wait of the device's seconds. Returns what is held then: {"after": s waited,
         "nodes": how many were asked, "held": find_unreleased_on() of those that hold something still}, and the nodes
@@ -178,8 +200,13 @@ class Run:
         while True:
             unanswered = self.ask_counts()
             after = self.log_time() - t0
-            looked = [h for h in (self.find_unreleased_on(i) for i, p in self.nodes.items()
-                                  if p.poll() is None and i not in but) if h]
+            looked = [
+                h
+                for h in (
+                    self.find_unreleased_on(i) for i, p in self.nodes.items() if p.poll() is None and i not in but
+                )
+                if h
+            ]
             unreleased = [h for h in looked if any(h[1:])]
             if not unreleased or after >= wait:
                 return {"after": after, "nodes": len(looked), "held": unreleased}, unanswered
@@ -205,11 +232,12 @@ class Run:
         rc = self.nodes[i].returncode
         how = f"killed by signal {-rc}" if rc is not None and rc < 0 else f"exit status {rc}"
         cg = self.launcher.cgroup(i)
-        peak = read_count(cg / "memory.peak") if cg else None
-        if peak is None:
+        if cg is None or (peak := read_count(cg / "memory.peak")) is None:
             return f"  node {i}: {how}"
-        return (f"  node {i}: {how}; its cgroup: oom_kill {keyed(cg / 'memory.events').get('oom_kill', 0)}, at most "
-                f"{peak / MIB:.1f} MiB")
+        return (
+            f"  node {i}: {how}; its cgroup: oom_kill {keyed(cg / 'memory.events').get('oom_kill', 0)}, at most "
+            f"{peak / MIB:.1f} MiB"
+        )
 
     def oom_killed(self) -> list[int]:
         """emulated: the nodes whose cgroup killed a process for memory"""
@@ -226,7 +254,7 @@ def read_count(path: Path) -> int | None:
     """the one number of a cgroup's file; None when it cannot be read"""
     try:
         return int(path.read_text())
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
 
 
@@ -237,7 +265,7 @@ def container_out_of_memory() -> int:
     return keyed(CG / "memory.events.local").get("oom", 0)
 
 
-def problems_of(crashed: list[int], container_oom: int, pending: list[faults.Event]):
+def problems_of(crashed: list[int], container_oom: int, pending: list[faults.Event]) -> Iterator[tuple[str, str]]:
     """What went wrong with the run itself, each its kind and a sentence. A run with one of these did not pass,
     whatever its requests did."""
     if crashed:
@@ -259,24 +287,24 @@ def serve(r: Run, prompts: list[list[int]]) -> tuple[float, list[faults.Event]]:
     r.rec.log(f"  the requesters start at {r.log_time():.3f} s in the logs (the times below are since then)")
     pending = list(o.faults)
     while len(r.requesters) < len(prompts) or any(p.poll() is None for p in r.requesters.values()):
-        now = (time.time() - t0) / o.dilation     # the device's seconds, as the faults' and starts' times
+        now = (time.time() - t0) / o.dilation  # the device's seconds, as the faults' and starts' times
         for k, t in o.start.items():
             if k not in r.requesters and now >= t:
                 r.rec.log(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): request {k + 1} starts")
                 r.start_requester(k, prompts[k])
         due = [f for f in pending if f.t <= now]
-        pending = pending[len(due):]
+        pending = pending[len(due) :]
         for what in dict.fromkeys(f.what for f in due):
-            r.rec.log(faults.describe_events(what, [f.which for f in due if f.what == what], o.cuts, now,
-                                             r.log_time()))
+            r.rec.log(faults.describe_events(what, [f.which for f in due if f.what == what], o.cuts, now, r.log_time()))
         for f in due:
             r.happen(f.what, f.which)
         time.sleep(0.05)
     return (time.time() - t0) / o.dilation, pending
 
 
-def run(r: Run, prompts: list[list[int]], release_s: float, bound: dict[str, float], arguments: str,
-        command: str) -> Seen:
+def run(
+    r: Run, prompts: list[list[int]], release_s: float, bound: dict[str, float], arguments: str, command: str
+) -> Seen:
     """The run: the nodes started, the requesters once every node is ready, the faults when due; every process killed at
     the end however it ends. release_s: how long after the requests' end every node is to have let go of them, the
     device's seconds. bound: how long a recovery may take by the plan's budget. Its first events are what it is, with
@@ -287,10 +315,22 @@ def run(r: Run, prompts: list[list[int]], release_s: float, bound: dict[str, flo
     emulated = r.launcher if isinstance(r.launcher, EmulatedLauncher) else None
     where = f"emulated {o.emulate}" if emulated else "on this host"
     rec.log(f"experiments.run: {o.stages} x {o.P} shards, {o.N} nodes {where}, {len(prompts)} request(s): {r.dir}")
-    r.write_event("run", version=line.VERSION, source="processes", stages=o.stages, shards_per_stage=o.P, nodes=o.N,
-                  shards_per_node=o.shards_per_node, requests=len(prompts), tokens=o.n_gen, prompt=len(prompts[0]),
-                  chunk=o.chunk_len, stops=o.stops, command=arguments)
-    for k in range(len(prompts)):           # what the report checks each request against (cli.py wrote it)
+    r.write_event(
+        "run",
+        version=line.VERSION,
+        source="processes",
+        stages=o.stages,
+        shards_per_stage=o.P,
+        nodes=o.N,
+        shards_per_node=o.shards_per_node,
+        requests=len(prompts),
+        tokens=o.n_gen,
+        prompt=len(prompts[0]),
+        chunk=o.chunk_len,
+        stops=o.stops,
+        command=arguments,
+    )
+    for k in range(len(prompts)):  # what the report checks each request against (cli.py wrote it)
         if (want := r.dir / f"reference{k}.txt").exists():
             r.write_event("expected", requester=o.N + k, ask=1, tokens=[int(x) for x in want.read_text().split()])
     r.write_event("bound", **bound)
@@ -300,9 +340,11 @@ def run(r: Run, prompts: list[list[int]], release_s: float, bound: dict[str, flo
     try:
         rec.log(f"  every node ready after {r.wait_ready():.1f} s")
         readings = NetworkReadings(r, emulated) if emulated else None
-        with (MemoryWatch(r) as mem,
-              HostNoise(rec.noise, emulated.cluster, "requests") if emulated else nullcontext(),
-              readings or nullcontext()):
+        with (
+            MemoryWatch(r) as mem,
+            HostNoise(rec.noise, emulated.cluster, "requests") if emulated else nullcontext(),
+            readings or nullcontext(),
+        ):
             took, pending = serve(r, prompts)
             ended = r.log_time()
         # the nodes' last counts, once they let go of the requests (those that cannot end hold on: --stops)
@@ -316,9 +358,27 @@ def run(r: Run, prompts: list[list[int]], release_s: float, bound: dict[str, flo
         r.write_event("end", at=ended, took=took)
     finally:
         r.stop_all()
-    return Seen(command=command, stages=o.stages, shards_per_stage=o.P, nodes=o.N, prompts=list(o.prompts),
-                emulate=o.emulate, stops=o.stops, cuts=[c.given for c in o.cuts], events=r.events, took=took,
-                pending=[tuple(f) for f in pending], crashed=crashed, oom=oom, unanswered=unanswered,
-                container_oom=out_of_memory, tasks=tasks, left=left, started=sorted(r.started.items()),
-                memory=mem.state(), network=readings.summary() if readings else None, noise=rec.noise,
-                lines=list(rec.lines))
+    return Seen(
+        command=command,
+        stages=o.stages,
+        shards_per_stage=o.P,
+        nodes=o.N,
+        prompts=list(o.prompts),
+        emulate=o.emulate,
+        stops=o.stops,
+        cuts=[c.given for c in o.cuts],
+        events=r.events,
+        took=took,
+        pending=[(f.t, f.what, f.which) for f in pending],
+        crashed=crashed,
+        oom=oom,
+        unanswered=unanswered,
+        container_oom=out_of_memory,
+        tasks=tasks,
+        left=left,
+        started=sorted(r.started.items()),
+        memory=mem.state(),
+        network=readings.summary() if readings else None,
+        noise=rec.noise,
+        lines=list(rec.lines),
+    )

@@ -19,8 +19,8 @@ namespace runtime {
 class Loop {
 public:
 	// An event or a tick that holds the loop's thread for this long is logged: meanwhile the other nodes may take
-	// this one for failed.
-	static constexpr uint64_t slow_event_ns = 300000000;
+	// this one for failed. Chosen by hand, well below the failure timeout (4 s by default).
+	static constexpr uint64_t slow_event_ns = 300'000'000;
 
 	Loop();
 	Loop(const Loop &) = delete;

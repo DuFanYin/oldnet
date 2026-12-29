@@ -109,8 +109,8 @@ struct GraphCache final : KvCacheWatch {
 	// Drops the graphs of the KV caches that are idle longest, until `need` bytes fit beside the others' or none
 	// may go.
 	void make_room(const KvCacheEntry &asker, size_t need);
-	// is_evicted: to make room.
-	void drop(KvCacheEntry &entry, bool is_evicted);
+	size_t drop(KvCacheEntry &entry);  // the KV cache's graphs: returns how many they were
+	void evict(KvCacheEntry &entry);   // drops them to stay within the cap, and counts them so
 	void on_destroyed(KvCache &kv_cache) override;
 };
 

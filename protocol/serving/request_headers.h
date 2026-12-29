@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/find_in.h"
 #include "protocol/base/bytes.h"
 #include "protocol/base/names.h"
 #include "protocol/base/request_steps.h"
@@ -68,7 +69,7 @@ public:
 	// because such a report may still be on its way. Must be called at each reconcile: it notes when a node last
 	// said so.
 	std::optional<RequestId> choose_request(
-		const IsAlive &is_alive, const std::optional<RequestId> &current, uint64_t now, uint64_t wait);
+		const IsAlive &is_alive, const std::optional<RequestId> &current, Time now, Duration wait);
 	// The requests that are here themselves and lack a token.
 	const std::set<RequestId, RequestOrder> &queued() const { return queue_; }
 	// Whether the request itself is here and some token is not written.
@@ -107,7 +108,7 @@ public:
 	// ---- the headers in the storage
 	bool is_in_storage(const ValueName &name) const;  // written or being written
 	// As Logs::start_read and Logs::finish_read.
-	bool start_read(const ValueName &name, bool is_for_step);
+	bool start_read(const ValueName &name, StorageTier tier);
 	bool finish_read(const ValueName &name, bool ok, const std::vector<char> &bytes);
 	uint64_t drop_version() const { return drop_version_; }  // grows by one with each dropped header
 
@@ -119,8 +120,8 @@ public:
 	// Memory budget: one request of n_ctx positions with a token for each, and an entry for each requester.
 	static uint64_t max_memory_bytes(int n_ctx, int requesters)
 	{
-		return (uint64_t)n_ctx * (2 * sizeof(int32_t) + bytes_per_token) +
-			(uint64_t)requesters * bytes_per_requester;
+		return static_cast<uint64_t>(n_ctx) * (2 * sizeof(int32_t) + bytes_per_token) +
+			static_cast<uint64_t>(requesters) * bytes_per_requester;
 	}
 
 private:
@@ -152,9 +153,9 @@ private:
 		int32_t most_tokens_at_node = no_node;
 		int32_t max_reported_tokens = 0;
 		// When choose_request last found that a live node has every token. The first look counts as such a time
-		// (0: not looked at yet). Kept up to date only for the requests before the one that choose_request
-		// returns.
-		uint64_t last_complete_elsewhere_at = 0;
+		// (no_time: not looked at yet). Kept up to date only for the requests before the one that
+		// choose_request returns.
+		Time last_complete_elsewhere_at;
 
 		explicit RequesterEntry(int32_t requester)
 			: request{ requester, 0 },
@@ -177,8 +178,11 @@ private:
 	static_assert(entry_bytes + set_entry_bytes + holder_entry_bytes <= bytes_per_requester);
 
 	// The requester's entry, if this is its latest request (nullptr: it is not).
-	const RequesterEntry *find_latest(const RequestId &request) const;
-	RequesterEntry *find_latest(const RequestId &request);
+	template <class Self> auto *find_latest(this Self &self, const RequestId &request)
+	{
+		auto *entry = common::find_in(self.entries_, request.requester);
+		return entry && entry->request == request ? entry : nullptr;
+	}
 	// The node has heard of the request. If its number is the highest of its requester, the earlier requests have
 	// ended, and their header and logs are dropped.
 	void switch_to_latest_number(const RequestId &request);
@@ -196,7 +200,8 @@ private:
 	const int n_ctx_;
 	std::map<int32_t, RequesterEntry> entries_;  // by requester
 	// whose latest request itself is here: whether every token of it is written
-	std::map<int32_t, bool> requesters_with_request_;
+	enum class TokensWritten : uint8_t { some_missing, all };
+	std::map<int32_t, TokensWritten> requesters_with_request_;
 	std::set<RequestId, RequestOrder> queue_;
 	std::optional<LoadedRequest> loaded_;
 	std::vector<ValueName> &arrived_values_;

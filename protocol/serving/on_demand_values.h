@@ -20,7 +20,7 @@ namespace protocol {
 // A value that was asked for. The job ends when the partial sum is produced or can no longer be produced, when the
 // tokens of the table rows are here, or when no node has asked for a timeout.
 struct OnDemandJob {
-	uint64_t last_asked_at = 0;
+	Time last_asked_at;
 	int32_t last_asker = no_node;  // the missing inputs are asked of it
 };
 
@@ -53,7 +53,7 @@ public:
 	// timeout. Otherwise it becomes a job, or the job's timeout starts again, and `asker` is the job's asker: an
 	// earlier one may no longer want the value. Does nothing if the run neither produces the value nor lacks a
 	// token of it.
-	void record_ask(const ValueName &name, int32_t asker, uint64_t now);
+	void record_ask(const ValueName &name, int32_t asker, Time now);
 	// Has the compute side produce a partial sum for the head whose input is here, one at a time. Removes the jobs
 	// of those that the run can no longer produce.
 	void start_ready_jobs();
@@ -65,10 +65,10 @@ public:
 	// The compute side has produced a step's partial sum for the head. The job ends, and the value is kept while
 	// nodes ask for it, counted from now. Returns its name, for RequestRun::put_on_demand_value. It is of the shard
 	// whose weights are loaded, even if the node has moved to another one since. Requires loaded weights.
-	ValueName finish_head(int32_t step, uint64_t now);
+	ValueName finish_head(int32_t step, Time now);
 	// Removes the jobs that no node has asked for within the timeout. Returns the names, sorted, of the produced
 	// values of which the same is true: the caller drops them (RequestRun::drop_on_demand_values).
-	std::vector<ValueName> take_expired(uint64_t now, uint64_t timeout, const Verifier &verify);
+	std::vector<ValueName> take_expired(Time now, Duration timeout, const Verifier &verify);
 
 	// Memory budget: for each step a partial sum of the head, and for each stage with tables a job of the step's
 	// rows. One node of each shard of a stage asks this node (Placement::counterpart), for its next
@@ -86,17 +86,17 @@ private:
 	// The run's request is here, the step is one of its steps, and the storage holds the tables of these rows.
 	bool stores_tables_of(const ValueName &rows) const;
 	void start_head(const ValueName &partial_sum);
-	void drop_expired_jobs(uint64_t now, uint64_t timeout, const Verifier &verify);
-	std::vector<ValueName> take_expired_values(uint64_t now, uint64_t timeout, const Verifier &verify);
+	void drop_expired_jobs(Time now, Duration timeout, const Verifier &verify);
+	std::vector<ValueName> take_expired_values(Time now, Duration timeout, const Verifier &verify);
 
 	const RequestRun &run_;
 	const HostedShard &hosted_shard_;
 	ComputeSide &compute_;
 	std::map<ValueName, OnDemandJob> jobs_;
 	uint64_t version_ = 0;
-	EarliestExpiry asked_since_;              // the earliest last ask among the jobs
-	std::map<ValueName, uint64_t> produced_;  // the produced values that are kept, with their last ask
-	EarliestExpiry produced_since_;           // the earliest of those asks
+	EarliestExpiry asked_since_;          // the earliest last ask among the jobs
+	std::map<ValueName, Time> produced_;  // the produced values that are kept, with their last ask
+	EarliestExpiry produced_since_;       // the earliest of those asks
 	OnDemandHead head_in_progress_;
 };
 

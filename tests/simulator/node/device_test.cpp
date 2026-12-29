@@ -2,10 +2,13 @@
 #include <memory>
 #include <vector>
 
+#include "common/numbers.h"
 #include "protocol/base/names.h"
 #include "protocol/transport/datagram.h"
 #include "simulator/run/build.h"
 #include "tests/check.h"
+#include "tests/simulator/harness.h"
+#include "tests/simulator/times.h"
 
 using namespace protocol;
 using namespace simulator;
@@ -38,9 +41,9 @@ TEST(device_charges_a_datagram_by_its_content)
 	const std::vector<char> value = piece(stage_output_name(RequestId{ 77, 1 }, 0, 3));
 	const std::vector<char> weights = piece(weights_name(1, 0));
 	const std::vector<char> tables = piece(tables_name(0, 0));
-	sim->run_until(s_to_ns(2));
+	sim->run_until(at_s(2));
 	const auto charge_of = [&](auto &&work) {
-		sim->run_until(s_to_ns(60), [&] { return node.device.is_core_free(); });
+		sim->run_until(at_s(60), [&] { return node.device.is_core_free(); });
 		const uint64_t before = node.device.core_charged_ns;
 		work();
 		return node.device.core_charged_ns - before;
@@ -58,7 +61,7 @@ TEST(device_charges_a_datagram_by_its_content)
 	CHECK_EQ(send_charge(message), 70);
 	CHECK_EQ(send_charge(value), 70 + 200);
 	CHECK_EQ(send_charge(weights), 70 + 200);
-	CHECK_EQ(devices_of(options).nominal().core.message_in_ns(), 1000 + 500000);
+	CHECK_EQ(RunFacts(options).devices.nominal().core.message_in_ns(), 1000 + 500000);
 }
 
 // With one shard a stage a step waits for nothing once it has begun, and the core has no other work here.
@@ -75,14 +78,14 @@ TEST(device_ends_a_step_later_by_the_work_charged_during_it)
 		options.device.core = {};
 		const auto sim = build(options, 1);
 		SimulatedNode &node = sim->nodes[0];
-		sim->run_until(s_to_ns(60), [&] { return node.compute.is_busy && node.compute.running_step == 4; });
+		sim->run_until(at_s(60), [&] { return node.compute.is_busy && node.compute.running_step == 4; });
 		CHECK(node.compute.is_busy);
-		sim->run_until(sim->env.queue.now + ms_to_ns(5));
+		sim->run_until(sim->env.queue.now + milliseconds(5));
 		node.device.charge_core(work_ns);
 		const uint64_t steps = node.compute.counts.step_count();
-		sim->run_until(s_to_ns(60), [&] { return node.compute.counts.step_count() > steps; });
+		sim->run_until(at_s(60), [&] { return node.compute.counts.step_count() > steps; });
 		CHECK_EQ(node.compute.counts.step_count(), steps + 1);
 		return sim->env.queue.now;
 	};
-	CHECK_EQ(step_end_with(ms_to_ns(50)), step_end_with(0) + ms_to_ns(50));
+	CHECK_EQ(step_end_with(common::ms_to_ns(50)), step_end_with(0) + milliseconds(50));
 }

@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <variant>
@@ -50,7 +51,7 @@ public:
 
 	void compute_step(protocol::StepJob &&job) override;
 	void compute_head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
-	void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce,
+	void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce,
 		protocol::AllreduceInput &&input) override;
 	void drop_kv_cache(uint32_t run_number) override;
 	void end_run(uint32_t run_number) override;
@@ -130,8 +131,8 @@ private:
 	std::optional<model::StepInput> take_input(const Step &step);
 	std::optional<int32_t> choose_token(Step &step, const std::vector<float> &head_input);
 	std::optional<std::vector<char>> wait_for_sum(
-		Step &step, uint32_t allreduce, std::vector<char> &&partial_sum, size_t added_bytes);
-	std::vector<char> add_partial_sums(const Step &step, uint32_t allreduce, size_t added_bytes,
+		Step &step, uint8_t allreduce, std::vector<char> &&partial_sum, size_t added_bytes);
+	std::vector<char> add_partial_sums(const Step &step, uint8_t allreduce, size_t added_bytes,
 		const std::vector<std::vector<char>> &partial_sums);
 	void lose_kv_cache(const Step &step);
 	void make_kv_cache(ShardSlot::ShardOnCpu &shard);  // an empty one of the shard's model, if there is none
@@ -145,7 +146,7 @@ private:
 	void compute_heads();
 
 	// ---- whoever holds the CPU
-	std::vector<char> best_of_head(const ShardSlot::ShardOnCpu &shard, const float *input, size_t floats,
+	std::vector<char> best_of_head(const ShardSlot::ShardOnCpu &shard, std::span<const float> input,
 		const protocol::RequestId &request, int32_t step);
 	void record_graphs(const ShardSlot::ShardOnCpu &shard);
 

@@ -23,9 +23,9 @@ GroupConfig make_group_config(const Layout &layout)
 {
 	GroupConfig group_config;
 	group_config.model = ModelShape(layout.G);
-	for (int stage = 0; stage < layout.G; stage++) {
-		group_config.model.stages[(size_t)stage].weights_bytes = group_config.range_bytes;
-		group_config.model.stages[(size_t)stage].tables_bytes =
+	for (int32_t stage = 0; stage < layout.G; stage++) {
+		group_config.model.stages[stage].weights_bytes = group_config.range_bytes;
+		group_config.model.stages[stage].tables_bytes =
 			layout.reads_tables(stage) ? group_config.range_bytes : 0;
 	}
 	return group_config;
@@ -37,7 +37,7 @@ struct Hosting {
 	Storage storage;
 	StoredObjects stored_objects{ env, storage };
 	HostedShard hosted_shard{ env, stored_objects };
-	Hosting(int node, const Layout &layout, const GroupConfig &group_config)
+	Hosting(int32_t node, const Layout &layout, const GroupConfig &group_config)
 		: env(node, layout, group_config, Timing{}, 0)
 	{
 	}

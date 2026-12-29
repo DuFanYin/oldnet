@@ -1,5 +1,7 @@
 #include "simulator/model/reference.h"
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "protocol/base/names.h"
 #include "simulator/model/fake_model.h"
 #include "simulator/model/fake_values.h"
@@ -12,10 +14,10 @@ namespace {
 
 // What a step takes from the sum at one of its all-reduces (digest_of_sum), worked out from the KV caches without
 // producing the bytes of the partial sums.
-uint64_t digest_from_partial_sums(const Layout &layout, int stage, const std::vector<uint64_t> &kv_caches,
+uint64_t digest_from_partial_sums(const Layout &layout, int stage, const IndexedVector<uint64_t> &kv_caches,
 	uint64_t running_hash, int allreduce, const AllreduceBytes &bytes_per_token, int token_count)
 {
-	const size_t own = bytes_per_token.own * token_count, added = bytes_per_token.added * token_count;
+	const auto [own, added] = bytes_per_token.of_tokens(token_count);
 	std::vector<uint64_t> partial_sums;  // by rank
 	for (int rank = 0; rank < layout.P; rank++)
 		partial_sums.push_back(partial_sum_hash(kv_caches[layout.shard(stage, rank)], running_hash, allreduce));
@@ -51,8 +53,8 @@ Reference compute_reference(const ModelOnLayout &model, uint32_t request, const 
 	const Layout &layout = model.layout;
 	Reference reference;
 	reference.n_gen = n_gen;
-	reference.steps = RequestSteps((int)prompt.size(), model.settings.chunk_len, n_gen);
-	std::vector<uint64_t> kv_caches(layout.S);  // by shard
+	reference.steps = RequestSteps(common::narrow<int>(prompt.size()), model.settings.chunk_len, n_gen);
+	IndexedVector<uint64_t> kv_caches(layout.S);  // by shard
 	for (int shard = 0; shard < layout.S; shard++)
 		kv_caches[shard] = empty_kv_cache_hash(shard, request);
 	for (int32_t step = 0; step <= reference.last_step(); step++) {
@@ -66,7 +68,7 @@ Reference compute_reference(const ModelOnLayout &model, uint32_t request, const 
 		uint64_t hidden_digest = 0;  // of the output of the stage before
 		uint64_t handoff_sum = 0;    // what the step takes from the handoff of the stage before
 		for (int stage = 0; stage < layout.G; stage++) {
-			const ModelShape::StageShape &stage_shape = model.shape.stages[(size_t)stage];
+			const ModelShape::StageShape &stage_shape = model.shape.stages[stage];
 			uint64_t running_hash = step_input_hash(position, tokens, hidden_digest);
 			if (layout.P < 2)
 				running_hash = mix64(running_hash, kv_caches[layout.shard(stage, 0)]);
@@ -75,7 +77,7 @@ Reference compute_reference(const ModelOnLayout &model, uint32_t request, const 
 			for (int allreduce = 0; allreduce < model.stage_allreduce_count(stage); allreduce++)
 				running_hash = mix64(running_hash,
 					digest_from_partial_sums(layout, stage, kv_caches, running_hash, allreduce,
-						stage_shape.allreduces[(size_t)allreduce], token_count));
+						stage_shape.allreduces[allreduce], token_count));
 			if (model.has_handoff(stage))
 				handoff_sum = digest_from_partial_sums(layout, stage, kv_caches, running_hash,
 					handoff_allreduce, stage_shape.handoff, token_count);
@@ -89,8 +91,8 @@ Reference compute_reference(const ModelOnLayout &model, uint32_t request, const 
 				uint64_t &kv_cache = kv_caches[layout.shard(stage, rank)];
 				kv_cache = next_kv_cache_hash(kv_cache, running_hash);
 			}
-			hidden_digest = digest_of_value(
-				hidden_state_hash(running_hash), model.output_bytes_per_token() * token_count);
+			hidden_digest =
+				digest_of_value(hidden_state_hash(running_hash), model.output_bytes(token_count));
 		}
 		reference.kv_cache_hashes.push_back(kv_caches);
 	}

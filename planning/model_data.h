@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "protocol/base/settings.h"
 
 namespace planning {
@@ -42,16 +43,19 @@ struct LayerGraphs {
 // The graphs of a step of one shape that completes a given number of QSA blocks: by layer, and the last graph, without
 // the output head's input [0] and with it [1]. Only the last stage has the latter.
 struct StepGraphs {
-	std::vector<LayerGraphs> layer;
+	common::IndexedVector<LayerGraphs> layer;
 	GraphTotals last[2];
 	bool operator==(const StepGraphs &) const = default;
 };
 
+// The two kinds of a request's steps. A chunk of the prompt but the last skips the output head.
+enum StepKind : uint8_t { prompt_chunk, decode_step, step_kind_count };
+
 // The graphs of a node, for one group of ranks with equal shares.
 struct GraphTable {
-	// [kind][shape][QSA blocks]. kind: 0 a prompt's chunk, 1 a decode step. Then the shapes that steps of this kind
-	// have at the longest context, and for each shape the numbers of QSA blocks a step completes, ascending.
-	std::vector<std::vector<StepGraphs>> split[2];
+	// By kind of step: the shapes that steps of this kind have at the longest context, and for each shape the
+	// numbers of QSA blocks a step completes, ascending.
+	std::vector<std::vector<StepGraphs>> split[step_kind_count];
 	uint64_t carry = 0;  // the buffer that carries values between the graphs of a step that keeps none
 	bool operator==(const GraphTable &) const = default;
 };
@@ -63,7 +67,7 @@ struct ModelData {
 		// Bytes of them that a token reads: all but the routed experts, and the node's average share of a
 		// token's experts.
 		uint64_t read = 0;
-		uint64_t kv_cache = 0;   // one request's, for n_ctx positions
+		uint64_t kv_cache = 0;  // one request's, for n_ctx positions
 		// What a snapshot has of it: at any position, and more for each position (model::saved_bytes).
 		uint64_t kv_saved = 0, kv_saved_position = 0;
 		bool attention = false;  // not recurrent: its graphs vary with how much of the KV cache they read
@@ -94,15 +98,15 @@ struct ModelData {
 	// The table rows of a step, in bytes a token.
 	uint64_t rows_embd = 0, rows_ple = 0;          // as floats
 	uint64_t rows_raw_embd = 0, rows_raw_ple = 0;  // as read (one buffer for both tables)
-	// Their ids (kept with the next chunk's rows, which are read ahead.
+	// Their ids, kept with the next chunk's rows, which are read ahead.
 	uint64_t rows_ids_embd = 0, rows_ids_ple = 0;
-	std::vector<Item> layer;
+	common::IndexedVector<Item> layer;
 	Item head_rows;  // a node's rows of the output head, on every stage
 	Item head_mix;   // the output head's mix, on the last stage
 	std::vector<int64_t> ple_layers;
 	// The bytes of the tables, in the storage of the nodes with layer 0 and with the PLE layer.
 	uint64_t embd_table = 0, ple_table = 0;
-	int n_layer() const { return (int)layer.size(); }
+	int n_layer() const { return layer.size(); }
 	bool operator==(const ModelData &) const = default;
 };
 
@@ -135,7 +139,7 @@ std::string model_data_text(const ModelData &data);
 // Reads such a text. Every item must be there once, after the lines that say how many there are. A line that is
 // anything else, or one that is missing, throws std::invalid_argument, which quotes the line. name: what the message
 // calls the text.
-ModelData model_data_of(const std::string &text, const std::string &name = "a model's data");
-ModelData read_model_data(const std::string &path);
+[[nodiscard]] ModelData model_data_of(const std::string &text, const std::string &name = "a model's data");
+[[nodiscard]] ModelData read_model_data(const std::string &path);
 
 }  // namespace planning

@@ -53,14 +53,14 @@ struct ShardPeers {
 	// copy.
 	bool should_pull_first_copy() const { return !has_other_copy_on_shard && lowest_alive_below_self == no_node; }
 };
-ShardPeers find_shard_peers(const Env &env, const Membership &membership, int32_t shard, uint64_t since, uint64_t now);
+ShardPeers find_shard_peers(const Env &env, const Membership &membership, int32_t shard, Time since, Time now);
 // The vacant shard this node is matched to (no_shard: none).
-int32_t find_matched_shard(const Env &env, const Membership &membership, uint64_t now);
+int32_t find_matched_shard(const Env &env, const Membership &membership, Time now);
 // The vacant shard a node is matched to (no_shard: none), and the node's last stamp when that match began. Only a word
 // that echoes a later stamp lets the node leave. A match to another shard begins anew.
 struct VacancyMatch {
 	int32_t matched_shard = no_shard;
-	uint64_t matched_at_stamp = 0;
+	Time matched_at_stamp;
 };
 // Whether a node leaves its shard now for a vacant one: it is matched to one, and a lower node has said since the match
 // that it is on the shard. Without that word it stays, and asks the lowest node for it.
@@ -72,6 +72,6 @@ struct MoveDecision {
 };
 // shard: the one the node is on (no_shard: none).
 MoveDecision decide_move(
-	const Env &env, const Membership &membership, int32_t shard, const VacancyMatch &last_match, uint64_t now);
+	const Env &env, const Membership &membership, int32_t shard, const VacancyMatch &last_match, Time now);
 
 }  // namespace protocol

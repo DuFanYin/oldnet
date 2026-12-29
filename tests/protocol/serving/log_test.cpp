@@ -28,13 +28,12 @@ struct Storage : tests::NullStorage {
 	std::vector<std::pair<LogId, ValueName>> put, read;
 	std::vector<LogId> dropped;
 	std::vector<StorageTier> put_tiers;  // of each value put
-	void append_log(const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>>,
-		StorageTier tier) override
+	void append_log(const LogId &id, const ValueName &name, SharedBytes, StorageTier tier) override
 	{
 		put.emplace_back(id, name);
 		put_tiers.push_back(tier);
 	}
-	void read_log(const LogId &id, const ValueName &name, bool) override { read.emplace_back(id, name); }
+	void read_log(const LogId &id, const ValueName &name, StorageTier) override { read.emplace_back(id, name); }
 	void drop_log(const LogId &id) override { dropped.push_back(id); }
 };
 
@@ -57,7 +56,7 @@ uint64_t putting_bytes(const Logs &logs)
 	return total;
 }
 
-std::shared_ptr<const std::vector<char>> bytes(char fill) { return std::make_shared<const std::vector<char>>(4, fill); }
+SharedBytes bytes(char fill) { return std::make_shared<const std::vector<char>>(4, fill); }
 
 // Three stages of three shards. Besides the handoff and the head's all-reduce, a step waits at two all-reduces on stage
 // 0, at one on stage 1 and at none on stage 2.
@@ -66,10 +65,10 @@ GroupConfig make_group_config(const Layout &layout)
 	GroupConfig group_config;
 	group_config.model = ModelShape(layout.G);
 	const int allreduce_counts[] = { 2, 1, 0 };
-	for (int stage = 0; stage < layout.G; stage++) {
-		group_config.model.stages[(size_t)stage].allreduces.resize((size_t)allreduce_counts[stage]);
-		group_config.model.stages[(size_t)stage].weights_bytes = group_config.range_bytes;
-		group_config.model.stages[(size_t)stage].tables_bytes =
+	for (int32_t stage = 0; stage < layout.G; stage++) {
+		group_config.model.stages[stage].allreduces.resize(static_cast<size_t>(allreduce_counts[stage]));
+		group_config.model.stages[stage].weights_bytes = group_config.range_bytes;
+		group_config.model.stages[stage].tables_bytes =
 			layout.reads_tables(stage) ? group_config.range_bytes : 0;
 	}
 	return group_config;
@@ -135,7 +134,7 @@ TEST(log_records_every_value_that_is_logged_says_it_does)
 				used_names.insert(inputs_outputs.outputs.begin(), inputs_outputs.outputs.end());
 				logged[shard] = logged_values(layout, shard, inputs_outputs);
 			}
-			CHECK(used_names.size() > (size_t)layout.S);
+			CHECK(used_names.size() > static_cast<size_t>(layout.S));
 			for (int32_t shard = 0; shard < layout.S; shard++)
 				for (const ValueName &name : used_names)
 					if (name.kind != ValueKind::table_rows && is_logged(layout, shard, name))
@@ -350,22 +349,22 @@ TEST(logs_are_restored_found_read_and_dropped_by_request)
 	logs.find(LogId{ r1, 1 })->record_written(stage_output_name(r1, 0, 1));
 	CHECK(putting_bytes(logs) == 4 && logs.find_log_with(stage_output_name(r1, 0, 1)) == logs.find(LogId{ r1, 1 }));
 	// one read at a time; another one after the storage has answered; none for a value that no log holds
-	CHECK(logs.start_read(stage_output_name(r1, 0, 0), false, storage) &&
-		logs.start_read(stage_output_name(r1, 0, 0), true, storage) &&
+	CHECK(logs.start_read(stage_output_name(r1, 0, 0), StorageTier::others, storage) &&
+		logs.start_read(stage_output_name(r1, 0, 0), StorageTier::step, storage) &&
 		logs.is_reading(stage_output_name(r1, 0, 0)));
-	CHECK(!logs.start_read(stage_output_name(r1, 0, 2), false, storage) &&
+	CHECK(!logs.start_read(stage_output_name(r1, 0, 2), StorageTier::others, storage) &&
 		!logs.is_reading(stage_output_name(r1, 0, 2)));
 	CHECK(storage.read ==
 		(std::vector<std::pair<LogId, ValueName>>{ { LogId{ r1, 0 }, stage_output_name(r1, 0, 0) } }));
 	CHECK(logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), true));
 	CHECK(!logs.is_reading(stage_output_name(r1, 0, 0)) &&
-		logs.start_read(stage_output_name(r1, 0, 0), false, storage) && storage.read.size() == 2 &&
-		logs.drop_version() == 0);
+		logs.start_read(stage_output_name(r1, 0, 0), StorageTier::others, storage) &&
+		storage.read.size() == 2 && logs.drop_version() == 0);
 	// the read failed and the log holds the value: finish_read says so, and the log is as it was
 	CHECK(!logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), false));
 	CHECK(!logs.is_reading(stage_output_name(r1, 0, 0)) && logs.find_log_with(stage_output_name(r1, 0, 0)) &&
 		logs.drop_version() == 0);
-	CHECK(logs.start_read(stage_output_name(r1, 0, 0), false, storage) && storage.read.size() == 3);
+	CHECK(logs.start_read(stage_output_name(r1, 0, 0), StorageTier::others, storage) && storage.read.size() == 3);
 	logs.drop_logs_through(r1, storage);
 	CHECK(logs.all().size() == 1 && logs.find(LogId{ r2, 1 }) &&
 		storage.dropped == (std::vector<LogId>{ LogId{ r1, 0 }, LogId{ r1, 1 }, LogId{ r1, 2 } }) &&
@@ -382,7 +381,7 @@ TEST(logs_have_a_value_once_and_it_counts_at_both_stages_that_log_it)
 	Logs logs;
 	const LogId first{ r1, 0 }, second{ r1, 1 };
 	const auto output = [](int32_t step) { return stage_output_name(r1, 0, step); };
-	const auto sum = [](int stage, int32_t step) { return sum_name(r1, stage, 0, step); };
+	const auto sum = [](int32_t stage, int32_t step) { return sum_name(r1, stage, 0, step); };
 	const auto shared_through = [&](const LogId &log) {
 		const auto names = [&](int32_t step) -> LoggedNamesByStep::Names {
 			if (step >= 4)
@@ -469,7 +468,7 @@ TEST(logs_give_the_former_shards_a_node_is_asked_for)
 TEST(log_keeps_a_pulled_partial_sum_beside_the_values_of_its_steps)
 {
 	const Layout layout = make_block_layout(3, 2, 12, 2);
-	CHECK(layout.assigned_shards_by_node[0] == (std::set<int>{ 0, 1 }));
+	CHECK(layout.assigned_shards_by_node[0] == (std::set<int32_t>{ 0, 1 }));
 	Storage storage;
 	Logs logs;
 	const ValueName pulled = partial_sum_name(r1, 1, handoff_allreduce, 0);
@@ -492,7 +491,8 @@ TEST(log_keeps_a_pulled_partial_sum_beside_the_values_of_its_steps)
 	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs) == std::vector<int32_t>{ other });
 	CHECK(logs.count_unwritten_steps() == 1 && logs.count_unwritten_pulled_values() == 0);
 	// those pulled that wait to be written are counted over the logs
-	logs.put(LogId{ r1, 0 }, partial_sum_name(r1, 1, handoff_allreduce, 1), bytes('c'), storage, StorageTier::write);
+	logs.put(
+		LogId{ r1, 0 }, partial_sum_name(r1, 1, handoff_allreduce, 1), bytes('c'), storage, StorageTier::write);
 	logs.put(LogId{ r1, 1 }, partial_sum_name(r1, other, handoff_allreduce, 1), bytes('d'), storage,
 		StorageTier::write);
 	CHECK(logs.count_unwritten_steps() == 1 && logs.count_unwritten_pulled_values() == 2);

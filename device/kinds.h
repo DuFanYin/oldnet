@@ -32,9 +32,10 @@ struct KindOption {
 	std::vector<std::pair<const DeviceOption *, double>> options;  // what it has other than the nominal device
 };
 
+// Whether a run's --kind may have the option "slow".
+enum class SlowOption { refused, allowed };
 // The kinds that these --kind options give a run of N nodes. Each has a name of its own, and no node is of two.
-// may_be_slow: the option "slow" is allowed. Throws a std::invalid_argument that says what is wrong, after the --kind
-// as it was given.
-[[nodiscard]] std::vector<KindOption> parse_kinds(const std::vector<std::string> &given, int N, bool may_be_slow);
+// Throws a std::invalid_argument that says what is wrong, after the --kind as it was given.
+[[nodiscard]] std::vector<KindOption> parse_kinds(const std::vector<std::string> &given, int N, SlowOption slow);
 
 }  // namespace device

@@ -12,6 +12,7 @@
 #include "tests/check.h"
 #include "tests/protocol/exchange/fetcher_fixture.h"
 #include "tests/protocol/serving/lane_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 using fetcher_fixture::OneFetcher;
@@ -32,7 +33,7 @@ struct SnapshotNode : SnapshotLane {
 	std::vector<ValueName> names_to_fetch()
 	{
 		std::vector<ValueName> names;
-		for (const MissingValue &missing_value : snapshots.values_to_fetch(logs, {}, holders, 0)) {
+		for (const MissingValue &missing_value : snapshots.values_to_fetch(logs, {}, holders, at(0))) {
 			CHECK(missing_value.priority == Priority::extra_copy && needs_slot(missing_value));
 			CHECK_EQ(missing_value.is_for_log, missing_value.name.kind == ValueKind::partial_sum);
 			names.push_back(missing_value.name);
@@ -56,7 +57,7 @@ struct SnapshotPuller : OneFetcher {
 	{
 		const ValueName snapshot = snapshot_name(request, shard, 3, 0);
 		snapshots.set_pull(stored_objects, snapshot, snapshot_bytes);
-		make_asks(shard_peers, snapshots.values_to_fetch(logs, shard_peers, fetcher.holders(), now));
+		make_asks(shard_peers, snapshots.values_to_fetch(logs, shard_peers, fetcher.holders(), at(now)));
 		const FetchTable &table = *std::as_const(fetcher).find_table(LocalPlace::stored_objects);
 		return table.missing_value(*table.find(snapshot)).priority;
 	}
@@ -297,9 +298,9 @@ TEST(snapshots_one_is_pulled_by_the_partial_sums_up_to_it_and_then_its_ranges)
 	// Those pulled that wait to be written take the room, in whichever log they are: here in the log of another
 	// request, where a snapshot whose pull was given up left them.
 	const LogId other_log{ RequestId{ 6, 1 }, 0 };
-	const int max_names = (int)Snapshots::max_fetched_names(node.env.config);
+	const int max_names = static_cast<int>(Snapshots::max_fetched_names(node.env.config));
 	for (int32_t step = 0; step < max_names; step++) {
-		CHECK_EQ(node.names_to_fetch().size(), (size_t)std::min(2, max_names - step));
+		CHECK_EQ(node.names_to_fetch().size(), static_cast<size_t>(std::min(2, max_names - step)));
 		node.logs.put(other_log, partial_sum_name(other_log.request, 1, handoff_allreduce, step), node.bytes,
 			node.storage, StorageTier::write);
 	}

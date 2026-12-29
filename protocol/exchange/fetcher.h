@@ -102,11 +102,11 @@ public:
 	// node's shard. more_for_storage: what it pulls into its storage behind the weights and tables, in this order;
 	// one that only adds a copy is not begun while the run fetches in the background or weights are to be fetched.
 	OutgoingAsks make_asks(const ChangeList &changes, const ShardPeers &shard_peers,
-		std::vector<MissingValue> &&more_for_storage, uint64_t now);
+		std::vector<MissingValue> &&more_for_storage, Time now);
 	// A piece arrived from this node in this incarnation. It goes to every local place that accepts the name and is
 	// fetching it. is_used: at least one of them took it. needs_reconcile: the node must reconcile, because the
 	// value is complete, more of it is due at once, or a loss deadline has passed.
-	PieceResult take_piece(const Piece &piece, int32_t sender, const Incarnation &incarnation, uint64_t now);
+	PieceResult take_piece(const Piece &piece, int32_t sender, const Incarnation &incarnation, Time now);
 	// The endpoint, a node or a requester, said how much of a request it has. What the headers lack of it can be
 	// asked from there.
 	void record_report(int32_t endpoint, const RequestReport &report)
@@ -118,9 +118,21 @@ public:
 	const Holders &holders() const { return holders_; }
 	// Whether this value is being fetched with a provider slot (needs_slot).
 	bool is_fetched_with_slot(const ValueName &name) const;
-	const FetchTable *find_table(LocalPlace local_place) const;  // nullptr: there is no run
-	const ProviderSlots &slots() const { return slots_; }        // for tests: no message says how many are taken
-	FetchTable::DuplicateCounts duplicate_counts() const;        // over all local places and all runs so far
+	// nullptr: there is no run
+	template <class Self> auto *find_table(this Self &self, LocalPlace local_place)
+	{
+		switch (local_place) {
+		case LocalPlace::stored_objects:
+			return &self.stored_objects_table_;
+		case LocalPlace::logs:
+			return &self.headers_table_;
+		case LocalPlace::run:
+			return self.run_fetch_ ? &self.run_fetch_->table : nullptr;
+		}
+		std::unreachable();
+	}
+	const ProviderSlots &slots() const { return slots_; }  // for tests: no message says how many are taken
+	FetchTable::DuplicateCounts duplicate_counts() const;  // over all local places and all runs so far
 	// The bytes of the values arriving in pieces, over all local places.
 	uint64_t memory_bytes() const;
 	// How many values are being fetched over all local places, and the most there can be (missing_values.h).
@@ -137,7 +149,7 @@ public:
 	static uint64_t max_memory_bytes(
 		const Layout &layout, const GroupConfig &group_config, int tokens, uint64_t more_for_storage_names);
 	// As text: what this local place is fetching, and from whom (empty: nothing).
-	std::string describe_waiting(LocalPlace local_place, uint64_t now) const;
+	std::string describe_waiting(LocalPlace local_place, Time now) const;
 
 private:
 	// What is fetched for the lane's run. key: what `inputs` was last laid out from.
@@ -151,18 +163,14 @@ private:
 		CacheKey<MissingValuesKey> key;
 	};
 
-	FetchTable *find_table(LocalPlace local_place)
-	{
-		return const_cast<FetchTable *>(std::as_const(*this).find_table(local_place));
-	}
 	// Updates the run's FetchTable. weights_slot_count: WeightsToFetch::slot_count.
-	void update_run_missing(const ChangeList &changes, int weights_slot_count, uint64_t now);
+	void update_run_missing(const ChangeList &changes, int weights_slot_count, Time now);
 	// Shortens the suspension of the fetches that these stored values make due sooner (FetchHook::on_value_put).
-	void limit_suspensions_for(const std::vector<ValueName> &run_value_puts, uint64_t now);
+	void limit_suspensions_for(const std::vector<ValueName> &run_value_puts, Time now);
 
 	// Asks for every value of this local place that is due. changed_nodes: ChangeList::changed_nodes.
 	void ask_due_values(
-		OutgoingAsks &out, LocalPlace local_place, const std::vector<int32_t> &changed_nodes, uint64_t now);
+		OutgoingAsks &out, LocalPlace local_place, const std::vector<int32_t> &changed_nodes, Time now);
 	// One attempt to fetch a value that is due, and where the asks it makes go.
 	struct Attempt {
 		OutgoingAsks &out;
@@ -170,7 +178,7 @@ private:
 		FetchTable &fetch_table;  // of this local place
 		FetchState &fetch;
 		const MissingValue &missing_value;
-		uint64_t now;
+		Time now;
 	};
 	// Makes the attempt. A holder is asked every time. A producer that keeps the ask is asked again only if the
 	// hook says so or there is something new to tell it.
@@ -185,8 +193,7 @@ private:
 	void send_asks(const Attempt &attempt, const FetchTarget &target, const FetchState::LostPieces &lost,
 		bool says_something_new);
 	// Asks each of these nodes but excluded_node whether it is there, if that is due (Holders::should_probe).
-	void probe_nodes(
-		OutgoingAsks &out, const std::vector<int32_t> &nodes, int32_t excluded_node, uint64_t now) const;
+	void probe_nodes(OutgoingAsks &out, const std::vector<int32_t> &nodes, int32_t excluded_node, Time now) const;
 	// The node to ask: a holder (choose_provider), which a value that is due soon does not take; else the
 	// producer the hook chooses, unless the value needs a
 	// slot; else, for an input of the head's partial sum, the node that asked for that partial sum, while it can be
@@ -202,8 +209,8 @@ private:
 	void ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, uint32_t window_length);
 
 	// For one local place that accepts the name.
-	PieceResult take_piece_for(LocalPlace local_place, const Piece &piece, int32_t sender,
-		const Incarnation &incarnation, uint64_t now);
+	PieceResult take_piece_for(
+		LocalPlace local_place, const Piece &piece, int32_t sender, const Incarnation &incarnation, Time now);
 	// Gives a complete value to its local place.
 	void put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes);
 

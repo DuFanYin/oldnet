@@ -14,7 +14,7 @@ namespace runtime {
 struct DeviceCache {
 	size_t max_bytes = 0;
 	// Puts the range in the cache, as the most recently used. Returns how many of its bytes were not there.
-	uint64_t touch(uintptr_t begin, uintptr_t end);
+	[[nodiscard]] uint64_t touch(uintptr_t begin, uintptr_t end);
 	void fill(uint64_t bytes);  // so many bytes of something else go through the cache
 	void clear();
 
@@ -37,7 +37,8 @@ struct Roofline {
 };
 inline Roofline roofline(uint64_t compute_ns, uint64_t single_op_ns, uint64_t cold_bytes, double memory_gbs)
 {
-	const uint64_t memory_ns = memory_gbs > 0 ? (uint64_t)((double)cold_bytes / memory_gbs) : 0;
+	const uint64_t memory_ns =
+		memory_gbs > 0 ? static_cast<uint64_t>(static_cast<double>(cold_bytes) / memory_gbs) : 0;
 	return { .total_ns = single_op_ns + std::max(compute_ns, memory_ns), .memory_ns = memory_ns };
 }
 

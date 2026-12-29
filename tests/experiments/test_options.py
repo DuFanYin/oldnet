@@ -3,6 +3,7 @@ refused.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import unittest
 
 from experiments.run import launchers, options
@@ -17,10 +18,13 @@ class Link(unittest.TestCase):
             self.assertEqual(options.parse(args).link, options.LinkOptions(20, 100, 20, 2, "0.1%", 1))
 
     def test_given(self):
-        a = options.parse(self.ARGS + ["--up-mbit", "10", "--delay-ms", "50", "--jitter-ms", "0", "--loss", "1%",
-                                       "--burst", "4"])
-        self.assertEqual(launchers.network_of(a), {"up": "10mbit", "down": "100mbit", "delay": "50ms", "jitter": "0ms",
-                                         "loss": "1%", "burst": 4})
+        a = options.parse(
+            self.ARGS + ["--up-mbit", "10", "--delay-ms", "50", "--jitter-ms", "0", "--loss", "1%", "--burst", "4"]
+        )
+        self.assertEqual(
+            launchers.network_of(a),
+            {"up": "10mbit", "down": "100mbit", "delay": "50ms", "jitter": "0ms", "loss": "1%", "burst": 4},
+        )
 
     def refused(self, args):
         with self.assertRaises(SystemExit):
@@ -31,7 +35,7 @@ class Link(unittest.TestCase):
         self.refused(self.ARGS + ["--burst", "0.5"])
         self.refused(self.ARGS + ["--delay-ms", "-1"])
         for emulated in (["--delay-ms", "5"], ["--jitter-ms", "1"], ["--loss", "1%"], ["--burst", "2"]):
-            self.refused(["--stages", "4", "--shards-per-stage", "2"] + emulated)       # not emulated
+            self.refused(["--stages", "4", "--shards-per-stage", "2"] + emulated)  # not emulated
 
 
 class Storage(unittest.TestCase):
@@ -57,8 +61,9 @@ class Refused(unittest.TestCase):
 
     def test_layout(self):
         self.assertIn("--stages: the layout is to be said", self.why("--nodes", "2"))
-        self.assertIn("3 nodes for 4 shards: 4 at least",
-                      self.why("--stages", "2", "--shards-per-stage", "2", "--nodes", "3"))
+        self.assertIn(
+            "3 nodes for 4 shards: 4 at least", self.why("--stages", "2", "--shards-per-stage", "2", "--nodes", "3")
+        )
 
     def test_processes(self):
         """as many as the largest run planned, 1600 nodes and four requesters; on the host far fewer"""
@@ -69,10 +74,15 @@ class Refused(unittest.TestCase):
 
     def test_numbers(self):
         run = ("--stages", "2")
-        for args, said in ((("--start", "x"), "--start K@T"), (("--start", "2@1"), "no such request"),
-                           (("--node-mem", "-1"), "--node-mem MIB, or fits"), (("--node-mem", "nan"), "--node-mem"),
-                           (("--graph-cap", "much"), "--graph-cap MIB or none"),
-                           (("--set", "chunk_len=4"), "is --chunk-len"), (("--storage-ms", "-1"), "0 or more")):
+        for args, said in (
+            (("--start", "x"), "--start K@T"),
+            (("--start", "2@1"), "no such request"),
+            (("--node-mem", "-1"), "--node-mem MIB, or fits"),
+            (("--node-mem", "nan"), "--node-mem"),
+            (("--graph-cap", "much"), "--graph-cap MIB or none"),
+            (("--set", "chunk_len=4"), "is --chunk-len"),
+            (("--storage-ms", "-1"), "0 or more"),
+        ):
             self.assertIn(said, self.why(*run, *args))
 
 

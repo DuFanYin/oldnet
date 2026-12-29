@@ -18,48 +18,49 @@ After a loss, a stretch after another:
 """
 
 import statistics as st
+from collections.abc import Collection, Mapping
 
 from . import facts, link, log, recovery, token_time
 
 
-def step_bytes(tokens=1, head=True):
+def step_bytes(tokens: int = 1, head: bool = True) -> float:
     """what a node sends for a step, on average over the stages"""
     inputs = token_time.target()
     return st.mean(token_time.step_sent_bytes(inputs, g, tokens, head) for g in range(inputs.G))
 
 
-def said_bytes_s(N):
+def said_bytes_s(N: int) -> float:
     """what a node of N says a second besides values"""
     inputs = token_time.target()
     polls = token_time.Token(inputs, token_time.NAMES).polls / (inputs.T / 1e3)
     return polls * link.asking_bytes() + link.gossip_traffic(N)[1] / link.gossip_interval_s()
 
 
-def request_bytes(prompt, tokens, chunk=8):
+def request_bytes(prompt: int, tokens: int, chunk: int = 8) -> float:
     """what a node sends for the steps of a request: the prompt's chunks, then a step a token but the last"""
     chunks = [min(chunk, prompt - at) for at in range(0, prompt, chunk)]
     whole, last = chunks[:-1], chunks[-1]  # only the last makes a token
     return sum(step_bytes(n, head=False) for n in whole) + step_bytes(last) + (tokens - 1) * step_bytes()
 
 
-def shard_sent_bytes(stage):
+def shard_sent_bytes(stage: int) -> float:
     """a shard's weights as they are sent, a parity a run of pieces"""
     return link.sent_bytes(facts.plan().stages[stage]["weights"])
 
 
-def filled_bytes(stage, tokens):
+def filled_bytes(stage: int, tokens: int) -> float:
     """the log of so many tokens of a stage, taken by one node"""
     return tokens * sum(link.sent_bytes(b) for b in log.inputs(stage))
 
 
-def moved_bytes(goes, pulls, tokens):
+def moved_bytes(goes: Mapping[int, int], pulls: Collection[int], tokens: int) -> tuple[float, float]:
     """(pulled, filled): sent for those that go (by vacated shard, the node), `pulls` of them with no weights"""
     _, P, S = facts.layout()
     pulled = sum(shard_sent_bytes(q // P) for q in pulls)
     return pulled, sum(filled_bytes(q // P, tokens) for q, n in goes.items() if n % S // P != q // P)
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     U, t = link.uplink_bps() / 8, token_time.decode_s()
     share = lambda b, s: f"{b / s / U * 100:.1f}%"

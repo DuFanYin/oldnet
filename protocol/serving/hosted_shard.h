@@ -92,7 +92,7 @@ private:
 	uint32_t load_epoch_ = 0;
 	// The stage whose table rows the compute side reads itself: the loading shard's stage, if the storage held its
 	// tables when the last load began (no_stage: it did not, or nothing was loaded yet).
-	int tables_stage_at_load_ = no_stage;
+	int32_t tables_stage_at_load_ = no_stage;
 	std::optional<ValueName> pulled_object_;  // the one pulled last; its pull may be over (pull_progress)
 };
 

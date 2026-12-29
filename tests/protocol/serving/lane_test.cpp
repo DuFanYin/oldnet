@@ -8,6 +8,7 @@
 #include "protocol/serving/on_demand_values.h"
 #include "tests/check.h"
 #include "tests/protocol/serving/lane_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 using lane_fixture::OneLane;
@@ -27,12 +28,13 @@ TEST(lane_keeps_a_value_produced_for_others_for_a_timeout_after_the_last_ask)
 			head = partial_sum_name(fixture.request, 0, head_allreduce, 1),
 			step = stage_output_name(fixture.request, 0, 1);
 	const uint64_t timeout = 1000;
-	const auto put_produced = [&](const ValueName &name, uint64_t at) {
-		CHECK(on_demand_values.finish_head(name.step, at) == name);
+	const auto put_produced = [&](const ValueName &name, uint64_t when) {
+		CHECK(on_demand_values.finish_head(name.step, at(when)) == name);
 		fixture.lane.run()->put_on_demand_value(name, std::vector<char>{ 'm' });
 	};
 	const auto drop_expired = [&](uint64_t now) {
-		fixture.lane.run()->drop_on_demand_values(on_demand_values.take_expired(now, timeout, fixture.verify));
+		fixture.lane.run()->drop_on_demand_values(
+			on_demand_values.take_expired(at(now), ns(timeout), fixture.verify));
 	};
 	put_produced(other, 100);
 	put_produced(head, 100);
@@ -40,7 +42,7 @@ TEST(lane_keeps_a_value_produced_for_others_for_a_timeout_after_the_last_ask)
 	CHECK(fixture.lane.run()->find_value(other) && fixture.lane.run()->find_value(head) &&
 		fixture.lane.run()->find_value(step));
 	drop_expired(500);
-	on_demand_values.record_ask(head, 3, 600);
+	on_demand_values.record_ask(head, 3, at(600));
 	drop_expired(1100);
 	CHECK(fixture.lane.run()->find_value(other) && fixture.lane.run()->find_value(head));
 	drop_expired(1101);

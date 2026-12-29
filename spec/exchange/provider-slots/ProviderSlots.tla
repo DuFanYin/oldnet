@@ -122,7 +122,8 @@ SlotExpiry == StallTimeout + 2 * OneWayDelayTicks
 SentMemory == 2 * OneWayDelayTicks
 
 \* the pieces the fetcher asks for now: the first WindowPieces it lacks
-PiecesInWindow == {p \in Pieces \ received_pieces : Cardinality({r \in Pieces \ received_pieces : r < p}) < WindowPieces}
+PiecesInWindow ==
+    {p \in Pieces \ received_pieces : Cardinality({r \in Pieces \ received_pieces : r < p}) < WindowPieces}
 HasSlot(x) == ticks_since_asked[x] # None
 \* a node with a slot that is not asked now: the fetcher switched from it, or has the value
 HasSlotUnasked(x) == HasSlot(x) /\ asked_node # x
@@ -186,7 +187,8 @@ Ask(x) ==
     /\ owed_pieces' = [owed_pieces EXCEPT ![x] = @ \cup PiecesInWindow]
     /\ owed_at_switch' = [owed_at_switch EXCEPT ![x] = 0]
     /\ IF x \in MuteNodes THEN UNCHANGED <<ask_in_flight, ask_transit>>
-       ELSE ask_in_flight' = [ask_in_flight EXCEPT ![x] = PiecesInWindow] /\ ask_transit' = [ask_transit EXCEPT ![x] = 0]
+       ELSE ask_in_flight' = [ask_in_flight EXCEPT ![x] = PiecesInWindow]
+            /\ ask_transit' = [ask_transit EXCEPT ![x] = 0]
     /\ UNCHANGED <<node_state, answer_in_flight, pieces_in_flight, received_pieces, unheard_restart,
                    provided_more_than_owed, counts>>
 

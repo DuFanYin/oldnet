@@ -3,7 +3,9 @@
 // the protocol calls meanwhile (sending, the compute side, the storage), which does not count.
 #pragma once
 #include <cstdint>
+#include <utility>
 
+#include "common/enum_array.h"
 #include "device/clock.h"
 #include "simulator/node/environment.h"
 
@@ -14,7 +16,7 @@ struct WorkMeter {
 	// compute side or the storage. noted_answer: from the storage, one that the node only notes, such as a value
 	// written. link: the call that the node asks for its uplink (Node::next_link_wakeup_at).
 	enum class Input : uint8_t { message, piece, bulk_piece, tick, answer, link, noted_answer };
-	static constexpr int input_kind_count = 7;
+	static constexpr int input_kind_count = std::to_underlying(Input::noted_answer) + 1;
 
 	explicit WorkMeter(const SimulationEnvironment &env)
 		: env_(env)
@@ -25,8 +27,8 @@ struct WorkMeter {
 		uint64_t sent_piece_count = 0;  // pieces sent during these inputs
 		uint64_t max_instructions = 0;  // of one input
 	};
-	WorkTotals work[input_kind_count];  // by Input
-	uint64_t charged_ns = 0;            // what the core was charged for this work (InputInstructions)
+	common::EnumArray<Input, WorkTotals, input_kind_count> work;
+	uint64_t charged_ns = 0;  // what the core was charged for this work (InputInstructions)
 	// Counts a piece only if it was sent during an input.
 	void record_piece_sent()
 	{
@@ -56,7 +58,7 @@ private:
 	Input counting_ = Input::answer;              // the kind of the input being counted
 	uint64_t instructions_before_input_ = 0;      // the instructions of its kind when it began
 	int protocol_depth_ = 0, outside_depth_ = 0;  // how many of each section are open
-	WorkTotals &of(Input kind) { return work[(size_t)kind]; }
+	WorkTotals &of(Input kind) { return work[kind]; }
 	void count_until_now();  // the work since mark_
 };
 

@@ -45,6 +45,7 @@ What the tool does not see is counted in its output: calls in templates and gene
 protocol/; what a callback does when another unit runs it, which counts for the unit that wrote it; and what a
 template touches of a later unit through its arguments, which counts for no unit.
 """
+
 import json
 import os
 import re
@@ -54,6 +55,7 @@ import tempfile
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDERS = ("base", "io", "transport", "membership", "serving", "exchange", "optimize", "requester", "node", "")
@@ -64,11 +66,14 @@ KINDS = OPEN_KINDS | OWN_KINDS | {"rule"}
 CORE = ("base", "io", "transport", "membership", "serving", "exchange")
 SIZES = "the node's fields over 20, its methods over 30; the asking and the giving part's fields over 12"
 
-CHECKS = {1: "a class or a function that is no unit's", 2: "a field written from outside its unit",
-          3: "a touch of another unit that its own unit's row does not allow",
-          4: "a bundle of references, or a reference kept that the table does not allow",
-          5: "what a decision does that nothing takes back, outside its one place",
-          6: "the line between the core and the optimizations crossed"}
+CHECKS = {
+    1: "a class or a function that is no unit's",
+    2: "a field written from outside its unit",
+    3: "a touch of another unit that its own unit's row does not allow",
+    4: "a bundle of references, or a reference kept that the table does not allow",
+    5: "what a decision does that nothing takes back, outside its one place",
+    6: "the line between the core and the optimizations crossed",
+}
 HELP = """What to do, by how a line above begins:
   NEW       The code does something the table forbids, and it is not owed. Change the code. If it is the table that is
             wrong, change that unit's row in tests/units.tsv (what it has, reads or writes): a line of the table changed
@@ -78,33 +83,73 @@ HELP = """What to do, by how a line above begins:
             tests/units.tsv and adds nothing.
   TABLE     The table itself cannot be read there, or names what does not exist."""
 
-CASTS = {"ImplicitCastExpr", "ParenExpr", "MaterializeTemporaryExpr", "CXXBindTemporaryExpr", "ExprWithCleanups",
-         "CXXFunctionalCastExpr", "CStyleCastExpr", "CXXStaticCastExpr", "ConstantExpr", "CXXConstCastExpr", "FullExpr",
-         "CXXDefaultArgExpr"}
+CASTS = {
+    "ImplicitCastExpr",
+    "ParenExpr",
+    "MaterializeTemporaryExpr",
+    "CXXBindTemporaryExpr",
+    "ExprWithCleanups",
+    "CXXFunctionalCastExpr",
+    "CStyleCastExpr",
+    "CXXStaticCastExpr",
+    "ConstantExpr",
+    "CXXConstCastExpr",
+    "FullExpr",
+    "CXXDefaultArgExpr",
+}
 # a class and a class template's instantiations
 RECORDS = ("CXXRecordDecl", "ClassTemplateSpecializationDecl", "ClassTemplatePartialSpecializationDecl")
 FUNCS = ("FunctionDecl", "CXXMethodDecl", "CXXConstructorDecl", "CXXDestructorDecl", "CXXConversionDecl")
 TOUCHES = ("access", "calls", "inst_access", "inst_calls")
 CALLS = ("CallExpr", "CXXMemberCallExpr", "CXXOperatorCallExpr")
 # functions of the standard library that count as only reading their arguments
-TAKES_TO_READ = {"format", "print", "println", "emplace", "emplace_back", "emplace_front", "try_emplace", "make_pair",
-                 "make_tuple", "make_optional", "min", "max", "forward"}
+TAKES_TO_READ = {
+    "format",
+    "print",
+    "println",
+    "emplace",
+    "emplace_back",
+    "emplace_front",
+    "try_emplace",
+    "make_pair",
+    "make_tuple",
+    "make_optional",
+    "min",
+    "max",
+    "forward",
+}
 DEPENDENT = ("CXXDependentScopeMemberExpr", "UnresolvedMemberExpr", "UnresolvedLookupExpr", "DependentScopeDeclRefExpr")
 
 
 # ---------------------------------------------------------------------------------------------------- the facts
 
+
 def dump(root, path):
     """The declarations of namespace protocol in clang's syntax tree of one file: the JSON objects, the number of errors
     and what clang printed."""
-    r = subprocess.run(["clang++", "-std=c++23", "-fsyntax-only", "-I.", "-Ithird_party/llama.cpp/ggml/include",
-                        "-Ithird_party/llama.cpp/include", "-Xclang", "-ast-dump=json", "-Xclang",
-                        "-ast-dump-filter=protocol", path], capture_output=True, text=True, cwd=root)
+    r = subprocess.run(
+        [
+            "clang++",
+            "-std=c++23",
+            "-fsyntax-only",
+            "-I.",
+            "-Ithird_party/llama.cpp/ggml/include",
+            "-Ithird_party/llama.cpp/include",
+            "-Xclang",
+            "-ast-dump=json",
+            "-Xclang",
+            "-ast-dump-filter=protocol",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+        cwd=root,
+    )
     dec, i, objs, out = json.JSONDecoder(), 0, [], r.stdout
     while i < len(out):
         if out[i].isspace():
             i += 1
-        elif out[i] != "{":     # a "Dumping ...:" line between the objects
+        elif out[i] != "{":  # a "Dumping ...:" line between the objects
             i = out.find("\n", i) + 1 or len(out)
         else:
             o, i = dec.raw_decode(out, i)
@@ -132,19 +177,58 @@ def refers_mutably(t):
     return not (base.startswith("const ") or base.endswith(" const"))
 
 
-def analyse(args):
-    """One file's records and functions. A function comes with the fields it touches (read or written, and whether in a
-    local value of its own), what it calls, how many calls have no known target, and its lambdas that write."""
-    root, path = args
-    objs, errors, stderr = dump(root, path)
-    here = {"file": None, "line": None}
-    at = {}             # a declaration's id -> (file, line)
-    records, outer_of = {}, {}
-    fields = {}         # a field's id -> (record id, name, type)
-    methods = {}        # a method's id -> (record id, name, const, static, implicit)
-    free = {}           # a free function's id -> name
+class Field(NamedTuple):
+    record: str  # its record's id
+    name: str
+    type: str
 
-    def track(n):
+
+class Method(NamedTuple):
+    record: str  # its record's id
+    name: str
+    const: bool
+    static: bool
+    implicit: bool
+
+
+def leaves_its_object(method):
+    """Whether a method is const, or the object it names as its first parameter is (this const Self &self)."""
+    if re.search(r"\)\s*const\b", method.get("type", {}).get("qualType", "")):
+        return True
+    return any(c.get("explicitObjectParameter") and is_const(c) for c in method.get("inner") or ())
+
+
+def named_outer(parents):
+    for p in reversed(parents):
+        if p.get("kind") in RECORDS and p.get("name"):
+            return p["id"]
+    return None
+
+
+def in_closure(parents):
+    """Whether a member is a lambda's own: its class has no name. It counts for the function around the lambda."""
+    return bool(parents) and parents[-1].get("kind") in RECORDS and not parents[-1].get("name")
+
+
+def plain(name):
+    """A function's name without template arguments, which a class template's constructor has in its name."""
+    return name if name.startswith("operator") else re.sub(r"<.*>$", "", name)
+
+
+class Declarations:
+    """What one file declares: its records, their fields and methods, and the free functions, by clang's ids."""
+
+    def __init__(self, objs):
+        self.at = {}  # a declaration's id -> (file, line)
+        self.records, self.outer_of = {}, {}
+        self.fields = {}  # a field's id -> Field
+        self.methods = {}  # a method's id -> Method
+        self.free = {}  # a free function's id -> name
+        self._file = self._line = None
+        for o in objs:
+            self._index(o, ())
+
+    def _track(self, n):
         """The file and first line of a node. clang leaves out a file or line equal to the last one printed, so each
         node must pass here, in order."""
         line = None
@@ -152,301 +236,352 @@ def analyse(args):
             v = n.get(key)
             if not isinstance(v, dict):
                 continue
-            for loc in ([v] if key == "loc" else [v.get("begin", {}), v.get("end", {})]):
-                for part in ([loc.get("spellingLoc"), loc.get("expansionLoc")] if "expansionLoc" in loc else [loc]):
+            for loc in [v] if key == "loc" else [v.get("begin", {}), v.get("end", {})]:
+                for part in [loc.get("spellingLoc"), loc.get("expansionLoc")] if "expansionLoc" in loc else [loc]:
                     if isinstance(part, dict):
-                        if "file" in part:
-                            here["file"] = part["file"]
-                        if "line" in part:
-                            here["line"] = part["line"]
+                        self._file, self._line = part.get("file", self._file), part.get("line", self._line)
                 if line is None and (key == "loc" or "loc" not in n) and loc:
-                    line = here["line"]
-        return here["file"], line
+                    line = self._line
+        return self._file, line
 
-    def named_outer(parents):
-        for p in reversed(parents):
-            if p.get("kind") in RECORDS and p.get("name"):
-                return p["id"]
-        return None
-
-    def in_closure(parents):
-        """Whether a member is a lambda's own: its class has no name. It counts for the function around the lambda."""
-        return bool(parents) and parents[-1].get("kind") in RECORDS and not parents[-1].get("name")
-
-    def plain(name):
-        """A function's name without template arguments, which a class template's constructor has in its name."""
-        return name if name.startswith("operator") else re.sub(r"<.*>$", "", name)
-
-    def index(n, parents):
-        f, line = track(n)
+    def _index(self, n, parents):
+        place = self._track(n)
         k = n.get("kind")
         if k in FUNCS or k in RECORDS or k == "LambdaExpr":
-            at[n["id"]] = (f, line)
+            self.at[n["id"]] = place
         if k in RECORDS and n.get("name"):
             if n.get("completeDefinition"):
-                records[n["id"]] = {"name": n["name"]}
-                outer_of[n["id"]] = named_outer(parents)
+                self.records[n["id"]] = {"name": n["name"]}
+                self.outer_of[n["id"]] = named_outer(parents)
             else:
-                records.setdefault(n["id"], {"name": n["name"], "forward": True})
-                outer_of.setdefault(n["id"], named_outer(parents))
+                self.records.setdefault(n["id"], {"name": n["name"], "forward": True})
+                self.outer_of.setdefault(n["id"], named_outer(parents))
         elif k == "FieldDecl" and named_outer(parents) and n.get("name") and not in_closure(parents):
-            fields[n["id"]] = (named_outer(parents), n["name"], n.get("type", {}).get("qualType", ""))
-        elif k in FUNCS:
-            if k == "FunctionDecl":
-                free[n["id"]] = n.get("name", "?")
-            elif not in_closure(parents):
-                rid = named_outer(parents) or n.get("parentDeclContextId")
-                const = bool(re.search(r"\)\s*const\b", n.get("type", {}).get("qualType", "")))
-                static = n.get("storageClass") == "static"
-                methods[n["id"]] = (rid, plain(n.get("name", "?")), const, static, bool(n.get("isImplicit")))
+            self.fields[n["id"]] = Field(named_outer(parents), n["name"], n.get("type", {}).get("qualType", ""))
+        elif k == "FunctionDecl":
+            self.free[n["id"]] = n.get("name", "?")
+        elif k in FUNCS and not in_closure(parents):
+            self.methods[n["id"]] = Method(
+                record=named_outer(parents) or n.get("parentDeclContextId"),
+                name=plain(n.get("name", "?")),
+                const=leaves_its_object(n),
+                static=n.get("storageClass") == "static",
+                implicit=bool(n.get("isImplicit")),
+            )
         for c in n.get("inner") or ():
-            index(c, parents + (n,))
+            self._index(c, parents + (n,))
 
-    for o in objs:
-        index(o, ())
+    def place(self, declaration):
+        return self.at.get(declaration, (None, None))
 
-    def record_name(rid):
+    def record_name(self, rid):
         chain = []
-        while rid in records:
-            chain.insert(0, records[rid]["name"])
-            rid = outer_of.get(rid)
+        while rid in self.records:
+            chain.insert(0, self.records[rid]["name"])
+            rid = self.outer_of.get(rid)
         return "::".join(chain)
 
-    whole = {}          # a record's name -> the id of its complete definition
-    for rid, r in records.items():
-        if not r.get("forward"):
-            whole.setdefault(record_name(rid), rid)
-    out_records = {}
-    for name, rid in whole.items():
-        f, line = at.get(rid, (None, None))
-        out_records[name] = {"file": f, "line": line, "fields": [], "methods": []}
-    for rid, fname, t in fields.values():
-        r = out_records.get(record_name(rid))
-        if r is not None and all(x["name"] != fname for x in r["fields"]):
-            r["fields"].append({"name": fname, "type": t})
-    for rid, mname, _, _, implicit in methods.values():
-        r = out_records.get(record_name(rid))
-        if r is not None and not implicit and mname not in r["methods"]:
-            r["methods"].append(mname)
+    def by_name(self):
+        """Each record that is defined here: where, its fields and the methods that are written."""
+        whole = {}  # a record's name -> the id of its complete definition
+        for rid, r in self.records.items():
+            if not r.get("forward"):
+                whole.setdefault(self.record_name(rid), rid)
+        found = {}
+        for name, rid in whole.items():
+            file, line = self.place(rid)
+            found[name] = {"file": file, "line": line, "fields": [], "methods": []}
+        for field in self.fields.values():
+            r = found.get(self.record_name(field.record))
+            if r is not None and all(x["name"] != field.name for x in r["fields"]):
+                r["fields"].append({"name": field.name, "type": field.type})
+        for method in self.methods.values():
+            r = found.get(self.record_name(method.record))
+            if r is not None and not method.implicit and method.name not in r["methods"]:
+                r["methods"].append(method.name)
+        return found
 
-    def bodies(template):
-        return [c for c in template.get("inner") or ()
-                if c.get("kind") in FUNCS and not c.get("isImplicit") and has_body(c)]
 
-    def function(n, parents, made=False):
-        """What a function touches and calls. `made`: it is a template with instantiations, where the targets of its
-        calls are known."""
+def chain(e):
+    """The declaration that a chain of members starts from (None for `this` and other expressions), and the ids of the
+    members in the order they are written."""
+    e, path = strip(e), []
+    while e is not None and e.get("kind") == "MemberExpr":
+        path.insert(0, e.get("referencedMemberDecl"))
+        e = strip(e["inner"][0]) if e.get("inner") else None
+    if e is not None and e.get("kind") == "DeclRefExpr":
+        return e.get("referencedDecl", {}).get("id"), path
+    return None, path
+
+
+def is_const(e):
+    t = (e or {}).get("type", {}).get("qualType", "")
+    return t.startswith("const ") or t.endswith(" const") or re.search(r"\bconst\s*[*&]\s*$", t) is not None
+
+
+def converted_from(e):
+    """The expression that one is made from by casts and one-argument constructors, as a lambda made a std::function."""
+    e = strip(e)
+    while e is not None and e.get("kind") == "CXXConstructExpr" and len(e.get("inner") or ()) == 1:
+        e = strip(e["inner"][0])
+    return e or {}
+
+
+class Function:
+    """What one function touches and calls. `made`: it is a template with instantiations, where the targets of its
+    calls are known."""
+
+    def __init__(self, declared, n, parents, made=False):
+        self.declared = declared
         rid = named_outer(parents) or (n.get("parentDeclContextId") if n.get("kind") != "FunctionDecl" else None)
-        cls = record_name(rid) if rid in records else None
-        f, line = at.get(n["id"], (None, None))
-        fn = {"name": (cls + "::" if cls else "") + plain(n.get("name", "?")), "class": cls, "file": f, "line": line,
-              "unknown": [0, 0], "lambdas": [], **{key: set() for key in TOUCHES},
-              "instance": any(p.get("kind") in RECORDS[1:] for p in parents)}
-        returns = n.get("type", {}).get("qualType", "").split("(")[0]
-        var = {}        # a parameter's, a local's or a binding's id -> its type
-        lambda_of = {}  # a local's id -> the lambda it is
-        inside = []     # the lambdas the walk is in
-        seen = [made]   # whether there are instantiations: of the function, then of each template the walk is in
-
-        def chain(e):
-            """The declaration that a chain of members starts from (None for `this` and other expressions), and the
-            members in the order they are written."""
-            e, path = strip(e), []
-            while e is not None and e.get("kind") == "MemberExpr":
-                path.insert(0, (e.get("referencedMemberDecl"), e.get("name")))
-                e = strip(e["inner"][0]) if e.get("inner") else None
-            if e is not None and e.get("kind") == "DeclRefExpr":
-                return e.get("referencedDecl", {}).get("id"), path
-            return None, path
-
-        def is_const(e):
-            t = (e or {}).get("type", {}).get("qualType", "")
-            return t.startswith("const ") or t.endswith(" const") or re.search(r"\bconst\s*[*&]\s*$", t) is not None
-
-        def mode_of(stack, i):
-            """Whether the expression at stack[i] is read ("r") or written ("w"), by the expressions around it. clang
-            marks a read: the value is taken (LValueToRValue) or the object is bound as const (a NoOp cast to a const
-            type). Without such a mark, an object that is not const counts as written where a method is called on it,
-            a function of protocol/ takes it, a reference is bound to it or something is assigned to it."""
-            j = i
-            while j > 0:
-                par, k = stack[j - 1], stack[j - 1].get("kind")
-                if k == "ImplicitCastExpr":
-                    if par.get("castKind") == "LValueToRValue" or (par.get("castKind") == "NoOp" and is_const(par)):
-                        return "r"
-                elif k == "MemberExpr" and par.get("inner") and par["inner"][0] is stack[j]:
-                    if par.get("referencedMemberDecl") not in fields:    # the object of a method call
-                        return "r" if is_const(stack[j]) else "w"
-                elif k in ("BinaryOperator", "CompoundAssignOperator"):
-                    assigns = par.get("opcode") == "=" or k == "CompoundAssignOperator"
-                    return "w" if par["inner"][0] is stack[j] and assigns else "r"
-                elif k == "UnaryOperator":
-                    if par.get("opcode") != "&":      # an address counts by what is done with it
-                        return "w" if par.get("opcode") in ("++", "--") else "r"
-                elif k in CALLS:
-                    idx = next((x for x, c in enumerate(par["inner"]) if c is stack[j]), 0)
-                    if idx == 0 or is_const(stack[j]):
-                        return "r"
-                    if callee_of(par) is None:      # not a function of protocol/
-                        c = strip(par["inner"][0]) or {}
-                        name = c.get("name") or c.get("referencedDecl", {}).get("name")
-                        if name in TAKES_TO_READ or (name == "operator=" and idx == 2):
-                            return "r"
-                    return "w"
-                elif k in ("CXXConstructExpr", "InitListExpr", "CXXTemporaryObjectExpr"):
-                    ctor = par.get("ctorType", {}).get("qualType", "")
-                    takes = k == "CXXConstructExpr" and "&" in ctor and "const" not in ctor
-                    return "w" if takes and not is_const(stack[j]) else "r"
-                elif k == "VarDecl":
-                    t = par.get("type", {}).get("qualType", "")
-                    loops = j >= 2 and stack[j - 2].get("kind") == "CXXForRangeStmt"
-                    if par.get("name", "").startswith("__range") and loops:      # by the loop's own variable
-                        loop = [c for c in stack[j - 2].get("inner") or () if not c.get("name", "").startswith("__")
-                                and c.get("kind") in ("VarDecl", "DecompositionDecl")]
-                        t = loop[-1].get("type", {}).get("qualType", "") if loop else ""
-                    return "w" if refers_mutably(t) else "r"
-                elif k == "ReturnStmt":
-                    return "w" if refers_mutably(returns) else "r"
-                elif k not in CASTS:
-                    return "r"
-                j -= 1
-            return "r"
-
-        def callee_of(x):
-            c = strip(x["inner"][0]) if x.get("inner") else None
-            cid = (c or {}).get("referencedMemberDecl") or (c or {}).get("referencedDecl", {}).get("id")
-            if cid in methods:
-                rid, name, const, static, implicit = methods[cid]      # implicit: as a copy of a whole value
-                if rid not in records or implicit:
-                    return None
-                return (record_name(rid), name, "r" if const or static else "w")
-            if cid in free:
-                return ("", free[cid], "r")
-            return None
-
-        def walk(x, stack):
-            stack = stack + [x]
-            k = x.get("kind")
-            if k in ("VarDecl", "ParmVarDecl"):
-                var[x["id"]] = x.get("type", {}).get("qualType", "")
-                if k == "VarDecl" and x.get("inner") and (strip(x["inner"][0]) or {}).get("kind") == "LambdaExpr":
-                    lambda_of[x["id"]] = strip(x["inner"][0])["id"]
-            elif k == "DecompositionDecl":
-                for c in x.get("inner") or ():
-                    if c.get("kind") == "BindingDecl":
-                        var[c["id"]] = x.get("type", {}).get("qualType", "")
-            elif k == "LambdaExpr":
-                inside.append({"id": x["id"], "line": at.get(x["id"], (None, None))[1], "writes": set(), "to": set()})
-                for c in x.get("inner") or ():
-                    if c.get("kind") != "CompoundStmt":     # the body is also in the closure's operator()
-                        walk(c, stack)
-                fn["lambdas"].append(inside.pop())
-                return
-            elif k == "MemberExpr":
-                par = stack[-2] if len(stack) > 1 else {}
-                base_of_field = par.get("kind") == "MemberExpr" and par.get("inner") and par["inner"][0] is x and \
-                    par.get("referencedMemberDecl") in fields
-                if x.get("referencedMemberDecl") in fields and not base_of_field:
-                    ref, path = chain(x)
-                    mode = mode_of(stack, len(stack) - 1)
-                    local = ref in var and not refers(var[ref])     # in a value of the function's own
-                    for fid, _ in path:
-                        if fid in fields:
-                            rec = record_name(fields[fid][0])
-                            fn["access"].add((rec, fields[fid][1], mode, local))
-                            if mode == "w" and not local:
-                                for lam in inside:
-                                    lam["writes"].add(rec + "::" + fields[fid][1])
-            if k in DEPENDENT or (k in CALLS and x.get("type", {}).get("qualType") == "<dependent type>"):
-                par = stack[-2] if len(stack) > 1 else {}
-                called = par.get("kind") in CALLS and par.get("inner") and strip(par["inner"][0]) is x
-                if not (k in DEPENDENT and called):      # a call and its callee count once
-                    fn["unknown"][seen[-1]] += 1
-            if k in CALLS:
-                callee = callee_of(x)
-                if callee:
-                    obj = strip(x["inner"][0])
-                    ref = chain(obj["inner"][0])[0] if obj.get("kind") == "MemberExpr" and obj.get("inner") else None
-                    if ref in var and not refers(var[ref]):     # called on a value of the function's own
-                        callee = callee[:2] + ("r",)
-                    fn["calls"].add(callee)
-                    if callee[2] == "w":
-                        for lam in inside:
-                            lam["writes"].add(callee[0] + "::" + callee[1] + "()")
-                    for a in (x.get("inner") or ())[1:]:
-                        a = strip(a)
-                        while a is not None and a.get("kind") == "CXXConstructExpr" and len(a.get("inner") or ()) == 1:
-                            a = strip(a["inner"][0])       # converted, as to a std::function
-                        lam = None
-                        if a is not None and a.get("kind") == "LambdaExpr":
-                            lam = a["id"]
-                        elif a is not None and a.get("kind") == "DeclRefExpr":
-                            lam = lambda_of.get(a.get("referencedDecl", {}).get("id"))
-                        if lam is not None:
-                            to = (callee[0] + "::" if callee[0] else "") + callee[1]
-                            fn.setdefault("handed", []).append((lam, to))
-            if k == "FunctionTemplateDecl":
-                seen.append(seen[-1] or len(bodies(x)) > 1)
-            for c in x.get("inner") or ():
-                walk(c, stack)
-            if k == "FunctionTemplateDecl":
-                seen.pop()
-
+        self.cls = declared.record_name(rid) if rid in declared.records else None
+        self.name = (self.cls + "::" if self.cls else "") + plain(n.get("name", "?"))
+        self.file, self.line = declared.place(n["id"])
+        self.is_instance = any(p.get("kind") in RECORDS[1:] for p in parents)
+        self.returns = n.get("type", {}).get("qualType", "").split("(")[0]
+        self.touched = {key: set() for key in TOUCHES}
+        self.unknown = [0, 0]
+        self.var = {}  # a parameter's, a local's or a binding's id -> its type
+        self.lambda_of = {}  # a local's id -> the lambda it is
+        self.lambdas = []
+        self.inside = []  # the lambdas the walk is in
+        self.handed = defaultdict(set)  # a lambda's id -> the functions it is handed to
+        self.seen = [made]  # whether there are instantiations: of the function, then of each template the walk is in
         for c in n.get("inner") or ():
-            if c.get("kind") != "ParmVarDecl":
-                walk(c, [n])
+            if c.get("kind") == "ParmVarDecl":
+                self.var[c["id"]] = c.get("type", {}).get("qualType", "")
             else:
-                var[c["id"]] = c.get("type", {}).get("qualType", "")
-        handed = defaultdict(set)
-        for lam, to in fn.pop("handed", []):
-            handed[lam].add(to)
-        fn["lambdas"] = [{"line": lam["line"], "writes": sorted(lam["writes"]), "to": sorted(handed.get(lam["id"], ()))}
-                         for lam in fn["lambdas"] if lam["writes"]]
-        return fn
+                self._walk(c, [n])
 
-    out_funcs = []
+    def _mode_of(self, stack):
+        """Whether the last expression of the stack is read ("r") or written ("w"), by the expressions around it. clang
+        marks a read: the value is taken (LValueToRValue) or the object is bound as const (a NoOp cast to a const
+        type). Without such a mark, an object that is not const counts as written where a method is called on it,
+        a function of protocol/ takes it, a reference is bound to it or something is assigned to it."""
+        for j in range(len(stack) - 1, 0, -1):
+            par, k = stack[j - 1], stack[j - 1].get("kind")
+            if k == "ImplicitCastExpr":
+                if par.get("castKind") == "LValueToRValue" or (par.get("castKind") == "NoOp" and is_const(par)):
+                    return "r"
+            elif k == "MemberExpr" and par.get("inner") and par["inner"][0] is stack[j]:
+                if par.get("referencedMemberDecl") not in self.declared.fields:  # the object of a method call
+                    return "r" if is_const(stack[j]) else "w"
+            elif k in ("BinaryOperator", "CompoundAssignOperator"):
+                assigns = par.get("opcode") == "=" or k == "CompoundAssignOperator"
+                return "w" if par["inner"][0] is stack[j] and assigns else "r"
+            elif k == "UnaryOperator":
+                if par.get("opcode") != "&":  # an address counts by what is done with it
+                    return "w" if par.get("opcode") in ("++", "--") else "r"
+            elif k in CALLS:
+                return self._mode_of_argument(par, stack[j])
+            elif k in ("CXXConstructExpr", "InitListExpr", "CXXTemporaryObjectExpr"):
+                ctor = par.get("ctorType", {}).get("qualType", "")
+                takes = k == "CXXConstructExpr" and "&" in ctor and "const" not in ctor
+                return "w" if takes and not is_const(stack[j]) else "r"
+            elif k == "VarDecl":
+                t = par.get("type", {}).get("qualType", "")
+                loops = j >= 2 and stack[j - 2].get("kind") == "CXXForRangeStmt"
+                if par.get("name", "").startswith("__range") and loops:  # by the loop's own variable
+                    loop = [
+                        c
+                        for c in stack[j - 2].get("inner") or ()
+                        if not c.get("name", "").startswith("__") and c.get("kind") in ("VarDecl", "DecompositionDecl")
+                    ]
+                    t = loop[-1].get("type", {}).get("qualType", "") if loop else ""
+                return "w" if refers_mutably(t) else "r"
+            elif k == "ReturnStmt":
+                return "w" if refers_mutably(self.returns) else "r"
+            elif k not in CASTS:
+                return "r"
+        return "r"
 
-    def has_body(n):
-        return any(c.get("kind") == "CompoundStmt" for c in n.get("inner") or ())
+    def _mode_of_argument(self, call, e):
+        idx = next((x for x, c in enumerate(call["inner"]) if c is e), 0)
+        if idx == 0 or is_const(e):
+            return "r"
+        if self._callee_of(call) is None:  # not a function of protocol/
+            c = strip(call["inner"][0]) or {}
+            name = c.get("name") or c.get("referencedDecl", {}).get("name")
+            if name in TAKES_TO_READ or (name == "operator=" and idx == 2):
+                return "r"
+        return "w"
 
-    def visit(n, parents):
-        k = n.get("kind")
+    def _callee_of(self, call):
+        """The function of protocol/ that is called: its class, its name, and whether it reads or writes its object."""
+        c = strip(call["inner"][0]) if call.get("inner") else None
+        cid = (c or {}).get("referencedMemberDecl") or (c or {}).get("referencedDecl", {}).get("id")
+        if cid in self.declared.methods:
+            method = self.declared.methods[cid]
+            if method.record not in self.declared.records or method.implicit:  # implicit: as a copy of a whole value
+                return None
+            return self.declared.record_name(method.record), method.name, "r" if method.const or method.static else "w"
+        if cid in self.declared.free:
+            return "", self.declared.free[cid], "r"
+        return None
+
+    def _is_own(self, ref):
+        """Whether a declaration is a value of the function's own."""
+        return ref in self.var and not refers(self.var[ref])
+
+    def _walk(self, x, stack):
+        stack = stack + [x]
+        k = x.get("kind")
+        if k == "LambdaExpr":
+            self._enter_lambda(x, stack)
+            return
+        if k in ("VarDecl", "ParmVarDecl", "DecompositionDecl"):
+            self._declare(x)
+        elif k == "MemberExpr":
+            self._touch_members(x, stack)
+        if k in DEPENDENT or (k in CALLS and x.get("type", {}).get("qualType") == "<dependent type>"):
+            par = stack[-2]
+            called = par.get("kind") in CALLS and par.get("inner") and strip(par["inner"][0]) is x
+            if not (k in DEPENDENT and called):  # a call and its callee count once
+                self.unknown[self.seen[-1]] += 1
+        if k in CALLS:
+            self._call(x)
         if k == "FunctionTemplateDecl":
-            # the first is the template as written, and what its instantiations touch counts for it
-            made = bodies(n)
-            if made:
-                fn = function(made[0], parents, len(made) > 1)
-                for inst in made[1:]:
-                    other = function(inst, parents)
-                    fn["inst_access"] |= other["access"] | other["inst_access"]
-                    fn["inst_calls"] |= other["calls"] | other["inst_calls"]
-                    fn["lambdas"] += other["lambdas"]
-                out_funcs.append(fn)
-            return
-        if k in FUNCS:
-            if has_body(n) and not n.get("isImplicit"):
-                out_funcs.append(function(n, parents))
-            return
-        for c in n.get("inner") or ():
-            visit(c, parents + (n,))
+            self.seen.append(self.seen[-1] or len(bodies(x)) > 1)
+        for c in x.get("inner") or ():
+            self._walk(c, stack)
+        if k == "FunctionTemplateDecl":
+            self.seen.pop()
 
-    for o in objs:
-        visit(o, ())
+    def _declare(self, x):
+        t = x.get("type", {}).get("qualType", "")
+        if x["kind"] == "DecompositionDecl":
+            self.var |= {c["id"]: t for c in x.get("inner") or () if c.get("kind") == "BindingDecl"}
+            return
+        self.var[x["id"]] = t
+        if x["kind"] == "VarDecl" and x.get("inner"):
+            made_from = strip(x["inner"][0]) or {}
+            if made_from.get("kind") == "LambdaExpr":
+                self.lambda_of[x["id"]] = made_from["id"]
+
+    def _enter_lambda(self, x, stack):
+        self.inside.append({"id": x["id"], "line": self.declared.place(x["id"])[1], "writes": set()})
+        for c in x.get("inner") or ():
+            if c.get("kind") != "CompoundStmt":  # the body is also in the closure's operator()
+                self._walk(c, stack)
+        self.lambdas.append(self.inside.pop())
+
+    def _writes_in_lambdas(self, what):
+        for lam in self.inside:
+            lam["writes"].add(what)
+
+    def _touch_members(self, x, stack):
+        """The fields of a chain of members, at the chain's last field."""
+        fields, par = self.declared.fields, stack[-2]
+        base_of_field = (
+            par.get("kind") == "MemberExpr"
+            and par.get("inner")
+            and par["inner"][0] is x
+            and par.get("referencedMemberDecl") in fields
+        )
+        if x.get("referencedMemberDecl") not in fields or base_of_field:
+            return
+        ref, path = chain(x)
+        mode, local = self._mode_of(stack), self._is_own(ref)
+        for field in (fields[member] for member in path if member in fields):
+            record = self.declared.record_name(field.record)
+            self.touched["access"].add((record, field.name, mode, local))
+            if mode == "w" and not local:
+                self._writes_in_lambdas(f"{record}::{field.name}")
+
+    def _call(self, x):
+        callee = self._callee_of(x)
+        if callee is None:
+            return
+        cls, name, mode = callee
+        obj = strip(x["inner"][0])
+        if obj.get("kind") == "MemberExpr" and obj.get("inner") and self._is_own(chain(obj["inner"][0])[0]):
+            mode = "r"
+        self.touched["calls"].add((cls, name, mode))
+        if mode == "w":
+            self._writes_in_lambdas(f"{cls}::{name}()")
+        for argument in map(converted_from, x["inner"][1:]):
+            lam = None
+            if argument.get("kind") == "LambdaExpr":
+                lam = argument["id"]
+            elif argument.get("kind") == "DeclRefExpr":
+                lam = self.lambda_of.get(argument.get("referencedDecl", {}).get("id"))
+            if lam is not None:
+                self.handed[lam].add((cls + "::" if cls else "") + name)
+
+    def lambdas_that_write(self):
+        return [
+            {"line": lam["line"], "writes": sorted(lam["writes"]), "to": sorted(self.handed.get(lam["id"], ()))}
+            for lam in self.lambdas
+            if lam["writes"]
+        ]
+
+
+def has_body(n):
+    return any(c.get("kind") == "CompoundStmt" for c in n.get("inner") or ())
+
+
+def bodies(template):
+    return [
+        c for c in template.get("inner") or () if c.get("kind") in FUNCS and not c.get("isImplicit") and has_body(c)
+    ]
+
+
+def functions_in(n, parents, declared):
+    """Each function with a body under a node, and the instantiations of it if it is a template."""
+    k = n.get("kind")
+    if k == "FunctionTemplateDecl":
+        # the first is the template as written
+        if made := bodies(n):
+            instances = [Function(declared, instance, parents) for instance in made[1:]]
+            yield Function(declared, made[0], parents, bool(instances)), instances
+    elif k in FUNCS:
+        if has_body(n) and not n.get("isImplicit"):
+            yield Function(declared, n, parents), []
+    else:
+        for c in n.get("inner") or ():
+            yield from functions_in(c, parents + (n,), declared)
+
+
+def analyse(args):
+    """One file's records and functions. A function comes with the fields it touches (read or written, and whether in a
+    local value of its own), what it calls, how many calls have no known target, and its lambdas that write; what a
+    template's instantiations touch counts for the template."""
+    root, path = args
+    objs, errors, stderr = dump(root, path)
+    declared = Declarations(objs)
 
     def rel(f):
         if not f:
             return f
-        f = os.path.normpath(os.path.join(root, f) if not os.path.isabs(f) else f)
-        return os.path.relpath(f, root)
+        return os.path.relpath(os.path.normpath(f if os.path.isabs(f) else os.path.join(root, f)), root)
 
-    for r in out_records.values():
+    functions = []
+    for function, instances in (found for o in objs for found in functions_in(o, (), declared)):
+        touched = function.touched
+        for instance in instances:
+            touched["inst_access"] |= instance.touched["access"]
+            touched["inst_calls"] |= instance.touched["calls"]
+        functions.append(
+            {
+                "name": function.name,
+                "class": function.cls,
+                "file": rel(function.file),
+                "line": function.line,
+                "unknown": function.unknown,
+                "lambdas": [lam for f in (function, *instances) for lam in f.lambdas_that_write()],
+                **{key: sorted(touched[key]) for key in TOUCHES},
+                "instance": function.is_instance,
+            }
+        )
+    records = declared.by_name()
+    for r in records.values():
         r["file"] = rel(r["file"])
-    for f in out_funcs:
-        f["file"] = rel(f["file"])
-        for key in TOUCHES:
-            f[key] = sorted(f[key])
-    return {"records": out_records, "functions": out_funcs, "errors": errors,
-            "stderr": stderr[-2000:] if errors else ""}
+    return {
+        "records": records,
+        "functions": functions,
+        "errors": errors,
+        "stderr": stderr[-2000:] if errors else "",
+    }
 
 
 def facts(root=ROOT, jobs=None):
@@ -481,17 +616,18 @@ def facts(root=ROOT, jobs=None):
             cur = functions.get((f["name"], f["file"], f["line"]))
             if cur is None:
                 cur = functions[(f["name"], f["file"], f["line"])] = dict(
-                    f, lambdas=[], unknown=[0, 0], instance=False, **{key: set() for key in TOUCHES})
+                    f, lambdas=[], unknown=[0, 0], instance=False, **{key: set() for key in TOUCHES}
+                )
             for key in TOUCHES:
                 cur["inst_" + key.removeprefix("inst_") if f["instance"] else key] |= set(map(tuple, f[key]))
             cur["lambdas"] += [x for x in f["lambdas"] if x not in cur["lambdas"]]
-            if f["unknown"][1] > cur["unknown"][1] or not sum(cur["unknown"]):     # best where it is instantiated
+            if f["unknown"][1] > cur["unknown"][1] or not sum(cur["unknown"]):  # best where it is instantiated
                 cur["unknown"] = f["unknown"]
             cur["instance"] = cur["instance"] or f["instance"]
     for f in functions.values():
         for key in TOUCHES:
             f[key] = sorted(f[key])
-        if f["instance"]:       # an instantiated class template's member: its calls' targets are known there
+        if f["instance"]:  # an instantiated class template's member: its calls' targets are known there
             f["unknown"] = [0, sum(f["unknown"])]
     # A wrong location would put a class or a function in the wrong unit, so its name must be on the line clang gave.
     text = {}
@@ -514,14 +650,15 @@ def facts(root=ROOT, jobs=None):
 
 # ---------------------------------------------------------------------------------------------------- the table
 
+
 class Table:
     def __init__(self, path, text=None):
         self.path = Path(path)
         self.units, self.order = {}, []
-        self.claims = {}        # what a unit claims -> the unit
-        self.leaving = {}       # a class -> (most members, what takes its place, the number of its line)
+        self.claims = {}  # what a unit claims -> the unit
+        self.leaving = {}  # a class -> (most members, what takes its place, the number of its line)
         self.only, self.wiring, self.optimize = [], set(), False
-        self.owed = {}          # an owed key -> the number of its line
+        self.owed = {}  # an owed key -> the number of its line
         self.bad = []
         self.lines = (self.path.read_text() if text is None else text).splitlines()
         for n, ln in enumerate(self.lines, 1):
@@ -636,13 +773,15 @@ class Table:
                     def listed(m):
                         left = [x for x in re.split(r"[,\s]+", m.group(1)) if x and x != member]
                         return f"{v}({','.join(left)})"
+
                     return re.sub(r"(?<![\w/])" + re.escape(v) + r"\(([^)]*)\)", listed, cell)
+
                 edit(self.units[unit]["line"], 5 + col, without)
         return "".join(ln + "\n" for n, ln in enumerate(lines, 1) if n not in drop)
 
 
 def stem(file):
-    return re.sub(r"\.(h|cpp)$", "", file[len("protocol/"):])
+    return re.sub(r"\.(h|cpp)$", "", file[len("protocol/") :])
 
 
 class Units:
@@ -650,7 +789,7 @@ class Units:
 
     def __init__(self, table, fx):
         self.t, self.records, self.functions = table, fx["records"], fx["functions"]
-        self.found = defaultdict(list)     # a finding's key -> each place where it is, as a line to print
+        self.found = defaultdict(list)  # a finding's key -> each place where it is, as a line to print
         self.used_claims, self.notes, self.above = set(), [], set()
         self.free_units = defaultdict(set)
         for f in self.functions:
@@ -689,6 +828,7 @@ class Units:
         against the template, and goes into self.above."""
         order = self.t.order
         for inst in ("", "inst_"):
+
             def counted(v, what, inst=inst):
                 if v is None or v == u:
                     return False
@@ -696,12 +836,13 @@ class Units:
                     self.above.add(f"{f['file']}:{f['line']}: {f['name']}: {what}, of {v}")
                     return False
                 return True
+
             for rec, field, mode, local in f[inst + "access"]:
                 v = self.unit_of_member(rec, field)
                 if counted(v, rec + "::" + field):
                     yield v, rec, field, mode == "w" and not local, True
             for cls, name, mode in f[inst + "calls"]:
-                for v in ({self.unit_of_member(cls, name)} if cls else self.free_units.get(name, set())):
+                for v in {self.unit_of_member(cls, name)} if cls else self.free_units.get(name, set()):
                     if counted(v, (cls + "::" if cls else "") + name):
                         yield v, cls, name, mode == "w", False
 
@@ -717,8 +858,10 @@ class Units:
         for f in self.functions:
             u = self.unit_of_function(f)
             if u is None and not f["class"]:
-                self.note((1, stem(f["file"]) + ":" + f["name"], "-", "-", "-"),
-                          f"{f['file']}:{f['line']}: function {f['name']} is no unit's")
+                self.note(
+                    (1, stem(f["file"]) + ":" + f["name"], "-", "-", "-"),
+                    f"{f['file']}:{f['line']}: function {f['name']} is no unit's",
+                )
             if u is None or u.startswith("!"):
                 continue
             # checks 2 and 3
@@ -771,8 +914,11 @@ class Units:
                         self.note(key + ("not-before",), f"{where}: {v} comes after {u}")
             own = [fld for fld in r["fields"] if not (refers(fld["type"]) or fld["type"].startswith("const "))]
             if others and not own:
-                self.note((4, name, "-", "-", "bundle"), f"{r['file']}:{r['line']}: class {name}: every field const or "
-                          "a reference, one to another unit's state: a bundle of references")
+                self.note(
+                    (4, name, "-", "-", "bundle"),
+                    f"{r['file']}:{r['line']}: class {name}: every field const or "
+                    "a reference, one to another unit's state: a bundle of references",
+                )
 
     def decisions(self):
         """Checks 5 and 6."""
@@ -785,13 +931,18 @@ class Units:
                 if how == "call":
                     does = any(c == cls and n == member for c, n, _ in f["calls"] + f["inst_calls"])
                 else:
-                    does = any(r == cls and fl == member and m == "w" and not local
-                               for r, fl, m, local in f["access"] + f["inst_access"])
+                    does = any(
+                        r == cls and fl == member and m == "w" and not local
+                        for r, fl, m, local in f["access"] + f["inst_access"]
+                    )
                 seen = seen or does
-                makes = how == "write" and f["name"] == cls + "::" + cls.split("::")[-1]     # its constructor
+                makes = how == "write" and f["name"] == cls + "::" + cls.split("::")[-1]  # its constructor
                 if does and f["name"] not in places and not makes:
-                    self.note((5, decision, f["name"], action, "-"), f"{f['file']}:{f['line']}: {f['name']} does "
-                              f"{action}, which {decision} has in {' '.join(sorted(places))} alone")
+                    self.note(
+                        (5, decision, f["name"], action, "-"),
+                        f"{f['file']}:{f['line']}: {f['name']} does "
+                        f"{action}, which {decision} has in {' '.join(sorted(places))} alone",
+                    )
             if not seen:
                 self.notes.append(f"{t.path.name}: only {decision}: no function does {action} (yet, or no more)")
         six = []
@@ -804,14 +955,23 @@ class Units:
             for fld in r["fields"]:
                 for cls, const in self.pointees(name, fld["type"]):
                     if not const and Table.folder(stem(self.records[cls]["file"])) in CORE:
-                        six.append(((6, "reference", name + "::" + fld["name"], cls, "-"), f"{r['file']}:{r['line']}: "
-                                    f"{name}::{fld['name']}: an optimization's reference to the core's {cls}, not "
-                                    "const"))
+                        six.append(
+                            (
+                                (6, "reference", name + "::" + fld["name"], cls, "-"),
+                                f"{r['file']}:{r['line']}: "
+                                f"{name}::{fld['name']}: an optimization's reference to the core's {cls}, not "
+                                "const",
+                            )
+                        )
         for f in self.functions:
             for rec, field, _, _ in f["access"] + f["inst_access"]:
                 if rec == "Optimizations" and f["name"] not in t.wiring and f["class"] != "Optimizations":
-                    six.append(((6, "switch", f["name"], field, "-"),
-                                f"{f['file']}:{f['line']}: {f['name']} reads the switch {field}: only the wiring does"))
+                    six.append(
+                        (
+                            (6, "switch", f["name"], field, "-"),
+                            f"{f['file']}:{f['line']}: {f['name']} reads the switch {field}: only the wiring does",
+                        )
+                    )
         if t.optimize:
             for key, where in six:
                 self.note(key, where)
@@ -860,11 +1020,14 @@ class Units:
                     to |= {f"{callee} ({v})" for v in vs if v != u}
                 if to:
                     writes = ", ".join(lam["writes"][:4]) + (" ..." if len(lam["writes"]) > 4 else "")
-                    handed.append(f"{f['file']}:{lam['line']}: {f['name']}: a lambda that writes {writes}, run by "
-                                  + ", ".join(sorted(to)))
+                    handed.append(
+                        f"{f['file']}:{lam['line']}: {f['name']}: a lambda that writes {writes}, run by "
+                        + ", ".join(sorted(to))
+                    )
         for name, r in self.records.items():
-            kept += [f"{r['file']}:{r['line']}: {name}::{x['name']}" for x in r["fields"]
-                     if "std::function" in x["type"]]
+            kept += [
+                f"{r['file']}:{r['line']}: {name}::{x['name']}" for x in r["fields"] if "std::function" in x["type"]
+            ]
         return never, made, handed, kept, sorted(self.above)
 
     def touches(self):
@@ -879,8 +1042,10 @@ class Units:
 
 
 def describe_counts(c, six=None):
-    return (f"owed {sum(c)}: {c[0]} classes leaving, check 1: {c[1]}, 2: {c[2]}, 3: {c[3]}, 4: {c[4]}, 5: {c[5]}, "
-            f"6: {c[6] if six is None else six}")
+    return (
+        f"owed {sum(c)}: {c[0]} classes leaving, check 1: {c[1]}, 2: {c[2]}, 3: {c[3]}, 4: {c[4]}, 5: {c[5]}, "
+        f"6: {c[6] if six is None else six}"
+    )
 
 
 def check(root=ROOT, table=None, jobs=None, prune=False, fx=None):
@@ -892,32 +1057,57 @@ def check(root=ROOT, table=None, jobs=None, prune=False, fx=None):
         return 2, fx["errors"] + ["units: the facts could not be read"], None
     u = Units(t, fx).run()
     at = t.path.name
-    wrong = list(t.bad)         # errors of the table itself
-    new, no_more = [], []       # what the code does and is not owed; what the table lists and is not so
-    names = set(u.records) | {r + "::" + x["name"] for r, rec in u.records.items() for x in rec["fields"]} | \
-        {r + "::" + m for r, rec in u.records.items() for m in rec["methods"]} | \
-        {stem(f["file"]) + ":" + f["name"] for f in u.functions if not f["class"]}
+    wrong = list(t.bad)  # errors of the table itself
+    new, no_more = [], []  # what the code does and is not owed; what the table lists and is not so
+    names = (
+        set(u.records)
+        | {r + "::" + x["name"] for r, rec in u.records.items() for x in rec["fields"]}
+        | {r + "::" + m for r, rec in u.records.items() for m in rec["methods"]}
+        | {stem(f["file"]) + ":" + f["name"] for f in u.functions if not f["class"]}
+    )
     for c, unit in t.claims.items():
         if c not in names:
-            no_more.append(("claim", (unit, c), f"{at}:{t.units[unit]['line']}: unit {unit} claims {c}, which is not "
-                            "there (gone, or in the unit's own file now)"))
+            no_more.append(
+                (
+                    "claim",
+                    (unit, c),
+                    f"{at}:{t.units[unit]['line']}: unit {unit} claims {c}, which is not "
+                    "there (gone, or in the unit's own file now)",
+                )
+            )
     for name, row in t.units.items():
-        wrong += [f"{at}:{row['line']}: unit {name} names {v} in its reads or writes, which is no unit"
-                  for col in (0, 1) for v in row["may"][col] if v not in t.units]
+        wrong += [
+            f"{at}:{row['line']}: unit {name} names {v} in its reads or writes, which is no unit"
+            for col in (0, 1)
+            for v in row["may"][col]
+            if v not in t.units
+        ]
     for unit, col, v, m in t.unused(u.touches()):
         if v in t.units:
             line, word = t.units[unit]["line"], ("reads", "writes")[col]
-            no_more.append(("member", (unit, col, v, m),
-                            f"{at}:{line}: unit {unit} lists {m} of {v} in its {word} and touches it no more"))
+            no_more.append(
+                (
+                    "member",
+                    (unit, col, v, m),
+                    f"{at}:{line}: unit {unit} lists {m} of {v} in its {word} and touches it no more",
+                )
+            )
     for cls, (max_member_count, _, n) in t.leaving.items():
         if cls not in u.records:
             no_more.append(("gone", cls, f"{at}:{n}: {cls} is listed as leaving and is gone"))
         elif (now := u.members_of_leaving(cls)) < max_member_count:
-            no_more.append(("fewer", (cls, now),
-                            f"{at}:{n}: {cls}, leaving, has {now} members no unit claims, not {max_member_count}"))
+            no_more.append(
+                (
+                    "fewer",
+                    (cls, now),
+                    f"{at}:{n}: {cls}, leaving, has {now} members no unit claims, not {max_member_count}",
+                )
+            )
         elif now > max_member_count:
-            new.append(f"NEW: {at}:{n}: {cls}, leaving, has {now} members no unit claims, not {max_member_count}: "
-                       "it may not grow. Put what was added where it is to be, or have its unit claim it")
+            new.append(
+                f"NEW: {at}:{n}: {cls}, leaving, has {now} members no unit claims, not {max_member_count}: "
+                "it may not grow. Put what was added where it is to be, or have its unit claim it"
+            )
     found, owed = set(u.found), set(t.owed)
     for key in sorted(owed - found):
         no_more.append(("owed", key, f"{at}:{t.owed[key]}: owed no more: " + " ".join(map(str, key))))
@@ -929,29 +1119,51 @@ def check(root=ROOT, table=None, jobs=None, prune=False, fx=None):
     say = [f"owed: {u.found[key][0]}" for key in sorted(found & owed)]
     for key in sorted(found - owed):
         line = "owed\t" + "\t".join(map(str, key))
-        new.append(f"NEW, check {key[0]} ({CHECKS[key[0]]}): {u.found[key][0]}\n"
-                   f"    (were it owed before under another name, its line would be: {line})")
-    to_come = [name for name in t.order if name not in {stem(r["file"]) for r in u.records.values()} |
-               {stem(f["file"]) for f in u.functions} and not any(t.claims.get(c) == name for c in u.used_claims)]
+        new.append(
+            f"NEW, check {key[0]} ({CHECKS[key[0]]}): {u.found[key][0]}\n"
+            f"    (were it owed before under another name, its line would be: {line})"
+        )
+    to_come = [
+        name
+        for name in t.order
+        if name not in {stem(r["file"]) for r in u.records.values()} | {stem(f["file"]) for f in u.functions}
+        and not any(t.claims.get(c) == name for c in u.used_claims)
+    ]
     never, made, handed, kept, above = u.blind()
     say += u.notes
     calls = [sum(int(x.rsplit(": ", 1)[1]) for x in lst) for lst in (never, made)]
-    say.append(f"not seen: {calls[0]} calls of a target not known, in {len(never)} functions' templates and generic "
-               f"lambdas never instantiated in protocol/ ({calls[1]} more in {len(made)} with ones instantiated: seen "
-               f"through those); {len(handed)} callbacks that write, run by another unit; {len(kept)} fields that keep "
-               f"a callback; {len(above)} touches of a unit above by a template's instantiation (its arguments': no "
-               "one's)")
+    say.append(
+        f"not seen: {calls[0]} calls of a target not known, in {len(never)} functions' templates and generic "
+        f"lambdas never instantiated in protocol/ ({calls[1]} more in {len(made)} with ones instantiated: seen "
+        f"through those); {len(handed)} callbacks that write, run by another unit; {len(kept)} fields that keep "
+        f"a callback; {len(above)} touches of a unit above by a template's instantiation (its arguments': no "
+        "one's)"
+    )
     sizes = u.sizes()
     say.append(f"sizes (said, not checked: {SIZES}): " + ("; ".join(sizes) or "none over"))
     if to_come:
         say.append(f"units to come ({len(to_come)}): " + " ".join(to_come))
     if new or no_more or wrong:
         say += new + [f"NO MORE: {msg}" for _, _, msg in no_more] + [f"TABLE: {msg}" for msg in wrong] + [HELP]
-        return 1, say + [f"units: not as the table has it: {len(new)} new, {len(no_more)} that hold no more (--prune "
-                         f"takes them out), {len(wrong)} of the table's own"], u
+        return (
+            1,
+            say
+            + [
+                f"units: not as the table has it: {len(new)} new, {len(no_more)} that hold no more (--prune "
+                f"takes them out), {len(wrong)} of the table's own"
+            ],
+            u,
+        )
     six = None if t.optimize else f"off, {u.six_off} it would find"
-    return 0, say + [f"units: {len(t.units)} units, {len(u.records)} classes, {len(u.functions)} functions; "
-                     + describe_counts(t.counts(), six)], u
+    return (
+        0,
+        say
+        + [
+            f"units: {len(t.units)} units, {len(u.records)} classes, {len(u.functions)} functions; "
+            + describe_counts(t.counts(), six)
+        ],
+        u,
+    )
 
 
 def summary(root=ROOT, rev="HEAD"):
@@ -974,7 +1186,7 @@ def summary(root=ROOT, rev="HEAD"):
 def main():
     args = sys.argv[1:]
     if "--summary" in args:
-        rev = args[args.index("--summary") + 1:][:1]
+        rev = args[args.index("--summary") + 1 :][:1]
         print("\n".join(summary(ROOT, *rev)))
         return
     jobs = int(args[args.index("-j") + 1]) if "-j" in args else None
@@ -988,8 +1200,13 @@ def main():
                 said = [",".join(sorted(x)) or "-" for x in (reads, writes)]
                 print(f"touches\t{a}\t{b}\treads {said[0]}\twrites {said[1]}")
     if u and "--blind" in args:
-        kinds = ("template never instantiated", "template instantiated", "callback run by another unit",
-                 "field that keeps a callback", "a unit above touched by a template's instantiation")
+        kinds = (
+            "template never instantiated",
+            "template instantiated",
+            "callback run by another unit",
+            "field that keeps a callback",
+            "a unit above touched by a template's instantiation",
+        )
         for what, lst in zip(kinds, u.blind(), strict=True):
             for x in lst:
                 print(f"blind\t{what}\t{x}")

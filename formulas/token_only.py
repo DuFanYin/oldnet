@@ -33,13 +33,13 @@ CELLS = [
 ]
 
 
-def chunked_step_s():
+def chunked_step_s() -> float:
     """a step of the log replayed 8 at a time"""
     G = facts.layout()[0]
     return sum(replay.step_s(g, CHUNK) for g in range(G)) / G / CHUNK
 
 
-def ways():
+def ways() -> dict[str, churn.Way]:
     """{name: (redone_s(p), back_s(p, t))}, as churn.pace_of takes them"""
     G, R, step, chunked = facts.layout()[0], link.load_s(), replay.mean_step_s(), chunked_step_s()
     replayed = lambda each: (lambda p: p * each, lambda p, t: (R + p * each) / (1 - each / t))
@@ -53,7 +53,7 @@ def ways():
     }
 
 
-def main():
+def main() -> None:
     S = facts.layout()[2]
     t = token_time.decode_s()
     facts.print_heading(f"a token {t} s; the closed form alone; paces against nobody gone")

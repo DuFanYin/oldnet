@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "planning/budget.h"
 #include "planning/step_time.h"
 #include "protocol/optimize/snapshots.h"
@@ -38,7 +39,7 @@ ModelData make_data_with_a_slow_layer(const Settings &settings)
 
 // On the default network, with no cap on the graphs.
 Deployment deployment_of(const Layout &layout, const Settings &settings, const device::Devices &devices,
-	const std::vector<int> &division = {})
+	const common::IndexedVector<int> &division = {})
 {
 	return {
 		.layout = layout, .devices = devices, .settings = settings, .is_timeout_set = true, .division = division
@@ -46,7 +47,7 @@ Deployment deployment_of(const Layout &layout, const Settings &settings, const d
 }
 
 // Its budget on two stages of two shards, with a node's memory in bytes (0: unknown).
-Budget budget_with(const ModelData &data, uint64_t memory, const std::vector<int> &division = {})
+Budget budget_with(const ModelData &data, uint64_t memory, const common::IndexedVector<int> &division = {})
 {
 	device::DeviceSpec device;
 	device.memory_gbs = 1e-6;
@@ -62,7 +63,7 @@ bool is_same_plan(const Budget &plan, const Budget &other)
 		plan.node.size() == other.node.size() &&
 		plan.kinds[0].udp.receive_bytes == other.kinds[0].udp.receive_bytes &&
 		plan.kinds[0].udp.send_bytes == other.kinds[0].udp.send_bytes;
-	for (size_t stage = 0; is_same && stage < plan.node.size(); stage++)
+	for (int stage = 0; is_same && stage < plan.node.size(); stage++)
 		is_same = plan.node[stage].first == other.node[stage].first &&
 			plan.node[stage].last == other.node[stage].last &&
 			plan.node[stage].running() == other.node[stage].running() &&
@@ -106,7 +107,7 @@ TEST(budget_refuses_a_plan_that_exceeds_the_memory_or_the_socket_limits)
 	device.socket_limits = {};
 	// A given division is taken as it is. One that does not divide the data's layers into the layout's stages is
 	// refused.
-	const std::vector<int> given = { 0, 3, 4 }, wrong_count = { 0, 2, 3 }, too_short = { 0, 4 };
+	const common::IndexedVector<int> given = { 0, 3, 4 }, wrong_count = { 0, 2, 3 }, too_short = { 0, 4 };
 	CHECK(layout_budget(data, deployment_of(layout, settings, device::Devices(device), given)).first == given);
 	CHECK_THROWS(layout_budget(data, deployment_of(layout, settings, device::Devices(device), wrong_count)),
 		std::invalid_argument);
@@ -148,8 +149,8 @@ TEST(budget_takes_no_division_that_does_not_fit_with_its_own_protocol_memory)
 {
 	ModelData data = make_data_with_a_slow_layer({});
 	for (int layer = 0; layer < 3; layer++)
-		data.layer[(size_t)layer].weights = 5000;  // so the lightest has two layers on each stage
-	const std::vector<int> fastest = { 0, 3, 4 }, lightest = { 0, 2, 4 };
+		data.layer[layer].weights = 5000;  // so the lightest has two layers on each stage
+	const common::IndexedVector<int> fastest = { 0, 3, 4 }, lightest = { 0, 2, 4 };
 	const Budget of_fastest = budget_with(data, 0, fastest), of_lightest = budget_with(data, 0, lightest);
 	const uint64_t enough = of_fastest.heaviest().peak(), least = of_lightest.heaviest().peak();
 	// The range: it fits there with the other's protocol memory.
@@ -175,11 +176,11 @@ TEST(budget_takes_the_fastest_division_that_fits_with_its_own_protocol_memory)
 {
 	ModelData data = make_data_with_a_slow_layer({});
 	for (int layer = 0; layer < 4; layer++)
-		data.layer[(size_t)layer].allreduces.assign(layer == 0 ? 3 : 2, AllreduceBytes{ 0, 4 });
+		data.layer[layer].allreduces.assign(layer == 0 ? 3 : 2, AllreduceBytes{ 0, 4 });
 	data.layer[0].weights = 30000;
 	data.layer[1].weights = 6000;
 	data.layer[2].weights = 13000;
-	const std::vector<int> slowest = { 0, 1, 4 }, middle = { 0, 2, 4 }, fastest = { 0, 3, 4 };
+	const common::IndexedVector<int> slowest = { 0, 1, 4 }, middle = { 0, 2, 4 }, fastest = { 0, 3, 4 };
 	const Budget of_slowest = budget_with(data, 0, slowest), of_middle = budget_with(data, 0, middle),
 		     of_fastest = budget_with(data, 0, fastest);
 	// What a node takes under the division if the protocol takes what it does under the other one.
@@ -223,12 +224,12 @@ TEST(division_is_read_from_the_first_layers_of_the_stages_after_the_first)
 
 TEST(budget_uses_a_division_that_is_given_whole_and_no_other)
 {
-	CHECK(make_division({ 1, 3 }, 4) == std::vector<int>({ 0, 1, 3, 4 }) &&
-		make_division({}, 4) == std::vector<int>({ 0, 4 }));
+	CHECK(make_division({ 1, 3 }, 4) == common::IndexedVector<int>({ 0, 1, 3, 4 }) &&
+		make_division({}, 4) == common::IndexedVector<int>({ 0, 4 }));
 	CHECK_THROWS(make_division({ 1, 4 }, 4), std::invalid_argument);
 	const ModelData data = make_data(Settings{});
-	const std::vector<int> given = make_division({ 3 }, 4), of_three_stages = make_division({ 1, 2 }, 4),
-			       of_another_model = make_division({ 3 }, 5);
+	const common::IndexedVector<int> given = make_division({ 3 }, 4), of_three_stages = make_division({ 1, 2 }, 4),
+					 of_another_model = make_division({ 3 }, 5);
 	CHECK(budget_with(data, 0, given).first == given);
 	CHECK_THROWS(budget_with(data, 0, of_three_stages), std::invalid_argument);
 	CHECK_THROWS(budget_with(data, 0, of_another_model), std::invalid_argument);
@@ -269,7 +270,7 @@ TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 		       block1 = 2 * budget.node[1].stage.weights + budget.node[1].stage.tables;
 	CHECK(budget.fits() && budget.kinds[0].storage == 0 && stored.shards == 2 && stored.logs > 0 &&
 		budget.node[0].stage.tables > 0);
-	CHECK(stored.logs == (uint64_t)settings.n_ctx * stored.logs_token);
+	CHECK(stored.logs == static_cast<uint64_t>(settings.n_ctx) * stored.logs_token);
 	// Nodes 0 and 2 are the first of the two blocks.
 	CHECK(stored.weights + stored.tables == std::max(block0, block1) && stored.node == (block0 >= block1 ? 0 : 2));
 	// one block with every shard: all weights, and every stage's tables
@@ -282,10 +283,10 @@ TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 		every_shard.tables == budget.node[0].stage.tables + budget.node[1].stage.tables &&
 		every_shard.logs == stored.logs);
 	// a storage just larger fits, one just smaller refuses the plan
-	device.storage.size_gb = (double)stored.all() * 1.001 / 1e9;
+	device.storage.size_gb = static_cast<double>(stored.all()) * 1.001 / 1e9;
 	const Budget fitting = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	CHECK(fitting.fits() && fitting.kinds[0].storage == device.storage.size_bytes());
-	device.storage.size_gb = (double)stored.all() * 0.999 / 1e9;
+	device.storage.size_gb = static_cast<double>(stored.all()) * 0.999 / 1e9;
 	const Budget refused = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	CHECK(!refused.fits() && refused.refusal().find("storage") != std::string::npos &&
 		refused.kinds[0].stored.all() == stored.all());
@@ -333,7 +334,7 @@ TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 	};
 	// Its home is on the lighter stage: it must hold the heavier one all the same.
 	const int light_node = nominal.heaviest().stage_index == 0 ? 2 : 0;
-	const Budget small_memory = budget_with([&](device::DeviceSpec &device) { device.memory_bytes = peak - 1; },
+	const Budget small_memory = budget_with([&](device::DeviceSpec &spec) { spec.memory_bytes = peak - 1; },
 		{ light_node, light_node + 1, light_node + 4 });
 	const std::string refusal = small_memory.refusal();
 	CHECK(small_memory.first == nominal.first && small_memory.kinds.size() == 2 && !small_memory.kinds[0].memory &&
@@ -341,9 +342,9 @@ TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 	CHECK(refusal.starts_with(std::format("device other (nodes {}-{}, {}): the plan's heaviest node takes",
 		      light_node, light_node + 1, light_node + 4)),
 		refusal);
-	CHECK(budget_with([&](device::DeviceSpec &device) { device.memory_bytes = peak; }, { light_node }).fits());
+	CHECK(budget_with([&](device::DeviceSpec &spec) { spec.memory_bytes = peak; }, { light_node }).fits());
 	// a kind that no node is of asks for nothing
-	CHECK(budget_with([&](device::DeviceSpec &device) { device.memory_bytes = 1; }, {}).fits());
+	CHECK(budget_with([&](device::DeviceSpec &spec) { spec.memory_bytes = 1; }, {}).fits());
 	// Only the kind's own nodes count for its storage: nodes 0 and 2 store different blocks, and a storage between
 	// the two sizes fits one of them.
 	const auto stored_bytes = [&](int node) {
@@ -351,8 +352,8 @@ TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 		return budget.kinds[1].stored.all();
 	};
 	const int fuller_node = stored_bytes(0) > stored_bytes(2) ? 0 : 2, emptier_node = 2 - fuller_node;
-	const auto set_storage_between = [&](device::DeviceSpec &device) {
-		device.storage.size_gb = (double)(stored_bytes(0) + stored_bytes(2)) / 2 / 1e9;
+	const auto set_storage_between = [&](device::DeviceSpec &spec) {
+		spec.storage.size_gb = static_cast<double>(stored_bytes(0) + stored_bytes(2)) / 2 / 1e9;
 	};
 	CHECK(stored_bytes(fuller_node) > stored_bytes(emptier_node) &&
 		budget_with(set_storage_between, { emptier_node }).fits());
@@ -361,20 +362,20 @@ TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 		      std::format("device other (nodes 0, 2): node {}'s storage holds", fuller_node)),
 		storage_refusal);
 	// The socket limits are the kind's own.
-	CHECK(budget_with([](device::DeviceSpec &device) { device.socket_limits = { 1000, 1000 }; }, { 5 })
+	CHECK(budget_with([](device::DeviceSpec &spec) { spec.socket_limits = { 1000, 1000 }; }, { 5 })
 			.refusal()
 			.starts_with("device other (nodes 5): a UDP socket's"));
 }
 
 // What Budget::print writes.
-std::string printed(const Budget &budget)
+static std::string printed(const Budget &budget)
 {
 	std::FILE *file = std::tmpfile();
 	budget.print(file);
 	std::rewind(file);
 	std::string text;
 	for (int c; (c = std::fgetc(file)) != EOF;)
-		text += (char)c;
+		text += static_cast<char>(c);
 	std::fclose(file);
 	return text;
 }
@@ -466,7 +467,7 @@ TEST(budget_of_a_group_that_takes_snapshots_has_them_in_memory_and_in_the_storag
 	uint64_t largest_snapshot = 0;
 	for (const NodeBudget &node : with.node)
 		largest_snapshot = std::max(largest_snapshot, snapshot_bytes(node.stage).at(settings.n_ctx));
-	for (size_t stage = 0; stage < with.node.size(); stage++) {
+	for (int stage = 0; stage < with.node.size(); stage++) {
 		const NodeBudget &node = with.node[stage];
 		const uint64_t snapshot = snapshot_bytes(node.stage).at(settings.n_ctx);
 		CHECK(without.node[stage].snapshot_install == 0 && node.snapshot_install == snapshot);
@@ -482,19 +483,19 @@ TEST(budget_of_a_group_that_takes_snapshots_has_them_in_memory_and_in_the_storag
 	CHECK(stored.snapshots ==
 		2 *
 				(protocol::Snapshots::kept_count * largest_snapshot +
-					(uint64_t)settings.n_ctx * data.max_partial_sum_bytes_per_token) +
+					static_cast<uint64_t>(settings.n_ctx) * data.max_partial_sum_bytes_per_token) +
 			2 * largest_snapshot);
 	// a shorter request's are bounded by its tokens: the longest one's so, and one of a token far below it
-	CHECK(stored.snapshots_fixed + (uint64_t)settings.n_ctx * stored.snapshots_token >= stored.snapshots);
+	CHECK(stored.snapshots_fixed + static_cast<uint64_t>(settings.n_ctx) * stored.snapshots_token >=
+		stored.snapshots);
 	CHECK(stored.snapshots_fixed > 0 && stored.snapshots_fixed + stored.snapshots_token < stored.snapshots / 2);
 	CHECK(stored.snapshots_text().starts_with(", snapshots "));
 	for (const NodeBudget &node : with.node)
 		CHECK(printed(with).contains(
 			std::format(" to_storage {} snapshot_install {} ", node.to_storage, node.snapshot_install)));
 	// what programs read of it: a group that takes none says nothing of those in the storage
-	CHECK(printed(with).contains(
-		std::format(
-			" logs_token_bytes {} snapshots_bytes {} snapshots_fixed_bytes {} snapshots_token_bytes {}\n",
-			stored.logs_token, stored.snapshots, stored.snapshots_fixed, stored.snapshots_token)));
+	CHECK(printed(with).contains(std::format(
+		" logs_token_bytes {} snapshots_bytes {} snapshots_fixed_bytes {} snapshots_token_bytes {}\n",
+		stored.logs_token, stored.snapshots, stored.snapshots_fixed, stored.snapshots_token)));
 	CHECK(!printed(without).contains("snapshots_bytes"));
 }

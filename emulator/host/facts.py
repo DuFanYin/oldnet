@@ -2,6 +2,7 @@
 other thread of its core); what the kernel counts (the CPU times of /proc/stat, the softirqs, a cgroup's keyed files and
 pressure files, a process's /proc/<pid>/status), parsed in one place. What the emulator lays its nodes out by
 (emulator/cluster/build.py) and what experiments count by."""
+
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from typing import NamedTuple
 
 from common.ranges import parse_list
 
-CG = Path("/sys/fs/cgroup")             # the container's own cgroup
+CG = Path("/sys/fs/cgroup")  # the container's own cgroup
 SYS = Path("/sys/devices/system/cpu")
 CPU_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
 
@@ -18,9 +19,10 @@ CPU_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "ste
 @dataclass(frozen=True)
 class HostFacts:
     """What a config is laid out on: the container's CPUs and its memory (None: no limit), and where those CPUs are"""
+
     cpus: list[int]
     memory: int | None
-    places: dict[int, tuple[int, int]]      # by CPU: its CCD and its core
+    places: dict[int, tuple[int, int]]  # by CPU: its CCD and its core
 
 
 def limits() -> tuple[str, int | None]:
@@ -62,8 +64,8 @@ def in_d_state() -> list[tuple[str, str]]:
             try:
                 said = (p / "stat").read_text()
                 if said[said.rfind(")") + 2] == "D":
-                    found.append((said[said.find("(") + 1:said.rfind(")")], (p / "wchan").read_text()))
-            except OSError:             # it is gone
+                    found.append((said[said.find("(") + 1 : said.rfind(")")], (p / "wchan").read_text()))
+            except OSError:  # it is gone
                 pass
     return found
 
@@ -85,14 +87,14 @@ def read_facts() -> HostFacts:
     return HostFacts(parse_list(cpus), memory, ccd_and_core_of(parse_list(cpus)))
 
 
-def sibling(cpu):
+def sibling(cpu: int) -> int | None:
     """the other hardware thread of cpu's core, or None"""
     p = SYS / f"cpu{cpu}" / "topology" / "thread_siblings_list"
     others = [c for c in parse_list(p.read_text()) if c != cpu] if p.exists() else []
     return others[0] if others else None
 
 
-def proc_stat(text=None):
+def proc_stat(text: str | None = None) -> dict[int, dict[str, int]]:
     """{cpu: {field: ticks}} for every logical CPU, from /proc/stat (or its text): CPU_FIELDS in USER_HZ ticks"""
     if text is None:
         text = Path("/proc/stat").read_text()
@@ -100,22 +102,25 @@ def proc_stat(text=None):
     for line in text.splitlines():
         f = line.split()
         if f and f[0].startswith("cpu") and f[0] != "cpu":
-            out[int(f[0][3:])] = dict(zip(CPU_FIELDS, map(int, f[1:1 + len(CPU_FIELDS)]), strict=True))
+            out[int(f[0][3:])] = dict(zip(CPU_FIELDS, map(int, f[1 : 1 + len(CPU_FIELDS)]), strict=True))
     return out
 
 
-def busy_between(before, after):
+def busy_between(before: dict[int, dict[str, int]], after: dict[int, dict[str, int]]) -> dict[int, tuple[int, int]]:
     """{cpu: (its ticks busy, its ticks in all)} between two looks at the CPUs (proc_stat()), of those in both"""
-    return {c: (busy(after[c]) - busy(before[c]), sum(after[c].values()) - sum(before[c].values()))
-            for c in after if c in before}
+    return {
+        c: (busy(after[c]) - busy(before[c]), sum(after[c].values()) - sum(before[c].values()))
+        for c in after
+        if c in before
+    }
 
 
-def busy_shares(before, after):
+def busy_shares(before: dict[int, dict[str, int]], after: dict[int, dict[str, int]]) -> dict[int, float]:
     """{cpu: the share of the time between two looks (proc_stat()) that it was busy, whoever ran there}"""
     return {c: busy / total if total > 0 else 0.0 for c, (busy, total) in busy_between(before, after).items()}
 
 
-def cpu_sum(per_cpu, cpus):
+def cpu_sum(per_cpu: dict[int, dict[str, int]], cpus: Iterable[int]) -> dict[str, int]:
     """the CPU times of cpus (proc_stat()'s) summed: {field: ticks}"""
     tot = dict.fromkeys(CPU_FIELDS, 0)
     for c in cpus:
@@ -124,12 +129,12 @@ def cpu_sum(per_cpu, cpus):
     return tot
 
 
-def busy(times):
+def busy(times: dict[str, int]) -> int:
     """the ticks of times (one CPU's or a sum) that were busy: all but idle and iowait"""
     return sum(times[k] for k in CPU_FIELDS) - times["idle"] - times["iowait"]
 
 
-def softirqs(text=None):
+def softirqs(text: str | None = None) -> dict[str, dict[int, int]]:
     """{softirq: {cpu: how many}} since the host is up, from /proc/softirqs (or its text)"""
     if text is None:
         text = Path("/proc/softirqs").read_text()
@@ -138,7 +143,7 @@ def softirqs(text=None):
     return {name[:-1]: dict(zip(cpus, map(int, counts), strict=True)) for name, *counts in map(str.split, rows)}
 
 
-def parse_keyed(text):
+def parse_keyed(text: str) -> dict[str, int]:
     """a flat keyed file's text ("name value" a line) -> {name: int}; lines of another shape are left out"""
     out = {}
     for line in text.splitlines():
@@ -151,7 +156,7 @@ def parse_keyed(text):
     return out
 
 
-def keyed(path):
+def keyed(path: Path) -> dict[str, int]:
     """a cgroup's flat keyed file (cpu.stat, memory.stat, memory.events) as {name: int}; {} if it cannot be read"""
     try:
         return parse_keyed(Path(path).read_text())
@@ -159,7 +164,7 @@ def keyed(path):
         return {}
 
 
-def pressure_full_us(path):
+def pressure_full_us(path: Path) -> int | None:
     """the total of a pressure file's full line (memory.pressure: us all of its tasks stalled), None if it cannot
     be read"""
     try:
@@ -170,7 +175,7 @@ def pressure_full_us(path):
     return int(m.group(1)) if m else None
 
 
-def proc_status(pid):
+def proc_status(pid: int) -> tuple[int, int] | None:
     """VmHWM and VmRSS of a process, bytes (None if it is gone)"""
     try:
         text = Path(f"/proc/{pid}/status").read_text()

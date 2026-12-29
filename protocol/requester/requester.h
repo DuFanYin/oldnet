@@ -28,8 +28,8 @@ namespace protocol {
 class Requester {
 public:
 	// layout, model: the same as the nodes have. id: its endpoint (Layout::is_requester).
-	Requester(const Layout &layout, const ModelShape &model, const Settings &settings, NodeNetwork &network, int id,
-		std::vector<int32_t> prompt, int n_gen);
+	Requester(const Layout &layout, const ModelShape &model, const Settings &settings, NodeNetwork &network,
+		int32_t id, std::vector<int32_t> prompt, int n_gen);
 	Requester(const Requester &) = delete;
 	Requester &operator=(const Requester &) = delete;
 
@@ -41,28 +41,27 @@ public:
 
 	// ---- events
 	// last_used_number: the highest number any of its processes used (0: none)
-	void start(uint64_t now, uint32_t last_used_number);
-	void receive_datagram(uint64_t now, int from, std::vector<char> &&bytes);
-	void tick(uint64_t now);
-	uint64_t tick_interval() const { return timing.tick_interval; }
+	void start(Time now, uint32_t last_used_number);
+	void receive_datagram(Time now, int32_t from, std::vector<char> &&bytes);
+	void tick(Time now);
+	Duration tick_interval() const { return timing_.tick_interval; }
 
-	const Layout &layout;
-	const GroupConfig config;
-	const Timing timing;
-	const uint32_t group_id;
-	const int id;
-	const RequestId &request_id;  // its request's (number 0: none yet)
+	const GroupConfig &config() const { return config_; }
+	const Timing &timing() const { return timing_; }
+	uint32_t group_id() const { return group_id_; }
+	int32_t id() const { return id_; }
+	const RequestId &request_id() const { return request_.id; }  // its request's (number 0: none yet)
 
 	// ---- read by the simulator and the runtime
 	struct ReceivedTokens {
-		std::vector<int32_t> tokens;       // the tokens generated, in order
-		std::vector<uint64_t> arrived_at;  // when each came
+		IndexedVector<int32_t> tokens;   // the tokens generated, in order
+		IndexedVector<Time> arrived_at;  // when each came
 	};
 	const Request &request() const { return request_; }
 	const ReceivedTokens &tokens() const { return tokens_; }
 	// false after start(): the request does not fit (request_fits)
 	bool has_started() const { return has_started_; }
-	bool has_all_tokens() const { return has_started_ && (int)tokens_.tokens.size() >= request_.n_gen; }
+	bool has_all_tokens() const { return has_started_ && tokens_.tokens.size() >= request_.n_gen; }
 	uint32_t highest_used_number() const { return highest_used_number_; }
 	// Enough nodes have written the request. It may turn false again: a node that says later that it lost the
 	// request no longer counts. Only tests ask for it.
@@ -70,12 +69,17 @@ public:
 	// It has every token, and enough nodes wrote its next number: it has nothing more to say.
 	bool is_finished() const { return has_all_tokens() && writers_of_announced_.size() >= required_writers_; }
 	bool is_superseded() const { return is_superseded_; }  // a node knows a higher number: the request has ended
-	uint64_t started_at() const { return started_at_; }
+	Time started_at() const { return started_at_; }
 
 private:
+	const Layout &layout_;
+	const GroupConfig config_;
+	const Timing timing_;
+	const uint32_t group_id_;
+	const int32_t id_;
 	// When the next token was last asked for, and of which node.
 	struct AskedToken {
-		uint64_t asked_at = 0;  // 0: never
+		Time asked_at;  // no_time: never
 		int32_t node = no_node;
 	};
 
@@ -113,12 +117,12 @@ private:
 	AskedToken asked_token_;
 	bool has_started_ = false;
 	bool is_superseded_ = false;
-	uint64_t now_ = 0;
-	uint64_t started_at_ = 0;
+	Time now_;
+	Time started_at_;
 	uint32_t highest_used_number_ = 0;        // also the one it says now, once its request has one
 	const size_t required_writers_;           // how many nodes must write what it says
 	std::set<int32_t> writers_of_announced_;  // those whose last word is that they did
-	std::map<int32_t, uint64_t> told_at_;     // by node: when it was last told what the requester says now
+	std::map<int32_t, Time> told_at_;         // by node: when it was last told what the requester says now
 	WillProduce will_produce_ = nullptr;
 };
 

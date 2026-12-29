@@ -19,14 +19,14 @@ TEST(device_lines_slow_the_cpu_against_the_hosts_clock_and_charge_the_core_the_s
 		"storage_mbs 20", "storage_ms 0.5", "storage_gb 32", "socket_max 4194304 4194304", "memory 200",
 		"graph_cap 16" };
 	lines.insert(lines.end(), link.begin(), link.end());
-	CHECK(device_lines(duo, 0, true) == lines);
+	CHECK(device_lines(duo, {}) == lines);
 	std::vector<std::string> at_4_5_ghz = lines, without_core = lines;
 	at_4_5_ghz[0] = "pad 17 17 0.5";
-	CHECK(device_lines(duo, 4.5, true) == at_4_5_ghz);
+	CHECK(device_lines(duo, { .host_ghz = 4.5 }) == at_4_5_ghz);
 	without_core.erase(without_core.begin() + 2);
-	CHECK(device_lines(duo, 0, false) == without_core);
+	CHECK(device_lines(duo, { .is_core_charged = false }) == without_core);
 	// Of the host itself the CPU is not emulated, and the socket limits are the machine's.
-	const std::vector<std::string> host = device_lines(*find_device("host"), 0, true);
+	const std::vector<std::string> host = device_lines(*find_device("host"), {});
 	CHECK(host.size() == 6 + link.size() && host[0] == "storage_mbs 0" && host[2] == "storage_gb 0" &&
 		host[3].starts_with("socket_max ") && host[4] == "memory 4096" && host[5] == "graph_cap none");
 	CHECK(!find_device("pi5"));

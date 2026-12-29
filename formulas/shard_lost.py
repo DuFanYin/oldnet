@@ -19,16 +19,16 @@ from . import facts, link, replay, token_time
 HEAD_S = 0.08  # a shard's rows of the head, asked for and given, once its weights are in: measured
 
 
-def found_s():
+def found_s() -> float:
     return link.settings()["failure_timeout_ms"] / 1e3 - link.last_word_s() + link.gossip_interval_s() / 2
 
 
-def ready_s(m=None, askers=1):
+def ready_s(m: int | None = None, askers: int = 1) -> float:
     """from the loss; m: the nodes left that store the shard when the one sent there does not"""
     return found_s() + (link.pull_s(m, askers) if m else 0) + link.load_s()
 
 
-def later_s(stage, at, ready, prompt, decoded):
+def later_s(stage: int, at: float, ready: float, prompt: int, decoded: int) -> tuple[float, float]:
     """by how much the request is later for it, `at` seconds into a step when the shard was lost, the shard's node
     ready `ready` seconds after: of this token, of the next"""
     G, t = facts.layout()[0], token_time.decode_s()
@@ -38,12 +38,12 @@ def later_s(stage, at, ready, prompt, decoded):
     return max(0.0, ready + r - (there - at)), 0.0
 
 
-def anew_s(steps):
+def anew_s(steps: int) -> float:
     """a stage's steps made anew, no log of them left"""
     return steps * token_time.decode_s() / facts.layout()[0]
 
 
-def main():
+def main() -> None:
     G = facts.layout()[0]
     t = token_time.MEASURED_DEFAULT_S
     facts.print_heading(

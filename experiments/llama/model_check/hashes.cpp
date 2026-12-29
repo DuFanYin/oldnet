@@ -83,7 +83,8 @@ StepHashes run_steps(const CheckOptions &options, const std::vector<int> &divisi
 			"a prompt of {} tokens and {} generated do not fit the context", prompt_length, options.n_gen));
 	StepHashes hashes;
 	for (const char *pass : { "named", "kept" }) {
-		nodes.restart(std::string(pass) == "named");
+		nodes.restart();
+		nodes.hash_tensors(std::string(pass) == "named");
 		int32_t last_token = 0;
 		common::IndexedVector<StepOutput> outputs;
 		for (int step = 0; step < steps.step_count(); step++) {
@@ -129,31 +130,36 @@ StepHashes run_steps(const CheckOptions &options, const std::vector<int> &divisi
 // A layer's output is a fact of the pass that names tensors alone.
 bool is_layer_output(const std::string &key) { return key.contains(" l_last-"); }
 
+struct FactCounts {
+	size_t same = 0, different = 0;
+};
+enum class LayerOutputs { of_both, of_theirs_alone };
+
 // The facts of `ours` under `prefix` against those of `theirs` under `their_prefix`, both ways. Says each one that
-// differs or is missing, and returns how many are the same. with_layer_outputs: `ours` has them too.
-size_t compare_facts(const std::map<std::string, std::string> &ours, const std::string &prefix,
-	const std::map<std::string, std::string> &theirs, const std::string &their_prefix, bool with_layer_outputs,
-	size_t &different_count)
+// differs or is missing.
+FactCounts compare_facts(const std::map<std::string, std::string> &ours, const std::string &prefix,
+	const std::map<std::string, std::string> &theirs, const std::string &their_prefix, LayerOutputs layer_outputs)
 {
-	size_t same_count = 0;
+	FactCounts counts;
 	for (const auto &[key, value] : ours) {
 		if (!key.starts_with(prefix))
 			continue;
 		const auto other = theirs.find(their_prefix + key.substr(prefix.size()));
 		if (other != theirs.end() && other->second == value) {
-			same_count++;
+			counts.same++;
 			continue;
 		}
-		different_count++;
+		counts.different++;
 		std::println("DIFFERENT {}: {} and {}", key, value, other == theirs.end() ? "none" : other->second);
 	}
 	for (const auto &[key, value] : theirs)
-		if (key.starts_with(their_prefix) && (with_layer_outputs || !is_layer_output(key)) &&
+		if (key.starts_with(their_prefix) &&
+			(layer_outputs == LayerOutputs::of_both || !is_layer_output(key)) &&
 			!ours.contains(prefix + key.substr(their_prefix.size()))) {
-			different_count++;
+			counts.different++;
 			std::println("DIFFERENT {}: none and {}", key, value);
 		}
-	return same_count;
+	return counts;
 }
 
 // The ranks of a stage that gave different bits for what they share.
@@ -166,7 +172,7 @@ size_t print_rank_differences(const StepHashes &hashes)
 
 }  // namespace
 
-bool hash_weights(const CheckOptions &options)
+void hash_weights(const CheckOptions &options)
 {
 	const int P = std::max(1, options.split);
 	GgufModel gguf;
@@ -180,8 +186,7 @@ bool hash_weights(const CheckOptions &options)
 		for (int rank = 0; rank < P; rank++) {
 			Model model;
 			const std::string node = std::format("node {}.{}", stage, rank);
-			if (!model.load(options.model, shard_spec(stages, P, stage, rank, hparams.n_vocab)))
-				throw std::runtime_error(std::format("{}'s shard not loaded", node));
+			model.load(options.model, shard_spec(stages, P, stage, rank, hparams.n_vocab));
 			std::println("{} load {} bytes, {} repacked, {} private, read buffer {}, gather buffer {}",
 				node, model.w.bytes, model.w.repacked, model.w.priv, model.w.buffers.read,
 				model.w.buffers.gather);
@@ -198,7 +203,6 @@ bool hash_weights(const CheckOptions &options)
 						table.n_rows, table.row_bytes, table.file, table.offset);
 			fflush(stdout);
 		}
-	return true;
 }
 
 bool hash_steps(const CheckOptions &options)
@@ -212,10 +216,12 @@ bool hash_steps(const CheckOptions &options)
 	const StepHashes hashes = run_steps(options, options.division);
 	for (const std::string &line : hashes.lines)
 		std::println("{}", line);
-	size_t different_count = print_rank_differences(hashes);
-	const size_t same_count = compare_facts(hashes.facts, "kept ", hashes.facts, "named ", false, different_count);
+	const size_t rank_differences = print_rank_differences(hashes);
+	const FactCounts counts =
+		compare_facts(hashes.facts, "kept ", hashes.facts, "named ", LayerOutputs::of_theirs_alone);
+	const size_t different_count = rank_differences + counts.different;
 	std::println("{}: {} hashes, {} of the pass with kept graphs the same as with named tensors, {} different",
-		different_count ? "FAIL" : "PASS", hashes.lines.size(), same_count, different_count);
+		different_count ? "FAIL" : "PASS", hashes.lines.size(), counts.same, different_count);
 	return different_count == 0;
 }
 
@@ -235,11 +241,12 @@ bool check_handoff(const CheckOptions &options)
 		options.n_gen);
 	const StepHashes on_one_stage = run_steps(options, {});
 	const StepHashes on_stages = run_steps(options, division);
-	size_t different_count = print_rank_differences(on_one_stage) + print_rank_differences(on_stages);
-	const size_t same_count = compare_facts(on_stages.facts, "", on_one_stage.facts, "", true, different_count);
+	const size_t rank_differences = print_rank_differences(on_one_stage) + print_rank_differences(on_stages);
+	const FactCounts counts = compare_facts(on_stages.facts, "", on_one_stage.facts, "", LayerOutputs::of_both);
+	const size_t different_count = rank_differences + counts.different;
 	std::println(
 		"{}: {} layer outputs, experts, outputs, logits and tokens the same on {} stages as on one, {} different",
-		different_count ? "FAIL" : "PASS: bit for bit", same_count, division.size() + 1, different_count);
+		different_count ? "FAIL" : "PASS: bit for bit", counts.same, division.size() + 1, different_count);
 	return different_count == 0;
 }
 

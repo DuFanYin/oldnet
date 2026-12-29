@@ -48,7 +48,7 @@ struct SmallDevice {
 // The products' costs measured for these weights, for steps of up to cols tokens choosing n_used experts each.
 inline MatmulCosts measured(const Weights &weights, ggml_backend_t backend, int cols, int n_used)
 {
-	std::vector<const ggml_tensor *> tensors;
+	std::vector<ggml_tensor *> tensors;
 	for (const auto &[name, tensor] : weights.index)
 		if (tensor->data && !ggml_is_transposed(tensor))
 			tensors.push_back(tensor);
@@ -61,7 +61,7 @@ inline void retire(uint64_t n)
 	volatile uint64_t x = 0;
 	const uint64_t end = thread_instructions() + n;
 	while (thread_instructions() < end)
-		for (int i = 0; i < 1000; i++)
+		for (uint64_t i = 0; i < 1000; i++)
 			x = x + i;
 }
 

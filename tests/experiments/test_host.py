@@ -1,7 +1,8 @@
 """The CPUs a run takes of this host (experiments.run.host, placement.default_cpus).
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import unittest
 from unittest import mock
 
@@ -21,9 +22,9 @@ def of(cpus):
 
 class Cpus(unittest.TestCase):
     def test_default_one_thread_a_core(self):
-        self.assertEqual(default_cpus(host64())[0], "1-23")              # CCD 0-2 but core 0
-        self.assertEqual(default_cpus(of("0-7,32-39"))[0], "1-7")        # the container of CCD 0
-        self.assertEqual(default_cpus(of("8-15,40-47"))[0], "9-15")      # its first core left
+        self.assertEqual(default_cpus(host64())[0], "1-23")  # CCD 0-2 but core 0
+        self.assertEqual(default_cpus(of("0-7,32-39"))[0], "1-7")  # the container of CCD 0
+        self.assertEqual(default_cpus(of("8-15,40-47"))[0], "9-15")  # its first core left
         for cpus in ("0-63", "0-7,32-39"):
             got = parse_list(default_cpus(of(cpus))[0])
             self.assertEqual(len({host64()[c] for c in got}), len(got), "two threads of a core")
@@ -33,8 +34,10 @@ class Chosen(unittest.TestCase):
     """the nodes' CPUs, on a made-up container of CCD 0"""
 
     def cpus(self, given):
-        with (mock.patch.object(host, "limits", return_value=("0-7,32-39", None)),
-              mock.patch.object(host, "ccd_and_core_of", side_effect=lambda cs: {c: host64()[c] for c in cs})):
+        with (
+            mock.patch.object(host, "limits", return_value=("0-7,32-39", None)),
+            mock.patch.object(host, "ccd_and_core_of", side_effect=lambda cs: {c: host64()[c] for c in cs}),
+        ):
             return host.choose_cpus(given)
 
     def test_default(self):

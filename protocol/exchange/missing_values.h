@@ -74,17 +74,17 @@ private:
 // missing one. Each is asked only from the endpoint that reported it, and not while that endpoint cannot be asked
 // (PeerRecords::can_be_asked). Values the run is fetching are left out (run_table; nullptr: there is no run).
 std::vector<MissingValue> find_header_values_to_fetch(const PeerRecords &peer_records, const RequestHeaders &headers,
-	const std::map<int32_t, HeaderSource> &sources, const FetchTable *run_table, uint64_t now);
+	const std::map<int32_t, HeaderSource> &sources, const FetchTable *run_table, Time now);
 
 // ---- memory budget: the most values fetched at once, for each local place
 // max_header_names limits the tokens alone: the headers may lack the request itself of every requester besides.
 inline uint64_t max_weights_names(const GroupConfig &group_config)
 {
-	return (uint64_t)group_config.link.max_providers() * StoredObjects::ranges_per_provider;
+	return static_cast<uint64_t>(group_config.link.max_providers()) * StoredObjects::ranges_per_provider;
 }
 inline uint64_t max_request_names(const GroupConfig &group_config)
 {
-	return max_header_names + (uint64_t)group_config.max_requesters;
+	return max_header_names + static_cast<uint64_t>(group_config.max_requesters);
 }
 // For the lane's run, on the stage that fetches the most. tokens: the most tokens in one step. Counted are:
 // - the step being computed: its handoff, its stage's all-reduces, the head with what its shard gathers;

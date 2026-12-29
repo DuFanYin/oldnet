@@ -9,15 +9,30 @@
 #include <string>
 #include <vector>
 
+#include "common/numbers.h"
 #include "simulator/cluster/faults.h"
 #include "simulator/run/build.h"
 #include "simulator/run/run.h"
 #include "simulator/scenarios/random.h"
 #include "tests/simulator/harness.h"
+#include "tests/simulator/times.h"
 
 using namespace protocol;
 
 namespace simulator {
+
+TEST(random_options_of_a_seed_are_those_written_down)
+{
+	const SimulateOptions options = random_options({}, 7);
+	CHECK_EQ(describe(options),
+		"3x3 replication 2 extra-nodes 4 shards-per-node 3, n-gen 24 requests 2 of one requester, "
+		"loss 0 jitter-ms 2 dup 0 late 0, cb-ms 0.269186 late-cb 0");
+	CHECK_EQ(options.faults,
+		(std::vector<std::string>{ "cut:~2@after-token#2+0.000-9.354", "kill:s8/feasible@after-token#8+0.269",
+			"restart:holder/feasible@after-replay#1+0.002-0.512",
+			"wipe:~1/feasible@after-token#42+0.317-19.376", "kill:s8/feasible@after-token#5+0.050",
+			"restart:holders/feasible@after-replay#1+0.001-0.162" }));
+}
 
 TEST(random_faults_cover_the_run_and_every_decision)
 {
@@ -39,7 +54,7 @@ TEST(random_faults_cover_the_run_and_every_decision)
 			const std::string moment = time.substr(0, time.find_first_of("#+"));
 			if (moment == "after-token") {
 				const int token = std::stoi(time.substr(moment.size() + 1));
-				shares.push_back((double)token / (options.requests * options.n_gen));
+				shares.push_back(common::ratio(token, options.requests * options.n_gen));
 			} else
 				aimed[moment]++;
 		}
@@ -48,8 +63,8 @@ TEST(random_faults_cover_the_run_and_every_decision)
 	// end.)
 	int quarter[4] = {};
 	for (double share : shares)
-		quarter[std::min(3, (int)(share * 4))]++;
-	const int mean = (int)shares.size() / 4;
+		quarter[std::min(3, static_cast<int>(share * 4))]++;
+	const int mean = common::narrow<int>(shares.size()) / 4;
 	for (int index = 0; index < 4; index++)
 		CHECK(std::abs(quarter[index] - mean) < mean / 2,
 			std::format("{} of {} in quarter {}", quarter[index], shares.size(), index));
@@ -82,18 +97,20 @@ TEST(random_faults_strike_somebody)
 			if (!fault.named.empty())
 				return;
 			const std::string whom = fault.spec.substr(fault.spec.find(':') + 1);
-			const bool is_of_a_shard = whom[0] == 's' && std::isdigit((unsigned char)whom[1]);
+			const bool is_of_a_shard = whom[0] == 's' && std::isdigit(static_cast<unsigned char>(whom[1]));
 			const bool are_others = whom.starts_with("mate") || whom.starts_with("holder");
 			CHECK(is_of_a_shard || are_others, std::format("seed {}: {}", seed, fault.str()));
 			naming_nobody++;
 		};
 		const auto are_all_over = [&] {
-			for (uint32_t request = 1; request <= sim->requests.size(); request++)
+			for (int index = 0; index < sim->requests.size(); index++) {
+				const uint32_t request = SimulatedCluster::number_of_request_at(index);
 				if (!sim->process_of_request(request)->has_all_tokens() && !sim->is_given_up(request))
 					return false;
+			}
 			return true;
 		};
-		sim->run_until(s_to_ns(1000), are_all_over);
+		sim->run_until(at_s(1000), are_all_over);
 		CHECK(are_all_over(), std::format("seed {}", seed));
 		while (sim->env.queue.now < sim->last_fault_at)
 			sim->run_until(sim->last_fault_at);
@@ -102,8 +119,8 @@ TEST(random_faults_strike_somebody)
 			CHECK(Moment::parse_moment_name(moment.substr(0, moment.find_first_of("#+")))->is_of_a_node(),
 				std::format("seed {}: {} never fell", seed, fault));
 		}
-		faults += (int)options.faults.size();
-		not_fallen += (int)waiting.size();
+		faults += common::narrow<int>(options.faults.size());
+		not_fallen += common::narrow<int>(waiting.size());
 	}
 	std::println("of {} faults {} never fell and {} named nobody", faults, not_fallen, naming_nobody);
 	CHECK(not_fallen < faults / 10, std::format("{} of {} never fell", not_fallen, faults));
@@ -123,7 +140,7 @@ TEST(random_faults_need_no_request_that_the_options_rule_out)
 			     { "--one-requester" }, { "--requests", "3" } }) {
 			const SimulateOptions options = random_options(with_arguments({}, args), seed);
 			CHECK_EQ(count_cuts_in_halves(options), 0, args[0]);
-			build(options, options.seed);  // throws if a fault is not valid, and says which
+			(void)build(options, options.seed);  // throws if a fault is not valid, and says which
 		}
 		with_a_second_requester += count_cuts_in_halves(random_options({}, seed)) > 0;
 		const SimulateOptions waiting =

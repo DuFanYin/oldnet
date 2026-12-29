@@ -19,6 +19,7 @@ The log has a line a look, and every few seconds the processes in D state with t
 what they wait on as the nodes come up is what tells a crowd at a lock from a disk that stands still. It is kept with
 the owner's record.
 """
+
 import argparse
 import ctypes
 import os
@@ -31,7 +32,7 @@ import time
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import IO, TextIO, cast
 
 from common import ROOT, main_checkout
 from emulator.guard.host_watch import MARK
@@ -44,8 +45,8 @@ from emulator.state import ACTIVE, STATE
 SHM = Path("/dev/shm/oldnet-watch")
 PROBE = STATE / ".watch-probe"
 HOST_SIDE = f"python3 {main_checkout()}/emulator/guard/host_watch.py"
-OWNER_S = 120           # how long the owner has to take down what is left
-D_STATE_EVERY = 4       # looks between two at the processes in D state
+OWNER_S = 120  # how long the owner has to take down what is left
+D_STATE_EVERY = 4  # looks between two at the processes in D state
 HANDED_OVER = "handed over"
 
 
@@ -78,9 +79,15 @@ class Watch:
 
     def __init__(self, groups: Sequence[str] = ()) -> None:
         self.log = log_of(os.getpid())
-        self.p = subprocess.Popen([sys.executable, "-m", "emulator.guard.watchdog", *groups], cwd=ROOT,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, process_group=0)
-        said = self.p.stdout.readline().decode().strip()
+        self.p = subprocess.Popen(
+            [sys.executable, "-m", "emulator.guard.watchdog", *groups],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            process_group=0,
+        )
+        self.owner_end = cast(IO[bytes], self.p.stdin)  # (what is asked to be a pipe is one)
+        said = cast(IO[bytes], self.p.stdout).readline().decode().strip()
         if said != "ready":
             self.end()
             raise NotReadyError(f"the emulator's guard is not ready: {said or 'it ended'}")
@@ -88,7 +95,7 @@ class Watch:
 
     def miss(self) -> None:
         self.p.wait()
-        if not self.p.stdin.closed:
+        if not self.owner_end.closed:
             os.kill(os.getpid(), signal.SIGTERM)
 
     def why(self) -> str | None:
@@ -100,13 +107,13 @@ class Watch:
 
     def hand_over(self) -> None:
         """from here on the guard of what is up now (ACTIVE), whatever becomes of this process, until that is down"""
-        self.p.stdin.write(f"{HANDED_OVER} {' '.join(map(str, identity(ACTIVE) or ()))}\n".encode())
-        self.p.stdin.close()
+        self.owner_end.write(f"{HANDED_OVER} {' '.join(map(str, identity(ACTIVE) or ()))}\n".encode())
+        self.owner_end.close()
 
     def end(self, record: Path | None = None) -> None:
         """its end, waited for: it first removes what is left of the emulator's, which must not meet the next
         bring-up's. Its log goes to the end of the file record"""
-        self.p.stdin.close()
+        self.owner_end.close()
         try:
             self.p.wait(timeout=300)
         except subprocess.TimeoutExpired:
@@ -126,11 +133,11 @@ class DiskSide(threading.Thread):
 
     def __init__(self) -> None:
         super().__init__(daemon=True)
-        self.back = time.monotonic()        # when the last probe was back
+        self.back = time.monotonic()  # when the last probe was back
         self.ms = 0.0
         self.host_side: HostSide | None = None
         self.active: tuple[int, int] | None = None
-        self.active_seen = 0.0      # when that was looked at
+        self.active_seen = 0.0  # when that was looked at
         self.first, self.over = threading.Event(), threading.Event()
         self.start()
 
@@ -189,8 +196,14 @@ def read(path: Path) -> str:
 
 
 def look_at(disk: DiskSide) -> Look:
-    return Look(now=time.time(), probe_age_s=time.monotonic() - disk.back, available=facts.available_memory(),
-                held=facts.held_memory(), limit=facts.limits()[1], host_side=disk.host_side)
+    return Look(
+        now=time.time(),
+        probe_age_s=time.monotonic() - disk.back,
+        available=facts.available_memory(),
+        held=facts.held_memory(),
+        limit=facts.limits()[1],
+        host_side=disk.host_side,
+    )
 
 
 def lock_code() -> str:
@@ -213,12 +226,16 @@ def describe(look: Look, disk: DiskSide) -> str:
     psi = [x.split()[1].split("=")[1] for x in read(Path("/proc/pressure/io")).splitlines() if x] or ["-", "-"]
     nodes = sum(1 for d in cgroup.NODES.iterdir() if d.is_dir()) if cgroup.NODES.is_dir() else 0
     side = f"{look.now - look.host_side.looked_at:.1f}" if look.host_side else "-"
-    return (f"{look.now:.3f} | {look.probe_age_s:.2f} {disk.ms:.2f} | {' '.join(psi)} | {look.available / 2**30:.1f} | "
-            f"{look.held / 2**30:.1f} | {side} | {nodes}")
+    return (
+        f"{look.now:.3f} | {look.probe_age_s:.2f} {disk.ms:.2f} | {' '.join(psi)} | {look.available / 2**30:.1f} | "
+        f"{look.held / 2**30:.1f} | {side} | {nodes}"
+    )
 
 
-LOG_HEAD = ("# unix time | the disk's probe: s since the last was back, its ms | io pressure some avg10, full avg10 | "
-            "the host's available GiB | the container's GiB held | s since the host's side looked | node cgroups")
+LOG_HEAD = (
+    "# unix time | the disk's probe: s since the last was back, its ms | io pressure some avg10, full avg10 | "
+    "the host's available GiB | the container's GiB held | s since the host's side looked | node cgroups"
+)
 
 
 def stand_by(disk: DiskSide, owner: Owner, log: TextIO) -> str | None:
@@ -231,8 +248,11 @@ def stand_by(disk: DiskSide, owner: Owner, log: TextIO) -> str | None:
         log.write(describe(look, disk) + "\n")
         why = find_trouble(look)
         if (why or looks % D_STATE_EVERY == 0) and (waiting := Counter(facts.in_d_state())):
-            log.write(f"{look.now:.3f} | in D state: " + ", ".join(
-                f"{n} {name} at {at or '?'}" for (name, at), n in waiting.most_common()) + "\n")
+            log.write(
+                f"{look.now:.3f} | in D state: "
+                + ", ".join(f"{n} {name} at {at or '?'}" for (name, at), n in waiting.most_common())
+                + "\n"
+            )
         if why:
             return why
         looks += 1
@@ -253,7 +273,7 @@ def main() -> int:
     pid = os.getppid()
     SHM.mkdir(exist_ok=True)
     STATE.mkdir(parents=True, exist_ok=True)
-    why_of(pid).unlink(missing_ok=True)      # an earlier one's of the same number
+    why_of(pid).unlink(missing_ok=True)  # an earlier one's of the same number
     disk = DiskSide()
     try:
         with open(log_of(pid), "w", buffering=1) as log:
@@ -280,9 +300,9 @@ def guard(pid: int, groups: Sequence[str], disk: DiskSide, log: TextIO) -> int:
     elif owner.handed is not None:
         log.write(f"# {time.strftime('%F %T')} what is up is down\n")
         return 0
-    removed, left = take_down(groups, [])      # whatever the owner left: all of it, if it was killed
+    removed, left = take_down(groups, [])  # whatever the owner left: all of it, if it was killed
     log.write(f"# {time.strftime('%F %T')} the owner's end; {describe_removed(removed, left)}\n")
-    if not left:                # the state file of an owner that was killed says otherwise
+    if not left:  # the state file of an owner that was killed says otherwise
         ACTIVE.unlink(missing_ok=True)
     return 0
 

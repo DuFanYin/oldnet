@@ -4,11 +4,13 @@ placed and put together.
 
 The host's facts and the system's link come in as arguments, so a config can be checked without touching the system.
 """
+
 import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
+from typing import Any
 
 from common.ranges import fmt_list, parse_list
 from emulator.cluster import network
@@ -22,7 +24,7 @@ from emulator.cluster.cluster import (
     RdtShare,
     StorageSpec,
 )
-from emulator.cluster.config import DEFAULT_SLICE, PROFILES
+from emulator.cluster.config import DEFAULT_SLICE, PROFILES, Config
 from emulator.cluster.names import node_name, rdt_group_name
 from emulator.cluster.placement import PLACEMENTS, laid, place, share_of
 from emulator.host.facts import HostFacts
@@ -44,6 +46,7 @@ class ConfigError(Exception):
 class NodesSection:
     """What a config says of its nodes. named: each node's profile, by name; of profiles, those that nodes have.
     cpus_each: the CPUs given each node, with which there are no shares and no placement to choose"""
+
     count: int
     named: list[str]
     profiles: dict[str, Profile]
@@ -66,7 +69,7 @@ def size_of(given: object, where: str) -> int:
     return int(m[1]) << {"K": 10, "M": 20, "G": 30}[m[2]]
 
 
-def read_profile(name: str, given: dict, cpus_given: bool) -> tuple[Profile, Fraction]:
+def read_profile(name: str, given: dict[str, Any], cpus_given: bool) -> tuple[Profile, Fraction]:
     """a profile, and the share of a CPU it gives (0 when the config gives each node its CPUs)"""
     unknown = set(given) - set(PROFILE_KEYS)
     if unknown:
@@ -75,11 +78,15 @@ def read_profile(name: str, given: dict, cpus_given: bool) -> tuple[Profile, Fra
         share = Fraction(0) if cpus_given else share_of(given["cpu"])
     except (KeyError, ValueError, ZeroDivisionError) as e:
         raise ConfigError(f"profiles.{name}.cpu: {e}") from e
-    return Profile(name, None if cpus_given else float(share),
-                   size_of(given.get("memory", "1G"), f"profiles.{name}.memory"), given.get("mem_bw")), share
+    return Profile(
+        name,
+        None if cpus_given else float(share),
+        size_of(given.get("memory", "1G"), f"profiles.{name}.memory"),
+        given.get("mem_bw"),
+    ), share
 
 
-def read_nodes(cfg: dict) -> NodesSection:
+def read_nodes(cfg: Config) -> NodesSection:
     said = cfg.get("nodes", {})
     count = said.get("count")
     if not isinstance(count, int) or not 1 <= count <= MAX_NODES:
@@ -103,26 +110,29 @@ def read_nodes(cfg: dict) -> NodesSection:
     return NodesSection(count, named, profiles, [share_by_profile[name] for name in named], each, placement)
 
 
-def read_cpus(cfg: dict, asked: NodesSection, host: HostFacts) -> tuple[list[int], str]:
+def read_cpus(cfg: Config, asked: NodesSection, host: HostFacts) -> tuple[list[int], str]:
     """the experiment's CPUs, inside the container's, and how the nodes share them (cpu.mode)"""
     said = cfg.get("nodes", {})
     cpus = parse_list(said["cpus"]) if "cpus" in said else list(host.cpus)
     outside = sorted(set(cpus) - set(host.cpus))
     if outside:
-        raise ConfigError(f"nodes.cpus: {fmt_list(outside)} are outside the container's cpuset "
-                          f"{fmt_list(host.cpus)}; widen it with docker update --cpuset-cpus")
+        raise ConfigError(
+            f"nodes.cpus: {fmt_list(outside)} are outside the container's cpuset "
+            f"{fmt_list(host.cpus)}; widen it with docker update --cpuset-cpus"
+        )
     mode = cfg.get("cpu", {}).get("mode", "pin")
     if mode not in CPU_MODES:
         raise ConfigError(f"cpu.mode: {mode!r}, one of {', '.join(CPU_MODES)}")
     if asked.cpus_each is None:
         need = sum(asked.shares) if mode == "quota" else laid(asked.shares)[1]
         if need > len(cpus):
-            raise ConfigError(f"{asked.count} nodes need {float(need):g} CPUs, but only "
-                              f"{len(cpus)} are available ({fmt_list(cpus)})")
+            raise ConfigError(
+                f"{asked.count} nodes need {float(need):g} CPUs, but only {len(cpus)} are available ({fmt_list(cpus)})"
+            )
     return cpus, mode
 
 
-def read_storage(cfg: dict) -> StorageSpec | None:
+def read_storage(cfg: Config) -> StorageSpec | None:
     said = cfg.get("storage")
     if said is None:
         return None
@@ -137,11 +147,12 @@ def check_memory(asked: NodesSection, storage: StorageSpec | None, host: HostFac
     """the nodes' memory, and their storages, whose pages are the nodes' too, within the container's"""
     need = sum(asked.profiles[name].memory for name in asked.named) + asked.count * (storage.each if storage else 0)
     if host.memory and need > host.memory:
-        raise ConfigError(f"{asked.count} nodes need {need >> 20} MiB, more than the "
-                          f"container's {host.memory >> 20} MiB")
+        raise ConfigError(
+            f"{asked.count} nodes need {need >> 20} MiB, more than the container's {host.memory >> 20} MiB"
+        )
 
 
-def read_slice(cfg: dict) -> int:
+def read_slice(cfg: Config) -> int:
     """the scheduler's slice, us; 0: the kernel's own ("default")"""
     said = cfg.get("cpu", {}).get("slice", DEFAULT_SLICE)
     if said == "default":
@@ -154,26 +165,27 @@ def read_slice(cfg: dict) -> int:
     return slice_us
 
 
-def read_cpu_settings(cfg: dict, asked: NodesSection, cpus: list[int], mode: str) -> CpuSettings:
+def read_cpu_settings(cfg: Config, asked: NodesSection, cpus: list[int], mode: str) -> CpuSettings:
     slice_us, period_us = read_slice(cfg), 0
     if asked.cpus_each is not None and mode != "pin":
         raise ConfigError("nodes.cpus_each needs cpu.mode pin")
     if mode == "quota":
         # cgroup v2: quota >= 1 ms, so the period must be at least 1 ms / the least share
         least = min(asked.shares)
-        period_us = max(int(1000 / least) if least < 1 else 1000,
-                        int(network.time_us(cfg.get("cpu", {}).get("period", "10ms"))))
+        period_us = max(
+            int(1000 / least) if least < 1 else 1000, int(network.time_us(cfg.get("cpu", {}).get("period", "10ms")))
+        )
     return CpuSettings(mode, asked.placement, fmt_list(cpus), slice_us, period_us)
 
 
-def read_link(cfg: dict, system: LinkSpec) -> LinkSpec:
+def read_link(cfg: Config, system: LinkSpec) -> LinkSpec:
     try:
         return network.link_of(cfg.get("network", {}), system)
     except ValueError as e:
         raise ConfigError(str(e)) from e
 
 
-def read_emulation(cfg: dict, mode: str) -> EmulationSection:
+def read_emulation(cfg: Config, mode: str) -> EmulationSection:
     """The time dilation: links run so many times slower in wall-clock time, so that compute and communication keep the
     ratio they have on the machines the nodes stand for. Whether resctrl caps the nodes, and whether each of their CPUs
     has a burner"""
@@ -200,14 +212,14 @@ def place_given(cpus_each: list[str], cpus: list[int]) -> tuple[list[list[int]],
         raise ConfigError(f"nodes.cpus_each: {e}") from e
     outside = sorted({c for x in placed for c in x} - set(cpus))
     if outside or not all(placed):
-        raise ConfigError(f"nodes.cpus_each: every node some of nodes.cpus {fmt_list(cpus)}, "
-                          f"not {fmt_list(outside)}")
+        raise ConfigError(f"nodes.cpus_each: every node some of nodes.cpus {fmt_list(cpus)}, not {fmt_list(outside)}")
     count = Counter(map(tuple, placed))
     return placed, [Fraction(len(x), count[tuple(x)]) for x in placed]
 
 
-def rdt_groups(placed: Sequence[Sequence[int]], profiles: Sequence[Profile], host: HostFacts,
-               dilation: float) -> tuple[tuple[RdtGroup, ...], list[str]]:
+def rdt_groups(
+    placed: Sequence[Sequence[int]], profiles: Sequence[Profile], host: HostFacts, dilation: float
+) -> tuple[tuple[RdtGroup, ...], list[str]]:
     """The resctrl groups that cap every node's memory bandwidth at its profile's mem_bw / dilation, and its L3 share (a
     way of 2 MB a group); and each node's group. placed and profiles: by node.
 
@@ -224,8 +236,10 @@ def rdt_groups(placed: Sequence[Sequence[int]], profiles: Sequence[Profile], hos
         by_ccd.setdefault(host.places[cpus[0]][0], []).append(cpus)
     slots = max(len(sets) for sets in by_ccd.values())
     if slots > RDT_GROUPS:
-        raise ConfigError(f"emulation.rdt: {slots} CPU sets on one CCD, at most {RDT_GROUPS} "
-                          f"(16 classes of service, one is the root group's)")
+        raise ConfigError(
+            f"emulation.rdt: {slots} CPU sets on one CCD, at most {RDT_GROUPS} "
+            f"(16 classes of service, one is the root group's)"
+        )
     groups = [RdtGroup(rdt_group_name(k), {}) for k in range(slots)]
     group_of = [""] * len(placed)
     for ccd, sets in sorted(by_ccd.items()):
@@ -242,12 +256,14 @@ def rdt_groups(placed: Sequence[Sequence[int]], profiles: Sequence[Profile], hos
             for i in nodes_on[cpus]:
                 group_of[i] = groups[k].name
         if total > RDT_SUPPLY_GBS:
-            raise ConfigError(f"emulation.rdt: CCD {ccd} groups may draw {total:.1f} GB/s at once, more than "
-                              f"{RDT_SUPPLY_GBS}; raise emulation.dilation")
+            raise ConfigError(
+                f"emulation.rdt: CCD {ccd} groups may draw {total:.1f} GB/s at once, more than "
+                f"{RDT_SUPPLY_GBS}; raise emulation.dilation"
+            )
     return tuple(groups), group_of
 
 
-def build(cfg: dict, host: HostFacts, system: LinkSpec) -> Cluster:
+def build(cfg: Config, host: HostFacts, system: LinkSpec) -> Cluster:
     """system: the link a node has unless the config gives its own (network.system_link())"""
     unknown = set(cfg) - SECTIONS
     if unknown:
@@ -275,12 +291,31 @@ def build(cfg: dict, host: HostFacts, system: LinkSpec) -> Cluster:
     group_of: list[str] | list[None] = [None] * asked.count
     if emulation.rdt:
         groups, group_of = rdt_groups(placed, [asked.profiles[x] for x in asked.named], host, emulation.dilation)
-    nodes = tuple(Node(id=i, ns=node_name(i), cpus=fmt_list(placed[i]), share=float(shares[i]),
-                       memory=asked.profiles[asked.named[i]].memory, profile=asked.named[i],
-                       ip=links[i].node.ip, gateway=links[i].router.ip,
-                       storage=f"{storage.dir}/{node_name(i)}" if storage else None, rdt=group_of[i])
-                  for i in range(asked.count))
-    return Cluster(name=name, links=links, link=link, shaping=network.dilate(link, emulation.dilation),
-                   profiles=tuple(asked.profiles.values()), dilation=emulation.dilation, rdt=groups,
-                   burn=tuple(sorted({c for x in placed for c in x})) if emulation.burn else (),
-                   cpu=cpu, nodes=nodes, storage=storage)
+    nodes = tuple(
+        Node(
+            id=i,
+            ns=node_name(i),
+            cpus=fmt_list(placed[i]),
+            share=float(shares[i]),
+            memory=asked.profiles[asked.named[i]].memory,
+            profile=asked.named[i],
+            ip=links[i].node.ip,
+            gateway=links[i].router.ip,
+            storage=f"{storage.dir}/{node_name(i)}" if storage else None,
+            rdt=group_of[i],
+        )
+        for i in range(asked.count)
+    )
+    return Cluster(
+        name=name,
+        links=links,
+        link=link,
+        shaping=network.dilate(link, emulation.dilation),
+        profiles=tuple(asked.profiles.values()),
+        dilation=emulation.dilation,
+        rdt=groups,
+        burn=tuple(sorted({c for x in placed for c in x})) if emulation.burn else (),
+        cpu=cpu,
+        nodes=nodes,
+        storage=storage,
+    )

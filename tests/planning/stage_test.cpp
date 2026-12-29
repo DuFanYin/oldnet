@@ -7,6 +7,8 @@
 #include <tuple>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "planning/stage.h"
 #include "tests/check.h"
 #include "tests/planning/harness.h"
@@ -45,19 +47,21 @@ TEST(stage_layers_are_divided_as_a_search_of_every_division_finds)
 				std::vector<Division> all;
 				std::vector<int> first_layers = { 0 };
 				std::function<void(int)> divide_rest = [&](int last_first_layer) {
-					if ((int)first_layers.size() == G) {
+					if (std::ssize(first_layers) == G) {
 						first_layers.push_back(layer_count);
+						const common::IndexedVector<int> division(first_layers);
 						uint64_t pace = 0, most_read = 0, peak = 0, squares = 0;
 						for (int stage = 0; stage < G; stage++) {
-							const StageCost cost = stage_cost(
-								data, first_layers[stage], first_layers[stage + 1]);
+							const StageCost cost =
+								stage_cost(data, division[stage], division[stage + 1]);
 							const uint64_t read = cost.read - data.head_rows.read -
 								(stage == G - 1 ? data.head_mix.read : 0);
 							double ms = read_ms(speeds, read);
-							for (int layer = first_layers[stage];
-								layer < first_layers[stage + 1]; layer++)
+							for (int layer = division[stage]; layer < division[stage + 1];
+								layer++)
 								ms += allreduces_ms(data, layer, speeds);
-							pace = std::max(pace, (uint64_t)std::llround(ms * 1e6));
+							pace = std::max(
+								pace, static_cast<uint64_t>(std::llround(ms * 1e6)));
 							most_read = std::max(most_read, read);
 							peak = std::max(peak, node_peak(cost, overhead));
 							squares += read * read;
@@ -69,7 +73,7 @@ TEST(stage_layers_are_divided_as_a_search_of_every_division_finds)
 						return;
 					}
 					for (int first_layer = last_first_layer + 1;
-						first_layer <= layer_count - (G - (int)first_layers.size());
+						first_layer <= layer_count - (G - std::ssize(first_layers));
 						first_layer++) {
 						first_layers.push_back(first_layer);
 						divide_rest(first_layer);
@@ -81,7 +85,7 @@ TEST(stage_layers_are_divided_as_a_search_of_every_division_finds)
 				for (const Division &division : all)
 					lightest = std::min(lightest, std::get<2>(division));
 				for (uint64_t memory :
-					{ (uint64_t)0, lightest, lightest + 15, lightest + 60, lightest - 1 }) {
+					{ uint64_t{ 0 }, lightest, lightest + 15, lightest + 60, lightest - 1 }) {
 					const uint64_t fitting_memory =
 						memory && lightest <= memory ? memory : lightest;
 					std::optional<Division> best;
@@ -89,10 +93,11 @@ TEST(stage_layers_are_divided_as_a_search_of_every_division_finds)
 						if (std::get<2>(division) <= fitting_memory &&
 							(!best || division < *best))
 							best = division;
-					const std::vector<int> divided =
+					const common::IndexedVector<int> divided =
 						divide_layers(data, G, overhead, speeds, UINT64_MAX, memory);
-					std::vector<int> divided_backwards(divided.rbegin() + 1, divided.rend());
-					CHECK((int)divided.size() == G + 1 && divided.front() == 0 &&
+					const std::vector<int> divided_backwards(
+						divided.entries().rbegin() + 1, divided.entries().rend());
+					CHECK(divided.size() == G + 1 && divided.front() == 0 &&
 						divided.back() == layer_count);
 					CHECK(divided_backwards == std::get<4>(*best));
 					faster += memory > lightest && std::get<2>(*best) > lightest;
@@ -144,9 +149,10 @@ TEST(stage_graphs_kept_are_those_of_the_shape_that_takes_most)
 		StepGraphs step;
 		step.layer.resize(4);
 		for (int layer = 0; layer < 4; layer++) {
-			step.layer[layer].open_first.graph(scale * (100 + layer), scale * (10 + layer));
-			step.layer[layer].open_inner.graph(scale * (200 + layer), scale * (20 + layer));
-			step.layer[layer].rest.graph(scale * (300 + layer), scale * (30 + layer));
+			const uint64_t number = common::narrow<uint64_t>(layer);
+			step.layer[layer].open_first.graph(scale * (100 + number), scale * (10 + number));
+			step.layer[layer].open_inner.graph(scale * (200 + number), scale * (20 + number));
+			step.layer[layer].rest.graph(scale * (300 + number), scale * (30 + number));
 		}
 		step.last[0].graph(scale * 50, scale * 5);
 		step.last[1].graph(scale * 70, scale * 7);

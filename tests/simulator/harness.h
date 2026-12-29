@@ -2,10 +2,12 @@
 #pragma once
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "common/hash.h"
+#include "simulator/run/build.h"
 #include "simulator/run/options.h"
 #include "tests/check.h"
 
@@ -20,6 +22,12 @@ inline SimulateOptions with_arguments(SimulateOptions options, const std::vector
 	const std::expected<void, std::string> parsed = parse(options, arguments);
 	CHECK(parsed, parsed.error());
 	return options;
+}
+
+// The run of these options, built.
+inline std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed)
+{
+	return build(RunFacts(options), seed);
 }
 
 }  // namespace simulator

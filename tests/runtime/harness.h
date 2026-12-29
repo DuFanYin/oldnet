@@ -16,6 +16,7 @@
 #include <system_error>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "planning/sockets.h"
 #include "runtime/loop.h"
@@ -30,7 +31,7 @@ inline const std::string loopback = "127.0.0.1";
 // A port of the loopback for an endpoint of this program, which binds UDP on it. No other call gives the same one, in
 // this program or in another that calls this at the same time: a TCP socket holds the number until the program ends.
 // Nothing connects to it.
-inline int free_port()
+inline uint16_t free_port()
 {
 	for (;;) {
 		const int holder = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -38,11 +39,11 @@ inline int free_port()
 		address.sin_family = AF_INET;
 		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		socklen_t size = sizeof(address);
-		if (holder < 0 || bind(holder, (sockaddr *)&address, size) != 0 ||
-			getsockname(holder, (sockaddr *)&address, &size) != 0)
+		if (holder < 0 || bind(holder, reinterpret_cast<sockaddr *>(&address), size) != 0 ||
+			getsockname(holder, reinterpret_cast<sockaddr *>(&address), &size) != 0)
 			throw std::system_error(errno, std::generic_category(), "no port");
 		const int udp = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-		const bool is_free = udp >= 0 && bind(udp, (sockaddr *)&address, size) == 0;
+		const bool is_free = udp >= 0 && bind(udp, reinterpret_cast<sockaddr *>(&address), size) == 0;
 		close(udp);
 		if (is_free)  // (else some other program has the UDP port of that number: another number is tried)
 			return ntohs(address.sin_port);
@@ -105,11 +106,11 @@ inline bool plan_refused(const std::string &path)
 }
 
 // A plan of a node at each of these ports of the loopback. The requesters' numbers follow the nodes'.
-inline RunPlan plan_of(const std::vector<int> &ports)
+inline RunPlan plan_of(const std::vector<uint16_t> &ports)
 {
 	RunPlan plan;
-	plan.layout.N = (int)ports.size();
-	for (const int port : ports)
+	plan.layout.N = common::narrow<int>(ports.size());
+	for (const uint16_t port : ports)
 		plan.node_addresses.push_back({ loopback, port });
 	return plan;
 }
@@ -170,7 +171,7 @@ inline std::vector<char> numbered(int k, size_t size)
 {
 	std::vector<char> bytes(size);
 	for (size_t i = 0; i < size; i++)
-		bytes[i] = (char)(k * 31 + i * 7 + 2);
+		bytes[i] = static_cast<char>(static_cast<size_t>(k) * 31 + i * 7 + 2);
 	return bytes;
 }
 

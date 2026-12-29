@@ -11,7 +11,7 @@ namespace protocol {
 static KeptAskRefresh make_refresh(const std::set<ValueName> &names)
 {
 	KeptAskRefresh refresh;
-	refresh.count = (uint16_t)names.size();
+	refresh.count = common::narrow<uint16_t>(names.size());
 	for (const ValueName &name : names)
 		refresh.digest ^= name_digest(name);
 	return refresh;
@@ -27,34 +27,34 @@ KeptAskFetcher::KeptAskFetcher(const Env &env, const PeerRecords &peer_records, 
 	  hosted_shard_(hosted_shard),
 	  request_headers_(headers),
 	  fetcher_(fetcher),
-	  produced_through_((size_t)env.layout.G, before_first_step)
+	  produced_through_(env.layout.G, before_first_step)
 {
 }
 
-uint64_t KeptAskFetcher::KeptAskState::suspended_until(uint64_t answer_lifetime) const
+Time KeptAskFetcher::KeptAskState::suspended_until(Duration answer_lifetime) const
 {
-	const uint64_t answer_expires_at = kept_answer.echo + answer_lifetime;
-	return late_at != 0 ? std::min(answer_expires_at, late_at) : answer_expires_at;
+	const Time answer_expires_at = kept_answer.echo + answer_lifetime;
+	return late_at.is_set() ? std::min(answer_expires_at, late_at) : answer_expires_at;
 }
 
 bool KeptAskFetcher::is_ask_kept_by(int32_t node, const KeptAskState &kept_ask, const FetchState &fetch)
 {
-	const bool says_so = kept_ask.kept_answer.echo != 0 && kept_ask.kept_answer.node == node;
+	const bool says_so = kept_ask.kept_answer.echo.is_set() && kept_ask.kept_answer.node == node;
 	return says_so && fetch.asked_node() == node && !fetch.is_from_holder();
 }
 
 const FetchState *KeptAskFetcher::find_fetch_kept_by(int32_t node, LocalPlace local_place, const ValueName &name) const
 {
-	const std::map<ValueName, KeptAskState> &states = states_[(size_t)local_place];
+	const std::map<ValueName, KeptAskState> &states = states_[local_place];
 	const auto found = states.find(name);
-	if (found == states.end() || found->second.kept_answer.echo == 0)
+	if (found == states.end() || !found->second.kept_answer.echo.is_set())
 		return nullptr;
 	const FetchState *fetch = fetcher_.find_table(local_place)->find(name);
 	return fetch && is_ask_kept_by(node, found->second, *fetch) ? fetch : nullptr;
 }
 
 KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_by_record(
-	int32_t node, const ValueName &name, uint64_t now) const
+	int32_t node, const ValueName &name, Time now) const
 {
 	const PeerRecord *peer =
 		env_.layout.is_node(node) ? peer_records_.find_fresh_and_responsive(node, now) : nullptr;
@@ -76,7 +76,7 @@ KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_by_record(
 // anybody, and all askers would otherwise go to the few nodes they have heard. One that stands in for a failed node is
 // `unconfirmed`: any node that answers and will produce the value comes first.
 KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_for_silent_node(
-	int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
+	int32_t node, const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
 	const bool is_counterpart_to_ask = node == fetch.counterpart() && !fetch.is_counterpart_unresponsive() &&
 		!peer_records_.is_unresponsive(node, now);
@@ -90,7 +90,7 @@ KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_for_silent_node(
 // counterpart by a record from before the value went missing (FetchState::missing_since), whatever it says: it may have
 // loaded its weights, taken up the request or advanced since. It counts as `soon` until a later record says otherwise.
 KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_to_leave_ask_with(
-	int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
+	int32_t node, const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
 	const PeerRecord *peer = peer_records_.find_fresh_and_responsive(node, now);
 	if (!peer)
@@ -113,7 +113,7 @@ KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_to_leave_ask_with(
 // if there is none nearby, the producer whose log is closest behind the value (Holders::visit_producers). Else the best
 // of the nearby candidates.
 KeptAskFetcher::PreferredProducer KeptAskFetcher::find_producer(
-	const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
+	const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
 	const Holders &holders = fetcher_.holders();
 	PreferredProducer best;
@@ -134,7 +134,7 @@ KeptAskFetcher::PreferredProducer KeptAskFetcher::find_producer(
 	uint32_t visited = 0;
 	const auto is_found_with = [&](int32_t node) {
 		consider(node);
-		const bool is_going_round = visited++ < (uint32_t)Holders::max_candidates_looked_at;
+		const bool is_going_round = visited++ < static_cast<uint32_t>(Holders::max_candidates_looked_at);
 		return best.preference >= (is_going_round ? ProducerPreference::soon : ProducerPreference::later);
 	};
 	if (!missing_value.is_for_log && holders.visit_producers(missing_value, is_found_with))
@@ -142,19 +142,20 @@ KeptAskFetcher::PreferredProducer KeptAskFetcher::find_producer(
 	CandidateChoice choice(fetch.asked_node(), fetch.counterpart());
 	for (int32_t node : holders.candidates_from_own_offset(missing_value))
 		if (!fetch.is_skipped(node))
-			choice.add(node, (int)preference_to_leave_ask_with(node, missing_value, fetch, now));
+			choice.add(node,
+				std::to_underlying(preference_to_leave_ask_with(node, missing_value, fetch, now)));
 	const ChosenCandidate chosen = choice.choose(holders.rotation_offset(missing_value));
-	return chosen.node != no_node
-		? PreferredProducer{ .node = chosen.node, .preference = (ProducerPreference)chosen.preference }
-		: best;
+	return chosen.node != no_node ? PreferredProducer{ .node = chosen.node,
+		.preference = static_cast<ProducerPreference>(chosen.preference) }
+				      : best;
 }
 
 // A kept ask is repeated after a refresh interval, so that a failed node is noticed, and when the node has restarted.
 // Once the value is late it is asked for at every retry interval.
 FetchHook::ProducerChoice KeptAskFetcher::choose_producer(
-	LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, uint64_t now)
+	LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now)
 {
-	KeptAskState &kept_ask = states_[(size_t)local_place][missing_value.name];
+	KeptAskState &kept_ask = states_[local_place][missing_value.name];
 	const PreferredProducer producer = find_producer(missing_value, fetch, now);
 	const bool is_ask_kept = is_ask_kept_by(fetch.asked_node(), kept_ask, fetch);
 	// A sum that waits for its partial sums is asked of nobody, not of the next candidate of the round either.
@@ -167,7 +168,7 @@ FetchHook::ProducerChoice KeptAskFetcher::choose_producer(
 		kept_ask.kept_answer = {};
 
 	ProducerChoice choice{ .node = producer.node, .is_soon = producer.preference == ProducerPreference::soon };
-	const uint64_t suspended_until = kept_ask.suspended_until(env_.timing.refresh_interval);
+	const Time suspended_until = kept_ask.suspended_until(env_.timing.refresh_interval);
 	const bool stays_suspended = is_with_producer &&
 		kept_ask.kept_answer.incarnation == peer_records_.last_incarnation(producer.node) &&
 		now < suspended_until;
@@ -186,8 +187,8 @@ void KeptAskFetcher::record_produced(int32_t shard, int32_t step)
 {
 	if (shard == no_shard)
 		return;
-	for (int stage = env_.layout.stage(shard); stage >= 0 && produced_through_[(size_t)stage] < step; stage--)
-		produced_through_[(size_t)stage] = step;
+	for (int32_t stage = env_.layout.stage(shard); stage >= 0 && produced_through_[stage] < step; stage--)
+		produced_through_[stage] = step;
 }
 
 void KeptAskFetcher::on_nodes_changed(const std::vector<int32_t> &nodes)
@@ -200,18 +201,18 @@ void KeptAskFetcher::on_nodes_changed(const std::vector<int32_t> &nodes)
 
 // By what the nodes said, or by the last generated token: every stage computed its step. The prompt's tokens are there
 // from the start and prove nothing.
-int32_t KeptAskFetcher::last_produced_step(int stage) const
+int32_t KeptAskFetcher::last_produced_step(int32_t stage) const
 {
 	if (stage == no_stage)
 		return before_first_step;
 	const int32_t last_token_step =
 		lane_.loaded_request() ? request_headers_.last_token_step(lane_.request()) : before_first_step;
-	return std::max(produced_through_[(size_t)stage], last_token_step);
+	return std::max(produced_through_[stage], last_token_step);
 }
 
 // Whether the node that the ask is left with is behind its stage by more than one step (its record may be one step
 // old), or nothing fresh is known of it. Then others likely have the value, even if their records do not show it.
-bool KeptAskFetcher::is_producer_behind(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
+bool KeptAskFetcher::is_producer_behind(const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
 	if (!fetch.is_ask_left_with_producer())
 		return false;
@@ -225,7 +226,7 @@ bool KeptAskFetcher::is_producer_behind(const MissingValue &missing_value, const
 
 // Whether a search is due: none was made since `since`, or the last one is `interval` ago. If so, it counts as made
 // now.
-static bool start_search_if_due(uint64_t &searched_at, uint64_t since, uint64_t interval, uint64_t now)
+static bool start_search_if_due(Time &searched_at, Time since, Duration interval, Time now)
 {
 	if (searched_at >= since && now - searched_at < interval)
 		return false;
@@ -238,27 +239,27 @@ static bool start_search_if_due(uint64_t &searched_at, uint64_t since, uint64_t 
 // asked at every retry interval. If the node is not behind, the search runs once per refresh interval: the other
 // producers have the value at about the same moment, and asking them just then would bring it twice.
 FetchHook::ExtraSearch KeptAskFetcher::choose_extra_search(
-	LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, uint64_t now)
+	LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now)
 {
 	if (missing_value.blocked_since == BlockedSince::not_blocking)
 		return {};
-	const uint64_t refresh_interval = env_.timing.refresh_interval;
-	const uint64_t retry_interval = env_.retry_interval();
+	const Duration refresh_interval = env_.timing.refresh_interval;
+	const Duration retry_interval = env_.retry_interval();
 	const bool is_behind = is_producer_behind(missing_value, fetch, now);
 	const bool has_fresh_record = !missing_value.name.request ||
 		peer_records_.find_fresh_lane_record(fetch.asked_node(), missing_value.name.request, now);
 
 	// Since when the value blocks the step.
-	uint64_t since = fetch.missing_since();
+	Time since = fetch.missing_since();
 	if (missing_value.blocked_since == BlockedSince::compute_stopped && lane_.run())
 		since = std::max(since, lane_.run()->kv_cache().idle_since.value_or(since));
-	uint64_t wait = refresh_interval;
+	Duration wait = refresh_interval;
 	if (is_behind)
-		wait = has_fresh_record ? 0 : retry_interval;
+		wait = has_fresh_record ? Duration{} : retry_interval;
 	if (now - since < wait)
 		return {};
 
-	KeptAskState &kept_ask = states_[(size_t)local_place][missing_value.name];
+	KeptAskState &kept_ask = states_[local_place][missing_value.name];
 	const bool is_likely_due = start_search_if_due(kept_ask.searched_likely_at, since, refresh_interval, now);
 	const bool is_next_due = start_search_if_due(
 		kept_ask.searched_next_at, since, is_behind ? retry_interval : refresh_interval, now);
@@ -271,10 +272,10 @@ FetchHook::ExtraSearch KeptAskFetcher::choose_extra_search(
 // intervals start again with it, so that from then on they are due together. An ask whose pieces are arriving is left
 // out: the pieces make it due.
 std::vector<Ask> KeptAskFetcher::take_asks_to_repeat(LocalPlace local_place, const MissingValue &missing_value,
-	const FetchState &fetch, bool says_something_new, uint64_t now)
+	const FetchState &fetch, bool says_something_new, Time now)
 {
 	std::vector<Ask> repeated_asks;
-	std::map<ValueName, KeptAskState> &states = states_[(size_t)local_place];
+	std::map<ValueName, KeptAskState> &states = states_[local_place];
 	const int32_t node = fetch.asked_node();
 	const KeptAskState &own_state = states[missing_value.name];
 	if (!is_ask_kept_by(node, own_state, fetch))
@@ -303,7 +304,7 @@ std::optional<std::set<ValueName>> KeptAskFetcher::names_to_refresh(int32_t node
 {
 	std::set<ValueName> names;
 	for (LocalPlace local_place : all_local_places)
-		for (const auto &[name, kept_ask] : states_[(size_t)local_place]) {
+		for (const auto &[name, kept_ask] : states_[local_place]) {
 			if (!find_fetch_kept_by(node, local_place, name))
 				continue;
 			if (kept_ask.kept_answer.incarnation != peer_records_.last_incarnation(node) ||
@@ -342,7 +343,7 @@ void KeptAskFetcher::on_answer(LocalPlace local_place, const Answer &answer, con
 	const FetchState *fetch = fetcher_.find_table(local_place)->find(answer.name);
 	const bool is_left_there = fetch && fetch->asked_node() == source.node && !fetch->is_from_holder();
 	if (is_left_there && !answer.is_held)
-		states_[(size_t)local_place][answer.name].kept_answer = answer.is_ask_kept ? source : AnswerSource{};
+		states_[local_place][answer.name].kept_answer = answer.is_ask_kept ? source : AnswerSource{};
 }
 
 void KeptAskFetcher::on_answer(const KeptAskRefresh::Answer &answer, const AnswerSource &source)
@@ -353,25 +354,25 @@ void KeptAskFetcher::on_answer(const KeptAskRefresh::Answer &answer, const Answe
 		return;
 	unconfirmed_digests_.erase(unconfirmed);
 	for (LocalPlace local_place : all_local_places)
-		for (auto &[name, kept_ask] : states_[(size_t)local_place])
+		for (auto &[name, kept_ask] : states_[local_place])
 			if (find_fetch_kept_by(source.node, local_place, name))
 				kept_ask.kept_answer.echo = std::max(kept_ask.kept_answer.echo, source.echo);
 }
 
 // A piece of the value shows that it does not wait to be produced any more. The first piece shows more: whatever its
 // node produced earlier (Graph::is_produced_before), and was asked for at the same priority, it sent before this one.
-// What is still missing of that one max jitter later was lost (Link::max_jitter_ns).
-std::vector<FetchHook::Deadline> KeptAskFetcher::on_piece(LocalPlace local_place, const ValueName &name,
-	const FetchTable::PieceResult &result, int32_t sender, uint64_t now)
+// What is still missing of that one max jitter later was lost (Link::max_jitter).
+std::vector<FetchHook::Deadline> KeptAskFetcher::on_piece(
+	LocalPlace local_place, const ValueName &name, const FetchTable::PieceResult &result, int32_t sender, Time now)
 {
-	std::map<ValueName, KeptAskState> &states = states_[(size_t)local_place];
+	std::map<ValueName, KeptAskState> &states = states_[local_place];
 	const auto own_state = states.find(name);
 	if (result.is_added && own_state != states.end())
 		own_state->second.kept_answer = {};
 	std::vector<Deadline> deadlines;
 	if (!result.is_first)
 		return deadlines;
-	const uint64_t deadline = now + env_.config.link.max_jitter_ns;
+	const Time deadline = now + env_.config.link.max_jitter;
 	for (const auto &[other, kept_ask] : states) {
 		const FetchState *fetch = find_fetch_kept_by(sender, local_place, other);
 		if (fetch && fetch->priority() == result.priority && env_.graph.is_produced_before(other, name))
@@ -382,15 +383,15 @@ std::vector<FetchHook::Deadline> KeptAskFetcher::on_piece(LocalPlace local_place
 
 // What is produced together with this value (Graph::are_produced_at_same_point) exists too. If it is still missing
 // after a retry interval, it is late.
-std::vector<FetchHook::Deadline> KeptAskFetcher::on_value_put(const ValueName &name, uint64_t now)
+std::vector<FetchHook::Deadline> KeptAskFetcher::on_value_put(const ValueName &name, Time now)
 {
 	std::vector<Deadline> deadlines;
-	const uint64_t late_at = now + env_.retry_interval();
+	const Time late_at = now + env_.retry_interval();
 	for (const auto &[other, fetch] : fetcher_.find_table(LocalPlace::run)->all()) {
 		if (!env_.graph.are_produced_at_same_point(name, other))
 			continue;
-		KeptAskState &kept_ask = states_[(size_t)LocalPlace::run][other];
-		if (kept_ask.late_at != 0 && kept_ask.late_at <= late_at)
+		KeptAskState &kept_ask = states_[LocalPlace::run][other];
+		if (kept_ask.late_at.is_set() && kept_ask.late_at <= late_at)
 			continue;
 		kept_ask.late_at = late_at;
 		deadlines.push_back({ .name = other, .at = late_at });
@@ -398,14 +399,11 @@ std::vector<FetchHook::Deadline> KeptAskFetcher::on_value_put(const ValueName &n
 	return deadlines;
 }
 
-void KeptAskFetcher::on_fetch_ended(LocalPlace local_place, const ValueName &name)
-{
-	states_[(size_t)local_place].erase(name);
-}
+void KeptAskFetcher::on_fetch_ended(LocalPlace local_place, const ValueName &name) { states_[local_place].erase(name); }
 
 void KeptAskFetcher::on_run_changed()
 {
-	states_[(size_t)LocalPlace::run].clear();
+	states_[LocalPlace::run].clear();
 	produced_through_.assign(produced_through_.size(), before_first_step);
 }
 
@@ -427,20 +425,19 @@ size_t KeptAskProvider::max_count(const Layout &layout, const GroupConfig &group
 {
 	size_t allreduce_count = 1;  // of a step: those of its stage, and one more, the handoff or the head
 	for (const ModelShape::StageShape &stage_shape : group_config.model.stages)
-		allreduce_count = std::max(allreduce_count, stage_shape.allreduces.size() + 1);
-	const size_t P = (size_t)layout.P;
-	const size_t S = (size_t)std::max(layout.S, 1);
-	const size_t nodes_of_shard = ((size_t)layout.N + (size_t)layout.S - 1) / S;
-	const size_t askers_per_shard = std::max<size_t>(2, nodes_of_shard);
+		allreduce_count = std::max(allreduce_count, static_cast<size_t>(stage_shape.allreduces.size()) + 1);
+	const size_t P = static_cast<size_t>(layout.P);
+	const size_t most_home_nodes = static_cast<size_t>(layout.home_node_count(0));  // no shard has more
+	const size_t askers_per_shard = std::max<size_t>(2, most_home_nodes);
 	constexpr size_t values_per_allreduce = 2;         // the partial sum and a slice of the sum
 	constexpr size_t steps_asked_at_once = 2;          // the step an asker computes and the one after it
 	constexpr size_t values_of_a_next_stage_step = 2;  // the stage output and the partial sum of the handoff
 	const size_t of_stage = (P - 1) * values_per_allreduce * allreduce_count * steps_asked_at_once;
-	const size_t of_next_stage = P * values_of_a_next_stage_step * (1 + (size_t)fetch_ahead_steps);
+	const size_t of_next_stage = P * values_of_a_next_stage_step * (1 + static_cast<size_t>(fetch_ahead_steps));
 	return askers_per_shard * (of_stage + of_next_stage);
 }
 
-bool KeptAskProvider::try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now)
+bool KeptAskProvider::try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now)
 {
 	if (!local_values_.will_hold(LocalPlace::run, node_record, ask.name) || !asks_.add(ask, asker, now))
 		return false;
@@ -490,7 +487,7 @@ ProvideHook::RefreshResult KeptAskProvider::check_refresh(const KeptAskRefresh &
 }
 
 std::vector<KeptAskTable::EndedAsk> KeptAskProvider::take_ended(
-	const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now)
+	const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now)
 {
 	std::vector<KeptAskTable::EndedAsk> ended = asks_.take_ended(held_changed, node_record, now);
 	for (const KeptAskTable::EndedAsk &ended_ask : ended)

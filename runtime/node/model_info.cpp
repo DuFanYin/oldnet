@@ -26,17 +26,22 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <format>
 #include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
+#include "common/parse_number.h"
 #include "device/devices.h"
 #include "ggml.h"
 #include "model/costs/layer_costs.h"
+#include "model/costs/splits.h"
 #include "model/gguf_model.h"
 #include "model/run/runner.h"
 #include "planning/step_time.h"
@@ -78,46 +83,63 @@ struct Options {
 		"       model-info --layouts <model> [--nodes N] [--n-ctx N] [--memory MIB]");
 }
 
+// The whole text is to be a number.
+template <class Number> Number number_in(const std::string &text)
+{
+	const std::optional<Number> number = common::parse_number<Number>(text);
+	if (!number)
+		usage();
+	return *number;
+}
+
+// "a<between>b"
+template <class Number> std::pair<Number, Number> pair_in(const std::string &text, char between)
+{
+	const size_t middle = text.find(between);
+	if (middle == text.npos)
+		usage();
+	return { number_in<Number>(text.substr(0, middle)), number_in<Number>(text.substr(middle + 1)) };
+}
+
 Options parse_options(int argc, char **argv)
 {
 	Options options;
 	for (int index = 1; index < argc; index++) {
 		const std::string option = argv[index];
-		const auto next = [&]() -> const char * {
+		const auto next = [&]() -> std::string {
 			if (index + 1 >= argc)
 				usage();
 			return argv[++index];
 		};
+		const auto next_int = [&] { return number_in<int>(next()); };
 		if (option == "--info" || option == "--budget" || option == "--layouts") {
 			options.mode = option;
 			options.subject = next();
 		} else if (option == "--layout" || option == "--sim-profile" || option == "--model-data") {
 			options.mode = option;
 			options.subject = next();
-			options.G = atoi(next());
-			options.P = atoi(next());
-		} else if (option == "--layers") {
-			if (sscanf(next(), "%d-%d", &options.first_layer, &options.last_layer) != 2)
-				usage();
-		} else if (option == "--division")
+			options.G = next_int();
+			options.P = next_int();
+		} else if (option == "--layers")
+			std::tie(options.first_layer, options.last_layer) = pair_in<int>(next(), '-');
+		else if (option == "--division")
 			options.division = next();
 		else if (option == "--n-ctx")
-			options.n_ctx = atoi(next());
+			options.n_ctx = next_int();
 		else if (option == "--shards-per-node")
-			options.shards_per_node = atoi(next());
+			options.shards_per_node = next_int();
 		else if (option == "--nodes")
-			options.nodes = atoi(next());
+			options.nodes = next_int();
 		else if (option == "--graph-cap") {
 			const std::string cap = next();
-			options.graph_cap =
-				cap == "none" ? std::nullopt : std::optional((uint64_t)(atof(cap.c_str()) * 1048576));
+			options.graph_cap = cap == "none" ? std::nullopt
+							  : std::optional(common::mib_to_bytes(number_in<double>(cap)));
 		} else if (option == "--memory")
-			options.memory = (uint64_t)(atof(next()) * 1048576);
+			options.memory = common::mib_to_bytes(number_in<double>(next()));
 		else if (option == "--socket-max") {
 			device::SocketLimits &limits = options.socket_limits;
-			if (sscanf(next(), "%lld,%lld", (long long *)&limits.max_receive_bytes,
-				    (long long *)&limits.max_send_bytes) != 2 ||
-				limits.max_receive_bytes <= 0 || limits.max_send_bytes <= 0)
+			std::tie(limits.max_receive_bytes, limits.max_send_bytes) = pair_in<int64_t>(next(), ',');
+			if (limits.max_receive_bytes <= 0 || limits.max_send_bytes <= 0)
 				usage();
 		} else if (option == "--set")
 			options.assignments.push_back(next());
@@ -130,7 +152,7 @@ Options parse_options(int argc, char **argv)
 // ---------------------------------------------------------------- what the options make of a layout
 
 // G stages of P nodes of the compute node's device, on the default network with that device's core.
-Deployment deployment_of(const Options &options, int G, int P, const std::vector<int> &division)
+Deployment deployment_of(const Options &options, int G, int P, const common::IndexedVector<int> &division)
 {
 	device::DeviceSpec node = device::make_duo256m();
 	node.memory_bytes = options.memory;
@@ -161,7 +183,7 @@ struct LaidOutModel {
 				std::format("{} stages of {} nodes: 1 to {} stages, and nodes a layer splits over",
 					options.G, options.P, hparams.n_layer));
 		deployment = deployment_of(options, options.G, options.P,
-			options.division.empty() ? std::vector<int>()
+			options.division.empty() ? common::IndexedVector<int>()
 						 : read_division(options.division, hparams.n_layer));
 	}
 };
@@ -177,7 +199,7 @@ int print_info(const Options &options)
 	uint64_t total = 0;
 	for (const auto &[name, tensor] : model.index.tensors)
 		total += tensor.nbytes;
-	std::println("total {:.2f} GiB", total / 1073741824.0);
+	std::println("total {:.2f} GiB", common::ratio(total, 1 << 30));
 	for (const auto &[name, tensor] : model.index.tensors) {
 		int layer = -1;  // -1: the tensor is of no layer
 		if (sscanf(name.c_str(), "blk.%d.", &layer) != 1)
@@ -188,7 +210,8 @@ int print_info(const Options &options)
 			continue;
 		const ggml_tensor *meta = tensor.meta;
 		std::println("{:<40} {:<6} [{}, {}, {}, {}] {:10.2f} MiB file {}", name, ggml_type_name(meta->type),
-			meta->ne[0], meta->ne[1], meta->ne[2], meta->ne[3], tensor.nbytes / 1048576.0, tensor.file);
+			meta->ne[0], meta->ne[1], meta->ne[2], meta->ne[3], common::ratio(tensor.nbytes, 1 << 20),
+			tensor.file);
 	}
 	return 0;
 }
@@ -199,7 +222,7 @@ int print_plan_budget(const Options &options)
 	const ModelBudget model_budget = plan_budget(plan);
 	std::println("layout {} x {}, n_ctx {}, chunk_len {}, graph cap {}", plan.layout.G, plan.layout.P,
 		plan.settings.n_ctx, plan.settings.chunk_len,
-		plan.graph_cap ? std::format("{:.1f} MiB", *plan.graph_cap / 1048576.0) : "none");
+		plan.graph_cap ? std::format("{:.1f} MiB", common::ratio(*plan.graph_cap, 1 << 20)) : "none");
 	model_budget.print(stdout);
 	for (const std::string &line : budget_lines(model_budget))
 		std::println("plan: {}", line);
@@ -236,10 +259,12 @@ int print_sim_profile(const Options &options)
 		const double ms = read_ms(speeds, node.stage.read - data.head_rows.read);
 		stage_ms += std::format("{}{:.3f}", stage_ms.empty() ? "" : ",", ms);
 		max_stage_ms = std::max(max_stage_ms, ms);
-		const StagePlan stage = stage_plan(hparams, P, model_budget.splits, node.first, node.last, true);
-		for (const AllreduceSpec &allreduce : stage.allreduces)
-			std::println("allreduce {} {} {}", node.stage_index, allreduce.own * sizeof(float),
-				allreduce.added * sizeof(float));
+		const StagePlan stage =
+			stage_plan(hparams, P, model_budget.splits, node.first, node.last, StageEnds::handoff);
+		for (const AllreduceSpec &allreduce : stage.allreduces) {
+			const AllreduceBytes bytes = bytes_per_token(allreduce);
+			std::println("allreduce {} {} {}", node.stage_index, bytes.own, bytes.added);
+		}
 		max_weights = std::max(max_weights, node.stage.weights);
 		max_tables = std::max(max_tables, node.stage.tables);
 	}
@@ -256,13 +281,15 @@ int print_sim_profile(const Options &options)
 	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}",
 		data.stage_output_bytes_per_token, data.stage_output_bytes_per_token, data.handoff_bytes_per_token,
 		data.embd_bytes_per_token, hparams.n_vocab);
-	std::println("shard_mb {:.3f}\ntables_mb {:.3f}", max_weights / 1e6, max_tables / 1e6);
+	std::println("shard_mb {:.3f}\ntables_mb {:.3f}", common::ratio(max_weights, 1'000'000),
+		common::ratio(max_tables, 1'000'000));
 	// a token reads one row of the embedding table, and one of the PLE table for each of its ple_heads
-	const uint64_t ple_heads = data.rows_raw_ple ? (uint64_t)hparams.ple_heads : 0;
+	const uint64_t ple_heads = data.rows_raw_ple ? common::narrow<uint64_t>(hparams.ple_heads) : 0;
 	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}\nrows_history {}",
 		data.rows_raw_embd, ple_heads, ple_heads ? data.rows_raw_ple / ple_heads : 0, hparams.ple_ngram - 1);
-	std::println("# A snapshot of a shard's KV cache, by stage, in bytes: what it has at any position, and what each "
-		     "position adds\n# (planning/stage.h). Only a run that takes snapshots goes by them.");
+	std::println(
+		"# A snapshot of a shard's KV cache, by stage, in bytes: what it has at any position, and what each "
+		"position adds\n# (planning/stage.h). Only a run that takes snapshots goes by them.");
 	std::println("snapshot_bytes {}\nsnapshot_position_bytes {}", snapshot_fixed, snapshot_per_position);
 	return 0;
 }
@@ -302,7 +329,7 @@ int print_layouts(const Options &options)
 			const Deployment deployment = deployment_of(options, G, P, {});
 			const ModelBudget model_budget = layout_budget(model, deployment);
 			const Budget &budget = model_budget.budget;
-			std::vector<uint64_t> read_bytes;
+			common::IndexedVector<uint64_t> read_bytes;
 			for (const NodeBudget &node : budget.node)
 				read_bytes.push_back(node.stage.read);
 			const double ms = decode_step_ms(model_budget.shape, P, read_bytes, deployment.speeds());

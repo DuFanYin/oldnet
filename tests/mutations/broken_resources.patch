@@ -12,7 +12,7 @@
 diff --git a/protocol/exchange/fetcher.cpp b/protocol/exchange/fetcher.cpp
 --- a/protocol/exchange/fetcher.cpp
 +++ b/protocol/exchange/fetcher.cpp
-@@ -143,8 +143,8 @@
+@@ -142,8 +142,8 @@
  	const std::vector<int32_t> changed_nodes = holders_.update_nodes(changes.changed_nodes, now);
  	if (hook_)
  		hook_->on_nodes_changed(changed_nodes);
@@ -26,7 +26,7 @@ diff --git a/protocol/exchange/fetcher.cpp b/protocol/exchange/fetcher.cpp
 diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for_peers.cpp
 --- a/protocol/exchange/reads_for_peers.cpp
 +++ b/protocol/exchange/reads_for_peers.cpp
-@@ -54,8 +54,11 @@
+@@ -53,8 +53,11 @@
  
  SharedBytes ReadsForPeers::find_bytes(const ValueName &name, Priority priority) const
  {
@@ -43,20 +43,21 @@ diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for
 diff --git a/protocol/exchange/reads_for_peers.h b/protocol/exchange/reads_for_peers.h
 --- a/protocol/exchange/reads_for_peers.h
 +++ b/protocol/exchange/reads_for_peers.h
-@@ -57,7 +57,8 @@
+@@ -58,7 +58,9 @@
  		while (!by_order_.empty()) {
  			const auto [priority_and_order, name] = *by_order_.begin();
  			const Priority priority = priority_and_order.first;
--			if (used_bytes_[(size_t)priority] + max_value_bytes_ > max_bytes())
-+			if (used_bytes_[0] + used_bytes_[1] + used_bytes_[2] + max_value_bytes_ >
+-			if (used_bytes_[priority] + max_value_bytes_ > max_bytes())
++			if (used_bytes_[Priority::step] + used_bytes_[Priority::background] +
++					used_bytes_[Priority::extra_copy] + max_value_bytes_ >
 +				max_bytes())  // broken: one room for all the classes
  				return;
- 			const uint64_t last_asked_at = queued_.at({ priority, name }).last_asked_at;
+ 			const Time last_asked_at = queued_.at({ priority, name }).last_asked_at;
  			by_order_.erase(by_order_.begin());
 diff --git a/protocol/membership/roster.cpp b/protocol/membership/roster.cpp
 --- a/protocol/membership/roster.cpp
 +++ b/protocol/membership/roster.cpp
-@@ -209,7 +209,7 @@
+@@ -210,7 +210,7 @@
  		const RosterEntry &entry = entries_.at(node).entry;
  		const size_t bytes =
  			roster_entry_bytes(entry) + (entries.empty() ? 1 : 0);  // (their count goes with the first)

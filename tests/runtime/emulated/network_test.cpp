@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "runtime/input_gate.h"
 #include "runtime/udp_network.h"
@@ -32,10 +33,10 @@ TEST(network_holds_a_datagram_until_the_core_has_sent_it)
 	CHECK(core.opens_at() >= start + 8 * ms);
 	CHECK(run_until(loop, [&] { return noted.sent.size() == 4; }));
 	CHECK(network.waiting_bytes() == 0);
-	for (int k = 0; k < 4; k++) {
-		const NotedNetwork::Sent &sent = noted.sent[(size_t)k];
+	for (int k = 0; const NotedNetwork::Sent &sent : noted.sent) {
 		CHECK(sent.to == k && intact(sent.bytes, k, 10));
-		CHECK(sent.at >= start + (uint64_t)(k + 1) * 2 * ms - EmulatedNetwork::release_early);
+		k++;
+		CHECK(sent.at >= start + common::narrow<uint64_t>(k) * 2 * ms - EmulatedNetwork::release_early);
 	}
 }
 

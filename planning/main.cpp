@@ -19,14 +19,18 @@
 //   --set chunk_len or n_ctx other than the data's.
 //
 // Exit status: 1 if the plan is refused (Budget::refusal), after all of it is printed; 2 on an error.
+#include <cstdint>
 #include <cstdio>
 #include <format>
 #include <optional>
 #include <print>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "common/numbers.h"
+#include "common/parse_number.h"
 #include "device/devices.h"
 #include "device/network.h"
 #include "planning/budget.h"
@@ -34,7 +38,6 @@
 #include "planning/numbers.h"
 #include "protocol/base/allreduce_load.h"
 #include "protocol/base/layout.h"
-#include "protocol/base/number.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
 
@@ -50,7 +53,7 @@ namespace {
 
 template <class Number> Number number_of(const std::string &option, const std::string &text)
 {
-	const std::optional<Number> number = protocol::parse_number<Number>(text);
+	const std::optional<Number> number = common::parse_number<Number>(text);
 	if (!number)
 		usage(std::format("{} {}: not a number it takes", option, text));
 	return *number;
@@ -119,15 +122,14 @@ try {
 			if (cap_mib < 0)
 				usage("--graph-cap at least 0, or none");
 			deployment.graph_cap =
-				value == "none" ? std::nullopt : std::optional((uint64_t)(cap_mib * 1048576));
+				value == "none" ? std::nullopt : std::optional(common::mib_to_bytes(cap_mib));
 		} else if (option == "--core") {
-			unsigned long long receive_ns, send_ns, instruction_ps, message_instructions;
-			int end = -1;
-			if (std::sscanf(value.c_str(), "%llu,%llu,%llu,%llu%n", &receive_ns, &send_ns, &instruction_ps,
-				    &message_instructions, &end) != 4 ||
-				end != (int)value.size())
+			std::vector<uint64_t> costs;
+			for (const auto &word : value | std::views::split(','))
+				costs.push_back(number_of<uint64_t>(option, std::string(std::from_range, word)));
+			if (costs.size() != 4)
 				usage(std::format("--core {}: not in,out,ps,instructions", value));
-			device.core = { receive_ns, send_ns, instruction_ps, message_instructions };
+			device.core = { costs[0], costs[1], costs[2], costs[3] };
 		} else if (option == "--set")
 			assignments.push_back(value);
 		else
@@ -135,7 +137,7 @@ try {
 	}
 	if (nodes_per_shard < 1 || extra_nodes < 0 || shards_per_node < 1)
 		usage("--replication at least 1, --extra-nodes at least 0, --shards-per-node at least 1");
-	device.memory_bytes = (uint64_t)((mem_mib >= 0 ? mem_mib : compute_node.memory_mib) * 1048576);
+	device.memory_bytes = common::mib_to_bytes(mem_mib >= 0 ? mem_mib : compute_node.memory_mib);
 	device.socket_limits = compute_node.socket_limits;
 	const int G = data.S / data.P;
 	deployment.layout =

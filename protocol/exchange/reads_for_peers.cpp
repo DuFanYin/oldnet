@@ -4,7 +4,7 @@
 
 namespace protocol {
 
-void ReadsForPeers::queue_read(const ValueName &name, Priority priority, uint64_t now)
+void ReadsForPeers::queue_read(const ValueName &name, Priority priority, Time now)
 {
 	if (started_.count({ priority, name }))
 		return;
@@ -20,7 +20,7 @@ std::vector<std::map<ReadsForPeers::ReadKey, ReadsForPeers::StartedRead>::iterat
 	const ValueName &name)
 {
 	std::vector<std::map<ReadKey, StartedRead>::iterator> reads;
-	for (Priority priority : { Priority::step, Priority::background, Priority::extra_copy }) {
+	for (Priority priority : all_priorities) {
 		const auto found = started_.find({ priority, name });
 		if (found != started_.end() && !found->second.bytes)
 			reads.push_back(found);
@@ -28,15 +28,14 @@ std::vector<std::map<ReadsForPeers::ReadKey, ReadsForPeers::StartedRead>::iterat
 	return reads;
 }
 
-void ReadsForPeers::finish_read(const ValueName &name, const SharedBytes &bytes, uint64_t now)
+void ReadsForPeers::finish_read(const ValueName &name, const SharedBytes &bytes, Time now)
 {
 	const auto reads = unfinished_reads_of(name);
 	for (const auto &entry : reads) {
 		auto &[key, read] = *entry;
-		uint64_t &used_bytes = used_bytes_[(size_t)key.first];
+		uint64_t &used_bytes = used_bytes_[key.first];
 		used_bytes = used_bytes - max_value_bytes_ + bytes->size() + value_overhead_bytes;
-		// An alias with a use count of its own, which shows who still shares this copy.
-		read.bytes = SharedBytes(bytes.get(), [bytes](const std::vector<char> *) {});
+		read.bytes = share_with_own_count(bytes);
 		read.last_used_at = now;
 	}
 	if (!reads.empty())
@@ -47,7 +46,7 @@ void ReadsForPeers::fail_read(const ValueName &name)
 {
 	for (const auto &entry : unfinished_reads_of(name)) {
 		const auto &[key, read] = *entry;
-		used_bytes_[(size_t)key.first] -= max_value_bytes_;
+		used_bytes_[key.first] -= max_value_bytes_;
 		started_.erase(entry);
 	}
 }
@@ -60,11 +59,11 @@ SharedBytes ReadsForPeers::find_bytes(const ValueName &name, Priority priority) 
 
 bool ReadsForPeers::has_bytes(const ValueName &name) const
 {
-	return find_bytes(name, Priority::step) || find_bytes(name, Priority::background) ||
-		find_bytes(name, Priority::extra_copy);
+	return std::ranges::any_of(
+		all_priorities, [&](Priority priority) { return find_bytes(name, priority) != nullptr; });
 }
 
-void ReadsForPeers::record_provided(const ValueName &name, Priority priority, uint64_t now)
+void ReadsForPeers::record_provided(const ValueName &name, Priority priority, Time now)
 {
 	const auto found = started_.find({ priority, name });
 	if (found == started_.end())
@@ -73,9 +72,9 @@ void ReadsForPeers::record_provided(const ValueName &name, Priority priority, ui
 	found->second.last_used_at = now;
 }
 
-void ReadsForPeers::drop_unused(uint64_t now, uint64_t retention, uint64_t interval)
+void ReadsForPeers::drop_unused(Time now, Duration retention, Duration interval)
 {
-	if (scanned_at_ != 0 && now - scanned_at_ < interval)
+	if (scanned_at_.is_set() && now - scanned_at_ < interval)
 		return;
 	scanned_at_ = now;
 	std::erase_if(started_, [&](auto &entry) {
@@ -88,7 +87,7 @@ void ReadsForPeers::drop_unused(uint64_t now, uint64_t retention, uint64_t inter
 		}
 		const bool is_over = !read.was_provided || now - read.last_used_at > retention + interval;
 		if (is_over)
-			used_bytes_[(size_t)key.first] -= read.bytes->size() + value_overhead_bytes;
+			used_bytes_[key.first] -= read.bytes->size() + value_overhead_bytes;
 		return is_over;
 	});
 }

@@ -1,4 +1,5 @@
 """Tests of the signals deferred while a block runs (common.signals)."""
+
 import signal
 import unittest
 
@@ -11,6 +12,7 @@ class DeferredSignals(unittest.TestCase):
 
         def handler(sig, frame):
             got.append(("handled", sig))
+
         old = signal.signal(signal.SIGHUP, handler)
         try:
             with deferred_signals():

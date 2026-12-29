@@ -128,7 +128,8 @@ TEST(run_inputs_allreduce_state_follows_what_the_lane_holds)
 	sliced_allreduce.number = 1;
 	sliced_allreduce.sum = sum_name(request, 0, 1, 3);
 	for (int32_t other_shard = 0; other_shard < 4; other_shard++)
-		sliced_allreduce.partial_sums[(size_t)other_shard] = partial_sum_name(request, other_shard, 1, 3);
+		sliced_allreduce.partial_sums[static_cast<size_t>(other_shard)] =
+			partial_sum_name(request, other_shard, 1, 3);
 	sliced_allreduce.is_sliced = true;
 	AllreduceState sliced_state = make_allreduce_state(*fixture.lane.run(), shard, sliced_allreduce);
 	CHECK(sliced_state.sum.name == slice_name(sliced_allreduce.sum, 1) && sliced_state.partial_sums.size() == 3 &&

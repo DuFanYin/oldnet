@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "common/find_in.h"
+#include "protocol/base/bytes.h"
 #include "protocol/base/cached.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
@@ -90,8 +92,8 @@ public:
 	void restore(const std::vector<ValueName> &names);  // at process start: what the storage holds
 	// Hands the value to the storage, unless it was put before. tier: StorageTier::write for a partial sum pulled
 	// with a snapshot, which no step waits for and which counts in no unwritten step (count_unwritten_steps).
-	void append(const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &storage,
-		StorageTier tier = StorageTier::log);
+	void append(
+		const ValueName &name, SharedBytes bytes, NodeStorage &storage, StorageTier tier = StorageTier::log);
 	// The storage has written a value. Ignored if the log does not wait for it.
 	void record_written(const ValueName &name);
 	void drop(NodeStorage &storage);  // written or not
@@ -119,9 +121,9 @@ public:
 	// of the log's stage.
 	LogProgress update_progress(int32_t shard, const LoggedNamesByStep &log_names, const Verifier &verify);
 
-	uint64_t last_use = 0;  // Logs::use_count_ at the last use
-
 private:
+	friend class Logs;
+	uint64_t last_use_ = 0;  // Logs::use_count_ at the last use
 	LoggedSteps &group_of(const ValueName &name)
 	{
 		if (name.kind == ValueKind::table_rows)
@@ -146,22 +148,22 @@ public:
 	void restore(const std::vector<StoredLog> &stored);
 	// Puts a value in log `id` (Log::append), which it creates if there is none. A value that a log of the request
 	// holds already is not written again, whichever stage's log it is.
-	void put(const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes,
-		NodeStorage &storage, StorageTier tier = StorageTier::log);
+	void put(const LogId &id, const ValueName &name, SharedBytes bytes, NodeStorage &storage,
+		StorageTier tier = StorageTier::log);
 	// Drops the logs of this request and of every earlier request of its requester, at all stages.
 	void drop_logs_through(const RequestId &request, NodeStorage &storage);
 
 	const std::map<LogId, Log> &all() const { return logs_; }
 	std::vector<const Log *> by_last_use() const;  // the one last put into comes first
-	const Log *find(const LogId &id) const;        // nullptr: none
-	Log *find(const LogId &id);
+	// nullptr: none
+	template <class Self> auto *find(this Self &self, const LogId &id) { return common::find_in(self.logs_, id); }
 	// The log that holds the value, written or not, at any stage (nullptr: none).
 	const Log *find_log_with(const ValueName &name) const;
 	// Log::update_progress of log `id` with the request's other logs counted: a node that came from the next stage
 	// has this stage's outputs in the log that it left, and is not to fetch them again.
 	LogProgress update_progress(
 		const LogId &id, int32_t shard, LoggedNamesByStep log_names, const Verifier &verify);
-	int count_unwritten_steps() const;  // steps with an unwritten value, counted once in each log
+	int count_unwritten_steps() const;          // steps with an unwritten value, counted once in each log
 	int count_unwritten_pulled_values() const;  // Log::unwritten_pulled_values of every log
 	// Grows with every change that can change the answer of shards_with_logged_values: of the set of logs, of their
 	// order by last use, and of which groups of a log have a value.
@@ -170,8 +172,8 @@ public:
 	uint64_t drop_version() const { return drop_version_; }
 
 	// Starts reading a value from the storage, unless a read of it is in progress already. False: no log holds the
-	// value. is_for_step: a step of this node waits for the value.
-	bool start_read(const ValueName &name, bool is_for_step, NodeStorage &storage);
+	// value. tier: as NodeStorage::read_log takes it.
+	bool start_read(const ValueName &name, StorageTier tier, NodeStorage &storage);
 	bool is_reading(const ValueName &name) const { return reading_.count(name) > 0; }
 	// The storage has answered a read from log `id`. False: it could not read a value that the log still holds, so
 	// it can no longer be trusted (NodeStorage::wipe_and_restart).

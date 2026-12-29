@@ -25,7 +25,7 @@ REQUIRED_WRITERS = 33  # M (settings.h, Settings::required_writers: the plan doe
 TOKEN = 4  # bytes
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     p = facts.plan()
     n = p.numbers

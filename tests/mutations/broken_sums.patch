@@ -3,24 +3,23 @@
 diff --git a/runtime/node/compute.cpp b/runtime/node/compute.cpp
 --- a/runtime/node/compute.cpp
 +++ b/runtime/node/compute.cpp
-@@ -1,6 +1,7 @@
+@@ -1,5 +1,6 @@
  #include "runtime/node/compute.h"
  
- #include <algorithm>
 +#include <cmath>
  #include <cstring>
  #include <expected>
- 
-@@ -538,6 +539,12 @@
+ #include <type_traits>
+@@ -583,6 +584,12 @@
  	step.shard.runner()->work_outside_step([&] {
  		sum = allreduce == head_allreduce ? best_argmax(partial_sums)
  						  : sum_partial_sums(partial_sums, added_bytes);
 +		if (allreduce != head_allreduce && sum &&
 +			sum->size() >= added_bytes) {  // broken: every word of the sum one unit in the last place up
-+			float *values = (float *)(sum->data() + sum->size() - added_bytes);
++			float *values = reinterpret_cast<float *>(sum->data() + sum->size() - added_bytes);
 +			for (size_t i = 0; i < added_bytes / sizeof(float); i++)
 +				values[i] = nextafterf(values[i], INFINITY);
 +		}
  		const size_t sum_bytes = sum ? sum->size() : 0;
- 		return (uint64_t)(partial_sums.size() + 1) * sum_bytes;  // read, and written
+ 		return (partial_sums.size() + 1) * sum_bytes;  // read, and written
  	});

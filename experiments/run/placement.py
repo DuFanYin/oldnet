@@ -3,12 +3,13 @@ CPUs that the run itself keeps to (runner_cpus()). The nodes' threads are by def
 slows its core's other thread; both may be given: the device's time is charged by calibrated costs, so a busy core only
 makes steps end later than due, which the report says. Pure functions: the CPU topology comes in as a map {cpu: (ccd,
 core)} (emulator.host.facts.ccd_and_core_of())."""
-from collections.abc import Iterable, Sequence
+
+from collections.abc import Iterable, Mapping, Sequence
 
 from common.ranges import fmt_list
 from emulator.host.this_host import RUN_CCDS
 
-Places = dict[int, tuple[int, int]]     # by CPU: its CCD and its core
+Places = dict[int, tuple[int, int]]  # by CPU: its CCD and its core
 
 
 def default_cpus(core_of: Places) -> tuple[str, str]:
@@ -18,8 +19,9 @@ def default_cpus(core_of: Places) -> tuple[str, str]:
     for c in sorted(core_of):
         if core_of[c][0] in RUN_CCDS and core_of[c] != first:
             mine.setdefault(core_of[c], c)
-    return fmt_list(mine.values()), (f"the default: one thread of each core of CCD {fmt_list(RUN_CCDS)} but the first, "
-                                     f"of the container's CPUs")
+    return fmt_list(mine.values()), (
+        f"the default: one thread of each core of CCD {fmt_list(RUN_CCDS)} but the first, of the container's CPUs"
+    )
 
 
 def place(spread: Sequence[int], N: int, S: int, P: int, requesters: int) -> tuple[list[int], int]:
@@ -59,11 +61,13 @@ def runner_cpus(allowed: Iterable[int], nodes: Iterable[int], core_of: Places) -
     return sorted(c for c in allowed if core_of[c] not in taken)
 
 
-def calibration_core(cpus: Iterable[int], busy: dict[int, float], sibling_of: dict[int, int | None],
-                     bar: float) -> int | None:
+def calibration_core(
+    cpus: Iterable[int], busy: dict[int, float], sibling_of: Mapping[int, int | None], bar: float
+) -> int | None:
     """Of cpus (the nodes' threads), the one to measure the device's costs on before the nodes start
     (calibration.calibrate()): the one whose core was the least busy (the busier of its two threads; busy: {cpu:
     share}), if neither of its threads was busier than bar; None if no core was so quiet"""
+
     def busiest(c: int) -> float:
         other = sibling_of.get(c)
         return max(busy.get(c, 0), 0 if other is None else busy.get(other, 0))

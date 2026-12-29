@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 
+#include "common/time.h"
 #include "simulator/cluster/simulated_cluster.h"
 
 namespace simulator {
@@ -19,9 +20,9 @@ public:
 
 private:
 	struct Ages {
-		uint64_t oldest = 0;
-		uint64_t median = 0;
-		uint64_t reached_by_one_in_thousand = 0;
+		common::Duration oldest;
+		common::Duration median;
+		common::Duration reached_by_one_in_thousand;
 		size_t misjudgements = 0;       // pairs in which a running node is taken as failed
 		size_t unnoticed_failures = 0;  // pairs in which one that does not run is not
 
@@ -30,7 +31,7 @@ private:
 	static Ages ages_now(const SimulatedCluster &cluster);
 
 	std::map<uint64_t, Ages> samples_;  // by second
-	uint64_t next_sample_at_ = 0;
+	common::Time next_sample_at_;
 };
 
 }  // namespace simulator

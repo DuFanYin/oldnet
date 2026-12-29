@@ -85,7 +85,7 @@ struct SimulationEnvironment {
 	const ModelOnLayout model;
 	const protocol::Graph graph;  // every node on its home shard
 
-	SimulationEnvironment(const protocol::Layout &run_layout, const protocol::Settings &settings,
+	SimulationEnvironment(const protocol::Layout &run_layout, const protocol::Settings &run_settings,
 		const device::Devices &run_devices, const SimulationConfig &run_config, uint64_t run_seed);
 };
 

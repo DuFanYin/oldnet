@@ -1,11 +1,12 @@
 """What of a look at the host is a reason to end a bring-up, or not to begin one: functions of what was read alone
 (watchdog.py and lifecycle.up() read it)."""
+
 from dataclasses import dataclass
 
 from emulator.host.this_host import MEMORY_FLOOR, MEMORY_MARGIN
 
-PROBE_LIMIT_S = 10.0        # a write of 4 KiB to a disk not back for so long: the disk stands still
-MARK_LIMIT_S = 20.0         # the host's side marks its look every 5 s (host_watch.PERIOD): four of them missed
+PROBE_LIMIT_S = 10.0  # a write of 4 KiB to a disk not back for so long: the disk stands still
+MARK_LIMIT_S = 20.0  # the host's side marks its look every 5 s (host_watch.PERIOD): four of them missed
 
 GIB = 1 << 30
 
@@ -14,6 +15,7 @@ GIB = 1 << 30
 class HostSide:
     """What the host's side of the guard said last (host_watch.py): when it looked (unix time), and what it found wrong
     ("": nothing)"""
+
     looked_at: float
     wrong: str
 
@@ -23,6 +25,7 @@ class Look:
     """What was read at one look: when (unix time); how long ago the last probe of the repository's disk was back; the
     host's available memory; what the container holds, and its limit (None: none); the host's side (None: it has said
     nothing)"""
+
     now: float
     probe_age_s: float
     available: int
@@ -58,11 +61,15 @@ def find_trouble(look: Look) -> str | None:
     if look.host_side and look.host_side.wrong:
         return f"the host: {look.host_side.wrong}"
     if look.available < MEMORY_FLOOR:
-        return (f"the host has {look.available / GIB:.0f} GiB available, under the {MEMORY_FLOOR / GIB:.0f} GiB kept "
-                f"for its other users")
+        return (
+            f"the host has {look.available / GIB:.0f} GiB available, under the {MEMORY_FLOOR / GIB:.0f} GiB kept "
+            f"for its other users"
+        )
     if look.limit is not None and look.limit - look.held < MEMORY_MARGIN:
-        return (f"the container holds {look.held / GIB:.0f} GiB, within {MEMORY_MARGIN / GIB:.0f} GiB of its limit, "
-                f"{look.limit / GIB:.0f} GiB")
+        return (
+            f"the container holds {look.held / GIB:.0f} GiB, within {MEMORY_MARGIN / GIB:.0f} GiB of its limit, "
+            f"{look.limit / GIB:.0f} GiB"
+        )
     return None
 
 
@@ -70,6 +77,8 @@ def find_shortfall(holds: int, available: int) -> str | None:
     """why nodes that hold so much must not come up on a host with so much available; None: they may"""
     if available - holds >= MEMORY_FLOOR:
         return None
-    return (f"the nodes hold up to {holds / GIB:.1f} GiB and the host has {available / GIB:.1f} GiB available: "
-            f"{(available - holds) / GIB:.1f} GiB would be left, under the {MEMORY_FLOOR / GIB:.0f} GiB kept for its "
-            f"other users")
+    return (
+        f"the nodes hold up to {holds / GIB:.1f} GiB and the host has {available / GIB:.1f} GiB available: "
+        f"{(available - holds) / GIB:.1f} GiB would be left, under the {MEMORY_FLOOR / GIB:.0f} GiB kept for its "
+        f"other users"
+    )

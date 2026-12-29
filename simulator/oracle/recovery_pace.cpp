@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <format>
 
+#include "common/numbers.h"
+#include "common/time.h"
+
 using namespace protocol;
 
 namespace simulator {
@@ -50,7 +53,7 @@ void RecoveryPace::on_second(
 	facts_.requests_to_progress = requests_to_progress;
 	steps_.drop_other_requests();
 
-	const std::map<int, uint64_t> shards_of_failed = record_failures(running);
+	const std::map<int, Time> shards_of_failed = record_failures(running);
 	if (was_measuring)
 		for (const auto &[shard, since] : shards_of_failed)
 			record_vacant_shard(shard, since);
@@ -87,14 +90,14 @@ void RecoveryPace::stop_measuring(const std::set<int> &running)
 
 // Of the nodes that failed or were stopped since the last second. Returns the shards they were on, each with the time
 // the last of them left it.
-std::map<int, uint64_t> RecoveryPace::record_failures(const std::set<int> &running)
+std::map<int, Time> RecoveryPace::record_failures(const std::set<int> &running)
 {
-	uint64_t last_failed = 0;  // 0: none
-	std::map<int, uint64_t> shards_of_failed;
+	Time last_failed;  // no_time: none did
+	std::map<int, Time> shards_of_failed;
 	for (int node : running_) {
 		if (running.contains(node))
 			continue;
-		const uint64_t failed = std::max(cluster_.died_at[(size_t)node], cluster_.stopped_at[(size_t)node]);
+		const Time failed = std::max(cluster_.died_at[node], cluster_.stopped_at[node]);
 		last_failed = std::max(last_failed, failed);
 		WatchedNode &state = watched_nodes_[node];
 		if (state.shard != no_shard)
@@ -103,7 +106,7 @@ std::map<int, uint64_t> RecoveryPace::record_failures(const std::set<int> &runni
 		state = { .power_epoch = state.power_epoch, .since = cluster_.env.queue.now, .is_down = true };
 	}
 	running_ = running;
-	if (last_failed) {
+	if (last_failed.is_set()) {
 		postpone_replacements(last_failed);
 		steps_.on_nodes_failed();
 	}
@@ -120,7 +123,7 @@ void RecoveryPace::on_run_end()
 
 void RecoveryPace::update_node(int node)
 {
-	const SimulatedNode &simulated_node = cluster_.nodes[(size_t)node];
+	const SimulatedNode &simulated_node = cluster_.nodes[node];
 	WatchedNode &state = watched_nodes_[node];
 	if (state.power_epoch != simulated_node.device.power_epoch || state.shard != facts_.truth.current_shard(node))
 		record_arrival(node, state);
@@ -135,8 +138,8 @@ void RecoveryPace::update_node(int node)
 // counts as coming to a vacant shard.
 void RecoveryPace::record_arrival(int node, WatchedNode &state)
 {
-	const SimulatedNode &simulated_node = cluster_.nodes[(size_t)node];
-	const uint64_t now = cluster_.env.queue.now;
+	const SimulatedNode &simulated_node = cluster_.nodes[node];
+	const Time now = cluster_.env.queue.now;
 	const WatchedNode before = state;
 	const bool is_same_power_epoch = before.power_epoch == simulated_node.device.power_epoch;
 	const bool has_moved = is_same_power_epoch && !before.is_down;
@@ -156,8 +159,8 @@ void RecoveryPace::record_arrival(int node, WatchedNode &state)
 				.node = node,
 				.shard = state.shard,
 				.ended_at_s = facts_.now_s(),
-				.took_s = (now - vacant_shard.since) / 1e9,
-				.expected_s = (vacant_shard.due_at - vacant_shard.since) / 1e9 });
+				.took_s = common::ns_to_s((now - vacant_shard.since).ns()),
+				.expected_s = common::ns_to_s((vacant_shard.due_at - vacant_shard.since).ns()) });
 		vacant_shards_.erase(it);
 	}
 	if (has_moved && before.shard != no_shard && facts_.is_measuring())
@@ -189,14 +192,14 @@ void RecoveryPace::record_loaded(int node, WatchedNode &state)
 		.node = node,
 		.shard = state.shard,
 		.ended_at_s = facts_.now_s(),
-		.took_s = (cluster_.env.queue.now - state.since) / 1e9,
+		.took_s = common::ns_to_s((cluster_.env.queue.now - state.since).ns()),
 		.expected_s = load_s > 0 ? load_s + copies_.storage_lent_s(node) : 0 });
 	state.activity = NodeActivity::none;
 }
 
 // ---- a shard with no node
 
-void RecoveryPace::record_vacant_shard(int shard, uint64_t since)
+void RecoveryPace::record_vacant_shard(int shard, Time since)
 {
 	const bool has_node = std::ranges::any_of(cluster_.nodes, [&](const SimulatedNode &simulated_node) {
 		return cluster_.is_running(simulated_node.device.id) &&
@@ -206,15 +209,16 @@ void RecoveryPace::record_vacant_shard(int shard, uint64_t since)
 		vacant_shards_.try_emplace(shard, VacantShard{ .since = since, .due_at = replacement_due_at(since) });
 }
 
-uint64_t RecoveryPace::replacement_due_at(uint64_t failed) const
+Time RecoveryPace::replacement_due_at(Time failed) const
 {
 	constexpr int spreads_to_replace = 2;
 	const RecoveryRates &rates = facts_.rates;
-	return failed + s_to_ns(rates.timeout_s + spreads_to_replace * rates.spread_s + rates.first_answer_s);
+	const double due_s = rates.timeout_s + spreads_to_replace * rates.spread_s + rates.first_answer_s;
+	return failed + Duration::from_ns(common::s_to_ns(due_s));
 }
 
 // The timeout counts from this failure, or start of a node, too.
-void RecoveryPace::postpone_replacements(uint64_t failed)
+void RecoveryPace::postpone_replacements(Time failed)
 {
 	for (auto &[shard, vacant_shard] : vacant_shards_)
 		vacant_shard.due_at = std::max(vacant_shard.due_at, replacement_due_at(failed));
@@ -225,8 +229,8 @@ std::vector<std::string> RecoveryPace::find_late_replacements() const
 	std::vector<std::string> late;
 	const double max_ratio = max_ratio_of(RecoveryPart::replaced);
 	for (const auto &[shard, vacant_shard] : vacant_shards_) {
-		const double vacant_s = (cluster_.env.queue.now - vacant_shard.since) / 1e9;
-		const double expected_s = (vacant_shard.due_at - vacant_shard.since) / 1e9;
+		const double vacant_s = common::ns_to_s((cluster_.env.queue.now - vacant_shard.since).ns());
+		const double expected_s = common::ns_to_s((vacant_shard.due_at - vacant_shard.since).ns());
 		if (vacant_s > max_ratio * expected_s)
 			late.push_back(
 				std::format("at {:.3f} shard {} has had no node for {:.1f} s, one was to come in "

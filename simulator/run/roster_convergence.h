@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/time.h"
 #include "simulator/cluster/simulated_cluster.h"
 
 namespace simulator {
@@ -18,12 +19,12 @@ public:
 private:
 	class UnsettledSpans {
 	public:
-		void sample(bool is_unsettled, uint64_t now);
+		void sample(bool is_unsettled, common::Time now);
 		std::string describe() const;
 
 	private:
-		std::vector<std::pair<uint64_t, uint64_t>> spans_;  // start and length
-		bool is_open_ = false;                              // the last span is not over
+		std::vector<std::pair<common::Time, common::Duration>> spans_;  // start and length
+		bool is_open_ = false;                                          // the last span is not over
 	};
 	UnsettledSpans unknown_placement_spans_;
 	UnsettledSpans unequal_roster_spans_;

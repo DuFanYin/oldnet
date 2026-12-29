@@ -55,7 +55,7 @@ public:
 	// Replaces a held value of the same name, and its reason.
 	void put(const ValueName &name, std::vector<char> &&bytes, RetainReason reason)
 	{
-		HeldValue value{ std::make_shared<const std::vector<char>>(std::move(bytes)), reason };
+		HeldValue value{ share(std::move(bytes)), reason };
 		const bool is_new = values_.insert_or_assign(name, std::move(value)).second;
 		version_++;
 		if (is_new)

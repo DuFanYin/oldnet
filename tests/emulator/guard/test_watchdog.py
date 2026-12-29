@@ -3,6 +3,7 @@ is up made up.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import contextlib
 import io
 import os
@@ -26,19 +27,29 @@ class Guard(unittest.TestCase):
     def setUp(self):
         self.d = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.available, self.done, self.status = 100 * GIB, [], None
-        paths = {"SHM": self.d / "shm", "STATE": self.d, "PROBE": self.d / "probe", "ACTIVE": self.d / "active.json",
-                 "MARK": self.d / "host-watch"}
+        paths = {
+            "SHM": self.d / "shm",
+            "STATE": self.d,
+            "PROBE": self.d / "probe",
+            "ACTIVE": self.d / "active.json",
+            "MARK": self.d / "host-watch",
+        }
         self.active, self.mark_file = paths["ACTIVE"], paths["MARK"]
         for name, path in paths.items():
             self.enterContext(mock.patch.object(watchdog, name, path))
         for module, name, value in (
-                (facts, "available_memory", lambda: self.available), (facts, "held_memory", lambda: 100 * GIB),
-                (facts, "limits", lambda: ("0-7", 384 * GIB)), (facts, "in_d_state", lambda: [("ip", "do_lock_mount")]),
-                (watchdog, "lock_code", lambda: "none"), (watchdog.cgroup, "NODES", self.d / "none"),
-                (watchdog.cgroup, "destroy", lambda: self.done.append("nodes killed") or (3, [])),
-                (watchdog.storage, "detach", lambda: self.done.append("storages detached") or (3, [])),
-                (watchdog, "take_down", lambda groups, burners: self.done.append(("down", groups)) or ({}, [])),
-                (os, "kill", self.kill), (os, "getppid", lambda: 77)):
+            (facts, "available_memory", lambda: self.available),
+            (facts, "held_memory", lambda: 100 * GIB),
+            (facts, "limits", lambda: ("0-7", 384 * GIB)),
+            (facts, "in_d_state", lambda: [("ip", "do_lock_mount")]),
+            (watchdog, "lock_code", lambda: "none"),
+            (watchdog.cgroup, "NODES", self.d / "none"),
+            (watchdog.cgroup, "destroy", lambda: self.done.append("nodes killed") or (3, [])),
+            (watchdog.storage, "detach", lambda: self.done.append("storages detached") or (3, [])),
+            (watchdog, "take_down", lambda groups, burners: self.done.append(("down", groups)) or ({}, [])),
+            (os, "kill", self.kill),
+            (os, "getppid", lambda: 77),
+        ):
             self.enterContext(mock.patch.object(module, name, value))
         self.enterContext(mock.patch.object(sys, "argv", ["watchdog", "oldnet-g0"]))
         self.owner_dies = True
@@ -47,7 +58,7 @@ class Guard(unittest.TestCase):
         self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.mark()
         self.thread = None
-        self.addCleanup(self.end_thread)    # added last, so it runs first: main() ends before any patch is undone
+        self.addCleanup(self.end_thread)  # added last, so it runs first: main() ends before any patch is undone
 
     def end_thread(self):
         """main() is made to end, by its owner's end and by nothing being up, and waited for. Were it still running
@@ -103,8 +114,9 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.start(), "ready")
         self.available = 10 * GIB
         self.assertEqual(self.join(), 0)
-        self.assertEqual(self.done,
-                         ["nodes killed", "storages detached", (77, signal.SIGTERM), ("down", ["oldnet-g0"])])
+        self.assertEqual(
+            self.done, ["nodes killed", "storages detached", (77, signal.SIGTERM), ("down", ["oldnet-g0"])]
+        )
         self.assertIn("the host has 10 GiB available", watchdog.why_of(77).read_text())
         self.assertIn("TRIGGER", self.log())
         self.assertIn("in D state: 1 ip at do_lock_mount", self.log())

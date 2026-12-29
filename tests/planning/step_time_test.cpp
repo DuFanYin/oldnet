@@ -6,6 +6,7 @@
 #include <format>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "tests/check.h"
 #include "tests/planning/harness.h"
 
@@ -19,7 +20,7 @@ TEST(step_time_counts_each_allreduce_once)
 	ModelData data = make_made_up_data(4, 7);
 	data.handoff_bytes_per_token = 9;
 	// Layers 0 and 1, the PLE layer, have two and three all-reduces.
-	const std::vector<int> first_layers{ 0, 2, data.n_layer() };
+	const common::IndexedVector<int> first_layers{ 0, 2, data.n_layer() };
 	const Demands demands = demands_of(data, make_block_layout(2, 2, 8, 2), first_layers, 1e-6);
 	CHECK(demands.shape.stages[0].allreduces.size() == 4 && demands.shape.stages[0].handoff.added == 9);
 	CHECK(demands.shape.stages[1].allreduces.size() == 4 && demands.shape.stages[1].handoff == AllreduceBytes{});
@@ -65,7 +66,7 @@ TEST(step_time_adds_up_a_decode_step)
 	ModelShape shape(3);
 	for (ModelShape::StageShape &stage : shape.stages)
 		stage.output_bytes_per_token = 1000;
-	const std::vector<uint64_t> read_bytes = { 1000000, 2000000, 3000000 };
+	const common::IndexedVector<uint64_t> read_bytes = { 1000000, 2000000, 3000000 };
 	const auto is_near = [](double ms, double expected_ms) { return std::abs(ms - expected_ms) < 1e-9; };
 	// One node a stage: the reads, two outputs with their ways, and the head's three ways.
 	const double alone_ms = decode_step_ms(shape, 1, read_bytes, speeds);
@@ -88,7 +89,7 @@ TEST(step_time_weighs_the_reads_a_split_saves_against_the_waits_it_adds)
 	const AllreduceBytes kept{ 0, 400 }, added{ 0, 800 };
 	const double added_ms = allreduce_ms(speeds.network, 2, added, 1);
 	const auto is_faster = [&](double saved_ms) {
-		return is_split_faster({ .saved_bytes = (uint64_t)(saved_ms * 1e6),
+		return is_split_faster({ .saved_bytes = static_cast<uint64_t>(saved_ms * 1e6),
 					       .allreduces_whole = { kept },
 					       .allreduces_split = { kept, added } },
 			2, speeds);

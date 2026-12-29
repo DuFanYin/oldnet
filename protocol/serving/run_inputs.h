@@ -72,7 +72,7 @@ struct AllreduceState {
 	// The other shards' partial sums. At the head's all-reduce, first those that this shard gathers to produce its
 	// own.
 	std::vector<AllreduceValue> partial_sums;
-	uint32_t gathered_count = 0;  // how many of them are gathered
+	size_t gathered_count = 0;  // how many of them are gathered
 	// This shard's own partial sum is held, so none of the gathered ones is missing. Kept only if it gathers some.
 	bool has_own_partial_sum = false;
 	std::vector<AllreduceValue> slices;                            // in slices: the other slices of the sum

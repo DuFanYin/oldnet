@@ -1,14 +1,17 @@
 // The protocol's settings are given by --set name=value. No option here repeats one of them.
 #include <cmath>
+#include <concepts>
 #include <cstdio>
 #include <expected>
 #include <format>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
+#include "common/parse_number.h"
 #include "device/kinds.h"
-#include "protocol/base/number.h"
 #include "simulator/run/options.h"
 
 using namespace device;
@@ -64,34 +67,38 @@ constexpr TextOption text_options[] = {
 	{ "--events", &SimulateOptions::events },
 };
 
+// A whole number, kept as an int or as a uint64_t: `keep` gives the place for it.
+template <class Whole> struct WholeNumberOption {
+	std::string_view name;
+	Whole &(*keep)(SimulateOptions &options);
+};
+constexpr WholeNumberOption<int> int_options[] = {
+	// the layout and the requests
+	{ "--stages", [](SimulateOptions &options) -> int & { return options.G; } },
+	{ "--shards-per-stage", [](SimulateOptions &options) -> int & { return options.P; } },
+	{ "--replication", [](SimulateOptions &options) -> int & { return options.replication; } },
+	{ "--extra-nodes", [](SimulateOptions &options) -> int & { return options.extra_nodes; } },
+	{ "--shards-per-node", [](SimulateOptions &options) -> int & { return options.shards_per_node; } },
+	{ "--requests", [](SimulateOptions &options) -> int & { return options.requests; } },
+	{ "--n-gen", [](SimulateOptions &options) -> int & { return options.n_gen; } },
+	{ "--prompt", [](SimulateOptions &options) -> int & { return options.prompt; } },
+	// the compute side
+	{ "--allreduces", [](SimulateOptions &options) -> int & { return options.config.model.allreduce_count; } },
+	{ "--slow", [](SimulateOptions &options) -> int & { return options.slow_nodes.emplace_back(); } },
+	// the run
+	{ "--random", [](SimulateOptions &options) -> int & { return options.random; } },
+	{ "--first", [](SimulateOptions &options) -> int & { return options.first_seed; } },
+};
+constexpr WholeNumberOption<uint64_t> uint64_options[] = {
+	{ "--own-bytes",
+		[](SimulateOptions &options) -> uint64_t & { return options.config.model.own_bytes_per_token; } },
+	{ "--seed", [](SimulateOptions &options) -> uint64_t & { return options.seed; } },
+	{ "--other-seed", [](SimulateOptions &options) -> uint64_t & { return options.other_seed; } },
+};
+
 struct NumberOption {
 	std::string_view name;
 	void (*set)(SimulateOptions &options, double value);
-};
-constexpr NumberOption integer_options[] = {
-	// a fraction is refused
-	// the layout and the requests
-	{ "--stages", [](SimulateOptions &options, double value) { options.G = (int)value; } },
-	{ "--shards-per-stage", [](SimulateOptions &options, double value) { options.P = (int)value; } },
-	{ "--replication", [](SimulateOptions &options, double value) { options.replication = (int)value; } },
-	{ "--extra-nodes", [](SimulateOptions &options, double value) { options.extra_nodes = (int)value; } },
-	{ "--shards-per-node", [](SimulateOptions &options, double value) { options.shards_per_node = (int)value; } },
-	{ "--requests", [](SimulateOptions &options, double value) { options.requests = (int)value; } },
-	{ "--n-gen", [](SimulateOptions &options, double value) { options.n_gen = (int)value; } },
-	{ "--prompt", [](SimulateOptions &options, double value) { options.prompt = (int)value; } },
-	// the compute side
-	{ "--allreduces",
-		[](SimulateOptions &options, double value) { options.config.model.allreduce_count = (int)value; } },
-	{ "--own-bytes",
-		[](SimulateOptions &options, double value) {
-	options.config.model.own_bytes_per_token = (size_t)value;
-} },
-	{ "--slow", [](SimulateOptions &options, double value) { options.slow_nodes.push_back((int)value); } },
-	// the run
-	{ "--seed", [](SimulateOptions &options, double value) { options.seed = (uint64_t)value; } },
-	{ "--other-seed", [](SimulateOptions &options, double value) { options.other_seed = (uint64_t)value; } },
-	{ "--random", [](SimulateOptions &options, double value) { options.random = (int)value; } },
-	{ "--first", [](SimulateOptions &options, double value) { options.first_seed = (int)value; } },
 };
 constexpr NumberOption number_options[] = {
 	// the requests
@@ -154,17 +161,20 @@ public:
 	double take_number_of(const std::string &option)
 	{
 		const std::string &text = take_value_of(option);
-		const std::optional<double> number = protocol::parse_number<double>(text);
+		const std::optional<double> number = common::parse_number<double>(text);
 		if (!number)
 			throw Refused{ std::format("{} {}: not a number", option, text) };
 		return *number;
 	}
-	double take_integer_of(const std::string &option)
+	template <std::integral Whole> Whole take_whole_number_of(const std::string &option)
 	{
 		const double number = take_number_of(option);
 		if (number != std::floor(number))
 			throw Refused{ std::format("{} {:g}: not a whole number", option, number) };
-		return number;
+		constexpr double end = 2.0 * (std::numeric_limits<Whole>::max() / 2 + 1);
+		if (number < static_cast<double>(std::numeric_limits<Whole>::min()) || number >= end)
+			throw Refused{ std::format("{} {:g}: too large or too small", option, number) };
+		return static_cast<Whole>(number);
 	}
 
 private:
@@ -206,7 +216,7 @@ void take_core(SimulateOptions &options, const std::string &text)
 	unsigned long long in, out, instruction_ps;
 	int end = -1;
 	const int read = sscanf(text.c_str(), "%llu,%llu,%llu%n", &in, &out, &instruction_ps, &end);
-	if (read != 3 || end != (int)text.size())
+	if (read != 3 || std::cmp_not_equal(end, text.size()))
 		throw Refused{ std::format("--core {}: not in,out,instruction_ps (ns, ns, ps), 0 or more", text) };
 	options.device.core = { in, out, instruction_ps };
 }
@@ -225,7 +235,7 @@ void take_device_option(SimulateOptions &options, const DeviceOption &device, co
 
 void take_account_node(SimulateOptions &options, const std::string &option, Arguments &arguments)
 {
-	options.account_node = (int)arguments.take_integer_of(option);
+	options.account_node = arguments.take_whole_number_of<int>(option);
 	options.account_from = arguments.take_number_of(option);
 	options.account_to = arguments.take_number_of(option);
 }
@@ -243,8 +253,10 @@ bool take(SimulateOptions &options, const std::string &option, Arguments &argume
 		options.*flag->flag = true;
 	else if (const TextOption *text = find_option(text_options, option))
 		options.*text->text = arguments.take_value_of(option);
-	else if (const NumberOption *integer = find_option(integer_options, option))
-		integer->set(options, arguments.take_integer_of(option));
+	else if (const WholeNumberOption<int> *small = find_option(int_options, option))
+		small->keep(options) = arguments.take_whole_number_of<int>(option);
+	else if (const WholeNumberOption<uint64_t> *large = find_option(uint64_options, option))
+		large->keep(options) = arguments.take_whole_number_of<uint64_t>(option);
 	else if (const NumberOption *number = find_option(number_options, option))
 		number->set(options, arguments.take_number_of(option));
 	else if (const DeviceOption *device = settable_device_option(option))
@@ -326,7 +338,7 @@ static std::string describe_device(const DeviceSpec &device)
 	const DeviceSpec usual = SimulateOptions{}.device;
 	std::string text;
 	if (device.memory_bytes > 0)
-		text += std::format(" mem-mb {}", (int)(device.memory_bytes / 1048576));
+		text += std::format(" mem-mb {}", device.memory_bytes / 1048576);
 	if (device.storage.rate_mbs != usual.storage.rate_mbs)
 		text += " storage-mbs " + std::to_string(device.storage.rate_mbs);
 	if (device.storage.latency_ms != usual.storage.latency_ms)

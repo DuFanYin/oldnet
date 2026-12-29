@@ -59,13 +59,14 @@ struct Bounds {
 struct Numbers {
 	// ---- what the conditions settle
 	double retry_interval_s = 0;  // an answer has come by then (a round trip and a tick)
-	int parity_group = 0;         // the most pieces one parity covers
+	uint32_t parity_group = 0;    // the most pieces one parity covers
 	double parity_from = 0;       // a group of fewer pieces than this saves less than its parity costs
 	// ---- the range of each number chosen, given the conditions and the other numbers chosen
-	// min: the age of the oldest news of a live node (gossip_spread_s) and a margin. The margin is half that age,
-	// or the time a node may hear nothing before it stops judging the others (Liveness::isolated_after), whichever
-	// is longer: after hearing nothing for less than that, all its news is older by that much. max: what replacing
-	// a node takes, but no less than the shortest timeout that can be set (min in whole ms).
+	// min: the age of the oldest news of a live node (gossip_spread_s) and a margin. The margin is the time a node
+	// may hear nothing before it stops judging the others (Liveness::isolated_after): after hearing nothing for
+	// less than that, all its news is older by that much. It is at least half that age, chosen by hand:
+	// gossip_spread_s is an estimate for many nodes and no bound. max: what replacing a node takes, but no less
+	// than the shortest timeout that can be set (min in whole ms).
 	Bounds timeout_s;
 	// min: what an answer takes. max: the longest interval for which the chosen timeout is still at least
 	// timeout_s.min.
@@ -106,8 +107,8 @@ double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_
 // included, on an uplink that is never idle (the provider reads the next range while it sends one).
 inline double pull_s(double bytes, double up_mbit)
 {
-	return bytes / (double)protocol::piece_bytes *
-		(double)(protocol::piece_bytes + protocol::piece_header_bytes + device::ip_udp_header_bytes) * 8 /
+	return bytes / protocol::piece_bytes *
+		(protocol::piece_bytes + protocol::piece_header_bytes + device::ip_udp_header_bytes) * 8.0 /
 		(up_mbit * 1e6);
 }
 

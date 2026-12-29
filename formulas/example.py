@@ -11,18 +11,18 @@ the layout               a shard's weights, the least and the most over the stag
 from . import facts, link, stored_shards
 
 
-def stored_gb():
+def stored_gb() -> tuple[float, ...]:
     """(weights, tables, logs) of the fullest storage"""
     return tuple(x / 1e9 for x in stored_shards.fullest())
 
 
-def shards_besides():
+def shards_besides() -> int:
     """the shards the fullest storage has room for besides"""
     heaviest = max(s["weights"] for s in facts.plan().stages) / 1e9
     return int((facts.device()["storage_gb"] - sum(stored_gb())) / heaviest)
 
 
-def main():
+def main() -> None:
     d, (G, P, S) = facts.device(), facts.layout()
     f, s = link.fmt(), link.settings()
     facts.print_heading(f"{facts.DEVICE}; {G} x {P}, {S} shards, each node storing {facts.SHARDS_PER_NODE}")

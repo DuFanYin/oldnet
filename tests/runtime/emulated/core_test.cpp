@@ -147,7 +147,7 @@ TEST(core_counts_the_time_the_loop_is_behind_once)
 {
 	Loop loop;
 	EmulatedCore core(loop, CoreCosts{ .datagram_in_ns = 1000, .datagram_out_ns = 1000 });
-	for (int k = 0; k < 5; k++)  // sent at 100 to 104, and all left at 200
+	for (uint64_t k = 0; k < 5; k++)  // sent at 100 to 104, and all left at 200
 		core.record_late_datagram(100 + k, 200);
 	CHECK(core.counts.core_late == 5 && core.counts.core_late_ns == 100 + 99 + 98 + 97 + 96);
 	CHECK(core.counts.core_behind_ns == 100);

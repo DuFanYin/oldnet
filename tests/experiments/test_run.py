@@ -4,6 +4,7 @@ requester say, and serve no request; the emulated run's processes run on this ho
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import contextlib
 import io
 import sys
@@ -50,8 +51,10 @@ while True:
     time.sleep(1)
 """
 # as a node writes them (runtime/node/compute.cpp); these made-up nodes compute no step
-STEPS = ("decode_steps=0 decode_tokens=0 decode_compute_ns=0 decode_allreduce_ns=0 decode_late_ns=0 "
-         "prompt_steps=0 prompt_tokens=0 prompt_compute_ns=0 prompt_allreduce_ns=0 prompt_late_ns=0")
+STEPS = (
+    "decode_steps=0 decode_tokens=0 decode_compute_ns=0 decode_allreduce_ns=0 decode_late_ns=0 "
+    "prompt_steps=0 prompt_tokens=0 prompt_compute_ns=0 prompt_allreduce_ns=0 prompt_late_ns=0"
+)
 
 
 class Course(unittest.TestCase):
@@ -64,14 +67,33 @@ class Course(unittest.TestCase):
                 (d / name).chmod(0o755)
             (d / "prompt.txt").write_text("5 6\n")
             (d / "model.gguf").write_text("")
-            for patched in (mock.patch.object(cli, "RUNS", d / "runs"), mock.patch.object(cli, "end_on"),
-                            mock.patch.object(cli, "pin_runner", return_value="  here"),
-                            mock.patch.object(references, "RUN_REF", d / "ref"),
-                            mock.patch.object(host.os, "geteuid", return_value=0), mock.patch("os.chown"),
-                            contextlib.redirect_stdout(io.StringIO())):
+            for patched in (
+                mock.patch.object(cli, "RUNS", d / "runs"),
+                mock.patch.object(cli, "end_on"),
+                mock.patch.object(cli, "pin_runner", return_value="  here"),
+                mock.patch.object(references, "RUN_REF", d / "ref"),
+                mock.patch.object(host.os, "geteuid", return_value=0),
+                mock.patch("os.chown"),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
                 patches.enter_context(patched)
-            status = cli.main(["--stages", "1", "--shards-per-stage", "2", "--bin", tmp, "--n-gen", "3", "--model",
-                               str(d / "model.gguf"), "--prompt", str(d / "prompt.txt"), *args])
+            status = cli.main(
+                [
+                    "--stages",
+                    "1",
+                    "--shards-per-stage",
+                    "2",
+                    "--bin",
+                    tmp,
+                    "--n-gen",
+                    "3",
+                    "--model",
+                    str(d / "model.gguf"),
+                    "--prompt",
+                    str(d / "prompt.txt"),
+                    *args,
+                ]
+            )
             [run] = (d / "runs").iterdir()
             self.assertEqual(cli.report_dir(run), status)
             self.assertEqual((run / "summary-report.txt").read_text(), (run / "summary.txt").read_text())
@@ -79,8 +101,9 @@ class Course(unittest.TestCase):
 
     def test_on_the_host(self):
         """a node killed, and started again; another one's process gone for good is a fault, not a crash"""
-        status, seen, files, said = self.run_of("--replication", "2", "--fault", "wipe:1@0.1-0.2",
-                                                "--fault", "kill:3@0.1")
+        status, seen, files, said = self.run_of(
+            "--replication", "2", "--fault", "wipe:1@0.1-0.2", "--fault", "kill:3@0.1"
+        )
         self.assertEqual((status, seen.crashed, seen.unanswered, seen.pending), (0, [], [], []))
         self.assertEqual(seen.started, [[0, 1], [1, 2], [2, 1], [3, 1]])
         self.assertEqual([x["e"] for x in seen.events], ["run", "expected", "bound", "off", "off", "on", "end"])
@@ -88,10 +111,11 @@ class Course(unittest.TestCase):
         self.assertEqual(seen.left["held"], [])
         self.assertIn("request 1 (2 prompt tokens, ", said)
         self.assertIn("): same; first token after ", said)
-        self.assertNotIn("the record's verdict", said)      # every rule ok
+        self.assertNotIn("the record's verdict", said)  # every rule ok
         self.assertIn("PASS: ", said.splitlines()[-1])
-        self.assertEqual({"counts.tsv", "plan.txt", "seen.json", "node3.log", "requester0.log", "budget.txt"}
-                         - set(files), set())
+        self.assertEqual(
+            {"counts.tsv", "plan.txt", "seen.json", "node3.log", "requester0.log", "budget.txt"} - set(files), set()
+        )
         self.assertNotIn("requester0.out", files)
 
     def test_a_fault_too_late(self):
@@ -115,10 +139,13 @@ class Course(unittest.TestCase):
         def argv(cluster, node, cmd):
             return ["true"] if "--series-ms" in cmd else [str(c) for c in cmd]
 
-        with (mock.patch.object(launchers.lifecycle, "emulated", emulated), mock.patch.object(launch, "argv", argv),
-              mock.patch.object(launchers, "calibrate", return_value=Costs(3.5, ("product 1", "calibrated here"))),
-              mock.patch.object(launchers.netns, "cut", lambda cluster, no, *_: cuts.append(("cut", no))),
-              mock.patch.object(launchers.netns, "heal", lambda cluster, no, *_: cuts.append(("heal", no)))):
+        with (
+            mock.patch.object(launchers.lifecycle, "emulated", emulated),
+            mock.patch.object(launch, "argv", argv),
+            mock.patch.object(launchers, "calibrate", return_value=Costs(3.5, ("product 1", "calibrated here"))),
+            mock.patch.object(launchers.netns, "cut", lambda cluster, no, *_: cuts.append(("cut", no))),
+            mock.patch.object(launchers.netns, "heal", lambda cluster, no, *_: cuts.append(("heal", no))),
+        ):
             status, seen, files, said = self.run_of("--emulate", "duo256m", "--cpus", "1-2", "--fault", "cut:1@0.1-0.2")
         self.assertEqual((status, cuts, seen.cuts), (0, [("cut", 0), ("heal", 0)], ["1"]))
         self.assertEqual((seen.network, len(seen.noise)), ({"ends": 2, "received": 0}, 1))

@@ -12,6 +12,7 @@
 #include "tests/check.h"
 #include "tests/protocol/exchange/fetcher_fixture.h"
 #include "tests/protocol/serving/lane_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 using namespace fetcher_fixture;
@@ -24,18 +25,16 @@ struct Attached : FetchHook {
 	ProducerChoice choice;
 	std::map<ValueName, int> choice_counts;  // how often it was asked for a producer, by value
 	std::set<ValueName> ended_values;        // the values whose fetch ended
-	ProducerChoice choose_producer(
-		LocalPlace, const MissingValue &missing_value, const FetchState &, uint64_t) override
+	ProducerChoice choose_producer(LocalPlace, const MissingValue &missing_value, const FetchState &, Time) override
 	{
 		choice_counts[missing_value.name]++;
 		return choice;
 	}
-	ExtraSearch choose_extra_search(LocalPlace, const MissingValue &, const FetchState &, uint64_t) override
+	ExtraSearch choose_extra_search(LocalPlace, const MissingValue &, const FetchState &, Time) override
 	{
 		return {};
 	}
-	std::vector<Ask> take_asks_to_repeat(
-		LocalPlace, const MissingValue &, const FetchState &, bool, uint64_t) override
+	std::vector<Ask> take_asks_to_repeat(LocalPlace, const MissingValue &, const FetchState &, bool, Time) override
 	{
 		return {};
 	}
@@ -43,11 +42,11 @@ struct Attached : FetchHook {
 	void on_answer(LocalPlace, const Answer &, const AnswerSource &) override {}
 	void on_answer(const KeptAskRefresh::Answer &, const AnswerSource &) override {}
 	std::vector<Deadline> on_piece(
-		LocalPlace, const ValueName &, const FetchTable::PieceResult &, int32_t, uint64_t) override
+		LocalPlace, const ValueName &, const FetchTable::PieceResult &, int32_t, Time) override
 	{
 		return {};
 	}
-	std::vector<Deadline> on_value_put(const ValueName &, uint64_t) override { return {}; }
+	std::vector<Deadline> on_value_put(const ValueName &, Time) override { return {}; }
 	void on_nodes_changed(const std::vector<int32_t> &) override {}
 	void on_fetch_ended(LocalPlace, const ValueName &name) override { ended_values.insert(name); }
 	void on_run_changed() override {}
@@ -115,7 +114,7 @@ TEST(fetcher_packs_asks_into_datagrams)
 	const auto consecutive = [](int32_t first, size_t count) {
 		std::vector<int32_t> out;
 		for (size_t i = 0; i < count; i++)
-			out.push_back(first + (int32_t)i);
+			out.push_back(first + static_cast<int32_t>(i));
 		return out;
 	};
 	{
@@ -124,7 +123,7 @@ TEST(fetcher_packs_asks_into_datagrams)
 		OutgoingAsks asks;
 		asks.add_probe(4);
 		for (size_t index = 0; index < 2 * asks_per_datagram + 1; index++) {
-			asks.add(5, ask((int32_t)index));
+			asks.add(5, ask(static_cast<int32_t>(index)));
 			if (index == 0)
 				asks.add(3, ask(9000));
 		}
@@ -141,8 +140,9 @@ TEST(fetcher_packs_asks_into_datagrams)
 		}
 		CHECK(to == (std::vector<int32_t>{ 5, 5, 3, 4, 5 }));
 		CHECK(steps(sent[0].datagram) == consecutive(0, asks_per_datagram) &&
-			steps(sent[1].datagram) == consecutive((int32_t)asks_per_datagram, asks_per_datagram) &&
-			steps(sent[4].datagram) == consecutive((int32_t)(2 * asks_per_datagram), 1));
+			steps(sent[1].datagram) ==
+				consecutive(static_cast<int32_t>(asks_per_datagram), asks_per_datagram) &&
+			steps(sent[4].datagram) == consecutive(static_cast<int32_t>(2 * asks_per_datagram), 1));
 		CHECK(steps(sent[2].datagram) == std::vector<int32_t>{ 9000 } && sent[3].datagram.asks.empty());
 	}
 	{
@@ -151,7 +151,7 @@ TEST(fetcher_packs_asks_into_datagrams)
 		sent.clear();
 		OutgoingAsks asks;
 		for (size_t i = 0; i < asks_per_datagram; i++)
-			asks.add(5, ask((int32_t)i));
+			asks.add(5, ask(static_cast<int32_t>(i)));
 		for (const Ask &ask_said : { ask(0), ask(1, true), ask(2, false, true), ask(3) })
 			asks.add(5, ask_said);
 		asks.add(6, ask(0));
@@ -187,7 +187,7 @@ TEST(fetcher_leaves_room_for_the_refresh_in_a_full_datagram)
 		const size_t ask_count = (max_datagram_bytes - datagram_bytes(start_datagram(5))) / ask_bytes;
 		OutgoingAsks asks;
 		for (size_t step = 0; step < ask_count; step++)
-			asks.add(5, Ask{ stage_output_name(request, 0, (int32_t)step), 0, 100 });
+			asks.add(5, Ask{ stage_output_name(request, 0, static_cast<int32_t>(step)), 0, 100 });
 		// It names an ask that is not repeated now, so it replaces none of these.
 		asks.refreshes[5] = FetchHook::CombinedRefresh{ refresh, { stage_output_name(request, 1, 0) } };
 		std::vector<Datagram> sent;
@@ -215,7 +215,7 @@ TEST(fetcher_pulls_from_as_many_nodes_as_store_the_weights)
 	const int max_providers = group_config.link.max_providers();
 	const auto count_providers = [&] {
 		asker.make_asks();
-		return (int)std::as_const(asker.fetcher).find_table(LocalPlace::stored_objects)->size() /
+		return static_cast<int>(std::as_const(asker.fetcher).find_table(LocalPlace::stored_objects)->size()) /
 			StoredObjects::ranges_per_provider;
 	};
 	CHECK(count_providers() == 1);
@@ -246,14 +246,14 @@ TEST(fetcher_looks_at_a_kept_ask_once_per_refresh_interval)
 	hook.choice = { .node = 0,
 		.is_soon = true,
 		.is_ask_kept = true,
-		.suspended_until = start + 10 * asker.timing.refresh_interval };
+		.suspended_until = at(start) + 10 * asker.timing.refresh_interval };
 	hook.choice_counts.clear();
 	CHECK(nodes_asked_for(asker.make_asks(), name).empty() && hook.choice_counts[name] == 1);
-	for (; asker.now + asker.retry_interval < start + asker.timing.refresh_interval;
+	for (; at(asker.now + asker.retry_interval) < at(start) + asker.timing.refresh_interval;
 		asker.now += asker.retry_interval)
 		CHECK(nodes_asked_for(asker.make_asks(), name).empty() && hook.choice_counts[name] == 1,
 			std::format("{} ms after", (asker.now - start) / 1000000));
-	asker.now = start + asker.timing.refresh_interval;
+	asker.now = (at(start) + asker.timing.refresh_interval).ns();
 	hook.choice.is_ask_kept = false;
 	CHECK(nodes_asked_for(asker.make_asks(), name) == std::vector<int32_t>{ 0 } && hook.choice_counts[name] == 2);
 }
@@ -297,12 +297,13 @@ TEST(fetcher_counts_the_memory_of_an_arriving_request)
 	const int32_t requester = asker.request.requester;
 	asker.receive_record(requester, before_first_step);
 	const RequestReport reports[] = { { asker.request, 0 } };
-	asker.headers.merge_reports(requester, reports, asker.now, true, [](int32_t) { return true; });
+	asker.headers.merge_reports(requester, reports, 0, true, [](int32_t) { return true; });
 	asker.fetcher.record_report(requester, reports[0]);
 	CHECK(nodes_asked_for(asker.make_asks(), request_name(asker.request)) == std::vector<int32_t>{ requester } &&
 		asker.fetcher.memory_bytes() == 0);
-	const uint32_t request_bytes = (uint32_t)max_request_bytes(asker.env.config.n_ctx);
-	asker.receive_piece(requester, request_name(asker.request), std::max(request_bytes, 3 * (uint32_t)piece_bytes));
+	const uint32_t request_bytes = static_cast<uint32_t>(max_request_bytes(asker.env.config.n_ctx));
+	asker.receive_piece(requester, request_name(asker.request),
+		std::max(request_bytes, 3 * static_cast<uint32_t>(piece_bytes)));
 	CHECK(asker.fetcher.memory_bytes() == std::max<uint64_t>(request_bytes, 3 * piece_bytes));
 	GroupConfig one_requester = asker.env.config, two_requesters = asker.env.config;
 	one_requester.max_requesters = 1;

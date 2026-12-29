@@ -4,6 +4,8 @@
 #include <set>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "protocol/serving/log.h"
 
 using namespace protocol;
@@ -19,45 +21,45 @@ static const RecoveryRates::Step &step_rates(const RecoveryFacts &facts, uint32_
 
 static double with_requests_taking_turns_s(const RecoveryFacts &facts, double step_s)
 {
-	return step_s * (double)std::max<size_t>(1, facts.requests_to_progress.size());
+	return step_s * static_cast<double>(std::max<size_t>(1, facts.requests_to_progress.size()));
 }
 
-static std::vector<int> pacing_device_kinds(const RecoveryFacts &facts)
+static IndexedVector<int> pacing_device_kinds(const RecoveryFacts &facts)
 {
 	const SimulationEnvironment &env = facts.truth.cluster.env;
-	std::vector<std::set<int>> kinds((size_t)env.layout.S);
+	IndexedVector<std::set<int>> kinds(env.layout.S);
 	for (const auto &[node, shard] : facts.truth.nodes_with_loaded_shard())
-		kinds[(size_t)shard].insert(env.devices.kind_or_nominal(node));
+		kinds[shard].insert(env.devices.kind_or_nominal(node));
 	return facts.rates.token_step.pacing_device_kinds(kinds);
 }
 
 // How many times a node sends each of its values in a step, for the shard of the stage whose nodes send most: at least
 // 1, which it is with equally many nodes on every shard. The nodes of a shard share the sending to every node on the
 // other shards of their stage and on the next stage.
-static std::vector<double> send_count_by_stage(const GroundTruth &truth)
+static IndexedVector<double> send_count_by_stage(const GroundTruth &truth)
 {
 	const Layout &layout = truth.cluster.env.layout;
-	std::vector<int> nodes_on((size_t)layout.S);  // by shard
+	IndexedVector<int> nodes_on(layout.S);  // by shard
 	for (const auto &[node, shard] : truth.nodes_with_loaded_shard())
-		nodes_on[(size_t)shard]++;
-	std::vector<double> send_counts((size_t)layout.G, 1.0);
+		nodes_on[shard]++;
+	IndexedVector<double> send_counts(layout.G, 1.0);
 	for (int shard = 0; shard < layout.S; shard++) {
-		if (!nodes_on[(size_t)shard])
+		if (!nodes_on[shard])
 			continue;
 		const int stage = layout.stage(shard);
-		const int end = std::min((stage + 2) * layout.P, layout.S);
+		const int end = std::min(layout.shards_of_stage(stage + 1).end, layout.S);
 		int shards = 0;  // that it sends to, and the nodes on them
 		int nodes = 0;
-		for (int to = stage * layout.P; to < end; to++) {
+		for (int to = layout.shards_of_stage(stage).first; to < end; to++) {
 			if (to == shard)
 				continue;
 			shards++;
-			nodes += nodes_on[(size_t)to];
+			nodes += nodes_on[to];
 		}
 		if (!shards)
 			continue;
-		double &send_count = send_counts[(size_t)stage];
-		send_count = std::max(send_count, (double)nodes / nodes_on[(size_t)shard] / shards);
+		double &send_count = send_counts[stage];
+		send_count = std::max(send_count, common::ratio(nodes, nodes_on[shard]) / shards);
 	}
 	return send_counts;
 }
@@ -125,9 +127,9 @@ static double min_step_beside_copies_s(
 double all_stages_step_s(const RecoveryFacts &facts, uint32_t request, int32_t step)
 {
 	const RecoveryRates::Step &rates = step_rates(facts, request, step);
-	const std::vector<double> send_counts = send_count_by_stage(facts.truth);
+	const IndexedVector<double> send_counts = send_count_by_stage(facts.truth);
 	double resend_s = 0;
-	for (size_t stage = 0; stage < send_counts.size(); stage++)
+	for (int stage = 0; stage < send_counts.size(); stage++)
 		resend_s += (send_counts[stage] - 1) * rates.stages[stage].uplink_s;
 	const double step_s = rates.all_stages_s(pacing_device_kinds(facts)) + resend_s;
 	const double log_s = rates.max_log_s();
@@ -148,8 +150,8 @@ double all_stages_step_s(const RecoveryFacts &facts, uint32_t request, int32_t s
 double catch_up_step_s(const RecoveryFacts &facts, uint32_t request, int32_t step)
 {
 	const RecoveryRates::Step &rates = step_rates(facts, request, step);
-	const std::vector<int> device_kind_by_stage = pacing_device_kinds(facts);
-	const size_t slowest = rates.slowest_stage(device_kind_by_stage);
+	const IndexedVector<int> device_kind_by_stage = pacing_device_kinds(facts);
+	const int slowest = rates.slowest_stage(device_kind_by_stage);
 	const double resend_s = (std::ranges::max(send_count_by_stage(facts.truth)) - 1) * rates.max_uplink_s();
 	const double step_s = rates.catch_up_s(slowest, device_kind_by_stage) + resend_s;
 	const double log_s = rates.stages[slowest].log_s;

@@ -28,8 +28,8 @@ struct ByteRange {
 inline ByteRange slice_range(size_t bytes, int rank, int P)
 {
 	const size_t words = bytes / 4;
-	const size_t begin = words * (size_t)rank / (size_t)P;
-	const size_t end = words * (size_t)(rank + 1) / (size_t)P;
+	const size_t begin = words * static_cast<size_t>(rank) / static_cast<size_t>(P);
+	const size_t end = words * static_cast<size_t>(rank + 1) / static_cast<size_t>(P);
 	return ByteRange{ .offset = 4 * begin, .size = 4 * (end - begin) };
 }
 
@@ -62,7 +62,7 @@ template <class Add> std::expected<std::vector<char>, std::string> sum_partial_s
 	std::vector<char> sum;
 	std::vector<const char *> to_add;
 	for (const auto &partial_sum : partial_sums) {
-		sum.insert(sum.end(), partial_sum.begin(), partial_sum.end() - (long)added);
+		sum.insert(sum.end(), partial_sum.begin(), partial_sum.end() - static_cast<std::ptrdiff_t>(added));
 		to_add.push_back(partial_sum.data() + partial_sum.size() - added);
 	}
 	const size_t own = sum.size();
@@ -81,8 +81,8 @@ inline std::expected<std::vector<char>, std::string> sum_partial_sums(
 		partial_sums, added, [](char *out, const std::vector<const char *> &in, size_t byte_count) {
 		std::vector<const float *> floats;
 		for (const char *bytes : in)
-			floats.push_back((const float *)bytes);
-		add_floats((float *)out, floats, byte_count / sizeof(float));
+			floats.push_back(reinterpret_cast<const float *>(bytes));
+		add_floats(reinterpret_cast<float *>(out), floats, byte_count / sizeof(float));
 	});
 }
 
@@ -141,9 +141,9 @@ inline std::vector<char> join_slices(const std::vector<const std::vector<char> *
 	std::vector<char> whole;
 	whole.reserve(size);
 	for (const std::vector<char> *slice : slices)
-		whole.insert(whole.end(), slice->begin(), slice->begin() + (long)own);
+		whole.insert(whole.end(), slice->begin(), slice->begin() + static_cast<std::ptrdiff_t>(own));
 	for (const std::vector<char> *slice : slices)
-		whole.insert(whole.end(), slice->begin() + (long)own, slice->end());
+		whole.insert(whole.end(), slice->begin() + static_cast<std::ptrdiff_t>(own), slice->end());
 	return whole;
 }
 

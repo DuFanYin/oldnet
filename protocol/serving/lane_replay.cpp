@@ -41,7 +41,7 @@ int RequestRun::count_unwritten_steps(int32_t own_log_before) const
 std::vector<ValueName> RequestRun::shared_log_values(const StepInputsOutputs &inputs_outputs, bool with_output) const
 {
 	std::vector<ValueName> names;
-	const int own_stage = stage();
+	const int32_t own_stage = stage();
 	if (inputs_outputs.input && Graph::is_shared_input(*inputs_outputs.input, own_stage))
 		names.push_back(*inputs_outputs.input);
 	for (const Allreduce &allreduce : inputs_outputs.allreduces)
@@ -135,16 +135,15 @@ std::vector<ValueName> RequestRun::values_to_read() const
 // (Graph::belongs_in_memory), and a value read for another node is stored here as well (put_logged_value).
 bool RequestRun::start_log_reads()
 {
-	KvCacheState &kv_cache = kv_cache_;
-	if (kv_cache.log_read_key.matches(kv_cache.last_step)) {
+	if (kv_cache_.log_read_key.matches(kv_cache_.last_step)) {
 		verify_.check([&] { return values_to_read().empty(); },
 			"a log holds a value that a next step takes, and it is neither in memory nor being read");
 		return false;
 	}
-	kv_cache.log_read_key.set(kv_cache.last_step);
+	kv_cache_.log_read_key.set(kv_cache_.last_step);
 	const std::vector<ValueName> names = values_to_read();
 	for (const ValueName &name : names)
-		logs_.start_read(name, /*is_for_step=*/true, storage_);
+		logs_.start_read(name, StorageTier::step, storage_);
 	return !names.empty();
 }
 

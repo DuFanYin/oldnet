@@ -1,7 +1,8 @@
 """emulator.guard.host_watch: what of the host it finds wrong, and the file that says so.
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import subprocess
 import tempfile
 import time
@@ -20,11 +21,12 @@ class HostWatch(unittest.TestCase):
         self.assertEqual(host_watch.find_wrong([], 39.0, 9.9, ["a", "b"]), [])
 
     def test_wrong(self):
-        for args, said in ((([], 41.0, 1.0, []), "docker has not answered for 41 s"),
-                           (([], 1.0, 12.0, []), "4 KiB written to the root disk have not come back for 12 s"),
-                           (([], 1.0, 1.0, ["jbd2", "runc", "runc"]),
-                            "3 processes in D state for 25 s on end (jbd2, runc)"),
-                           ((["db: Up 1 day (unhealthy)"], 1.0, 1.0, []), "db: Up 1 day (unhealthy)")):
+        for args, said in (
+            (([], 41.0, 1.0, []), "docker has not answered for 41 s"),
+            (([], 1.0, 12.0, []), "4 KiB written to the root disk have not come back for 12 s"),
+            (([], 1.0, 1.0, ["jbd2", "runc", "runc"]), "3 processes in D state for 25 s on end (jbd2, runc)"),
+            ((["db: Up 1 day (unhealthy)"], 1.0, 1.0, []), "db: Up 1 day (unhealthy)"),
+        ):
             self.assertEqual(host_watch.find_wrong(*args), [said])
 
     def test_stuck(self):
@@ -43,8 +45,9 @@ class HostWatch(unittest.TestCase):
         out = "a\tUp 3 days (healthy)\nb\tUp 1 hour (unhealthy)\nc\tRestarting (1) 5 seconds ago\nd\tExited (0)\n"
         with mock.patch.object(subprocess, "run") as run:
             run.return_value = subprocess.CompletedProcess([], 0, out, "")
-            self.assertEqual(host_watch.look_at_docker(),
-                             ["b: Up 1 hour (unhealthy)", "c: Restarting (1) 5 seconds ago"])
+            self.assertEqual(
+                host_watch.look_at_docker(), ["b: Up 1 hour (unhealthy)", "c: Restarting (1) 5 seconds ago"]
+            )
             run.return_value = subprocess.CompletedProcess([], 1, "", "Cannot connect to\nthe Docker daemon")
             self.assertEqual(host_watch.look_at_docker(), ["docker ps failed: Cannot connect to the Docker daemon"])
             run.side_effect = subprocess.TimeoutExpired("docker", 30)
@@ -54,8 +57,10 @@ class HostWatch(unittest.TestCase):
         """a name with a bracket and a space in it; when it started tells two of one pid apart"""
         stat = "41 (a) D b) D 1 " + " ".join(map(str, range(5, 23))) + "\n"
         other = "42 (sh) S 1 " + " ".join(map(str, range(5, 23))) + "\n"
-        with (mock.patch.object(host_watch.glob, "glob", return_value=["41", "42"]),
-              mock.patch("builtins.open", side_effect=[mock.mock_open(read_data=x)() for x in (stat, other)])):
+        with (
+            mock.patch.object(host_watch.glob, "glob", return_value=["41", "42"]),
+            mock.patch("builtins.open", side_effect=[mock.mock_open(read_data=x)() for x in (stat, other)]),
+        ):
             self.assertEqual(host_watch.in_d_state(), {(41, "22"): "a) D b"})
 
     def test_mark(self):

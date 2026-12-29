@@ -35,7 +35,7 @@ struct ExpertsFile {
 		CHECK(file >= 0);
 		close(file);
 		path = name;
-		ggml_context *context = ggml_init({ 32 << 20, nullptr, false });
+		ggml_context *context = ggml_init({ .mem_size = 32 << 20, .mem_buffer = nullptr, .no_alloc = false });
 		ggml_tensor *tensor = ggml_new_tensor_3d(context, GGML_TYPE_Q4_0, rows, rows, experts);
 		for (size_t i = 0; i < ggml_nbytes(tensor); i++)
 			data_at<uint8_t>(tensor)[i] = static_cast<uint8_t>(i * 31 + 7);
@@ -69,7 +69,7 @@ struct MatricesFile {
 		path = name;
 		for (size_t i = 0; i < values.size(); i++)
 			values[i] = static_cast<float>(i % 8191) - 0.25f * static_cast<float>(i % 7);
-		ggml_context *context = ggml_init({ 64 << 20, nullptr, false });
+		ggml_context *context = ggml_init({ .mem_size = 64 << 20, .mem_buffer = nullptr, .no_alloc = false });
 		gguf_context *gguf = gguf_init_empty();
 		gguf_set_val_str(gguf, "general.architecture", "test");
 		for (const char *tensor_name : { "whole", "by_rows", "by_inputs" }) {
@@ -204,10 +204,11 @@ TEST(weights_load_fills_a_part_in_each_way_with_the_files_bytes)
 	GgufModel gguf;
 	gguf.open(file.path);
 	const TensorRanges of_rows{ 1, { { 0, 256 }, { 512, 768 } } }, of_inputs{ 0, { { 0, 64 }, { 512, 640 } } };
-	const HeldTensors held = { { "whole", HeldTensor{} }, { "by_rows", HeldTensor{ of_rows, false, false } },
-		{ "by_inputs", HeldTensor{ of_inputs, false, false } }, { "repacked", HeldTensor{ {}, true, false } } };
+	const HeldTensors held = { { "whole", HeldTensor{} }, { "by_rows", HeldTensor{ .ranges = of_rows } },
+		{ "by_inputs", HeldTensor{ .ranges = of_inputs } },
+		{ "repacked", HeldTensor{ .ranges = {}, .is_repackable = true } } };
 	Weights weights;
-	CHECK(weights.load(gguf.index, held, 2));
+	weights.load(gguf.index, held, 2);
 
 	CHECK(has_values(weights.get("whole"), file.values));
 	std::vector<float> wanted;

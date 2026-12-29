@@ -11,6 +11,7 @@ what a program reads of them is the run's events (run.Run.happen).
 
 The simulation's spelling (simulator/cluster/faults.cpp), so that one fault given to both is the same. I: a node or a
 set of them, 0-3,7; A and B: sets of endpoints, the nodes and the requesters: r every one, r0 the first."""
+
 from collections.abc import Sequence
 from typing import NamedTuple
 
@@ -18,16 +19,16 @@ from common.ranges import fmt_list, parse_list
 
 
 class Event(NamedTuple):
-    t: float        # the device's seconds since the requesters started
-    what: str       # of a node: kill, restart, wipe, stop, cont; of a cut: cut, oneway, heal
-    which: int      # the node, or the cut's number
+    t: float  # the device's seconds since the requesters started
+    what: str  # of a node: kill, restart, wipe, stop, cont; of a cut: cut, oneway, heal
+    which: int  # the node, or the cut's number
 
 
 class Cut(NamedTuple):
-    a: tuple[int, ...]      # the endpoints of one side
-    b: tuple[int, ...]      # the endpoints of the other side
-    oneway: bool    # a's datagrams to b alone
-    given: str       # its two sides as --fault said them
+    a: tuple[int, ...]  # the endpoints of one side
+    b: tuple[int, ...]  # the endpoints of the other side
+    oneway: bool  # a's datagrams to b alone
+    given: str  # its two sides as --fault said them
 
 
 NODE = ("kill", "restart", "wipe", "stop", "cont")
@@ -87,8 +88,10 @@ def parse(specs: Sequence[str], N: int, requests: int = 1) -> tuple[list[Event],
         try:
             ev, cut = parse_one(spec, N, requests, len(cuts))
         except ValueError as e:
-            raise ValueError(f"--fault {spec}: {e} (experiments/run/faults.py: kill:I@T, restart:I@T[-U], "
-                             f"wipe:I@T[-U], stop:I@T-U, cut:A[|B]@T[-U], oneway:A|B@T[-U])") from e
+            raise ValueError(
+                f"--fault {spec}: {e} (experiments/run/faults.py: kill:I@T, restart:I@T[-U], "
+                f"wipe:I@T[-U], stop:I@T-U, cut:A[|B]@T[-U], oneway:A|B@T[-U])"
+            ) from e
         events += ev
         if cut:
             cuts.append(cut)

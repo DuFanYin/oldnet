@@ -3,8 +3,8 @@
 // (planning/numbers.h), whether a family of the model's weights is worth splitting, and which layout is the fastest.
 #pragma once
 #include <cstdint>
-#include <vector>
 
+#include "common/indexed_vector.h"
 #include "device/devices.h"
 #include "device/network.h"
 #include "planning/model_data.h"
@@ -21,13 +21,13 @@ struct Demands {
 	protocol::ModelShape shape;  // the bytes that stages exchange and store
 	// Seconds that a step of one token takes on the nominal device: reading memory, and computing beyond that.
 	// ops_s is empty in a plan, which does not reckon it.
-	std::vector<double> reads_s, ops_s;
+	common::IndexedVector<double> reads_s, ops_s;
 };
 
 // From a model's data. first: each stage's first layer, then the number of layers. memory_gbs: the memory's bandwidth,
 // GB/s. A step takes as long as its node reads memory for one token.
-Demands demands_of(
-	const ModelData &data, const protocol::Layout &layout, const std::vector<int> &first, double memory_gbs);
+Demands demands_of(const ModelData &data, const protocol::Layout &layout, const common::IndexedVector<int> &first,
+	double memory_gbs);
 
 // One step on a stage, computed in compute_s. duration_s: compute_s, the stage's all-reduces and its handoff on the
 // link, and the ask that starts the step (one way and a tick). uplink_bytes: what the step puts on a node's uplink
@@ -50,8 +50,8 @@ Conditions conditions(const Demands &demands, const protocol::Layout &layout, co
 //   all-reduce of the two stages, the next stage waits at that instead of the one way.
 // - The head takes three one-way delays: its input goes to every shard, each shard's best token to the stage that takes
 //   the next step, and the token to the first stage.
-double decode_step_ms(
-	const protocol::ModelShape &shape, int P, const std::vector<uint64_t> &read_bytes, const Speeds &speeds);
+double decode_step_ms(const protocol::ModelShape &shape, int P, const common::IndexedVector<uint64_t> &read_bytes,
+	const Speeds &speeds);
 
 // Whether a decode step over P nodes a stage is faster with a family of weights split: what a node reads less takes its
 // memory longer than the step then waits more at all-reduces.

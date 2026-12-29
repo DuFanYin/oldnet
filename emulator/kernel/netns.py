@@ -9,13 +9,17 @@ namespace by nsenter, its network alone: `ip -n` would make it a mount namespace
 whole host's lock. Every iproute2 process is in a process group of its own, so that a Ctrl-C at the terminal does not
 cut a bring-up or a teardown short (common/signals.py holds it back on the Python side).
 """
+
 import json
 import re
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from emulator.cluster import network
+from emulator.cluster.cluster import Cluster
 from emulator.cluster.names import NETNS_RE, WAN
 from emulator.host.facts import mounts
 from emulator.kernel import side_by_side
@@ -25,25 +29,30 @@ from emulator.kernel import side_by_side
 ROUTER_SYSCTL = {"net.ipv4.ip_forward": "1", "net.ipv4.conf.all.rp_filter": "0", "net.ipv4.conf.default.rp_filter": "0"}
 
 
-NAMES = Path("/run/netns")      # where iproute2 keeps the namespaces' names, a file each
+NAMES = Path("/run/netns")  # where iproute2 keeps the namespaces' names, a file each
 
 
-def hold_names():
+def hold_names() -> None:
     """A memory file system for the namespaces' names, unless there is one: the container's own is on the host's root
     disk. It stays when they are gone"""
     at = [m.type for m in mounts() if m.target == str(NAMES)]
     if not at or at[-1] != "tmpfs":
         NAMES.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=0755", "oldnet-netns", str(NAMES)], check=True,
-                       capture_output=True, text=True, process_group=0)
+        subprocess.run(
+            ["mount", "-t", "tmpfs", "-o", "mode=0755", "oldnet-netns", str(NAMES)],
+            check=True,
+            capture_output=True,
+            text=True,
+            process_group=0,
+        )
 
 
-def inside(netns):
+def inside(netns: str | None) -> list[str]:
     """what begins a command run in netns (None: where we are)"""
     return ["nsenter", f"--net={NAMES / netns}"] if netns else []
 
 
-def run_batch(lines, netns=None, tool="ip", force=False):
+def run_batch(lines: Sequence[str], netns: str | None = None, tool: str = "ip", force: bool = False) -> None:
     """Feed lines to `ip -batch -` (or tc), optionally inside netns; stop on the first error, or with
     force go on past errors (RuntimeError at the end all the same)."""
     if not lines:
@@ -58,29 +67,35 @@ def run_batch(lines, netns=None, tool="ip", force=False):
         raise RuntimeError(f"{tool} -batch{where} failed:\n{p.stderr.strip()}")
 
 
-def ip_json(args, netns=None):
+def ip_json(args: list[str], netns: str | None = None) -> list[dict[str, Any]]:
     cmd = [*inside(netns), "ip", "-j", *args]
     return json.loads(subprocess.run(cmd, text=True, capture_output=True, check=True, process_group=0).stdout or "[]")
 
 
-def sysctl(netns, values):
+def sysctl(netns: str, values: dict[str, str]) -> None:
     """Set kernel settings in netns: the container's /proc/sys is read-only, a namespace's own
     mount of /proc is not (ip netns exec gives the command a mount namespace of its own)."""
     sets = " ".join(f"{k}={v}" for k, v in values.items())
-    subprocess.run(["ip", "netns", "exec", netns, "sh", "-c", f"mount -t proc proc /proc && sysctl -qw {sets}"],
-                   check=True, capture_output=True, text=True, process_group=0)
+    subprocess.run(
+        ["ip", "netns", "exec", netns, "sh", "-c", f"mount -t proc proc /proc && sysctl -qw {sets}"],
+        check=True,
+        capture_output=True,
+        text=True,
+        process_group=0,
+    )
 
 
-def read_sysctl(netns, key):
+def read_sysctl(netns: str, key: str) -> str:
     path = "/proc/sys/" + key.replace(".", "/")
-    return subprocess.run(["ip", "netns", "exec", netns, "cat", path],
-                          check=True, capture_output=True, text=True, process_group=0).stdout.strip()
+    return subprocess.run(
+        ["ip", "netns", "exec", netns, "cat", path], check=True, capture_output=True, text=True, process_group=0
+    ).stdout.strip()
 
 
-def up_batches(cluster):
+def up_batches(cluster: Cluster) -> tuple[list[str], list[str], dict[str, list[str]]]:
     """what bringing the network of cluster up runs: the container's namespace's two batches (the namespaces, the veth
     pairs) and each namespace's ({ns: lines})"""
-    by_netns: dict[str, list[str]] = {n.ns: [] for n in cluster.nodes} | {WAN: []}      # each namespace's batch
+    by_netns: dict[str, list[str]] = {n.ns: [] for n in cluster.nodes} | {WAN: []}  # each namespace's batch
 
     # 1. namespaces and veth pairs, from the container's namespace (each end made in its own)
     spaces, pairs = [f"netns add {ns}" for ns in by_netns], []
@@ -92,8 +107,11 @@ def up_batches(cluster):
     # chatter on the links
     for link in cluster.links:
         for e in (link.node, link.router):
-            by_netns[e.ns] += [f"link set dev {e.dev} addrgenmode none",
-                               f"addr add {e.ip}/{network.PREFIX} dev {e.dev}", f"link set dev {e.dev} up"]
+            by_netns[e.ns] += [
+                f"link set dev {e.dev} addrgenmode none",
+                f"addr add {e.ip}/{network.PREFIX} dev {e.dev}",
+                f"link set dev {e.dev} up",
+            ]
 
     # 3. nodes: the default route through the router's end of their link
     for n in cluster.nodes:
@@ -105,7 +123,7 @@ def up_batches(cluster):
     return spaces, pairs, by_netns
 
 
-def up(cluster):
+def up(cluster: Cluster) -> None:
     spaces, pairs, by_netns = up_batches(cluster)
     hold_names()
     run_batch(spaces)
@@ -118,32 +136,33 @@ def up(cluster):
     wait_up(cluster)
 
 
-def shape(cluster):
+def shape(cluster: Cluster) -> None:
     """every link's netem qdiscs (network.py, qdisc_lines), a tc batch a namespace"""
     side_by_side(lambda e: run_batch(e[1], netns=e[0], tool="tc"), network.qdisc_lines(cluster).items())
 
 
-def cut(cluster, no, a, b, oneway=False):
+def cut(cluster: Cluster, no: int, a: Sequence[int], b: Sequence[int], oneway: bool = False) -> None:
     """cut number no begins: the router drops what the nodes a send the nodes b, and the other way unless oneway"""
     run_batch(network.cut_lines(cluster, no, a, b, oneway)[0], netns=WAN)
 
 
-def heal(cluster, no, a, b, oneway=False):
+def heal(cluster: Cluster, no: int, a: Sequence[int], b: Sequence[int], oneway: bool = False) -> None:
     """cut number no ends (cut()'s arguments)"""
     run_batch(network.cut_lines(cluster, no, a, b, oneway)[1], netns=WAN)
 
 
-def wait_up(cluster, timeout=10.0):
+def wait_up(cluster: Cluster, timeout: float = 10.0) -> None:
     """Until every link's ends are up. The kernel turns a device's carrier on in a work item that runs at most once a
     second (linkwatch): until then whatever the device sends is dropped."""
-    want = {}
+    want: dict[str, set[str]] = {}
     for link in cluster.links:
         for e in (link.node, link.router):
             want.setdefault(e.ns, set()).add(e.dev)
     end = time.monotonic() + timeout
 
-    def up_in(ns):
+    def up_in(ns: str) -> set[str]:
         return {x["ifname"].split("@")[0] for x in ip_json(["link", "show"], ns) if x.get("operstate") == "UP"}
+
     while want:
         for ns, up in zip(list(want), side_by_side(up_in, list(want)), strict=True):
             want[ns] -= up
@@ -155,18 +174,18 @@ def wait_up(cluster, timeout=10.0):
             time.sleep(0.05)
 
 
-def existing():
+def existing() -> list[str]:
     """Our namespaces (the nodes and the router) that exist now, found by name."""
     names = [e["name"] for e in ip_json(["netns", "list"]) if NETNS_RE.match(e["name"])]
     return sorted(names, key=lambda s: (re.sub(r"\d", "", s), int(re.sub(r"\D", "", s) or 0)))
 
 
-def link_stats(netns):
+def link_stats(netns: str) -> dict[str, Any]:
     """{device: its stats64 (rx and tx bytes and packets, ...)} in netns."""
     return {e["ifname"]: e["stats64"] for e in ip_json(["-s", "link", "show"], netns)}
 
 
-def down():
+def down() -> tuple[int, list[str]]:
     """Remove every namespace of the emulator's, and first the veths in the router's (an end takes its pair along): a
     namespace the kernel still holds once its name is gone (processes left in it, or IP fragments waiting in it to be
     put together) would keep its veths, and the next up could not make them again. Processes in the nodes must be gone

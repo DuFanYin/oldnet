@@ -95,7 +95,7 @@ public:
 	};
 
 	// layout, model: the group's layout and the model's shape on it. The layout must outlive the node.
-	Node(const Layout &layout, const ModelShape &model, const Settings &settings, int id, NodeNetwork &network,
+	Node(const Layout &layout, const ModelShape &model, const Settings &settings, int32_t id, NodeNetwork &network,
 		ComputeSide &compute, NodeStorage &storage);
 	Node(const Node &) = delete;
 	Node &operator=(const Node &) = delete;
@@ -105,17 +105,17 @@ public:
 	// Starts the process, from what its storage holds. incarnation: its number comes from the storage, one more
 	// than the last, and its nonce tells it from every other process of the node. stored_shards, stored_tables: the
 	// shards whose weights and the stages whose tables the storage holds.
-	void start(uint64_t now, Incarnation incarnation, const std::set<int> &stored_shards,
-		const std::set<int> &stored_tables);
-	void input(uint64_t now, DatagramInput &&datagram);
-	void input(uint64_t now, WakeupInput wakeup);
-	void input(uint64_t now, ComputeAnswer &&answer);
-	void input(uint64_t now, StorageAnswer &&answer);
-	uint64_t tick_interval() const { return env.timing.tick_interval; }
-	// When the node should be given WakeupInput::link (0: its next tick is soon enough). The call may come up to
-	// Timing::max_wakeup_delay late (Uplink::next_wakeup_at). It only sends queued pieces and starts the storage
+	void start(Time now, Incarnation incarnation, const std::set<int32_t> &stored_shards,
+		const std::set<int32_t> &stored_tables);
+	void input(Time now, DatagramInput &&datagram);
+	void input(Time now, WakeupInput wakeup);
+	void input(Time now, ComputeAnswer &&answer);
+	void input(Time now, StorageAnswer &&answer);
+	Duration tick_interval() const { return env.timing.tick_interval; }
+	// When the node should be given WakeupInput::link (nullopt: its next tick is soon enough). The call may come up
+	// to Timing::max_wakeup_delay late (Uplink::next_wakeup_at). It only sends queued pieces and starts the storage
 	// reads they make room for.
-	uint64_t next_link_wakeup_at() const { return uplink_.next_wakeup_at(); }
+	std::optional<Time> next_link_wakeup_at() const { return uplink_.next_wakeup_at(); }
 
 	// ---- what it is, for whoever watches it
 	NodeState state() const;
@@ -205,9 +205,28 @@ private:
 	// it still computes that step.
 	enum class AnswerScope : uint8_t { run, kv_cache, step };
 	RequestRun *current_run(const Ticket &ticket, AnswerScope scope);
+	// What the compute side answered. A sum or a stage output is stored by its name, whatever step is current. A
+	// partial sum stops the current step and StepDone ends it, so these two must be of that step. Each returns
+	// whether the answer was taken, and the node reconciles for one that was.
+	bool take(PartialSumComputed &partial_sum);
+	bool take(SumComputed &sum);
+	bool take(StageOutputComputed &output);
+	bool take(StepDone &done);
+	bool take(HeadPartialSumComputed &head);
+	bool take(KvCacheLost &lost);
+	bool take(ShardLoaded &loaded);
+	bool take(SnapshotSaved &saved);
+	bool take(KvCacheLoaded &loaded);
+	// What the storage answered. Each returns whether the node reconciles for it.
+	bool take(RangeRead &read);
+	bool take(RangeWritten &written);
+	bool take(RowsRead &read);
+	bool take(LogRead &read);
+	bool take(LogWritten &written);
+	bool take(MarkWritten &written);
 
 	// ---- what it hears (messages.cpp)
-	void receive_datagram(int sender, std::vector<char> &&bytes);
+	void receive_datagram(int32_t sender, std::vector<char> &&bytes);
 	// true: a datagram should go back to the sender, for the roster (Roster::record_datagram)
 	bool handle_datagram(Datagram &&datagram);
 	bool is_awaited_word(const Datagram &datagram) const;
@@ -229,7 +248,7 @@ private:
 	void update_own_entry();
 	// Stamps the datagram, records what it asks and which roster entries it tells (Membership::stamp_and_record),
 	// and sends it. Returns the stamp's time.
-	uint64_t send_datagram(int32_t endpoint, Datagram &&datagram);
+	Time send_datagram(int32_t endpoint, Datagram &&datagram);
 	void send_piece(int32_t endpoint, const Piece &piece);
 	void send_bytes(int32_t endpoint, std::vector<char> &&bytes);
 	// How many words of a datagram only an optimization says: a refresh of the kept asks or its answer, an ask for
@@ -267,7 +286,7 @@ private:
 	Membership membership_;
 	Uplink uplink_;
 	Counts counts_;
-	uint64_t now_ = 0;
+	Time now_;
 	NodeRecord node_record_;  // what it says of itself, as of its last reconcile
 	StoredObjects stored_objects_;
 	HostedShard hosted_shard_;
@@ -291,7 +310,7 @@ private:
 	// ---- what it remembers from one reconcile to the next
 	CacheKey<OwnEntryKey> own_entry_key_;  // of the entry as last computed
 	// when the current refresh interval and gossip interval began
-	uint64_t refresh_at_ = 0, gossip_at_ = 0;
+	Time refresh_at_, gossip_at_;
 	ShardPeers shard_peers_;  // the other nodes on its shard, as last looked at (none: not yet)
 	// The vacant shard it is matched to, and since when.
 	VacancyMatch vacancy_match_;

@@ -124,8 +124,7 @@ void Log::restore(const std::vector<ValueName> &names)
 		group_of(name).put(name);
 }
 
-void Log::append(
-	const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &storage, StorageTier tier)
+void Log::append(const ValueName &name, SharedBytes bytes, NodeStorage &storage, StorageTier tier)
 {
 	if (contains(name))
 		return;
@@ -163,7 +162,7 @@ int Log::count_unwritten_steps(int32_t before) const
 	for (const auto &[name, bytes] : unwritten_values_)
 		if (name.step < before)
 			steps.insert(name.step);
-	return (int)steps.size();
+	return common::narrow<int>(steps.size());
 }
 
 bool Log::is_first_of_group(const ValueName &name) const
@@ -242,15 +241,14 @@ void Logs::restore(const std::vector<StoredLog> &stored)
 Log &Logs::use_log(const LogId &id)
 {
 	Log &log = logs_.try_emplace(id, id).first->second;
-	const bool was_last_used = use_count_ > 0 && log.last_use == use_count_;
+	const bool was_last_used = use_count_ > 0 && log.last_use_ == use_count_;
 	if (!was_last_used)
 		version_++;
-	log.last_use = ++use_count_;
+	log.last_use_ = ++use_count_;
 	return log;
 }
 
-void Logs::put(const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes,
-	NodeStorage &storage, StorageTier tier)
+void Logs::put(const LogId &id, const ValueName &name, SharedBytes bytes, NodeStorage &storage, StorageTier tier)
 {
 	Log &log = use_log(id);
 	if (find_log_with(name))
@@ -279,20 +277,8 @@ std::vector<const Log *> Logs::by_last_use() const
 	std::vector<const Log *> logs;
 	for (const auto &[id, log] : logs_)
 		logs.push_back(&log);
-	std::sort(logs.begin(), logs.end(), [](const Log *a, const Log *b) { return a->last_use > b->last_use; });
+	std::sort(logs.begin(), logs.end(), [](const Log *a, const Log *b) { return a->last_use_ > b->last_use_; });
 	return logs;
-}
-
-const Log *Logs::find(const LogId &id) const
-{
-	const auto found = logs_.find(id);
-	return found == logs_.end() ? nullptr : &found->second;
-}
-
-Log *Logs::find(const LogId &id)
-{
-	const auto found = logs_.find(id);
-	return found == logs_.end() ? nullptr : &found->second;
 }
 
 const Log *Logs::find_log_with(const ValueName &name) const
@@ -331,17 +317,17 @@ int Logs::count_unwritten_pulled_values() const
 	size_t values = 0;
 	for (const auto &[id, log] : logs_)
 		values += log.unwritten_pulled_values().size();
-	return (int)values;
+	return common::narrow<int>(values);
 }
 
-bool Logs::start_read(const ValueName &name, bool is_for_step, NodeStorage &storage)
+bool Logs::start_read(const ValueName &name, StorageTier tier, NodeStorage &storage)
 {
 	if (is_reading(name))
 		return true;
 	const Log *log = find_log_with(name);
 	if (!log)
 		return false;
-	storage.read_log(log->id(), name, is_for_step);
+	storage.read_log(log->id(), name, tier);
 	reading_.insert(name);
 	return true;
 }
@@ -359,9 +345,9 @@ std::vector<int32_t> shards_with_logged_values(
 	const Layout &layout, const GroupConfig &group_config, int32_t node, int32_t shard, const Logs &logs)
 {
 	const int32_t home_shard = layout.home_shard(node);
-	const int home_stage = layout.stage(home_shard);
-	const int current_stage = shard != no_shard ? layout.stage(shard) : no_stage;
-	const std::set<int> &assigned = layout.assigned_shards_by_node[(size_t)node];
+	const int32_t home_stage = layout.stage(home_shard);
+	const int32_t current_stage = shard != no_shard ? layout.stage(shard) : no_stage;
+	const std::set<int32_t> &assigned = layout.assigned_shards_by_node[node];
 	std::vector<int32_t> shards;
 	for (const Log *log : logs.by_last_use()) {
 		std::vector<int32_t> partial_sum_shards = log->partial_sum_shards();
@@ -369,7 +355,7 @@ std::vector<int32_t> shards_with_logged_values(
 			std::erase_if(partial_sum_shards,
 				[&](int32_t stored) { return stored != home_shard && assigned.count(stored) > 0; });
 		shards.insert(shards.end(), partial_sum_shards.begin(), partial_sum_shards.end());
-		const int stage = log->id().stage;
+		const int32_t stage = log->id().stage;
 		const bool is_own_stage = stage == home_stage || stage == current_stage;
 		if (partial_sum_shards.empty() && log->has_shared_values() && !is_own_stage)
 			shards.push_back(layout.shard(stage, 0));

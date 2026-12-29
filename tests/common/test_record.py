@@ -1,4 +1,5 @@
 """Tests of the run directories (common.record)."""
+
 import tempfile
 import time
 import unittest
@@ -15,7 +16,7 @@ class Dirs(unittest.TestCase):
             self.assertEqual(runs_dir(p), p)
             first = new_run_dir(p, "x-%H%M%S")
             t0 = time.time()
-            second = new_run_dir(p, "x-%H%M%S")         # the same second: the next one's name
+            second = new_run_dir(p, "x-%H%M%S")  # the same second: the next one's name
             self.assertNotEqual(first, second)
             self.assertTrue(first.is_dir() and second.is_dir())
             self.assertLess(time.time() - t0, 2.5)

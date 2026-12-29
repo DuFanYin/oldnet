@@ -1,5 +1,6 @@
 // Tests of the names (protocol/base/names.h).
 #include "protocol/base/names.h"
+#include "tests/aborts.h"
 #include "tests/check.h"
 
 using namespace protocol;
@@ -30,4 +31,18 @@ TEST(names_are_ordered_by_place_slice_allreduce_kind_step_and_request)
 	CHECK(token_name(earlier, 9) < stage_output_name(earlier, 0, 0));
 	CHECK(sum_name(earlier, 0, 1, 4) == sum_name(earlier, 0, 1, 4));
 	CHECK(sum_name(earlier, 0, 1, 4) != sum_name(earlier, 0, 2, 4));
+}
+
+TEST(name_gives_its_stage_shard_or_range_only_if_its_kind_has_one)
+{
+	using tests::aborts;
+	const RequestId request{ 320, 1 };
+	CHECK(sum_name(request, 3, 0, 5).stage() == 3 && stage_output_name(request, 2, 5).stage() == 2 &&
+		table_rows_name(request, 0, 5).stage() == 0 && tables_name(1, 4).stage() == 1);
+	CHECK(partial_sum_name(request, 7, 0, 5).shard() == 7 && weights_name(7, 2).shard() == 7);
+	CHECK(weights_name(7, 2).range() == 2 && tables_name(1, 4).range() == 4);
+	CHECK(aborts([&] { (void)partial_sum_name(request, 7, 0, 5).stage(); }));
+	CHECK(aborts([&] { (void)sum_name(request, 3, 0, 5).shard(); }));
+	CHECK(aborts([&] { (void)token_name(request, 5).range(); }) &&
+		aborts([&] { (void)request_name(request).stage(); }));
 }

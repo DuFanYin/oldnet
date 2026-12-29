@@ -36,7 +36,7 @@ TEST(device_cache_holds_what_was_touched_last)
 	CHECK(cache.touch(1000, 1600) == 600);
 	cache.fill(500);  // bytes of work outside a graph
 	CHECK(cache.touch(1000, 1600) == 600);
-	cache.touch(0, 300);
+	(void)cache.touch(0, 300);
 	cache.fill(500);  // room made: the least recent out
 	CHECK(cache.touch(0, 300) == 0 && cache.touch(1000, 1600) == 600);
 	cache.clear();

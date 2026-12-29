@@ -97,8 +97,7 @@ struct ShardNode {
 	ShardNode(const std::string &model_path, const model::ShardSpec &spec, int n_ctx, int threads = 1)
 		: cpu(threads)
 	{
-		if (!model.load(model_path, spec))
-			throw std::runtime_error("shard not loaded");
+		model.load(model_path, spec);
 		kv_cache.init(model, cpu.backend, n_ctx);
 		runner.emplace(model, cpu.backend);
 	}

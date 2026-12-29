@@ -26,7 +26,7 @@ const KeptAsk *KeptAskTable::find(const ValueName &name, int32_t asker) const
 	return found != by_asker->second.end() ? &found->second : nullptr;
 }
 
-bool KeptAskTable::add(const Ask &ask, int32_t asker, uint64_t at)
+bool KeptAskTable::add(const Ask &ask, int32_t asker, Time at)
 {
 	const bool is_new = !find(ask.name, asker);
 	if (is_new && count_ >= max_count_)
@@ -58,7 +58,7 @@ void KeptAskTable::drop_ask(const ValueName &name, int32_t asker)
 // in held_changed and for slices of them. All asks are looked at when what the local place will hold may have changed
 // (LocalValues::WillHoldKey), when the request or a token arrived, or when the oldest ask may have expired.
 std::vector<KeptAskTable::EndedAsk> KeptAskTable::take_ended(
-	const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now)
+	const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now)
 {
 	// Computed on its own: every call must update the key, whatever the other two conditions say.
 	const bool will_hold_changed =
@@ -70,7 +70,10 @@ std::vector<KeptAskTable::EndedAsk> KeptAskTable::take_ended(
 	if (will_hold_changed || has_new_header_value || may_have_expired) {
 		for (auto entry = asks_.begin(); entry != asks_.end();)
 			entry = take_ended_for(entry, node_record, now, ended);
-		earliest_asked_at_.reset_to(earliest_asked_at());
+		earliest_asked_at_.restart();
+		for (const auto &[name, by_asker] : asks_)
+			for (const auto &[asker, ask] : by_asker)
+				earliest_asked_at_.add(ask.last_asked_at);
 		return ended;
 	}
 	for (const ValueName &name : asked_names(held_changed))
@@ -80,14 +83,14 @@ std::vector<KeptAskTable::EndedAsk> KeptAskTable::take_ended(
 }
 
 KeptAskTable::ByName::iterator KeptAskTable::take_ended_for(
-	ByName::iterator entry, const NodeRecord &node_record, uint64_t now, std::vector<EndedAsk> &ended)
+	ByName::iterator entry, const NodeRecord &node_record, Time now, std::vector<EndedAsk> &ended)
 {
 	auto &[name, by_asker] = *entry;
 	const bool will_be_here = local_values_.will_hold(local_place_, node_record, name);
-	std::array<std::optional<bool>, priority_count> is_here;  // by priority; each is looked up at most once
+	ByPriority<std::optional<bool>> is_here;  // by priority; each is looked up at most once
 	for (auto ask_entry = by_asker.begin(); ask_entry != by_asker.end();) {
 		auto &[asker, ask] = *ask_entry;
-		std::optional<bool> &is_here_for_it = is_here[(size_t)ask.priority];
+		std::optional<bool> &is_here_for_it = is_here[ask.priority];
 		if (!is_here_for_it)
 			is_here_for_it = local_values_.find_bytes(local_place_, name, ask.priority) != nullptr;
 		const Outcome outcome = outcome_of(ask, *is_here_for_it, will_be_here, now);
@@ -103,7 +106,7 @@ KeptAskTable::ByName::iterator KeptAskTable::take_ended_for(
 	return by_asker.empty() ? asks_.erase(entry) : std::next(entry);
 }
 
-KeptAskTable::Outcome KeptAskTable::outcome_of(const KeptAsk &ask, bool is_here, bool will_be_here, uint64_t now) const
+KeptAskTable::Outcome KeptAskTable::outcome_of(const KeptAsk &ask, bool is_here, bool will_be_here, Time now) const
 {
 	if (is_here)
 		return Outcome::available;
@@ -112,16 +115,7 @@ KeptAskTable::Outcome KeptAskTable::outcome_of(const KeptAsk &ask, bool is_here,
 	return now - ask.last_asked_at > env_.timing.kept_ask_expires_after() ? Outcome::expired : Outcome::waiting;
 }
 
-uint64_t KeptAskTable::earliest_asked_at() const
-{
-	uint64_t earliest = no_time;
-	for (const auto &[name, by_asker] : asks_)
-		for (const auto &[asker, ask] : by_asker)
-			earliest = std::min(earliest, ask.last_asked_at);
-	return earliest;
-}
-
-void KeptAskTable::verify_none_ended(const NodeRecord &node_record, uint64_t now) const
+void KeptAskTable::verify_none_ended(const NodeRecord &node_record, Time now) const
 {
 	const ValueName *ended = nullptr;
 	verify_.check([&] {

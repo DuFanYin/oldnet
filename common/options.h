@@ -10,9 +10,9 @@
 #include <string>
 #include <string_view>
 
-#include "protocol/base/number.h"
+#include "common/parse_number.h"
 
-namespace runtime {
+namespace common {
 
 class Options {
 public:
@@ -42,7 +42,7 @@ public:
 		const auto value = values_.find(name);
 		if (value == values_.end())
 			return otherwise;
-		const std::optional<Number> number = protocol::parse_number<Number>(value->second);
+		const std::optional<Number> number = parse_number<Number>(value->second);
 		if (!number)
 			throw std::invalid_argument(std::format("option {}: {} is no number", name, value->second));
 		return *number;
@@ -52,4 +52,4 @@ private:
 	std::map<std::string, std::string, std::less<>> values_;
 };
 
-}  // namespace runtime
+}  // namespace common

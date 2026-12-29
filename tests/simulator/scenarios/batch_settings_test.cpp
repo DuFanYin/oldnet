@@ -37,7 +37,7 @@ public:
 		std::rewind(file_);
 		std::string all;
 		for (int character = std::fgetc(file_); character != EOF; character = std::fgetc(file_))
-			all += (char)character;
+			all += static_cast<char>(character);
 		return all;
 	}
 
@@ -74,12 +74,12 @@ TEST(batch_settings_given_by_hand_are_used_and_reported_once)
 	std::string seeds_output, scenarios_output;
 	{
 		CapturedStdout out;
-		run_random_seeds(options_with(two_seeds, given));
+		(void)run_random_seeds(options_with(two_seeds, given));
 		seeds_output = out.text();
 	}
 	{
 		CapturedStdout out;
-		run_suite(options_with(two_scenarios, given));
+		(void)run_suite(options_with(two_scenarios, given));
 		scenarios_output = out.text();
 	}
 	for (const std::string &output : { seeds_output, scenarios_output }) {

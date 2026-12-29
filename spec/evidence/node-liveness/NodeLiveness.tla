@@ -127,7 +127,8 @@ AgeInDatagram(a) == Min(FailureTimeout, ((a + AgeUnit - 1) \div AgeUnit) * AgeUn
 UnknownInDatagram == Unknown
 \* rule: what a datagram says was so no earlier than the hearer's stamp it echoes: `t` ticks ago
 DatedBack(t) == t
-SaidAge(x) == IF x = 0 THEN 0 ELSE IF last_alive_age[x] = Unknown THEN UnknownInDatagram ELSE AgeInDatagram(last_alive_age[x])
+SaidAge(x) ==
+    IF x = 0 THEN 0 ELSE IF last_alive_age[x] = Unknown THEN UnknownInDatagram ELSE AgeInDatagram(last_alive_age[x])
 \* the age m keeps once it heard age c in a datagram that echoes its stamp of t ticks ago
 AgeAfterHearing(m, t, c) == IF c = Unknown THEN last_alive_age[m]
                             ELSE LET a == Min(FailureTimeout, DatedBack(t) + c)
@@ -165,7 +166,8 @@ Init ==
 \* a begins a gossip with b (one with a node that does not run, or that no path leads to, comes to nothing)
 StartGossip(a, b) ==
     /\ a # b /\ IsRunning(a)
-    /\ IF NetworkIsTimely THEN a # 0 /\ ~has_started_gossip[a] /\ b = next_partner[a] /\ in_flight[a][b].kind \in {"none", "reply"}
+    /\ IF NetworkIsTimely THEN a # 0 /\ ~has_started_gossip[a]
+                               /\ b = next_partner[a] /\ in_flight[a][b].kind \in {"none", "reply"}
                           ELSE in_flight[a][b].kind = "none" /\ GossipCount < MaxGossips
     /\ in_flight' = [in_flight EXCEPT ![a][b] = IF IsRunning(b) /\ CanReach(a, b)
                                                 THEN [NoDatagram EXCEPT !.kind = "ask"] ELSE NoDatagram]
@@ -248,7 +250,8 @@ Restart ==
 RestartObserver(m) ==
     /\ restarts < MaxRestarts
     /\ last_alive_age' = [last_alive_age EXCEPT ![m] = Unknown]
-    /\ connected_since' = [connected_since EXCEPT ![m] = ConnectedAtStart] /\ ticks_since_heard' = [ticks_since_heard EXCEPT ![m] = 0]
+    /\ connected_since' = [connected_since EXCEPT ![m] = ConnectedAtStart]
+    /\ ticks_since_heard' = [ticks_since_heard EXCEPT ![m] = 0]
     /\ in_flight' = [a \in Nodes |-> [b \in Nodes |-> IF a = m \/ (b = m /\ in_flight[a][b].kind = "reply")
                                                       THEN NoDatagram
                                                       ELSE in_flight[a][b]]]

@@ -70,7 +70,7 @@ bool StoredObjects::PullProgress::record_written(int32_t range)
 {
 	writing_ranges.erase(range);
 	if (range >= 0 && range < range_count && !is_written(range)) {
-		is_range_written[(size_t)range] = true;
+		is_range_written[range] = true;
 		written_count++;
 	}
 	return written_count >= range_count;
@@ -78,8 +78,15 @@ bool StoredObjects::PullProgress::record_written(int32_t range)
 
 void StoredObjects::start_pull(const ValueName &object, uint64_t bytes)
 {
-	if (!pulls_.contains(object))
-		pulls_.try_emplace(object, ++pull_count_, object, bytes, env_.config.count_ranges(bytes));
+	if (pulls_.contains(object))
+		return;
+	const int32_t range_count = env_.config.count_ranges(bytes);
+	pulls_.try_emplace(object,
+		PullProgress{ .number = ++pull_count_,
+			.object = object,
+			.bytes = bytes,
+			.range_count = range_count,
+			.is_range_written = IndexedVector<bool>(range_count) });
 }
 
 void StoredObjects::give_up_pull(const ValueName &object)
@@ -87,7 +94,7 @@ void StoredObjects::give_up_pull(const ValueName &object)
 	const auto pull = pulls_.find(object);
 	if (pull == pulls_.end())
 		return;
-	given_up_unwritten_ranges_ += (int32_t)pull->second.writing_ranges.size();
+	given_up_unwritten_ranges_ += common::narrow<int32_t>(pull->second.writing_ranges.size());
 	pulls_.erase(pull);
 	storage_.drop_written_ranges(object);
 }
@@ -110,9 +117,9 @@ int32_t StoredObjects::pulled_snapshot_step(const RequestId &request, int32_t sh
 std::vector<ValueName> StoredObjects::ranges_to_fetch(const PullProgress &pull, int max_ranges) const
 {
 	std::vector<ValueName> ranges;
-	const int waiting_ranges = (int)pull.writing_ranges.size() + given_up_unwritten_ranges_;
+	const int waiting_ranges = common::narrow<int>(pull.writing_ranges.size()) + given_up_unwritten_ranges_;
 	const int room = max_ranges - std::max(0, waiting_ranges - free_unwritten_ranges);
-	for (int32_t range = 0; range < pull.range_count && (int)ranges.size() < room; range++)
+	for (int32_t range = 0; range < pull.range_count && static_cast<int>(ranges.size()) < room; range++)
 		if (pull.is_range_missing(range))
 			ranges.push_back(range_name(pull.object, range));
 	return ranges;
@@ -123,8 +130,7 @@ void StoredObjects::write_range(const ValueName &range, std::vector<char> &&byte
 	const auto pull = pulls_.find(stored_object_name(range));
 	if (pull == pulls_.end() || !pull->second.start_write(range.range()))
 		return;
-	storage_.write_range(
-		range, (uint64_t)range.range() * env_.config.range_bytes, std::move(bytes), pull->second.number);
+	storage_.write_range(range, env_.config.range_offset(range.range()), std::move(bytes), pull->second.number);
 }
 
 void StoredObjects::record_range_written(const RangeWritten &written)
@@ -147,7 +153,7 @@ void StoredObjects::record_range_written(const RangeWritten &written)
 
 uint64_t StoredObjects::unwritten_bytes() const
 {
-	uint64_t ranges = (uint64_t)given_up_unwritten_ranges_;
+	uint64_t ranges = static_cast<uint64_t>(given_up_unwritten_ranges_);
 	for (const auto &[object, pull] : pulls_)
 		ranges += pull.writing_ranges.size();
 	return ranges * env_.config.range_bytes;
@@ -157,11 +163,11 @@ uint64_t StoredObjects::unwritten_bytes() const
 
 uint64_t StoredObjects::max_memory_bytes(const Layout &layout, uint64_t snapshot_count)
 {
-	size_t max_shards = 0;
-	for (const std::set<int> &shards : layout.assigned_shards_by_node)
-		max_shards = std::max(max_shards, shards.size());
+	size_t most_stored_shards = 0;
+	for (const std::set<int32_t> &shards : layout.assigned_shards_by_node)
+		most_stored_shards = std::max(most_stored_shards, shards.size());
 	constexpr uint64_t weights = 1;
-	const uint64_t objects = (max_shards + 1) * (weights + snapshot_count) + layout.table_stages.size();
+	const uint64_t objects = (most_stored_shards + 1) * (weights + snapshot_count) + layout.table_stages.size();
 	return objects * tree_entry_bytes<std::pair<const ValueName, uint64_t>>;
 }
 

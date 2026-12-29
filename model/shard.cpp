@@ -18,10 +18,12 @@ TensorRanges split_ranges(const Hparams &hp, const LayerTensor &row, int P, cons
 	if (P == 1 || (row.family == SplitFamily::mixes && !sp.mixes) || (row.family == SplitFamily::ple && !sp.ple))
 		return c;
 	const int64_t S = hp.ssm_state, Hk = hp.ssm_kheads, Hv = hp.ssm_vheads, nk = Hk / P, a = r * nk;
-	auto heads = [&](int64_t base, int64_t unit,
-			     bool values) {  // key heads [a, a + nk), or the value heads of them
-		for (int64_t j = 0; j < (values ? Hv / Hk : 1); j++)
-			c.segs.push_back({ base + unit * (a + j * Hk), base + unit * (a + nk + j * Hk) });
+	auto key_heads = [&](int64_t base, int64_t unit) {  // [a, a + nk)
+		c.segs.push_back({ base + unit * a, base + unit * (a + nk) });
+	};
+	auto value_heads = [&](int64_t base, int64_t unit) {  // those of the key heads [a, a + nk)
+		for (int64_t j = 0; j < Hv / Hk; j++)
+			key_heads(base + unit * j * Hk, unit);
 	};
 	const int64_t D = hp.head_dim, nq = hp.n_head / P, aq = r * nq;
 	const int64_t ne = hp.n_expert / P, nf = hp.shexp_ff / P;
@@ -36,24 +38,24 @@ TensorRanges split_ranges(const Hparams &hp, const LayerTensor &row, int P, cons
 	case TensorSplit::deltanet_qkvz_rows:
 	case TensorSplit::deltanet_qkv_rows:
 		c.dim = 1;
-		heads(0, S, false);
-		heads(S * Hk, S, false);
-		heads(2 * S * Hk, S, true);
+		key_heads(0, S);
+		key_heads(S * Hk, S);
+		value_heads(2 * S * Hk, S);
 		if (row.split == TensorSplit::deltanet_qkvz_rows)
-			heads(2 * S * Hk + S * Hv, S, true);
+			value_heads(2 * S * Hk + S * Hv, S);
 		break;
 	case TensorSplit::deltanet_beta_alpha_rows:
 		c.dim = 1;
-		heads(0, 1, true);
-		heads(Hv, 1, true);
+		value_heads(0, 1);
+		value_heads(Hv, 1);
 		break;
 	case TensorSplit::deltanet_value_heads:
 		c.dim = 0;
-		heads(0, 1, true);
+		value_heads(0, 1);
 		break;
 	case TensorSplit::deltanet_value_inputs:
 		c.dim = 0;
-		heads(0, S, true);
+		value_heads(0, S);
 		break;
 	case TensorSplit::query_rows:
 		c = { 1, { { 2 * D * aq, 2 * D * (aq + nq) } } };

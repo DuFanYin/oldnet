@@ -63,22 +63,19 @@ inline uint64_t digest_of_value(uint64_t hash, size_t size)
 	return digest_words(size < 8 ? 8 : size, [hash](size_t offset) { return word_at(hash, 8, offset); });
 }
 
-inline uint64_t empty_kv_cache_hash(int shard, uint32_t request)
-{
-	return mix64(mix64(0x5ea7, (uint64_t)shard), request);
-}
+inline uint64_t empty_kv_cache_hash(int shard, uint32_t request) { return mix64(mix64(0x5ea7, shard), request); }
 
 // hidden_digest: 0 at stage 0.
 inline uint64_t step_input_hash(int32_t first_position, const std::vector<int32_t> &tokens, uint64_t hidden_digest)
 {
-	uint64_t hash = mix64(0x1297, (uint64_t)first_position);
+	uint64_t hash = mix64(0x1297, first_position);
 	for (int32_t token : tokens)
-		hash = mix64(hash, (uint64_t)(uint32_t)token);
+		hash = mix64(hash, static_cast<uint32_t>(token));
 	return mix64(hash, hidden_digest);
 }
 inline uint64_t partial_sum_hash(uint64_t kv_cache, uint64_t running_hash, int allreduce)
 {
-	return mix64(mix64(kv_cache, running_hash), (uint64_t)allreduce);
+	return mix64(mix64(kv_cache, running_hash), allreduce);
 }
 
 // Mixed into the hash that the own bytes of a partial sum carry.
@@ -92,7 +89,7 @@ inline std::vector<char> make_partial_sum(uint64_t hash, size_t size, size_t own
 		write_hash(bytes.data(), own, mix64(hash, own_salt));
 	for (int slice = 0; slice < P; slice++) {
 		const protocol::ByteRange slice_range = protocol::slice_range(size - own, slice, P);
-		write_hash(bytes.data() + own + slice_range.offset, slice_range.size, mix64(hash, (uint64_t)slice));
+		write_hash(bytes.data() + own + slice_range.offset, slice_range.size, mix64(hash, slice));
 	}
 	return bytes;
 }
@@ -101,7 +98,7 @@ inline std::vector<char> make_partial_sum(uint64_t hash, size_t size, size_t own
 inline uint64_t digest_of_slice(uint64_t hash, size_t added, int slice, int P)
 {
 	const protocol::ByteRange slice_range = protocol::slice_range(added, slice, P);
-	const uint64_t slice_hash = mix64(hash, (uint64_t)slice);
+	const uint64_t slice_hash = mix64(hash, slice);
 	return digest_words(slice_range.size,
 		[slice_hash, size = slice_range.size](size_t offset) { return word_at(slice_hash, size, offset); });
 }
@@ -134,12 +131,14 @@ inline void sum_by_slices(char *out, const std::vector<const char *> &partial_su
 inline uint64_t digest_of_sum(const std::vector<char> &sum, size_t own, int P)
 {
 	uint64_t hash = 0;
-	for (int rank = 0; rank < P && own; rank++)
-		hash = mix64(hash, read_hash(sum.data() + (size_t)rank * own, own));
-	const size_t rest = sum.size() - (size_t)P * own;
+	size_t own_end = 0;  // of the ranks so far
+	for (int rank = 0; rank < P; rank++, own_end += own)
+		if (own)
+			hash = mix64(hash, read_hash(sum.data() + own_end, own));
+	const size_t rest = sum.size() - own_end;
 	for (int slice = 0; slice < P; slice++) {
 		const protocol::ByteRange slice_range = protocol::slice_range(rest, slice, P);
-		hash = mix64(hash, read_hash(sum.data() + (size_t)P * own + slice_range.offset, slice_range.size));
+		hash = mix64(hash, read_hash(sum.data() + own_end + slice_range.offset, slice_range.size));
 	}
 	return hash;
 }
@@ -150,10 +149,10 @@ inline uint64_t next_kv_cache_hash(uint64_t kv_cache, uint64_t running_hash) { r
 // The best token among the head rows of one of S shards, for a head input with this digest.
 inline protocol::LocalArgmax fake_argmax(uint64_t head_input_digest, int shard, int S, int vocab_size)
 {
-	const uint64_t hash = mix64(mix64(head_input_digest, 0x7031), (uint64_t)shard);
+	const uint64_t hash = mix64(mix64(head_input_digest, 0x7031), shard);
 	const int rows_per_shard = vocab_size / (S < 1 ? 1 : S);
-	return protocol::LocalArgmax{ (int32_t)(hash % (uint64_t)rows_per_shard) + shard * rows_per_shard,
-		(float)((hash >> 40) & 0xffff) / 65536.0f };
+	return protocol::LocalArgmax{ below(hash, rows_per_shard) + shard * rows_per_shard,
+		static_cast<float>((hash >> 40) & 0xffff) / 65536.0f };
 }
 
 }  // namespace simulator

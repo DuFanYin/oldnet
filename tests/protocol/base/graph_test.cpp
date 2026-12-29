@@ -22,17 +22,18 @@ const RequestId r2{ 9, 2 };
 
 // A configuration whose model has allreduce_counts[stage] all-reduces at a stage, besides the handoff and the head (no
 // entry: none). Each shard's weights are `range_count` ranges, and so are the tables of a stage that reads any.
-GroupConfig make_config(const Layout &layout, const std::vector<int> &allreduce_counts = {}, int range_count = 1)
+GroupConfig make_config(const Layout &of_layout, const std::vector<int> &allreduce_counts = {}, int range_count = 1)
 {
 	GroupConfig group_config;
-	group_config.model = ModelShape(layout.G);
+	group_config.model = ModelShape(of_layout.G);
 	for (size_t stage = 0; stage < allreduce_counts.size(); stage++)
-		group_config.model.stages[stage].allreduces.resize((size_t)allreduce_counts[stage]);
-	for (int stage = 0; stage < layout.G; stage++) {
-		group_config.model.stages[(size_t)stage].weights_bytes =
-			(uint64_t)range_count * group_config.range_bytes;
-		group_config.model.stages[(size_t)stage].tables_bytes =
-			layout.reads_tables(stage) ? (uint64_t)range_count * group_config.range_bytes : 0;
+		group_config.model.stages[static_cast<int32_t>(stage)].allreduces.resize(allreduce_counts[stage]);
+	for (int32_t stage = 0; stage < of_layout.G; stage++) {
+		group_config.model.stages[stage].weights_bytes =
+			static_cast<uint64_t>(range_count) * group_config.range_bytes;
+		group_config.model.stages[stage].tables_bytes = of_layout.reads_tables(stage)
+			? static_cast<uint64_t>(range_count) * group_config.range_bytes
+			: 0;
 	}
 	return group_config;
 }
@@ -67,29 +68,31 @@ std::vector<ValueName> partial_sums_of_stage(int32_t first, uint8_t allreduce, i
 TEST(graph_candidates_follow_from_the_layout)
 {
 	const Graph graph(layout, make_config(layout));
-	using Shards = Candidates::ShardRange;
-	const Candidates stage_0{ .producer_shards = { 0, 2, true } };
-	const Candidates stage_1{ .producer_shards = { 2, 4, true } };
+	using OnShards = CandidatesOnShards;
+	const Candidates stage_0{ .nodes = OnShards{ .producers = { { 0, 2 }, true } } };
+	const Candidates stage_1{ .nodes = OnShards{ .producers = { { 2, 4 }, true } } };
 	// a partial sum: its shard; a sum: the stage that sums it (the handoff's: the next stage); a slice: as its sum
-	CHECK(graph.candidates(partial_sum_name(r1, 1, 3, 5)) == (Candidates{ .producer_shards = { 1, 2, true } }));
+	CHECK(graph.candidates(partial_sum_name(r1, 1, 3, 5)) ==
+		(Candidates{ .nodes = OnShards{ .producers = { { 1, 2 }, true } } }));
 	CHECK(graph.candidates(sum_name(r1, 0, 3, 5)) == stage_0);
 	CHECK(graph.candidates(sum_name(r1, 0, handoff_allreduce, 5)) == stage_1);
 	CHECK(graph.candidates(slice_name(sum_name(r1, 0, 3, 5), 1)) == stage_0);
 	// a stage output: the stage that produces it, then the next stage, which takes it; nothing takes the last
 	// stage's
 	CHECK(graph.candidates(stage_output_name(r1, 0, 5)) ==
-		(Candidates{ .producer_shards = { 0, 2, true }, .consumer_shards = { 2, 4, false } }));
-	const Candidates last = graph.candidates(stage_output_name(r1, 1, 5));
-	CHECK(last.producer_shards == (Shards{ 2, 4, true }) && last.consumer_shards.first >= last.consumer_shards.end);
+		(Candidates{ .nodes = OnShards{ .producers = { { 0, 2 }, true }, .consumers = { { 2, 4 }, false } } }));
+	CHECK(graph.candidates(stage_output_name(r1, 1, 5)) == stage_1);
 	// a token: the last stage produces it, stage 0 takes it, the requester has it; the request: every node and the
 	// requester
 	CHECK(graph.candidates(token_name(r1, 5)) ==
-		(Candidates{ .producer_shards = { 2, 4, true }, .consumer_shards = { 0, 2, false }, .requester = 9 }));
-	CHECK(graph.candidates(request_name(r1)) == (Candidates{ .producer_shards = { 0, 4, false }, .requester = 9 }));
+		(Candidates{ .nodes = OnShards{ .producers = { { 2, 4 }, true }, .consumers = { { 0, 2 }, false } },
+			.requester = 9 }));
+	CHECK(graph.candidates(request_name(r1)) ==
+		(Candidates{ .nodes = OnShards{ .producers = { { 0, 4 }, false } }, .requester = 9 }));
 	// a shard's weights; a stage's tables, and the same for its rows
-	CHECK(graph.candidates(weights_name(1, 0)) == (Candidates{ .weights_of_shard = 1 }));
-	CHECK(graph.candidates(tables_name(0, 0)) == (Candidates{ .tables_of_stage = 0 }));
-	CHECK(graph.candidates(table_rows_name(r1, 0, 3)) == (Candidates{ .tables_of_stage = 0 }));
+	CHECK(graph.candidates(weights_name(1, 0)) == (Candidates{ .nodes = CandidatesStoringWeights{ 1 } }));
+	CHECK(graph.candidates(tables_name(0, 0)) == (Candidates{ .nodes = CandidatesStoringTables{ 0 } }));
+	CHECK(graph.candidates(table_rows_name(r1, 0, 3)) == (Candidates{ .nodes = CandidatesStoringTables{ 0 } }));
 	// a stage's log: its shards and the nodes that left them; a stage that does not exist: none
 	CHECK(graph.stage_log_candidates(1) == stage_1);
 	CHECK(graph.stage_log_candidates(2) == Candidates{} && graph.stage_log_candidates(no_stage) == Candidates{});
@@ -181,7 +184,7 @@ TEST(graph_producers_agree_with_what_steps_give)
 	const RequestSteps steps(20, 8, 4);
 	for (int32_t shard = 0; shard < three_stages.S; shard++)
 		for (int32_t step = 0; step < steps.step_count(); step++) {
-			const int stage = three_stages.stage(shard);
+			const int32_t stage = three_stages.stage(shard);
 			const int rank = three_stages.rank(shard);
 			const StepInputsOutputs inputs_outputs =
 				graph.step_inputs_outputs(r1, steps, shard, shard, {}, step);
@@ -228,8 +231,8 @@ TEST(graph_slices_an_allreduce_where_the_rule_says)
 	struct Counted {
 		int sliced = 0, whole = 0;
 	};
-	const auto count = [&](const GroupConfig &group_config, bool as_the_rule) {
-		const Graph graph(three_stages, group_config);
+	const auto count = [&](const GroupConfig &counted_config, bool as_the_rule) {
+		const Graph graph(three_stages, counted_config);
 		Counted counted;
 		for (int32_t shard = 0; shard < three_stages.S; shard++)
 			for (int32_t step = 0; step < steps.step_count(); step++)
@@ -237,7 +240,7 @@ TEST(graph_slices_an_allreduce_where_the_rule_says)
 					graph.step_inputs_outputs(r1, steps, shard, shard, {}, step).allreduces) {
 					const AllreduceBytes per_token = graph.partial_sum_bytes_per_token(
 						allreduce.partial_sum_stage, allreduce.number);
-					const size_t tokens = (size_t)steps.token_count(step);
+					const size_t tokens = static_cast<size_t>(steps.token_count(step));
 					const size_t own = per_token.own * tokens;
 					const bool rule = graph.should_slice(group_config.link, allreduce.number,
 						own + per_token.added * tokens, own);
@@ -591,7 +594,7 @@ TEST(graph_cuts_a_slice_from_the_whole)
 	const auto letters = [](size_t n) {
 		Bytes b(n);
 		for (size_t i = 0; i < n; i++)
-			b[i] = (char)('a' + i);
+			b[i] = static_cast<char>('a' + i);
 		return b;
 	};
 	// a sum of two tokens: the own bytes of three shards, then the added bytes
@@ -686,10 +689,11 @@ TEST(graph_says_where_a_value_is)
 	const Layout layout = make_block_layout(3, 2, 12, 1);
 	const Graph graph(layout, make_config(layout, { 2, 1, 1 }));
 	std::vector<ValueName> all{ request_name(r1), token_name(r1, 4), weights_name(3, 0), tables_name(0, 0) };
-	for (int stage = 0; stage < layout.G; stage++) {
+	for (int32_t stage = 0; stage < layout.G; stage++) {
 		all.push_back(stage_output_name(r1, stage, 4));
 		all.push_back(table_rows_name(r1, stage, 4));
-		for (uint8_t allreduce : { (uint8_t)0, (uint8_t)1, handoff_allreduce, head_allreduce })
+		for (uint8_t allreduce :
+			{ static_cast<uint8_t>(0), static_cast<uint8_t>(1), handoff_allreduce, head_allreduce })
 			for (int slice : { -1, 0, 1 }) {
 				all.push_back(slice_name(sum_name(r1, stage, allreduce, 4), slice));
 				for (int32_t shard : graph.stage_shards(stage))
@@ -726,7 +730,7 @@ TEST(graph_says_where_a_value_is)
 					layout.stage(shard) == stages_that_log->consumer_stage;
 				CHECK(graph.holds(shard, records.node_record, records.lane_record, name) == logs_it);
 			}
-		for (int stage = 0; stage < layout.G; stage++)
+		for (int32_t stage = 0; stage < layout.G; stage++)
 			CHECK(Graph::is_shared_input(name, stage) ==
 				(is_sum || name == stage_output_name(r1, stage - 1, 4)));
 	}
@@ -774,7 +778,8 @@ TEST(graph_names_a_snapshot_of_each_step_that_one_is_taken_after)
 		range_name(tables_name(1, 0), 5) == tables_name(1, 5));
 	// the nodes that store the shard, with those on it, may hold it; one on the shard holds it by its record once
 	// its KV cache is at the step
-	CHECK(graph.candidates(snapshot_name(request, 3, 1, 0)) == Candidates{ .weights_of_shard = 3 });
+	CHECK(graph.candidates(snapshot_name(request, 3, 1, 0)) ==
+		Candidates{ .nodes = CandidatesStoringWeights{ 3 } });
 	NodeRecord on_shard, on_another;
 	on_shard.shard = 3;
 	on_another.shard = 2;
@@ -782,8 +787,20 @@ TEST(graph_names_a_snapshot_of_each_step_that_one_is_taken_after)
 	CHECK(!graph.holds(3, on_shard, LaneRecord{ .kv_cache_step = 0 }, snapshot_name(request, 3, 1, 0)));
 	CHECK(!graph.holds(3, on_another, LaneRecord{ .kv_cache_step = 1 }, snapshot_name(request, 3, 1, 0)));
 	// a name says a range in one byte: a group whose snapshot would have more ranges is refused
-	with_snapshots.model.stages[0].snapshot_bytes = (uint64_t)max_snapshot_ranges * with_snapshots.range_bytes;
+	with_snapshots.model.stages[0].snapshot_bytes =
+		static_cast<uint64_t>(max_snapshot_ranges) * with_snapshots.range_bytes;
 	const Graph largest(layout, with_snapshots);
 	with_snapshots.model.stages[0].snapshot_position_bytes = 1;
 	CHECK_THROWS(Graph(layout, with_snapshots), std::invalid_argument);
+}
+
+TEST(graph_refuses_more_all_reduces_in_a_stage_than_a_name_numbers)
+{
+	const Layout layout = make_block_layout(1, 2, 2, 1);
+	GroupConfig group_config;
+	group_config.model.stages.resize(1);
+	group_config.model.stages[0].allreduces.resize(handoff_allreduce);
+	const Graph most(layout, group_config);
+	group_config.model.stages[0].allreduces.resize(handoff_allreduce + 1);
+	CHECK_THROWS(Graph(layout, group_config), std::invalid_argument);
 }

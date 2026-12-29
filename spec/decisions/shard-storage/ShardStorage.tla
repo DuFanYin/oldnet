@@ -192,7 +192,8 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 (* Properties                                                                *)
 
 TypeOK ==
-    /\ is_running \in [Nodes -> BOOLEAN] /\ current_shard \in [Nodes -> Shards] /\ stored_shards \in [Nodes -> SUBSET Shards]
+    /\ is_running \in [Nodes -> BOOLEAN] /\ current_shard \in [Nodes -> Shards]
+    /\ stored_shards \in [Nodes -> SUBSET Shards]
     /\ heard_report \in [Nodes -> [is_running : {TRUE}, shard : Shards, stored_shards : SUBSET Shards] \cup {NoReport}]
     /\ kills \in 0 .. MaxKills /\ restarts \in 0 .. MaxRestarts /\ wipes \in 0 .. MaxWipes
     /\ misjudgements \in 0 .. MaxMisjudgements

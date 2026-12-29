@@ -19,22 +19,24 @@ begins is lost if it has not reached the router yet, and the links and their que
 
 The graph and its tc lines can be printed and checked without the system (emulator/kernel/netns.py brings them up).
 """
+
 import functools
 import ipaddress
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
+from typing import Any
 
 from common.device import device_lines
 from emulator.cluster.cluster import Cluster, Downlink, LinkEnd, LinkSpec, NodeLink, Shaping, Uplink
 from emulator.cluster.names import WAN, node_name
 
-BURST = 1           # the network the nodes stand for loses packets one at a time (device/network.h)
-NODE_NETWORK = ipaddress.ip_network("10.1.0.0/16")   # a /31 a node: the router's end, then the node's
+BURST = 1  # the network the nodes stand for loses packets one at a time (device/network.h)
+NODE_NETWORK = ipaddress.IPv4Network("10.1.0.0/16")  # a /31 a node: the router's end, then the node's
 PREFIX = 31
-NODE_DEV = "eth0"                                # a node's end of its link
-CUT_TABLE = 1000    # the routing tables of the cuts in the router's namespace: two each, from this one on
-LIMIT = 100000      # netem's queue length in packets: large enough that the rate limit, not the queue, decides
+NODE_DEV = "eth0"  # a node's end of its link
+CUT_TABLE = 1000  # the routing tables of the cuts in the router's namespace: two each, from this one on
+LIMIT = 100000  # netem's queue length in packets: large enough that the rate limit, not the queue, decides
 
 RATE = re.compile(r"^\d+(\.\d+)?(bit|kbit|mbit|gbit)$")
 TIME = re.compile(r"^\d+(\.\d+)?(us|ms)$")
@@ -47,20 +49,25 @@ def time_us(s: str) -> float:
 
 
 def rate_bps(s: str) -> float:
-    v, unit = re.match(r"^(\d+(?:\.\d+)?)(bit|kbit|mbit|gbit)$", s).groups()
-    return float(v) * {"bit": 1, "kbit": 1e3, "mbit": 1e6, "gbit": 1e9}[unit]
+    v = s.rstrip("bitkmg")
+    return float(v) * {"bit": 1, "kbit": 1e3, "mbit": 1e6, "gbit": 1e9}[s.removeprefix(v)]
 
 
 @functools.cache
 def system_link() -> LinkSpec:
     """the link a node has unless a config gives its own: the network's"""
     v = {k: float(line.split()[1]) for k, line in device_lines("host").items() if k.startswith("link_")}
-    return LinkSpec(up=f"{v['link_up_mbit']:g}mbit", down=f"{v['link_down_mbit']:g}mbit",
-                    delay=f"{v['link_delay_ms']:g}ms", jitter=f"{v['link_jitter_ms']:g}ms",
-                    loss=f"{v['link_loss'] * 100:g}%", burst=BURST)
+    return LinkSpec(
+        up=f"{v['link_up_mbit']:g}mbit",
+        down=f"{v['link_down_mbit']:g}mbit",
+        delay=f"{v['link_delay_ms']:g}ms",
+        jitter=f"{v['link_jitter_ms']:g}ms",
+        loss=f"{v['link_loss'] * 100:g}%",
+        burst=BURST,
+    )
 
 
-def link_of(given: dict, system: LinkSpec) -> LinkSpec:
+def link_of(given: Mapping[str, Any], system: LinkSpec) -> LinkSpec:
     """a config's network section as a node's link (the system's link where it gives nothing), checked: ValueError says
     what is wrong"""
     if not isinstance(given, dict):
@@ -87,9 +94,16 @@ def dilate(link: LinkSpec, f: float) -> Shaping:
     """A node's link as tc should shape it when time runs f times slower: delays x f, rates / f. Up: netem's delay,
     the network's and the jitter's mean, and its spread about it, the mean; the loss. Down: the rate."""
     jitter = time_us(link.jitter)
-    return Shaping(Uplink(rate=f"{rate_bps(link.up) / f:.0f}bit", delay=f"{(time_us(link.delay) + jitter) * f:.1f}us",
-                          jitter=f"{jitter * f:.1f}us", loss=link.loss, burst=link.burst),
-                   Downlink(rate=f"{rate_bps(link.down) / f:.0f}bit"))
+    return Shaping(
+        Uplink(
+            rate=f"{rate_bps(link.up) / f:.0f}bit",
+            delay=f"{(time_us(link.delay) + jitter) * f:.1f}us",
+            jitter=f"{jitter * f:.1f}us",
+            loss=link.loss,
+            burst=link.burst,
+        ),
+        Downlink(rate=f"{rate_bps(link.down) / f:.0f}bit"),
+    )
 
 
 def loss_args(up: Uplink) -> list[str]:
@@ -129,8 +143,10 @@ def build(count: int) -> tuple[NodeLink, ...]:
     def end(ns: str, dev: str, address: ipaddress.IPv4Address) -> LinkEnd:
         return LinkEnd(ns, dev, str(address), mac_of(str(address)))
 
-    return tuple(NodeLink(node=end(node_name(i), NODE_DEV, net[1]), router=end(WAN, node_name(i), net[0]))
-                 for i, net in zip(range(count), NODE_NETWORK.subnets(new_prefix=PREFIX), strict=False))
+    return tuple(
+        NodeLink(node=end(node_name(i), NODE_DEV, net[1]), router=end(WAN, node_name(i), net[0]))
+        for i, net in zip(range(count), NODE_NETWORK.subnets(new_prefix=PREFIX), strict=False)
+    )
 
 
 def neighbours(links: Sequence[NodeLink]) -> dict[str, list[tuple[str, str, str]]]:
@@ -153,8 +169,9 @@ def qdisc_lines(cluster: Cluster) -> dict[str, list[str]]:
     return out
 
 
-def cut_lines(cluster: Cluster, no: int, a: Sequence[int], b: Sequence[int],
-              oneway: bool) -> tuple[list[str], list[str]]:
+def cut_lines(
+    cluster: Cluster, no: int, a: Sequence[int], b: Sequence[int], oneway: bool
+) -> tuple[list[str], list[str]]:
     """The ip lines, in the router's namespace, that begin cut number no, and those that end it: nothing the nodes a
     (ids) send reaches the nodes b, nor, unless oneway, the other way. What comes in from a node of one side is looked
     up first in a routing table with a black hole for each node of the other, and goes on to the main table when it is

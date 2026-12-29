@@ -20,7 +20,7 @@ inline uint32_t number_by_clock()
 	using Tenths = std::chrono::duration<int64_t, std::deci>;
 	const auto this_tenth = std::chrono::floor<Tenths>(std::chrono::system_clock::now());
 	std::this_thread::sleep_until(this_tenth + Tenths(1));
-	return (uint32_t)this_tenth.time_since_epoch().count();
+	return static_cast<uint32_t>(this_tenth.time_since_epoch().count());
 }
 
 }  // namespace runtime

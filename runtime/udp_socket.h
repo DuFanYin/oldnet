@@ -14,10 +14,10 @@
 namespace runtime {
 
 // The socket address of ip:port. Nothing if ip is not an IPv4 address.
-std::optional<sockaddr_in> make_socket_address(const std::string &ip, int port);
+std::optional<sockaddr_in> make_socket_address(const std::string &ip, uint16_t port);
 
 // A socket bound to ip:port, with these buffers. Throws if it cannot be had.
-common::FileDescriptor bind_udp(const std::string &ip, int port, const planning::UdpBuffers &buffers);
+common::FileDescriptor bind_udp(const std::string &ip, uint16_t port, const planning::UdpBuffers &buffers);
 
 // Whether the host gives a socket these buffers, or why not. The kernel cuts a buffer to its net.core.rmem_max (or
 // wmem_max), unless the process may force it (CAP_NET_ADMIN).
@@ -28,8 +28,9 @@ common::FileDescriptor bind_udp(const std::string &ip, int port, const planning:
 void enable_arrival_times(int socket);
 
 // Sends a datagram, which is lost if it cannot go now, as on a network. Returns 0, or why the kernel did not take it:
-// an errno. EAGAIN or ENOBUFS: there was no room, in the socket's send buffer or in the device's queue.
-int send_udp(int socket, const sockaddr_in &to, const std::vector<char> &bytes);
+// an errno. EAGAIN or ENOBUFS: there was no room, in the socket's send buffer or in
+// the device's queue.
+[[nodiscard]] int send_udp(int socket, const sockaddr_in &to, const std::vector<char> &bytes);
 
 struct ReceivedDatagram {
 	sockaddr_in from{};

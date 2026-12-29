@@ -206,7 +206,8 @@ HeedsAnnouncement(x) == last_heard[x] = "not-held"
 AnnouncedHolders == {x \in Candidates : last_heard[x] = "spoke" /\ ~is_unresponsive[x]}
 \* rule: what a node answers, by what it holds: it does not hold the value; it holds it, with so much queued before it;
 \* it holds it and sends it
-AnswerOf(x) == IF ~holds[x] THEN "not-held" ELSE IF queued_ahead[x] > 0 \/ higher_queued[x] > 0 THEN "queued" ELSE "holds"
+AnswerOf(x) ==
+    IF ~holds[x] THEN "not-held" ELSE IF queued_ahead[x] > 0 \/ higher_queued[x] > 0 THEN "queued" ELSE "holds"
 \* ... and what comes of it: a node that withholds the value says it is sending it and nothing comes (its queue does
 \* not go down either)
 AnswerSent(x) == IF AnswerOf(x) = "holds" /\ withholds[x] THEN "stale" ELSE AnswerOf(x)
@@ -282,7 +283,8 @@ Unanswered(x) ==
 \* fetcher's clock, taken at its soonest: later, no more is queued before the value.
 \* (sent_since_compared[x] with nothing of the value's class queued at the answer before says nothing of the higher
 \* class)
-ComparisonGapPassed(x) == (sent_since_compared[x] /\ (higher_queued[x] = 0 \/ answer_queued_ahead[x] > 0)) \/ withholds[x]
+ComparisonGapPassed(x) ==
+    (sent_since_compared[x] /\ (higher_queued[x] = 0 \/ answer_queued_ahead[x] > 0)) \/ withholds[x]
 
 \* the answer the next is compared with is this one: it was compared, or there is none before it to compare it with (x
 \* said nothing to the fetcher yet, or that it lacks the value)
@@ -300,7 +302,8 @@ AskArrives(x) ==
     /\ answer_queued_ahead' = [answer_queued_ahead EXCEPT ![x] = queued_ahead[x]]
     /\ answer_higher_queued' = [answer_higher_queued EXCEPT ![x] = higher_queued[x]]
     /\ answer_sent_higher' = [answer_sent_higher EXCEPT ![x] = sent_higher_since_compared[x]]
-    /\ is_comparable' = [is_comparable EXCEPT ![x] = ComparisonGapPassed(x) \/ (answers[x] # "none" /\ is_comparable[x])]
+    /\ is_comparable' =
+            [is_comparable EXCEPT ![x] = ComparisonGapPassed(x) \/ (answers[x] # "none" /\ is_comparable[x])]
     /\ sent_since_compared' = [sent_since_compared EXCEPT ![x] =
                                   IF BecomesComparedAnswer(x) THEN queued_ahead[x] = 0 ELSE sent_since_compared[x]]
     /\ sent_higher_since_compared' = [sent_higher_since_compared EXCEPT ![x] =
@@ -407,8 +410,8 @@ CutPath(x) ==
     /\ piece_in_flight' = [piece_in_flight EXCEPT ![x] = FALSE]
     /\ is_comparable' = [is_comparable EXCEPT ![x] = TRUE]
     /\ cuts' = cuts + 1
-    /\ UNCHANGED <<is_running, holds, withholds, uplinks, roster, heard, search, answer_says, outcome, kills, misjudgements,
-                   holding_changes, losses, withheld, higher_arrived>>
+    /\ UNCHANGED <<is_running, holds, withholds, uplinks, roster, heard, search, answer_says, outcome, kills,
+                   misjudgements, holding_changes, losses, withheld, higher_arrived>>
 
 Heal(x) ==
     /\ ~is_path_open[x]

@@ -1,6 +1,6 @@
-// --account: what each endpoint sent, by the kind of value and by whether the sender is the receiver's counterpart, which
-// only whoever sees every datagram and where every node is can tell. (Where the time of a step goes is in the run's
-// events: experiments/record.)
+// --account: what each endpoint sent, by the kind of value and by whether the sender is the receiver's counterpart,
+// which only whoever sees every datagram and where every node is can tell. (Where the time of a step goes is in the
+// run's events: experiments/record.)
 #pragma once
 #include <array>
 #include <cstdint>
@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/time.h"
 #include "protocol/base/names.h"
 #include "protocol/membership/placement.h"
 #include "protocol/transport/datagram.h"
@@ -20,7 +22,7 @@ namespace simulator {
 
 // By the kind of value, and by whether the sender is the receiver's counterpart for it among the present nodes
 // (Placement::counterpart). A whole sum has no counterpart.
-enum class PieceClass {
+enum class PieceClass : uint8_t {
 	partial_sum_from_counterpart,
 	partial_sum_from_another,
 	slice_from_counterpart,
@@ -30,8 +32,9 @@ enum class PieceClass {
 	stage_output_from_another,
 	rest
 };
-constexpr size_t piece_classes = 8;
-constexpr size_t kind_count = 9;  // by protocol::ValueKind, which starts at 1
+constexpr size_t piece_classes = std::to_underlying(PieceClass::rest) + 1;
+// An entry for each protocol::ValueKind, found by its number: the kinds start at 1 and snapshot is the last.
+constexpr size_t kind_count = std::to_underlying(protocol::ValueKind::snapshot) + 1;
 
 struct EndpointTraffic {
 	std::array<uint64_t, piece_classes> piece_bytes{};  // by PieceClass
@@ -51,8 +54,8 @@ struct EndpointTraffic {
 // together.
 struct WatchedTraffic {
 	int node = protocol::no_node;
-	uint64_t from = 0;
-	uint64_t to = 0;
+	Time from;
+	Time to;
 	struct PiecesKey {
 		bool is_sent;  // by the node; otherwise to it
 		int peer;
@@ -60,20 +63,20 @@ struct WatchedTraffic {
 		auto operator<=>(const PiecesKey &) const = default;
 	};
 	struct Pieces {
-		uint64_t first = 0;
-		uint64_t last = 0;
+		Time first;
+		Time last;
 		uint64_t count = 0;
 		uint64_t bytes = 0;
 	};
 	std::map<PiecesKey, Pieces> pieces;
-	std::vector<std::pair<uint64_t, std::string>> asks;  // when, and the line to print
+	std::vector<std::pair<Time, std::string>> asks;  // when, and the line to print
 
-	bool is_watching(int sender, int receiver, uint64_t now) const
+	bool is_watching(int sender, int receiver, Time now) const
 	{
 		return (sender == node || receiver == node) && now >= from && now < to;
 	}
-	void record_asks(int sender, int receiver, uint64_t now, const protocol::Datagram &datagram);
-	void record_piece(int sender, int receiver, uint64_t now, const protocol::Piece &piece);
+	void record_asks(int sender, int receiver, Time now, const protocol::Datagram &datagram);
+	void record_piece(int sender, int receiver, Time now, const protocol::Piece &piece);
 };
 
 class Account {
@@ -93,12 +96,12 @@ private:
 	void print_busiest_nodes(const SimulatedCluster &cluster) const;
 	void print_node(const SimulatedCluster &cluster, int node) const;
 
-	std::vector<EndpointTraffic> by_endpoint_;
+	common::IndexedVector<EndpointTraffic> by_endpoint_;
 	std::map<std::pair<int, int>, uint64_t> bytes_between_;  // by (sender, receiver)
 	uint64_t unread_ = 0;                                    // datagrams that could not be decoded
 	// Where the nodes really are, by the last datagram each sent.
 	std::optional<protocol::Placement> true_placement_;
-	std::vector<int32_t> last_shard_;  // by node: its shard in true_placement_
+	common::IndexedVector<int32_t> last_shard_;  // by node: its shard in true_placement_
 	WatchedTraffic watched_;
 };
 

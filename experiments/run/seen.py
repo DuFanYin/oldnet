@@ -1,9 +1,11 @@
 """What a run saw of itself, for its report: seen.json, beside the files its processes wrote. All that the report takes
 of the run that is not in those files is a field here, so that it is written the same of a run that just ended and of
 one that ended before."""
+
 import json
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
+from typing import Any
 
 from common import line
 
@@ -19,6 +21,7 @@ class Seen:
     of the requests once they were done (Run.wait_for_release); by node how often its process was started; the nodes'
     memory (MemoryWatch.state), the network's readings (NetworkReadings.summary; None on the host), the host's noise
     (HostNoise), and the lines it printed meanwhile."""
+
     command: str
     stages: int
     shards_per_stage: int
@@ -27,7 +30,7 @@ class Seen:
     emulate: str
     stops: bool
     cuts: list[str]
-    events: list[dict]
+    events: list[dict[str, Any]]
     took: float
     pending: list[tuple[float, str, int]]
     crashed: list[int]
@@ -35,11 +38,11 @@ class Seen:
     unanswered: list[int]
     container_oom: int
     tasks: int
-    left: dict
+    left: dict[str, Any]
     started: list[tuple[int, int]]
-    memory: dict
-    network: dict | None
-    noise: list[dict]
+    memory: dict[str, Any]
+    network: dict[str, Any] | None
+    noise: list[dict[str, Any]]
     lines: list[str]
 
 
@@ -54,5 +57,5 @@ def load(d: Path) -> Seen | None:
     said = json.loads(path.read_text()) if path.exists() else {}
     if said.keys() != {f.name for f in fields(Seen)}:
         return None
-    first = next(iter(said["events"]), {})
+    first: dict[str, Any] = next(iter(said["events"]), {})
     return Seen(**said) if (first.get("e"), first.get("version")) == ("run", line.VERSION) else None

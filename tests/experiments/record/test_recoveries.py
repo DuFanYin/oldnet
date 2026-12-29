@@ -1,7 +1,8 @@
 """experiments.record.recoveries: a run's recoveries of its record, each with its three parts and its stalls.
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import unittest
 
 from common import line
@@ -11,17 +12,40 @@ from experiments.record.recoveries import CATCHING_UP, FINDING, LOADING
 
 # Two stages of two shards, two nodes a shard: node n starts on shard n mod 4; the requesters are endpoints 8 and 9. A
 # prompt of one step and three more tokens: steps 0 to 3. (tests/experiments/playback/page_test.js has the same run.)
-RUN = [(0.0, "run", "run", dict(version=2, source="simulator", stages=2, shards_per_stage=2, nodes=8,
-                                shards_per_node=1, requests=1, tokens=4, prompt=7, chunk=8))]
+RUN = [
+    (
+        0.0,
+        "run",
+        "run",
+        dict(
+            version=2,
+            source="simulator",
+            stages=2,
+            shards_per_stage=2,
+            nodes=8,
+            shards_per_node=1,
+            requests=1,
+            tokens=4,
+            prompt=7,
+            chunk=8,
+        ),
+    )
+]
 NODES, STAGE = range(8), [[0, 1, 4, 5], [2, 3, 6, 7]]
 
 
 def up(stores=lambda n: [n % 4], tables=lambda n: [0] if n in (0, 5) else []):
     """every node starts, with a storage, and is ready on its home shard; only the first stage has tables"""
-    return [event for n in NODES for event in [
-        (0.1, f"node {n}", "start", dict(incarnation=1)), (0.1, f"node {n}", "assigned", dict(shard=n % 4, was=-1)),
-        (0.1, f"node {n}", "storage", dict(shards=stores(n), tables=tables(n))),
-        (0.5, f"node {n}", "ready", dict(shard=n % 4))]]
+    return [
+        event
+        for n in NODES
+        for event in [
+            (0.1, f"node {n}", "start", dict(incarnation=1)),
+            (0.1, f"node {n}", "assigned", dict(shard=n % 4, was=-1)),
+            (0.1, f"node {n}", "storage", dict(shards=stores(n), tables=tables(n))),
+            (0.5, f"node {n}", "ready", dict(shard=n % 4)),
+        ]
+    ]
 
 
 def asked(requester=8):
@@ -35,24 +59,40 @@ def taken(requester=8):
 def step(stage, number, since, until, nodes=None):
     """the nodes of a stage begin a step and are through it"""
     nodes = STAGE[stage] if nodes is None else nodes
-    return [*((since, f"node {n}", "step_started", dict(step=number)) for n in nodes),
-            *((until, f"node {n}", "step_done", dict(step=number)) for n in nodes)]
+    return [
+        *((since, f"node {n}", "step_started", dict(step=number)) for n in nodes),
+        *((until, f"node {n}", "step_done", dict(step=number)) for n in nodes),
+    ]
 
 
 def token(time, n, requester=8):
     return (time, f"requester {requester}", "token", dict(requester=requester, request=1, n=n))
 
 
-BEFORE = [*step(0, 0, 2.1, 2.5), *step(1, 0, 2.6, 3.0), token(3.0, 1),
-          *step(0, 1, 3.1, 3.5), *step(1, 1, 3.6, 4.0), token(4.0, 2), *step(0, 2, 4.1, 4.5)]
+BEFORE = [
+    *step(0, 0, 2.1, 2.5),
+    *step(1, 0, 2.6, 3.0),
+    token(3.0, 1),
+    *step(0, 1, 3.1, 3.5),
+    *step(1, 1, 3.6, 4.0),
+    token(4.0, 2),
+    *step(0, 2, 4.1, 4.5),
+]
 # shard 2's two nodes end as stage 1 is to compute step 2; node 4 goes there, pulls the weights, loads them, and
 # computes steps 0 and 1 again
 BLOW = [(4.5, "run", "off", dict(node=2, shard=2)), (4.5, "run", "off", dict(node=6, shard=2))]
-COMES = [(5.5, "node 4", "assigned", dict(shard=2, was=0)), (5.5, "node 4", "dropped", dict(cache=2)),
-         (5.5, "node 4", "pulled", dict(shard=2, done=0, of=10)),
-         (7.5, "node 4", "pulled", dict(shard=2, done=10, of=10)),
-         (7.5, "node 4", "storage", dict(shards=[0, 2], tables=[])), (8.0, "node 4", "ready", dict(shard=2)),
-         *step(1, 0, 8.0, 8.2, [4]), *step(1, 1, 8.2, 8.4, [4]), *step(1, 2, 8.5, 9.0, [3, 7, 4]), token(9.0, 3)]
+COMES = [
+    (5.5, "node 4", "assigned", dict(shard=2, was=0)),
+    (5.5, "node 4", "dropped", dict(cache=2)),
+    (5.5, "node 4", "pulled", dict(shard=2, done=0, of=10)),
+    (7.5, "node 4", "pulled", dict(shard=2, done=10, of=10)),
+    (7.5, "node 4", "storage", dict(shards=[0, 2], tables=[])),
+    (8.0, "node 4", "ready", dict(shard=2)),
+    *step(1, 0, 8.0, 8.2, [4]),
+    *step(1, 1, 8.2, 8.4, [4]),
+    *step(1, 2, 8.5, 9.0, [3, 7, 4]),
+    token(9.0, 3),
+]
 
 
 def run_of(events):
@@ -100,8 +140,11 @@ class Recoveries(unittest.TestCase):
         self.assertEqual(near(found.spent(9.0)), [1.0, 2.5, 0.1])
 
     def test_a_token_and_a_further_loss_begin_a_new_stall(self):
-        more = [token(5.0, 3),      # (one that was on its way)
-                (6.0, "run", "off", dict(node=3, shard=3)), (6.0, "run", "off", dict(node=7, shard=3))]
+        more = [
+            token(5.0, 3),  # (one that was on its way)
+            (6.0, "run", "off", dict(node=3, shard=3)),
+            (6.0, "run", "off", dict(node=7, shard=3)),
+        ]
         (found,) = recoveries.recoveries(run_of(RUN + up() + asked() + taken() + BEFORE + BLOW + more + COMES))
         self.assertEqual([(s.since, s.until) for s in found.stalls[:3]], [(4.5, 5.0), (5.0, 6.0), (6.0, 9.0)])
         self.assertEqual((found.stalls[2].pulls, found.stalls[3].since), (2, 9.0))

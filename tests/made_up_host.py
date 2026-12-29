@@ -1,6 +1,7 @@
 """The host tests/emulator_outputs.py runs the emulator on: a kernel that is a recorder at the boundary of processes and
 files (Kernel), a clock that goes on only as something sleeps or is waited for (Clock), and programs in the nodes that
 answer as they would on a quiet host (Nodes). It needs no root and touches nothing of the system."""
+
 import contextlib
 import io
 import json
@@ -21,19 +22,20 @@ ROOT = Path(__file__).resolve().parents[1]
 HOSTS = {"ccd0": ("0-7,32-39", 128 << 30), "all": ("0-63", None)}
 CG, RESCTRL, CPU_SYS = Path("/sys/fs/cgroup"), Path("/sys/fs/resctrl"), Path("/sys/devices/system/cpu")
 KERNEL = (CG, RESCTRL)
-STORAGES = Path("/run/oldnet-storages")      # where the made-up runs' nodes' storages are mounted
-REAL_RUN, REAL_POPEN = subprocess.run, subprocess.Popen     # device-info --device (the device's and the network's
-                                                            # numbers) runs as it is
+STORAGES = Path("/run/oldnet-storages")  # where the made-up runs' nodes' storages are mounted
+REAL_RUN, REAL_POPEN = subprocess.run, subprocess.Popen  # device-info --device (the device's and the network's
+# numbers) runs as it is
 PROGRAMS = ("launch", "burn", *(f"probes/{p}" for p in ("matvec", "stream", "latency", "scheduling")))
 MIB = 1 << 20
 
 
 class Clock:
     """the time, which only sleeping and waiting for a program move on; the date stands still"""
+
     DATE = time.strptime("2026-12-27", "%Y-%m-%d")
 
     def __init__(self):
-        self.now = 1000.0       # s, monotonic
+        self.now = 1000.0  # s, monotonic
 
     def sleep(self, s):
         self.now += max(0.0, s)
@@ -41,10 +43,12 @@ class Clock:
     @contextlib.contextmanager
     def patched(self):
         strftime = time.strftime
-        with (mock.patch.object(time, "sleep", self.sleep),
-              mock.patch.object(time, "monotonic", lambda: self.now),
-              mock.patch.object(time, "monotonic_ns", lambda: round(self.now * 1e9)),
-              mock.patch.object(time, "strftime", lambda form: strftime(form, self.DATE))):
+        with (
+            mock.patch.object(time, "sleep", self.sleep),
+            mock.patch.object(time, "monotonic", lambda: self.now),
+            mock.patch.object(time, "monotonic_ns", lambda: round(self.now * 1e9)),
+            mock.patch.object(time, "strftime", lambda form: strftime(form, self.DATE)),
+        ):
             yield
 
 
@@ -74,10 +78,10 @@ class Nodes:
 
     def __init__(self, kernel):
         self.k = kernel
-        self.stored = {}            # path -> bytes
-        self.tables = {}            # the router's routing tables: number -> [addresses with a black hole there]
-        self.rules = set()          # (namespace, the table what comes in from it is looked up in first)
-        self.cuts = [(0.0, frozenset())]      # from when, the (namespace, address) the router drops
+        self.stored = {}  # path -> bytes
+        self.tables = {}  # the router's routing tables: number -> [addresses with a black hole there]
+        self.rules = set()  # (namespace, the table what comes in from it is looked up in first)
+        self.cuts = [(0.0, frozenset())]  # from when, the (namespace, address) the router drops
 
     # files of a node's cgroup
     def cg(self, ns, name, text=None):
@@ -99,14 +103,15 @@ class Nodes:
             self.rules.remove((f[5], f[7]))
         else:
             return
-        self.cuts.append((self.k.clock.now, frozenset((ns, ip) for ns, t in self.rules
-                                                       for ip in self.tables.get(t, ()))))
+        self.cuts.append(
+            (self.k.clock.now, frozenset((ns, ip) for ns, t in self.rules for ip in self.tables.get(t, ())))
+        )
 
     def when(self, cmd):
         """when a program started now begins and ends, s"""
         at = {o: float(v) for o, v in zip(cmd, cmd[1:], strict=False) if o in ("--start", "--dur", "-t")}
         now = self.k.clock.now
-        if cmd[0] == sys.executable:            # -m emulator.validate.cuts <me> <addresses> <start ns> <seconds>
+        if cmd[0] == sys.executable:  # -m emulator.validate.cuts <me> <addresses> <start ns> <seconds>
             return int(cmd[5]) / 1e9, int(cmd[5]) / 1e9 + float(cmd[6])
         start = at["--start"] / 1e9 if "--start" in at else now
         return start, start + (at.get("--dur") or at.get("-t") or 0.1)
@@ -122,19 +127,30 @@ class Nodes:
             return self.say(gbs=3 + i / 100, late_us=i)
         if name == "scheduling":
             wakes = opt["--mode"] == "wake"
-            return self.say(late_us=i, hist=self.hist([40 + i, 90] if wakes else [1000 + i, 3000]),
-                            **({} if wakes else {"ran": 0.5 + i / 1000}))
+            return self.say(
+                late_us=i,
+                hist=self.hist([40 + i, 90] if wakes else [1000 + i, 3000]),
+                **({} if wakes else {"ran": 0.5 + i / 1000}),
+            )
         if name == "latency":
-            return self.say(sent=100, recv=100, send_err=0, late_us=i,
-                            kernel=self.hist([23900, 24600 + i]), app=self.hist([24000, 24900 + i]))
+            return self.say(
+                sent=100,
+                recv=100,
+                send_err=0,
+                late_us=i,
+                kernel=self.hist([23900, 24600 + i]),
+                app=self.hist([24000, 24900 + i]),
+            )
         if name == "ping":
-            return ("50 packets transmitted, 50 received, 0% packet loss, time 2450ms\n"
-                    f"rtt min/avg/max/mdev = 40.1/44.{i:02}/47.9/1.6 ms\n"), 0
+            return (
+                "50 packets transmitted, 50 received, 0% packet loss, time 2450ms\n"
+                f"rtt min/avg/max/mdev = 40.1/44.{i:02}/47.9/1.6 ms\n"
+            ), 0
         if name == "iperf3":
             return self.say(end={"sum_received": {"bits_per_second": 19e6 + 1e4 * i}})
         if name in ("sh", "python3"):
             return self.script(ns, cmd[2])
-        if name == "grep":                      # se.slice of /proc/self/sched
+        if name == "grep":  # se.slice of /proc/self/sched
             return f"se.slice   :   {self.k.slice_us * 1000 or 3000000}\n", 0
         if name == "true":
             return "", 0
@@ -147,8 +163,13 @@ class Nodes:
     @staticmethod
     def hist(us):
         """a probe's histogram of these times (emulator/measure/probes/common.h)"""
-        return {"count": len(us), "sum_us": float(sum(us)), "max_us": max(us) + 0.5, "over": 0,
-                "b": [[x, 1] for x in us]}
+        return {
+            "count": len(us),
+            "sum_us": float(sum(us)),
+            "max_us": max(us) + 0.5,
+            "over": 0,
+            "b": [[x, 1] for x in us],
+        }
 
     def heard(self, ns, cmd, start, end):
         """whom a node of the cuts' check hears, ten times a second"""
@@ -168,7 +189,7 @@ class Nodes:
             return f"0::/nodes/{ns}\n1\nCpus_allowed_list:\t{self.cg(ns, 'cpuset.cpus').strip()}\n", 0
         if "oom_score_adj" in text:
             return f"1000\n{self.k.storage_size}\noldnet-storage\n", 0
-        if m := re.search(r"bytearray\((\d+)(?: << (\d+))?\)", text):       # within the cgroup's memory, or killed
+        if m := re.search(r"bytearray\((\d+)(?: << (\d+))?\)", text):  # within the cgroup's memory, or killed
             if int(m[1]) << int(m[2] or 0) <= int(self.cg(ns, "memory.max")) - shmem:
                 return "allocated\n", 0
             self.cg(ns, "memory.events", "oom_kill 1\n")
@@ -191,9 +212,15 @@ class Kernel:
 
     def __init__(self, tmp, host):
         self.tmp = Path(tmp)
-        self.roots = {CG: self.tmp / "cg", RESCTRL: self.tmp / "resctrl", CPU_SYS: self.tmp / "cpu",
-                      ROOT / "runs" / "emulator-up": self.tmp / "state", ROOT / "build": self.tmp / "build",
-                      STORAGES: self.tmp / "storages", Path("/run/netns"): self.tmp / "netns"}
+        self.roots = {
+            CG: self.tmp / "cg",
+            RESCTRL: self.tmp / "resctrl",
+            CPU_SYS: self.tmp / "cpu",
+            ROOT / "runs" / "emulator-up": self.tmp / "state",
+            ROOT / "build": self.tmp / "build",
+            STORAGES: self.tmp / "storages",
+            Path("/run/netns"): self.tmp / "netns",
+        }
         cpus, mem = HOSTS[host]
         for c in range(64):
             d = self.roots[CPU_SYS] / f"cpu{c}"
@@ -217,27 +244,31 @@ class Kernel:
         (self.roots[ROOT / "runs" / "emulator-up"]).mkdir()
         self.lock = threading.Lock()
         self.sys, self.calls, self.batches = [], [], {}
-        self.ns, self.devs, self.mounts = set(), {}, {}      # the mounts: by target, their source
+        self.ns, self.devs, self.mounts = set(), {}, {}  # the mounts: by target, their source
         self.fail_netns, self.pid = None, 1000
         self.clock, self.nodes = Clock(), Nodes(self)
-        self.proc = {"/proc/stat": self.proc_stat, "/proc/meminfo": lambda: f"MemAvailable: {400 << 20} kB\n",
-                     "/proc/self/mounts": lambda: "".join(f"{source} {target} tmpfs rw 0 0\n"
-                                                          for target, source in self.mounts.items())}
-        self.storage_size = self.slice_us = 0       # what the last mount and the last launch were given
+        self.proc = {
+            "/proc/stat": self.proc_stat,
+            "/proc/meminfo": lambda: f"MemAvailable: {400 << 20} kB\n",
+            "/proc/self/mounts": lambda: "".join(
+                f"{source} {target} tmpfs rw 0 0\n" for target, source in self.mounts.items()
+            ),
+        }
+        self.storage_size = self.slice_us = 0  # what the last mount and the last launch were given
 
     # paths
     def remap(self, p):
         s = str(p)
         for k, v in self.roots.items():
             if s == str(k) or s.startswith(str(k) + "/"):
-                return Path(str(v) + s[len(str(k)):]), k
+                return Path(str(v) + s[len(str(k)) :]), k
         return None, None
 
     def unmap(self, p):
         s = str(p)
         for k, v in self.roots.items():
             if s == str(v) or s.startswith(str(v) + "/"):
-                return Path(str(k) + s[len(str(v)):])
+                return Path(str(k) + s[len(str(v)) :])
         return Path(p)
 
     def note(self, what, p, text=None):
@@ -271,7 +302,8 @@ class Kernel:
             elif "-batch" in cmd:
                 tool, ns = cmd[0], inside
                 self.batches.setdefault((tool, ns or "(host)"), []).append(
-                    (" ".join(cmd) + "\n" if "-force" in cmd else "") + input)
+                    (" ".join(cmd) + "\n" if "-force" in cmd else "") + input
+                )
                 if ns is None or "-force" in cmd:
                     self.host_batch(input, ns)
                 elif ns == "wan" and tool == "ip":
@@ -283,7 +315,7 @@ class Kernel:
                 out = json.dumps([{"ifname": d, "operstate": "UP"} for d in sorted(self.devs.get(inside, ()))])
             elif cmd[:3] == ["ip", "netns", "exec"] and cmd[4] == "cat":
                 self.calls.append(" ".join(cmd))
-                out = "0\n" if cmd[5].endswith("/rp_filter") else "1\n"     # as netns.ROUTER_SYSCTL sets them
+                out = "0\n" if cmd[5].endswith("/rp_filter") else "1\n"  # as netns.ROUTER_SYSCTL sets them
             elif cmd[0] == "umount":
                 self.calls.append(" ".join(cmd))
                 self.mounts.pop(cmd[-1], None)
@@ -324,16 +356,20 @@ class Kernel:
         with self.lock:
             self.pid += 1
             self.calls.append("popen " + " ".join(cmd))
-            if "emulator.guard.watchdog" in cmd:     # the guard: ready at once, and gone when its stdin is closed
+            if "emulator.guard.watchdog" in cmd:  # the guard: ready at once, and gone when its stdin is closed
                 stdin, ended = mock.Mock(closed=False), threading.Event()
                 stdin.close = lambda: (setattr(stdin, "closed", True), ended.set())
-                return mock.Mock(pid=self.pid, stdout=io.BytesIO(b"ready\n"), stdin=stdin,
-                                 wait=lambda timeout=None: ended.wait(timeout) and 0)
+                return mock.Mock(
+                    pid=self.pid,
+                    stdout=io.BytesIO(b"ready\n"),
+                    stdin=stdin,
+                    wait=lambda timeout=None: ended.wait(timeout) and 0,
+                )
             if "-c" in cmd:
                 procs = self.roots[CG] / Path(cmd[cmd.index("-c") + 1]).relative_to(CG) / "cgroup.procs"
                 procs.write_text(procs.read_text() + f"{self.pid}\n")
-            if cmd[1] == "-n":              # a program in a node; else a burner, which runs until it is killed
-                options, program = cmd[:cmd.index("--")], cmd[cmd.index("--") + 1:]
+            if cmd[1] == "-n":  # a program in a node; else a burner, which runs until it is killed
+                options, program = cmd[: cmd.index("--")], cmd[cmd.index("--") + 1 :]
                 self.slice_us = int(options[options.index("-s") + 1]) if "-s" in options else 0
                 return Program(self, self.pid, cmd[2], program, stdout.name)
         return mock.Mock(pid=self.pid, poll=lambda: None, wait=lambda timeout=None: -9)
@@ -347,8 +383,22 @@ class Kernel:
     @contextlib.contextmanager
     def patched(self):
         k = self
-        orig = {n: getattr(pathlib.Path, n) for n in ("read_text", "write_text", "mkdir", "rmdir", "iterdir",
-                                                         "exists", "is_dir", "stat", "unlink", "open", "resolve")}
+        orig = {
+            n: getattr(pathlib.Path, n)
+            for n in (
+                "read_text",
+                "write_text",
+                "mkdir",
+                "rmdir",
+                "iterdir",
+                "exists",
+                "is_dir",
+                "stat",
+                "unlink",
+                "open",
+                "resolve",
+            )
+        }
 
         def wrap(name):
             def f(self, *a, **kw):
@@ -379,6 +429,7 @@ class Kernel:
                 elif name == "resolve":
                     return self
                 return orig[name](to, *a, **kw)
+
             return f
 
         with contextlib.ExitStack() as st:

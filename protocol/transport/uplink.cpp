@@ -2,7 +2,7 @@
 
 #include <iterator>
 
-#include "protocol/base/expect.h"
+#include "common/expect.h"
 #include "protocol/transport/pieces.h"
 
 namespace protocol {
@@ -17,7 +17,7 @@ Uplink::Uplink(const Timing &timing, const Link &link, uint32_t max_parity_group
 
 // ---- what a node is asked for
 
-void Uplink::reserve_place(int32_t asker, const Ask &ask, uint64_t now)
+void Uplink::reserve_place(int32_t asker, const Ask &ask, Time now)
 {
 	// A value that has its place keeps the size that the place has: a name says every bit of its value, so what is
 	// read again is as long as what was sent. A new place counts for the size assumed.
@@ -29,7 +29,7 @@ void Uplink::reserve_place(int32_t asker, const Ask &ask, uint64_t now)
 }
 
 uint32_t Uplink::enqueue_pieces(
-	int32_t asker, const Ask &ask, const SharedBytes &bytes, uint64_t asked_at, const Link &asker_link)
+	int32_t asker, const Ask &ask, const SharedBytes &bytes, Time asked_at, const Link &asker_link)
 {
 	const PlaceKey key{ asker, ask.name };
 	QueuePlace &place = find_or_add_place(asker, ask, std::max<uint64_t>(bytes->size(), 1), asked_at);
@@ -37,7 +37,7 @@ uint32_t Uplink::enqueue_pieces(
 	update_owed(place);
 
 	const auto sent_of_value = sent_pieces_.find(key);
-	const uint64_t in_flight_time = timing_.in_flight_time(asker_link);
+	const Duration in_flight_time = timing_.in_flight_time(asker_link);
 	const auto may_be_in_flight = [&](uint32_t offset) {
 		if (ask.is_for_lost_bytes || sent_of_value == sent_pieces_.end())
 			return false;
@@ -45,7 +45,8 @@ uint32_t Uplink::enqueue_pieces(
 		return sent != sent_of_value->second.end() && asked_at < sent->second + in_flight_time;
 	};
 	bool is_any_in_flight = false;
-	for (uint32_t offset : asked_piece_offsets(ask, (uint32_t)bytes->size(), timing_.window_bytes(asker_link))) {
+	for (uint32_t offset :
+		asked_piece_offsets(ask, common::narrow<uint32_t>(bytes->size()), timing_.window_bytes(asker_link))) {
 		if (may_be_in_flight(offset))
 			is_any_in_flight = true;
 		else
@@ -84,7 +85,7 @@ void Uplink::release_place(int32_t asker, const ValueName &name)
 uint32_t Uplink::bytes_ahead_of(int32_t asker, const ValueName &name) const
 {
 	const auto place = places_.find({ asker, name });
-	PROTOCOL_EXPECT(place != places_.end());
+	common::expect(place != places_.end());
 	return bytes_ahead_of(queue_of(place->second.priority), place->second.queue_order);
 }
 
@@ -98,7 +99,7 @@ uint32_t Uplink::bytes_ahead_of(const PieceQueue &queue, uint64_t queue_order)
 			break;
 		bytes += owed.bytes;
 	}
-	return (uint32_t)std::min<uint64_t>(bytes, max_bytes_ahead);
+	return common::narrow<uint32_t>(std::min<uint64_t>(bytes, max_bytes_ahead));
 }
 
 bool Uplink::is_preparing_ahead_of_queue(Priority priority) const
@@ -118,7 +119,7 @@ bool Uplink::is_preparing_ahead_of_queue(Priority priority) const
 
 // The place of what `asker` asks for: the one it has, or a new one where its ask puts it (order_of_new_place). A place
 // that another ask put elsewhere moves there.
-Uplink::QueuePlace &Uplink::find_or_add_place(int32_t asker, const Ask &ask, uint64_t size, uint64_t asked_at)
+Uplink::QueuePlace &Uplink::find_or_add_place(int32_t asker, const Ask &ask, uint64_t size, Time asked_at)
 {
 	const PlaceKey key{ asker, ask.name };
 	const auto [found, is_new] = places_.try_emplace(key);
@@ -176,11 +177,11 @@ Uplink::Places::iterator Uplink::erase_place(Places::iterator place)
 	return places_.erase(place);
 }
 
-void Uplink::expire_records(uint64_t now)
+void Uplink::expire_records(Time now)
 {
-	const uint64_t max_age = timing_.ask_expires_after(link_) + timing_.in_flight_time(link_);
+	const Duration max_age = timing_.ask_expires_after(link_) + timing_.in_flight_time(link_);
 	for (auto pieces_of_value = sent_pieces_.begin(); pieces_of_value != sent_pieces_.end();) {
-		std::map<uint32_t, uint64_t> &sent_at_by_offset = pieces_of_value->second;
+		std::map<uint32_t, Time> &sent_at_by_offset = pieces_of_value->second;
 		std::erase_if(sent_at_by_offset, [&](const auto &piece) {
 			const auto &[offset, sent_at] = piece;
 			return now > sent_at + max_age;
@@ -198,19 +199,19 @@ void Uplink::expire_records(uint64_t now)
 
 // ---- what leaves
 
-uint64_t Uplink::next_wakeup_at() const
+std::optional<Time> Uplink::next_wakeup_at() const
 {
-	const bool is_any_waiting = std::any_of(
-		queues_.begin(), queues_.end(), [](const PieceQueue &queue) { return !queue.entries.empty(); });
-	return is_any_waiting ? std::max(link_free_at_, timing_.max_wakeup_delay + 1) - timing_.max_wakeup_delay : 0;
+	if (!first_waiting_priority())
+		return std::nullopt;
+	return std::max(link_free_at_, no_time + timing_.max_wakeup_delay) - timing_.max_wakeup_delay;
 }
 
-Uplink::PieceQueue *Uplink::first_waiting_queue()
+std::optional<Priority> Uplink::first_waiting_priority() const
 {
-	for (PieceQueue &queue : queues_)
-		if (!queue.entries.empty())
-			return &queue;
-	return nullptr;
+	for (Priority priority : all_priorities)
+		if (!queues_[priority].entries.empty())
+			return priority;
+	return std::nullopt;
 }
 
 Uplink::LeavingPiece Uplink::take_first(PieceQueue &queue)
@@ -229,7 +230,7 @@ Uplink::LeavingPiece Uplink::take_first(PieceQueue &queue)
 	return next;
 }
 
-bool Uplink::is_still_asked(const QueuedPiece &piece, uint64_t now) const
+bool Uplink::is_still_asked(const QueuedPiece &piece, Time now) const
 {
 	const auto found = places_.find({ piece.asker, piece.name });
 	return found != places_.end() && now <= found->second.last_asked_at + timing_.ask_expires_after(link_);
@@ -246,15 +247,15 @@ Piece Uplink::cut_piece(const QueuedPiece &piece)
 // it is not next.
 static uint32_t queued_size(const std::vector<char> &value, uint32_t offset)
 {
-	return std::max(piece_length((uint32_t)value.size(), offset), 1u);
+	return std::max(piece_length(common::narrow<uint32_t>(value.size()), offset), 1u);
 }
 
 uint64_t Uplink::waiting_bytes() const
 {
 	uint64_t bytes = 0;
-	for (const PieceQueue &queue : queues_)
+	for (const PieceQueue &queue : queues_.items)
 		for (const auto &[key, piece] : queue.entries)
-			bytes += piece_length((uint32_t)piece.bytes->size(), piece.offset);
+			bytes += piece_length(common::narrow<uint32_t>(piece.bytes->size()), piece.offset);
 	return bytes;
 }
 
@@ -322,12 +323,12 @@ uint64_t Uplink::max_queue_bytes_per_asker(const Timing &timing, const Link &lin
 uint64_t Uplink::max_sent_record_bytes(const Timing &timing, const Link &link)
 {
 	const double bytes_per_s = link.up_mbit * 1e6 / 8;
-	const auto pieces_sent_in = [&](uint64_t duration) {
-		const double duration_ms = (double)duration / 1e6;
-		return (uint64_t)(bytes_per_s * duration_ms / 1e3 / (double)piece_bytes);
+	const auto pieces_sent_in = [&](Duration duration) {
+		const double duration_ms = common::ns_to_ms(duration.ns());
+		return static_cast<uint64_t>(bytes_per_s * duration_ms / 1e3 / static_cast<double>(piece_bytes));
 	};
 	// expire_records() is called at a tick, once a refresh interval has passed.
-	const uint64_t between_scans = timing.refresh_interval + timing.tick_interval;
+	const Duration between_scans = timing.refresh_interval + timing.tick_interval;
 	return pieces_sent_in(timing.ask_expires_after(link) + timing.in_flight_time(link) + between_scans) *
 		sent_record_bytes() +
 		pieces_sent_in(timing.ask_expires_after(link) + between_scans) * place_bytes();

@@ -10,13 +10,13 @@ namespace protocol {
 // Sends UDP datagrams: each may be lost, duplicated or late. `to` is a node or a requester (Layout::is_requester).
 struct NodeNetwork {
 	virtual ~NodeNetwork() = default;
-	virtual void send(int to, std::vector<char> &&bytes) = 0;
+	virtual void send(int32_t to, std::vector<char> &&bytes) = 0;
 };
 
 // A datagram arrived: one of a node's inputs. sender: the endpoint that the network received it from, whatever the
 // bytes name.
 struct DatagramInput {
-	int sender = no_node;
+	int32_t sender = no_node;
 	std::vector<char> bytes;
 };
 

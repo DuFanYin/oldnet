@@ -21,15 +21,17 @@ Memory: beside the weights a node keeps what it cannot make again at once of eac
 request's values (other_shards_bytes).
 """
 
+from collections.abc import Sequence
+
 from . import facts, link, memory, token_time
 
 
-def reads_s():
+def reads_s() -> list[float]:
     """by stage, a shard's weights read of the storage"""
     return [link.read_s(s["weights"]) for s in facts.plan().stages]
 
 
-def period_s(sets, tokens=200):
+def period_s(sets: Sequence[Sequence[int]], tokens: int = 200) -> float:
     """A token's time in the end; sets: the stages that one set of nodes serves, a tuple each, all stages once."""
     G, reads = facts.layout()[0], reads_s()
     step = token_time.decode_s() / G
@@ -46,29 +48,29 @@ def period_s(sets, tokens=200):
     return (ends[-1] - ends[half - 1]) / (tokens - half)
 
 
-def far_apart(m):
+def far_apart(m: int) -> list[tuple[int, ...]]:
     G = facts.layout()[0]
     assert G % m == 0
     return [tuple(range(g, G, G // m)) for g in range(G // m)]
 
 
-def neighbours(m):
+def neighbours(m: int) -> list[tuple[int, ...]]:
     G = facts.layout()[0]
     return [tuple(range(g, min(g + m, G))) for g in range(0, G, m)]
 
 
-def one_stage_s(m):
+def one_stage_s(m: int) -> float:
     inputs = token_time.target()
     compute = token_time.Token(inputs, token_time.NAMES).compute() / 1e3
     return token_time.decode_s() + (m - 1) * (sum(reads_s()) + compute)
 
 
-def other_shards_bytes(m):
+def other_shards_bytes(m: int) -> float:
     """what a node has in its memory more for the m - 1 shards whose weights are not in it"""
     return (m - 1) * max(s["kv_cache"] + s["kept"] for s in facts.plan().stages)
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     t = token_time.decode_s()
     facts.print_heading(f"{G} x {P}; a node serving m shards in turn; a token {t:.2f} s with one; none of it built")

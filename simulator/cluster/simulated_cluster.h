@@ -37,6 +37,10 @@
 #include <utility>
 #include <vector>
 
+#include "common/enum_array.h"
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
+#include "common/time.h"
 #include "protocol/requester/requester.h"
 #include "simulator/cluster/moments.h"
 #include "simulator/network/network.h"
@@ -64,9 +68,9 @@ struct SimulatedCluster final : EndpointHost {
 	struct SimulatedRequesterNetwork : protocol::NodeNetwork {
 		SimulatedCluster &cluster;
 		int endpoint;
-		SimulatedRequesterNetwork(SimulatedCluster &cluster, int endpoint)
-			: cluster(cluster),
-			  endpoint(endpoint)
+		SimulatedRequesterNetwork(SimulatedCluster &run, int requester)
+			: cluster(run),
+			  endpoint(requester)
 		{
 		}
 		void send(int to, std::vector<char> &&bytes) override
@@ -79,8 +83,8 @@ struct SimulatedCluster final : EndpointHost {
 	struct SimulatedRequest {
 		std::unique_ptr<protocol::Requester> process;
 		int requester_index = 0;
-		uint64_t starts_at = 0;  // when it starts; with a gap, the earliest time it may
-		std::optional<uint64_t> gap_after_previous;
+		Time starts_at;  // when it starts; with a gap, the earliest time it may
+		std::optional<Duration> gap_after_previous;
 		bool has_started = false;
 	};
 	struct SimulatedRequester {
@@ -109,8 +113,8 @@ struct SimulatedCluster final : EndpointHost {
 	enum class LossKind { node, storage, memory };
 	// Of all nodes and all requesters so far.
 	struct WorkSample {
-		size_t tokens = 0;
-		WorkMeter::WorkTotals by_input[WorkMeter::input_kind_count];  // by WorkMeter::Input
+		int tokens = 0;
+		common::EnumArray<WorkMeter::Input, WorkMeter::WorkTotals, WorkMeter::input_kind_count> by_input;
 	};
 
 	SimulatedCluster(const protocol::Layout &layout, const protocol::Settings &settings,
@@ -119,7 +123,10 @@ struct SimulatedCluster final : EndpointHost {
 
 	// ---- a run
 	void add_request(RequestPlan plan);
-	void run_until(uint64_t until, const std::function<bool()> &stop = nullptr);
+	void run_until(Time until, const std::function<bool()> &stop = nullptr);
+	// A request's number and its index into `requests`, which counts from 0.
+	static uint32_t number_of_request_at(int request_index) { return common::narrow<uint32_t>(request_index) + 1; }
+	static int index_of_request(uint32_t number) { return common::narrow<int>(number) - 1; }
 	const protocol::Requester *process_of_request(uint32_t request) const;
 	// The requester went on to another request before this one was done, so nobody waits for it any more.
 	bool is_given_up(uint32_t request) const;
@@ -133,11 +140,8 @@ struct SimulatedCluster final : EndpointHost {
 	void write_what_is_held(int node);
 
 	// ---- who is there
-	SimulatedRequester &requester(int endpoint) { return requesters[(size_t)(endpoint - env.layout.N)]; }
-	const SimulatedRequester &requester(int endpoint) const
-	{
-		return requesters[(size_t)(endpoint - env.layout.N)];
-	}
+	SimulatedRequester &requester(int endpoint) { return requesters[endpoint - env.layout.N]; }
+	const SimulatedRequester &requester(int endpoint) const { return requesters[endpoint - env.layout.N]; }
 	std::string endpoint_label(int endpoint) const;  // "node 3" or "requester 20", as in the events
 	// It has power, stopped or not, and is not cut off from everyone.
 	bool is_part_of_group(int endpoint) const { return has_process(endpoint) && !network.is_cut_off(endpoint); }
@@ -149,7 +153,7 @@ struct SimulatedCluster final : EndpointHost {
 	bool can_take_datagrams(int endpoint) const override;
 	bool knows_address(int node, int endpoint) const override
 	{
-		return nodes[(size_t)node].device.knows_requester(endpoint);
+		return nodes[node].device.knows_requester(endpoint);
 	}
 	void record_address(int node, int requester) override;
 	void deliver(int to, int from, std::vector<char> &&bytes) override;
@@ -190,9 +194,9 @@ struct SimulatedCluster final : EndpointHost {
 	SimulationEnvironment env;
 	Network network;
 	Rng rng_start, rng_fault;
-	std::vector<SimulatedNode> nodes;            // never moved
-	std::vector<SimulatedRequester> requesters;  // requester i is endpoint N + i
-	std::vector<SimulatedRequest> requests;      // request k is requests[k - 1]
+	common::IndexedVector<SimulatedNode> nodes;            // never moved
+	common::IndexedVector<SimulatedRequester> requesters;  // requester i is endpoint N + i
+	common::IndexedVector<SimulatedRequest> requests;      // request k is requests[k - 1]
 	Moments moments;
 	std::function<void(const FallenFault &)> on_fault;  // if set
 	ClusterWatcher *watcher = nullptr;
@@ -202,8 +206,9 @@ struct SimulatedCluster final : EndpointHost {
 	uint64_t wiped_storage_count = 0;
 	uint64_t self_emptied_storage_count = 0;        // of these, wiped because the node's own process asked
 	std::vector<WorkSample> work_so_far_by_second;  // filled if SimulationEnvironment::counters is set
-	uint64_t last_fault_at = 0;  // when the last fault begins or ends (not counting those that wait for a moment)
-	std::vector<uint64_t> died_at, stopped_at;    // by node: when it last went off; when it was last stopped
+	Time last_fault_at;  // when the last fault begins or ends (not counting those that wait for a moment)
+	// By node: when it last went off; when it was last stopped.
+	common::IndexedVector<Time> died_at, stopped_at;
 	std::vector<std::string> over_memory_events;  // one line per node that used more memory than its device has
 	double max_memory_mib = 0;                    // of any node at any time, as the next two
 	int max_unwritten_steps = 0;
@@ -224,12 +229,14 @@ private:
 
 	void start_at_drawn_time(int node);
 	void start_node(int node);
-	void restart_node(int node, bool is_wiped);
-	void stop_node(int node, bool is_frozen);
+	enum class StorageThen { kept, wiped };
+	void restart_node(int node, StorageThen storage);
+	enum class Stopped { process, process_and_kernel };
+	void stop_node(int node, Stopped what);
 	void wipe_and_restart(int node);  // its process asked for it (NodeStorage::wipe_and_restart)
 	void on_input_handled(SimulatedDevice &device);
 	void write_node_events(int node_id, const protocol::NodeState &before, const protocol::NodeState &now);
-	std::vector<protocol::NodeState> before_;  // by node: its state before the current input
+	common::IndexedVector<protocol::NodeState> before_;  // by node: its state before the current input
 
 	// What stored_instead says of the node, or else what its storage holds.
 	const std::set<int> &shards_of(int node, const std::map<int, StoredObjects> &stored_instead) const;

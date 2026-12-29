@@ -7,7 +7,7 @@
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
 #             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte; after its line, how
 #             fast the recoveries went, part by part, beside the base's), layers, scale, units, shape,
-#             numbers, pytests and ruff. No mutants, no emulator's
+#             numbers, pytests, ruff, format and types. No mutants, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
 #   sims      the simulation's 14 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
@@ -41,6 +41,8 @@
 #   numbers   the model's code: every module of it runs and prints each number its write-up cites as cited
 #             (tests/cited_numbers.py; a few seconds, on build/'s programs)
 #   ruff      the Python's lint
+#   format    the Python laid out as ruff format lays it out
+#   types     the types of the Python's packages, by mypy (pyproject.toml)
 #   pytests   the Python's unit tests
 #   emucheck  the emulator's check of its reference config (emulator/cluster/config.py, wan32())
 #   emu       the emulator's standard outputs (tests/emulator_outputs.py: its layouts, what it does to the kernel
@@ -325,6 +327,14 @@ fi
 uv run --group lint ruff check > "$O/ruff.out" 2>&1
 rc=$?
 by_rc ruff $rc "$O/ruff.out"
+
+uv run --group lint ruff format --check > "$O/format.out" 2>&1
+rc=$?
+by_rc format $rc "$O/format.out"
+
+uv run --group types mypy > "$O/types.out" 2>&1
+rc=$?
+by_rc types $rc "$O/types.out"
 
 if [ $quick -eq 0 ]; then
 uv run -m emulator check > "$O/emucheck.out" 2>&1

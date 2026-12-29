@@ -1,13 +1,14 @@
-// Tests of a program's options (runtime/options.h): what is given, what is not, and what is refused.
-#include "runtime/options.h"
+// Tests of a program's options (common/options.h): what is given, what is not, and what is refused.
+#include "common/options.h"
 
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "common/numbers.h"
 #include "tests/check.h"
 
-using namespace runtime;
+using common::Options;
 
 namespace {
 
@@ -17,7 +18,7 @@ Options options_of(std::vector<std::string> words)
 	std::vector<char *> argv = { nullptr };
 	for (std::string &word : words)
 		argv.push_back(word.data());
-	return Options((int)argv.size(), argv.data(), { "--plan", "--id", "--timeout" });
+	return Options(common::narrow<int>(argv.size()), argv.data(), { "--plan", "--id", "--timeout" });
 }
 
 }  // namespace

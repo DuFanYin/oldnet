@@ -1,7 +1,8 @@
 """emulator.guard.trouble: each reason to end a bring-up or not to begin one, and none otherwise.
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import unittest
 from dataclasses import replace
 
@@ -18,8 +19,9 @@ from emulator.guard.trouble import (
 )
 from emulator.host.this_host import MEMORY_FLOOR, MEMORY_MARGIN
 
-QUIET = Look(now=1000.0, probe_age_s=1.2, available=100 * GIB, held=150 * GIB, limit=384 * GIB,
-             host_side=HostSide(996.0, ""))
+QUIET = Look(
+    now=1000.0, probe_age_s=1.2, available=100 * GIB, held=150 * GIB, limit=384 * GIB, host_side=HostSide(996.0, "")
+)
 
 
 class Trouble(unittest.TestCase):
@@ -28,15 +30,25 @@ class Trouble(unittest.TestCase):
 
     def test_each_just_within_and_just_past(self):
         for within, past, said in (
-                (dict(probe_age_s=PROBE_LIMIT_S - 0.1), dict(probe_age_s=PROBE_LIMIT_S), "has not come back for 10 s"),
-                (dict(host_side=HostSide(1000.1 - MARK_LIMIT_S, "")),
-                 dict(host_side=HostSide(1000.0 - MARK_LIMIT_S, "")), "last looked 20 s ago"),
-                (dict(host_side=HostSide(999.0, "")), dict(host_side=HostSide(999.0, "db: Up 2 days (unhealthy)")),
-                 "the host: db: Up 2 days (unhealthy)"),
-                (dict(available=MEMORY_FLOOR), dict(available=MEMORY_FLOOR - 1), "under the 60 GiB"),
-                (dict(held=384 * GIB - MEMORY_MARGIN), dict(held=384 * GIB - MEMORY_MARGIN + 1),
-                 "within 8 GiB of its limit"),
-                (dict(limit=None, held=500 * GIB), dict(host_side=None), "has said nothing")):
+            (dict(probe_age_s=PROBE_LIMIT_S - 0.1), dict(probe_age_s=PROBE_LIMIT_S), "has not come back for 10 s"),
+            (
+                dict(host_side=HostSide(1000.1 - MARK_LIMIT_S, "")),
+                dict(host_side=HostSide(1000.0 - MARK_LIMIT_S, "")),
+                "last looked 20 s ago",
+            ),
+            (
+                dict(host_side=HostSide(999.0, "")),
+                dict(host_side=HostSide(999.0, "db: Up 2 days (unhealthy)")),
+                "the host: db: Up 2 days (unhealthy)",
+            ),
+            (dict(available=MEMORY_FLOOR), dict(available=MEMORY_FLOOR - 1), "under the 60 GiB"),
+            (
+                dict(held=384 * GIB - MEMORY_MARGIN),
+                dict(held=384 * GIB - MEMORY_MARGIN + 1),
+                "within 8 GiB of its limit",
+            ),
+            (dict(limit=None, held=500 * GIB), dict(host_side=None), "has said nothing"),
+        ):
             self.assertIsNone(find_trouble(replace(QUIET, **within)), within)
             self.assertIn(said, find_trouble(replace(QUIET, **past)) or "", past)
 

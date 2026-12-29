@@ -11,6 +11,7 @@
 #include <set>
 #include <vector>
 
+#include "common/time.h"
 #include "simulator/node/device.h"
 
 namespace simulator {
@@ -51,7 +52,8 @@ struct FakeStorage : protocol::NodeStorage {
 	using Bytes = LogValuePool::Bytes;
 	struct UnwrittenValue {
 		Bytes bytes;
-		uint64_t job_id = 0, put_at = 0;
+		uint64_t job_id = 0;
+		Time put_at;
 	};
 	std::map<protocol::LogId, std::map<protocol::ValueName, Bytes>> logs, dropping_logs;
 	std::map<protocol::LogId, std::map<protocol::ValueName, UnwrittenValue>> unwritten_logs;
@@ -84,8 +86,8 @@ struct FakeStorage : protocol::NodeStorage {
 
 	void raise_incarnation(uint32_t incarnation) override;
 	void read_range(const protocol::ValueName &range, uint64_t offset, size_t bytes) override;
-	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data,
-		uint64_t pull) override;
+	void write_range(
+		const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull) override;
 	void record_object_stored(const protocol::ValueName &object) override;
 	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens) override;
 	std::vector<protocol::StoredSnapshot> stored_snapshots() const override;
@@ -93,7 +95,7 @@ struct FakeStorage : protocol::NodeStorage {
 	void drop_written_ranges(const protocol::ValueName &object) override;
 	void append_log(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes,
 		protocol::StorageTier tier) override;
-	void read_log(const protocol::LogId &id, const protocol::ValueName &name, bool is_for_step) override;
+	void read_log(const protocol::LogId &id, const protocol::ValueName &name, protocol::StorageTier tier) override;
 	void drop_log(const protocol::LogId &id) override;
 	void write_mark(const protocol::RequestMark &mark) override;
 	void wipe_and_restart() override;

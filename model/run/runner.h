@@ -185,7 +185,7 @@ public:
 private:
 	// Where graphs are built, and those that are not kept are placed (runner.cpp).
 	struct Scratch;
-	struct StepTimer;
+	class StepTimer;
 	// A step's vectors. They go from one step to the next, so that they grow only once.
 	struct StepVectors {
 		common::Grid<int32_t> positions;
@@ -200,14 +200,18 @@ private:
 		common::Grid<float> expert_weights, own_expert_weights;
 		void clear();
 	};
+	struct StepCall {  // what run_step is asked for
+		const StepInput &input;
+		StepOutput &output;
+		Communicator *communicator;
+	};
 	struct StepRun;       // a step under way
 	struct StepExecutor;  // what is done with each subgraph of a step: it is computed, or it is sized
-	struct ComputingExecutor;
-	struct SizingExecutor;
+	class ComputingExecutor;
+	class SizingExecutor;
 
-	void check_step(const KvCache &kv_cache, const StepInput &input, const Communicator *communicator) const;
-	void execute_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator,
-		StepExecutor &executor);
+	void check_step(const KvCache &kv_cache, const StepCall &call) const;
+	void execute_step(KvCache &kv_cache, const StepCall &call, StepExecutor &executor);
 	bool walk_subgraphs(StepRun &step, StepExecutor &executor, uint64_t began_at);  // false: the step is left
 	void read_outputs(StepRun &step, StepExecutor &executor, const Subgraph &subgraph, BuiltGraph &graph);
 	std::unique_ptr<CarryBuffer> make_carry(int token_count);

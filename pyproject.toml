@@ -27,17 +27,34 @@ plots = [
 lint = [
     "ruff",
 ]
+types = [
+    "mypy",
+    { include-group = "plots" },  # (the figures are checked against matplotlib's own types)
+]
 
 # uv run --group lint ruff check: every Python file clean, no exceptions in the code
 [tool.ruff]
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+select = ["E", "F", "W", "I", "B", "UP", "ANN"]
+ignore = ["ANN401"]  # (what JSON and TOML hold is Any)
 
 # (a formula as short as its name is a lambda)
 [tool.ruff.lint.per-file-ignores]
 "formulas/*" = ["E731"]
+"tests/*" = ["ANN"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["common", "emulator", "experiments", "formulas"]
+
+# uv run --group types mypy: every function of the packages has types, and they agree. mypy, for it is Python alone: it
+# runs on the container's own interpreter, and its strict checks ask for the types inside a dict or a list too
+[tool.mypy]
+packages = ["common", "emulator", "experiments", "formulas"]
+strict = true
+warn_return_any = false  # (what JSON and TOML hold is Any)
+
+[[tool.mypy.overrides]]
+module = "formulas.*"
+disallow_untyped_calls = false  # (a formula that is a lambda has no types of its own)

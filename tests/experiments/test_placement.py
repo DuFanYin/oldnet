@@ -1,7 +1,8 @@
 """experiments.run's placement on made-up CPU topologies: place(), the run's own CPUs.
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import math
 import unittest
 
@@ -47,11 +48,11 @@ class Place(unittest.TestCase):
         # 240 nodes of 14 stages of 16 and a requester on 7 threads: 35 processes a thread at most
         thread, max_per_thread = self.check(parse_list("1-7"), 240, 224, 16, 1)
         self.assertEqual(max(thread.count(t) for t in range(1, 8)), 35)
-        self.assertEqual(max_per_thread, 5)       # stage 0: 32 nodes on 7 threads
+        self.assertEqual(max_per_thread, 5)  # stage 0: 32 nodes on 7 threads
 
     def test_twenty_three_threads_512_nodes(self):
         _, max_per_thread = self.check(parse_list("1-23"), 512, 224, 16, 4)
-        self.assertEqual(max_per_thread, 3)       # stages 0-3: 48 nodes on 23 threads
+        self.assertEqual(max_per_thread, 3)  # stages 0-3: 48 nodes on 23 threads
 
     def test_fewer_than_threads(self):
         # one process a thread, in the spread order: one thread of every core first
@@ -71,7 +72,7 @@ class Sizes(unittest.TestCase):
         seen = {8: 0.01, 40: 0.5, 9: 0.04, 41: 0.03, 10: 0.0, 42: 0.05}
         self.assertEqual(calibration_core([8, 9, 10], seen, sib, 0.1), 9)
         self.assertIsNone(calibration_core([8, 9], {8: 0.0, 40: 0.2, 9: 0.3, 41: 0.0}, sib, 0.1))
-        self.assertEqual(calibration_core([8], {}, {8: None}, 0.1), 8)      # no other thread, nothing seen
+        self.assertEqual(calibration_core([8], {}, {8: None}, 0.1), 8)  # no other thread, nothing seen
 
 
 if __name__ == "__main__":

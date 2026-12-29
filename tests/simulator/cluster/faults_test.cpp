@@ -6,8 +6,11 @@
 #include <string>
 #include <vector>
 
+#include "common/numbers.h"
+#include "common/time.h"
 #include "simulator/cluster/faults.h"
 #include "tests/simulator/cluster/moment_runs.h"
+#include "tests/simulator/times.h"
 
 using namespace protocol;
 
@@ -29,7 +32,7 @@ std::set<int> off_after(const std::string &fault)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 	CHECK(schedule_fault(cluster.get(), fault + "@2"), fault);
-	cluster->run_until(s_to_ns(2.1));
+	cluster->run_until(at_s(2.1));
 	std::set<int> off;
 	for (int endpoint = 0; endpoint < cluster->network.endpoint_count(); endpoint++)
 		if (!cluster->has_process(endpoint))
@@ -44,19 +47,32 @@ void check_refused(const std::vector<std::string> &faults)
 		CHECK(!schedule_fault(cluster.get(), fault), fault);
 }
 
-size_t count_off(const Run &run)
+int64_t count_off(const Run &run)
 {
 	return std::ranges::count_if(
 		run.sim->nodes, [](const SimulatedNode &node) { return node.device.power == Power::off; });
 }
 
-size_t count_empty_storages(const Run &run)
+int64_t count_empty_storages(const Run &run)
 {
 	return std::ranges::count_if(
 		run.sim->nodes, [](const SimulatedNode &node) { return node.storage.shards.empty(); });
 }
 
 }  // namespace
+
+// The draws of seed 1. The fault aimed at a moment of a requester, which names no shard, draws one.
+TEST(faults_draw_the_nodes_written_down)
+{
+	CHECK_EQ(off_after("killrand:0.3"), (std::set<int>{ 2, 3, 5, 6, 9, 12, 21 }));
+	Run aimed({ "--fault", "kill:mates@after-token#3" });
+	aimed.run_until(20);
+	std::set<int> off;
+	for (int node = 0; node < 22; node++)
+		if (aimed.is_off_node(node))
+			off.insert(node);
+	CHECK_EQ(off, (std::set<int>{ 4, 13 }));
+}
 
 TEST(faults_strike_whom_their_spec_names)
 {
@@ -95,21 +111,21 @@ TEST(faults_of_a_node_last_from_their_begin_to_their_end)
 	for (const std::string kind : { "restart", "wipe", "stop", "freeze" }) {
 		const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 		CHECK(schedule_fault(cluster.get(), kind + ":4@2.25-2.5"), kind);
-		CHECK_EQ(cluster->last_fault_at, s_to_ns(2.5), kind);
+		CHECK_EQ(cluster->last_fault_at, at_s(2.5), kind);
 		const SimulatedNode &node = cluster->nodes[4];
 		const std::set<int> stored = node.storage.shards;
 		const bool is_wiped = kind == "wipe";
 		const bool goes_off = is_wiped || kind == "restart";
 
-		cluster->run_until(s_to_ns(2.2));
+		cluster->run_until(at_s(2.2));
 		CHECK(cluster->is_running(4), kind);
-		cluster->run_until(s_to_ns(2.3));
+		cluster->run_until(at_s(2.3));
 		CHECK(!cluster->is_running(4), kind);
 		CHECK_EQ(cluster->has_process(4), !goes_off, kind);
 		CHECK_EQ(node.device.is_frozen, (kind == "freeze"), kind);
 		CHECK_EQ(node.storage.shards, (is_wiped ? std::set<int>{} : stored), kind);
-		CHECK_EQ((goes_off ? cluster->died_at : cluster->stopped_at)[4], s_to_ns(2.25), kind);
-		cluster->run_until(s_to_ns(2.6));
+		CHECK_EQ((goes_off ? cluster->died_at : cluster->stopped_at)[4], at_s(2.25), kind);
+		cluster->run_until(at_s(2.6));
 		CHECK(cluster->is_running(4), kind);
 		// Going off adds one, and so does starting.
 		CHECK_EQ(node.device.power_epoch, (goes_off ? 3u : 1u), kind);
@@ -121,7 +137,7 @@ TEST(faults_cut_separates_only_the_endpoints_it_names)
 	const auto during = [](const std::string &fault) {
 		std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 		CHECK(schedule_fault(cluster.get(), fault), fault);
-		cluster->run_until(s_to_ns(2.1));
+		cluster->run_until(at_s(2.1));
 		return cluster;
 	};
 	const std::unique_ptr<SimulatedCluster> from_the_rest = during("cut:0-2@2-3");
@@ -129,7 +145,7 @@ TEST(faults_cut_separates_only_the_endpoints_it_names)
 	CHECK(!from_the_rest->network.can_reach(5, 0));
 	CHECK(from_the_rest->network.can_reach(0, 2));
 	CHECK(from_the_rest->network.can_reach(5, 6));
-	from_the_rest->run_until(s_to_ns(3.1));
+	from_the_rest->run_until(at_s(3.1));
 	CHECK(from_the_rest->network.can_reach(0, 5));
 	CHECK(from_the_rest->network.can_reach(5, 0));
 
@@ -160,7 +176,7 @@ TEST(faults_fall_at_the_nth_moment_their_spec_counts)
 	const std::vector<SeenMoment> tokens = run.of("after-token");
 	CHECK(tokens.size() > 3);
 	CHECK_EQ(run.sim->died_at[20], tokens[0].at);
-	CHECK_EQ(run.sim->died_at[19], tokens[2].at + s_to_ns(0.5));
+	CHECK_EQ(run.sim->died_at[19], tokens[2].at + seconds(0.5));
 }
 
 // Each fault stops the deciding node 10 ms after the moment.
@@ -180,12 +196,12 @@ TEST(faults_fall_right_after_the_moment_they_are_aimed_at)
 			run.run_until(until_s);
 		CHECK(!run.of(name).empty(), name);
 		const SeenMoment seen = run.of(name)[0];
-		run.run_until((double)seen.at / 1e9 + 0.05);
+		run.run_until(common::ns_to_s(seen.at.ns()) + 0.05);
 		const int self = seen.moment.node;
-		const uint64_t stopped_at = run.sim->stopped_at[(size_t)self];
-		CHECK_EQ(stopped_at, seen.at + ms_to_ns(10), name);
+		const Time stopped_at = run.sim->stopped_at[self];
+		CHECK_EQ(stopped_at, seen.at + milliseconds(10), name);
 		CHECK(run.sim->is_running(self), name);
-		CHECK(run.sim->last_fault_at >= seen.at + ms_to_ns(20), name);
+		CHECK(run.sim->last_fault_at >= seen.at + milliseconds(20), name);
 	}
 }
 
@@ -488,9 +504,9 @@ TEST(faults_accept_a_time_with_an_exponent)
 {
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 	CHECK(schedule_fault(cluster.get(), "stop:4@5e-1-2.5e0"));
-	CHECK_EQ(cluster->last_fault_at, s_to_ns(2.5));
-	cluster->run_until(s_to_ns(1));
-	CHECK_EQ(cluster->stopped_at[4], s_to_ns(0.5));
+	CHECK_EQ(cluster->last_fault_at, at_s(2.5));
+	cluster->run_until(at_s(1));
+	CHECK_EQ(cluster->stopped_at[4], at_s(0.5));
 }
 
 TEST(faults_refuse_an_end_for_a_kind_that_has_none)
@@ -506,7 +522,7 @@ TEST(faults_that_power_off_a_node_before_its_start_keep_it_off)
 {
 	const std::unique_ptr<SimulatedCluster> killed = cluster_of_two_requesters();
 	CHECK(schedule_fault(killed.get(), "kill:0-21@0"));
-	killed->run_until(s_to_ns(0.2));
+	killed->run_until(at_s(0.2));
 	for (const SimulatedNode &node : killed->nodes) {
 		CHECK(!killed->has_process(node.device.id), node.device.name());
 		CHECK_EQ(node.device.incarnation, 0, node.device.name());
@@ -515,10 +531,10 @@ TEST(faults_that_power_off_a_node_before_its_start_keep_it_off)
 	for (const std::string fault : { "restart:0-21@0-0.05", "wipe:0-21@0-0.05" }) {
 		const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 		CHECK(schedule_fault(cluster.get(), fault), fault);
-		cluster->run_until(s_to_ns(0.2));
+		cluster->run_until(at_s(0.2));
 		for (const SimulatedNode &node : cluster->nodes) {
 			CHECK(cluster->is_running(node.device.id), fault + " " + node.device.name());
-			CHECK_EQ(node.device.booted_at, s_to_ns(0.05), fault + " " + node.device.name());
+			CHECK_EQ(node.device.booted_at, at_s(0.05), fault + " " + node.device.name());
 			// Going off adds one, and so does starting.
 			CHECK_EQ(node.device.power_epoch, 2, fault + " " + node.device.name());
 		}
@@ -530,13 +546,13 @@ TEST(faults_that_stop_a_node_before_its_start_delay_it_to_the_resume)
 	for (const std::string fault : { "stop:0-21@0-0.15", "freeze:0-21@0-0.15" }) {
 		const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 		CHECK(schedule_fault(cluster.get(), fault), fault);
-		cluster->run_until(s_to_ns(0.14));
+		cluster->run_until(at_s(0.14));
 		for (const SimulatedNode &node : cluster->nodes)
 			CHECK_EQ(node.device.incarnation, 0, fault + " " + node.device.name());
-		cluster->run_until(s_to_ns(0.2));
+		cluster->run_until(at_s(0.2));
 		for (const SimulatedNode &node : cluster->nodes) {
 			CHECK(cluster->is_running(node.device.id), fault + " " + node.device.name());
-			CHECK_EQ(node.device.booted_at, s_to_ns(0.15), fault + " " + node.device.name());
+			CHECK_EQ(node.device.booted_at, at_s(0.15), fault + " " + node.device.name());
 			CHECK_EQ(node.device.power_epoch, 1, fault + " " + node.device.name());
 		}
 	}
@@ -547,7 +563,7 @@ TEST(faults_of_a_shard_do_not_strike_nodes_not_yet_started)
 	const std::unique_ptr<SimulatedCluster> cluster = cluster_of_two_requesters();
 	CHECK(schedule_fault(cluster.get(), "kill:s4@0"));
 	CHECK(schedule_fault(cluster.get(), "kill:s0,s8@0.1"));
-	cluster->run_until(s_to_ns(0.2));
+	cluster->run_until(at_s(0.2));
 	for (int node = 0; node < 22; node++) {
 		const int shard = cluster->env.layout.home_shard(node);
 		const bool is_killed = shard == 0 || shard == 8;

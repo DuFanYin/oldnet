@@ -1,6 +1,7 @@
 #include "simulator/oracle/recovery_part.h"
 
 #include <format>
+#include <utility>
 
 using namespace protocol;
 
@@ -29,7 +30,7 @@ constexpr PartInfo part_infos[] = {
 	{ .name = "core-recovery", .description = "in which one recovered", .max_ratio = 0.53 },
 };
 
-const PartInfo &info_of(RecoveryPart part) { return part_infos[(size_t)part]; }
+const PartInfo &info_of(RecoveryPart part) { return part_infos[std::to_underlying(part)]; }
 
 }  // namespace
 

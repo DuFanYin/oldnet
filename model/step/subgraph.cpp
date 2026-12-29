@@ -141,11 +141,10 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 	case SubgraphKind::attn_in: {
 		ModelOps::Mix mix;
 		if (p.projected)  // of this node's share
-			mix = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_attn_norm), projected(), l.hc_attn_up, true,
-				true, -1, mix_lo);
+			mix = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_attn_norm), projected(), l.hc_attn_up, mix_lo);
 		else {
 			ggml_tensor *r = streams();
-			mix = g.hc_mix(r, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
+			mix = g.hc_mix(r, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up);
 			bd.carry(c_res, r);
 		}
 		bd.out(mix.cur);
@@ -173,10 +172,10 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		ggml_tensor *rb;    // the layer's residual streams the FFN's combine takes
 		if (p.projected) {  // as the attention's
 			rb = bd.carried(c_res);
-			fm = g.hc_up(g.hc_norm(rb, l.hc_ffn_norm), projected(), l.hc_ffn_up, true, true, p.il, mix_lo);
+			fm = g.hc_up(g.hc_norm(rb, l.hc_ffn_norm), projected(), l.hc_ffn_up, mix_lo, p.il);
 		} else {
 			rb = g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
-			fm = g.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, p.il);
+			fm = g.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, p.il);
 			bd.carry(c_res, rb);
 		}
 		bd.out(fm.cur);
@@ -194,7 +193,7 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		// a value of one node
 		const SumFormat format = s.plan.splits.mixes
 			? SumFormat{ s.plan.allreduces.at(p.allreduce_number - 1), s.plan.P, T }
-			: SumFormat{ { E, n_expert }, 1, T };
+			: SumFormat{ .per_token = { .own = E, .added = n_expert }, .P = 1, .token_count = T };
 		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, format.value_floats());
 		ModelOps::MoeRoute rt =
 			g.route_logits(ggml_view_2d(bd.b.ctx, in, n_expert, T, ggml_row_size(in->type, n_expert),

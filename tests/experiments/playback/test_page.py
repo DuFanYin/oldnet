@@ -4,6 +4,7 @@ together, the page folds them to what the run says of its own end and plays them
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import subprocess
 import tempfile
 import unittest
@@ -14,8 +15,10 @@ from experiments.playback import timeline
 from experiments.record import verdict
 
 # nodes destroyed, one restarted, one stopped for a while, a cut: every kind of thing done to a run
-RUN = ("--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --n-gen 12 --fault kill:4@10 "
-       "--fault kill:13@10 --fault restart:5@3-8 --fault stop:7@6-9 --fault cut:0-2@4-6")
+RUN = (
+    "--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --n-gen 12 --fault kill:4@10 "
+    "--fault kill:13@10 --fault restart:5@3-8 --fault stop:7@6-9 --fault cut:0-2@4-6"
+)
 
 
 class Page(unittest.TestCase):
@@ -27,15 +30,30 @@ class Page(unittest.TestCase):
             read = record.read(events)
             self.assertTrue(verdict.passed(read), verdict.verdict(read))
             run, of_run = timeline.timeline_of(read.lines)
-            self.assertEqual(len(run["recoveries"]), 1)     # of the shard whose two nodes are killed
+            self.assertEqual(len(run["recoveries"]), 1)  # of the shard whose two nodes are killed
             self.assertEqual(run["scene"], {"name": "faults"})
-            for kind in ("off", "on", "stop", "cont", "cut", "heal", "start", "step_started", "core", "step_done",
-                         "storage", "token"):
+            for kind in (
+                "off",
+                "on",
+                "stop",
+                "cont",
+                "cut",
+                "heal",
+                "start",
+                "step_started",
+                "core",
+                "step_done",
+                "storage",
+                "token",
+            ):
                 self.assertIn(kind, {e["e"] for e in of_run})
             with open(made, "w") as out:
                 playback.write(run, of_run, out)
-            page = subprocess.run(["node", ROOT / "tests" / "experiments" / "playback" / "page_test.js", made],
-                                  capture_output=True, text=True)
+            page = subprocess.run(
+                ["node", ROOT / "tests" / "experiments" / "playback" / "page_test.js", made],
+                capture_output=True,
+                text=True,
+            )
         self.assertEqual(page.returncode, 0, page.stdout + page.stderr)
         self.assertRegex(page.stdout, r"page-tests: \d+ tests, 0 failed")
 

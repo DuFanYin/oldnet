@@ -1,5 +1,6 @@
 """What is up, as files under runs/emulator-up/: active.json while something is, and in each config's directory the
 state of its last bring-up. Whoever finds something up (down, status, exec, verify) knows it by them alone."""
+
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ ACTIVE = STATE / "active.json"
 @dataclass(frozen=True)
 class State:
     """A bring-up: the config it came from, its directory, when it came up and how long that took, and its cluster"""
+
     config: str
     run_dir: str
     started: str

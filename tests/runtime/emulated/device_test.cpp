@@ -37,7 +37,7 @@ TEST(device_of_a_node_is_of_its_own_kind)
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
-	CHECK(model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
+	model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0));
 	std::string lines = "set chunk_len 8\npad 4 4 100\ncache_kib 2048\ncore 2000000 1000000 0 0\n"
 			    "device slow pad 9 9 50\ndevice slow core 4000000 3000000 0 0\n";
 	for (const std::string &line : measured(model.w, cpu.backend, 8, model.hp.n_used).plan_lines())
@@ -72,7 +72,7 @@ TEST(device_of_a_node_is_of_its_own_kind)
 
 		compute->work_outside_step([] {
 			retire(1000000);
-			return (uint64_t)0;
+			return uint64_t{ 0 };
 		});
 		CHECK(device_ns() >= arrived + want.in_ns + want.out_ns + (1 + want.times_more) * 1000000);
 		// The work counts 1 ms of the host's by the made-up costs. What the host really took of it, less than

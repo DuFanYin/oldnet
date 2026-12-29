@@ -29,7 +29,7 @@ WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const Fetc
 // ---- the headers
 
 std::vector<MissingValue> find_header_values_to_fetch(const PeerRecords &peer_records, const RequestHeaders &headers,
-	const std::map<int32_t, HeaderSource> &sources, const FetchTable *run_table, uint64_t now)
+	const std::map<int32_t, HeaderSource> &sources, const FetchTable *run_table, Time now)
 {
 	std::vector<MissingValue> out;
 	const auto add = [&](const ValueName &name, int32_t endpoint) {
@@ -52,7 +52,7 @@ std::vector<MissingValue> find_header_values_to_fetch(const PeerRecords &peer_re
 		const int32_t first_missing = *headers.first_missing_token_step(request);
 		const int32_t missing_tokens =
 			source.report.held_token_count - headers.consecutive_token_count(request);
-		for (int32_t step = 0; step < missing_tokens && (int)out.size() < max_header_names; step++)
+		for (int32_t step = 0; step < missing_tokens && static_cast<int>(out.size()) < max_header_names; step++)
 			add(token_name(request, first_missing + step), source.endpoint);
 	}
 	return out;
@@ -62,15 +62,16 @@ std::vector<MissingValue> find_header_values_to_fetch(const PeerRecords &peer_re
 
 uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, int tokens)
 {
-	const uint64_t P = (uint64_t)layout.P;
+	const uint64_t P = static_cast<uint64_t>(layout.P);
 	const uint64_t steps_ahead = fetch_ahead_steps;
-	const uint64_t chunk_tokens = (uint64_t)std::max(tokens, 1);
-	const uint64_t max_tokens = (uint64_t)group_config.n_ctx;  // the most tokens a request has
-	uint64_t max_own_allreduces = 0;                           // the most all-reduces in a step of one stage
+	const uint64_t chunk_tokens = static_cast<uint64_t>(std::max(tokens, 1));
+	const uint64_t max_tokens = static_cast<uint64_t>(group_config.n_ctx);  // the most tokens a request has
+	uint64_t max_own_allreduces = 0;  // the most all-reduces in a step of one stage
 	uint64_t max_gathered = 0;
 	for (const ModelShape::StageShape &stage_shape : group_config.model.stages)
-		max_own_allreduces = std::max<uint64_t>(max_own_allreduces, stage_shape.allreduces.size());
-	for (int shard = (layout.G - 1) * layout.P; layout.S > 1 && shard < layout.S; shard++)
+		max_own_allreduces = std::max(max_own_allreduces, static_cast<uint64_t>(stage_shape.allreduces.size()));
+	const ShardSpan last_stage = layout.shards_of_stage(layout.G - 1);
+	for (int32_t shard = last_stage.first; layout.S > 1 && shard < last_stage.end; shard++)
 		max_gathered = std::max<uint64_t>(max_gathered, layout.shards_gathered_by(shard).size());
 	const uint64_t names_per_allreduce = 2 * P;  // the partial sums, the sum and its other slices
 	const uint64_t handoff_names = names_per_allreduce;
@@ -82,15 +83,15 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 	const uint64_t ahead_names = steps_ahead * (handoff_names + input_and_table_rows);
 	// One node of each shard asks for the head's partial sum or for table rows, for each step ahead.
 	const uint64_t askers = P * steps_ahead;
-	const uint64_t on_demand_names = std::min(max_tokens, askers) +
-		std::min(max_tokens, (uint64_t)layout.table_stages.size() * askers * chunk_tokens);
+	const uint64_t on_demand_names =
+		std::min(max_tokens, askers) + std::min(max_tokens, layout.table_stages.size() * askers * chunk_tokens);
 	constexpr uint64_t input = 1, handoff_sum = 1, head_sum = 1;
 	// With snapshots, a step's output is backfilled too (RequestRun::log_values_to_fetch).
 	const uint64_t output = group_config.snapshot_every > 0 ? 1 : 0;
 	const uint64_t logged_per_step = input + handoff_sum + max_own_allreduces + head_sum + output;
 	constexpr uint64_t request_itself = 1;
 	return step_names + ahead_names + on_demand_names + request_itself +
-		(uint64_t)group_config.link.max_providers() * logged_per_step;
+		static_cast<uint64_t>(group_config.link.max_providers()) * logged_per_step;
 }
 
 std::vector<RunInput> list_inputs_with_backfill(
@@ -326,7 +327,7 @@ void RunInputTable::update_allreduce(
 	if (is_all) {
 		fetch_table.resize_group(group, state.size());
 		positions.resize(state.size());
-		std::iota(positions.begin(), positions.end(), (size_t)0);
+		std::iota(positions.begin(), positions.end(), static_cast<size_t>(0));
 	}
 	for (size_t position : positions)
 		fetch_table.set_missing(group, position, find_missing_at(state, position, entry.input.blocked_since));

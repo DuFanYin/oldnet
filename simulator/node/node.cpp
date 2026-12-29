@@ -5,6 +5,9 @@
 #include <set>
 #include <utility>
 
+#include "common/numbers.h"
+#include "common/time.h"
+
 using namespace protocol;
 
 namespace simulator {
@@ -33,7 +36,7 @@ WorkMeter::Input input_kind(ModelOnLayout::DatagramContent content)
 void SimulatedNodeNetwork::send(int to, std::vector<char> &&datagram)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	const uint64_t leaves_at = device_.charge_send(env_.model.content_of(datagram));
+	const Time leaves_at = device_.charge_send(env_.model.content_of(datagram));
 	if (leaves_at <= env_.queue.now) {
 		network_.send(device_.id, to, std::move(datagram));
 		return;
@@ -50,7 +53,7 @@ SimulatedNode::SimulatedNode(SimulationEnvironment &env, Network &network, int i
 	  env_(env)
 {
 	device.io = std::make_unique<SimulatedNodeNetwork>(env, network, device);
-	storage.shards = env.layout.assigned_shards_by_node[(size_t)id];
+	storage.shards = env.layout.assigned_shards_by_node[id];
 	storage.tables = env.layout.assigned_tables(id);
 }
 
@@ -66,14 +69,15 @@ void SimulatedNode::drop_process_state()
 void SimulatedNode::start()
 {
 	const auto draw = [&](uint64_t stream, uint64_t number) {
-		return mix64(env_.seed ^ stream, (uint64_t)device.id << 32 | number);
+		return mix64(env_.seed ^ stream, static_cast<uint64_t>(device.id) << 32 | number);
 	};
 	device.incarnation++;
 	const uint64_t power_epoch = ++device.power_epoch;
 	device.power = Power::running;
 	// The clock starts at 1 to 5 s, whatever it was before.
 	device.booted_at = env_.queue.now;
-	device.clock_at_boot = s_to_ns(1) + draw(boot_stream, device.incarnation) % s_to_ns(4);
+	device.clock_at_boot =
+		Time::from_ns(common::s_to_ns(1) + draw(boot_stream, device.incarnation) % common::s_to_ns(4));
 	drop_process_state();
 	device.known_requesters.clear();
 	if (device.node)
@@ -88,7 +92,7 @@ void SimulatedNode::start()
 		env_.layout, env_.model.shape, env_.settings, device.id, *device.io, compute, storage);
 	WorkMeter::ProtocolSection section(device.meter, WorkMeter::Input::answer);
 	const Incarnation incarnation{ .number = device.incarnation,
-		.nonce = (uint32_t)draw(nonce_stream, power_epoch) };
+		.nonce = static_cast<uint32_t>(draw(nonce_stream, power_epoch)) };
 	device.node->start(device.local_time(), incarnation, storage.shards, storage.tables);
 }
 

@@ -14,6 +14,9 @@
 #include <stdexcept>
 #include <system_error>
 
+#include "common/find_in.h"
+#include "experiments/arguments.h"
+
 namespace experiments {
 
 static std::ifstream open_file(const std::string &path)
@@ -36,7 +39,7 @@ ReferenceStep::ReferenceStep(std::string dir)
 			const size_t space = line.rfind(' ');
 			if (space == std::string::npos)
 				throw std::runtime_error(std::format("bad line in {}: {}", path, line));
-			float_count *= std::stoull(line.substr(space + 1));
+			float_count *= to_number<uint64_t>(line.substr(space + 1), path);
 			line.resize(space);
 		}
 		float_counts_[line] = float_count;
@@ -45,12 +48,12 @@ ReferenceStep::ReferenceStep(std::string dir)
 
 std::optional<std::vector<float>> ReferenceStep::find(const std::string &name) const
 {
-	const auto it = float_counts_.find(name);
-	if (it == float_counts_.end())
+	const size_t *float_count = common::find_in(float_counts_, name);
+	if (!float_count)
 		return std::nullopt;
 	const std::string path = std::format("{}/{}.f32", dir_, name);
 	std::ifstream file = open_file(path);
-	std::vector<float> values(it->second);
+	std::vector<float> values(*float_count);
 	const std::span<std::byte> stored = std::as_writable_bytes(std::span(values));
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a stream reads chars
 	if (!file.read(reinterpret_cast<char *>(stored.data()), std::ssize(stored)))
@@ -104,7 +107,7 @@ double relative_error(const std::vector<float> &values, const std::vector<float>
 	return std::sqrt(difference / std::fmax(length, 1e-30));
 }
 
-double compare(const ReferenceStep &reference, const std::vector<model::WatchedTensor> &tensors, bool is_verbose)
+double compare(const ReferenceStep &reference, const std::vector<model::WatchedTensor> &tensors, ErrorsPrinted printed)
 {
 	double worst = 0;
 	std::string worst_name;
@@ -115,7 +118,7 @@ double compare(const ReferenceStep &reference, const std::vector<model::WatchedT
 			continue;
 		const double error = wanted->size() == tensor.data.size() ? relative_error(tensor.data, *wanted)
 									  : std::numeric_limits<double>::infinity();
-		if (is_verbose)
+		if (printed == ErrorsPrinted::every)
 			std::println("  {:<24} rel {:.2e}", tensor.name, error);
 		if (!(error <= worst)) {  // an error that is no number counts as the worst
 			worst = error;

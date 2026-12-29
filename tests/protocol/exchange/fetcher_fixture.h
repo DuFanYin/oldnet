@@ -12,6 +12,7 @@
 #include "protocol/serving/on_demand_values.h"
 #include "tests/protocol/exchange/peers_fixture.h"
 #include "tests/protocol/serving/lane_fixture.h"
+#include "tests/protocol/times.h"
 
 namespace fetcher_fixture {
 
@@ -21,19 +22,19 @@ using namespace protocol;
 // moves `now`. What another node says arrives at once.
 struct OneFetcher : lane_fixture::OneLane {
 	const Timing &timing = env.timing;
-	const uint64_t retry_interval = timing.retry_interval(env.config.link);
+	const uint64_t retry_interval = timing.retry_interval(env.config.link).ns();
 	std::vector<int32_t> changed_nodes;
 	Membership membership;
 	std::optional<OnDemandValues> on_demand_values;
 	Fetcher fetcher;
 	KeptAskFetcher kept_ask_fetcher;
-	uint64_t now = s_to_ns(1);
-	explicit OneFetcher(int id = 1, const Layout &block_layout = make_block_layout(2, 1, 8, 1))
+	uint64_t now = common::s_to_ns(1);
+	explicit OneFetcher(int32_t id = 1, const Layout &block_layout = make_block_layout(2, 1, 8, 1))
 		: OneFetcher(id, block_layout, make_group_config(block_layout))
 	{
 	}
-	OneFetcher(int id, const Layout &block_layout, const GroupConfig &group_config)
-		: OneLane(id, group_config, block_layout),
+	OneFetcher(int32_t id, const Layout &block_layout, const GroupConfig &block_config)
+		: OneLane(id, block_config, block_layout),
 		  membership(env, changed_nodes),
 		  fetcher(env, verify, membership.peer_records(), membership.placement(), stored_objects, hosted_shard,
 			  storage, headers, logs, lane),
@@ -48,10 +49,10 @@ struct OneFetcher : lane_fixture::OneLane {
 		switch_request(request);
 	}
 	// The lane computes this request, in place of the one before if there is one.
-	void switch_request(const RequestId &request)
+	void switch_request(const RequestId &next_request)
 	{
-		begin_request(request);
-		put_request(request);
+		begin_request(next_request);
+		put_request(next_request);
 		on_demand_values.emplace(*lane.run(), hosted_shard, compute);
 		fetcher.on_run_changed(&*on_demand_values);
 		advance();
@@ -76,8 +77,8 @@ struct OneFetcher : lane_fixture::OneLane {
 	{
 		Datagram datagram;
 		datagram.sender = node;
-		datagram.stamp = Stamp{ peers_fixture::incarnation_of(node), now };
-		datagram.echo = Stamp{ membership.peer_records().incarnation, now };
+		datagram.stamp = Stamp{ peers_fixture::incarnation_of(node), at(now) };
+		datagram.echo = Stamp{ membership.peer_records().incarnation(), at(now) };
 		return datagram;
 	}
 	void receive_answer(int32_t node, const ValueName &name, bool is_held, bool is_ask_kept = false)
@@ -92,19 +93,19 @@ struct OneFetcher : lane_fixture::OneLane {
 	{
 		fetcher.take_piece(Piece{ name, piece_index * piece_bytes, size, std::vector<char>(piece_bytes, 'x'),
 					   parity_count },
-			node, peers_fixture::incarnation_of(node), now);
+			node, peers_fixture::incarnation_of(node), at(now));
 	}
 	// What it asks for at this moment, as in a node's reconcile. shard_peers: who is with it on its shard.
 	// more_for_storage: what it is to pull into its storage besides the weights.
 	OutgoingAsks make_asks(const ShardPeers &shard_peers = {}, std::vector<MissingValue> more_for_storage = {})
 	{
 		if (lane.run())
-			lane.run()->record_idle_since(now);
+			lane.run()->record_idle_since(at(now));
 		ChangeList since_last = std::exchange(changes, {});
 		since_last.held_changed.insert(since_last.held_changed.end(), since_last.new_header_values.begin(),
 			since_last.new_header_values.end());
-		since_last.changed_nodes = membership.take_changed_nodes(now);
-		return fetcher.make_asks(since_last, shard_peers, std::move(more_for_storage), now);
+		since_last.changed_nodes = membership.take_changed_nodes(at(now));
+		return fetcher.make_asks(since_last, shard_peers, std::move(more_for_storage), at(now));
 	}
 };
 

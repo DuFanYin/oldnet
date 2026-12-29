@@ -3,6 +3,7 @@
 
 #include <cmath>
 
+#include "common/numbers.h"
 #include "tests/check.h"
 #include "tests/planning/harness.h"
 
@@ -66,7 +67,7 @@ TEST(recovery_bound_of_a_plan_takes_each_cost_too_long_rather_than_too_short)
 	for (const ModelShape::StageShape &stage_shape : demands.shape.stages)
 		weights_bytes = std::max(weights_bytes, stage_shape.weights_bytes);
 	CHECK_EQ(costs.lost_share, 0.02);
-	CHECK(is_near(costs.range_retries_s, std::ceil(weights_bytes / 1024.0) * 0.1),
+	CHECK(is_near(costs.range_retries_s, std::ceil(common::ratio(weights_bytes, 1024)) * 0.1),
 		std::format("{} for {} bytes", costs.range_retries_s, weights_bytes));
 	// 8 nodes on 4 shards: 2 a shard
 	CHECK(is_near(costs.token_s, 2 * conditions.step_s) && is_near(costs.chunk_s, 2 * conditions.chunk_step_s));

@@ -4,10 +4,10 @@
 
 namespace protocol {
 
-RequestSteps::RequestSteps(int prompt_length, int chunk_length, int n_gen)
+RequestSteps::RequestSteps(int prompt_length, int chunk_length, int generation_length)
 	: prompt_tokens(prompt_length),
 	  chunk_len(std::max(2, chunk_length)),
-	  n_gen(n_gen)
+	  n_gen(generation_length)
 {
 	constexpr int llama_ubatch_tokens = 512;
 	for (int ubatch_start = 0; ubatch_start < prompt_tokens; ubatch_start += llama_ubatch_tokens) {

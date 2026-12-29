@@ -23,6 +23,7 @@
 #include "protocol/transport/uplink.h"
 #include "tests/check.h"
 #include "tests/protocol/exchange/provider_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 
@@ -44,7 +45,7 @@ void *operator new(size_t size)
 	if (!start)
 		throw std::bad_alloc();
 	*static_cast<size_t *>(start) = size;
-	held_bytes += (int64_t)allocated_bytes(size);
+	held_bytes += static_cast<int64_t>(allocated_bytes(size));
 	return static_cast<char *>(start) + size_header;
 }
 void operator delete(void *block) noexcept
@@ -52,7 +53,7 @@ void operator delete(void *block) noexcept
 	if (!block)
 		return;
 	void *const start = static_cast<char *>(block) - size_header;
-	held_bytes -= (int64_t)allocated_bytes(*static_cast<size_t *>(start));
+	held_bytes -= static_cast<int64_t>(allocated_bytes(*static_cast<size_t *>(start)));
 	std::free(start);
 }
 void operator delete(void *block, size_t) noexcept { operator delete(block); }
@@ -65,8 +66,9 @@ template <class Make> void check_bound(const std::string &unit, uint64_t bound, 
 {
 	const int64_t before = held_bytes;
 	const auto full = make();
-	const int64_t held = held_bytes - before - (int64_t)allocated_bytes(sizeof(*full));
-	CHECK(held <= (int64_t)bound && (double)held >= least_share * (double)bound,
+	const int64_t held = held_bytes - before - static_cast<int64_t>(allocated_bytes(sizeof(*full)));
+	CHECK(held <= static_cast<int64_t>(bound) &&
+			static_cast<double>(held) >= least_share * static_cast<double>(bound),
 		std::format("{} holds {} bytes; its bound is {}", unit, held, bound));
 }
 
@@ -95,7 +97,7 @@ StorageDiff with_extra_shard()
 #ifndef __SANITIZE_ADDRESS__
 TEST(held_memory_an_allocation_is_counted_as_malloc_takes_it)
 {
-	for (const size_t size : { 1, 24, 25, 40, 41, 100, 1000 }) {
+	for (const size_t size : std::initializer_list<size_t>{ 1, 24, 25, 40, 41, 100, 1000 }) {
 		std::vector<void *> blocks(1000);
 		size_t least = SIZE_MAX;
 		for (void *&block : blocks) {
@@ -114,17 +116,17 @@ TEST(held_memory_of_the_peer_records)
 {
 	check_bound("PeerRecords", PeerRecords::max_memory_bytes(layout, config), 0.9, [] {
 		auto peer_records = std::make_unique<PeerRecords>(timing, config.link, layout.N);
-		const uint64_t start = s_to_ns(1);
-		peer_records->start_process(start, Incarnation{ 1, 1 });
+		const uint64_t start = common::s_to_ns(1);
+		peer_records->start_process(at(start), Incarnation{ 1, 1 });
 		for (int32_t node = 0; node < layout.N + config.max_requesters; node++) {
 			Datagram datagram;
 			datagram.sender = node;
-			datagram.stamp = Stamp{ Incarnation{ 1, 7 }, start };
-			datagram.echo = Stamp{ peer_records->incarnation, start };
+			datagram.stamp = Stamp{ Incarnation{ 1, 7 }, at(start) };
+			datagram.echo = Stamp{ peer_records->incarnation(), at(start) };
 			if (node < layout.N)
 				datagram.node_record.storage_diff = with_extra_shard();
-			peer_records->record_datagram(datagram, start);
-			peer_records->record_ask(node, start + 1);
+			peer_records->record_datagram(datagram, at(start));
+			peer_records->record_ask(node, at(start + 1));
 		}
 		return peer_records;
 	});
@@ -148,11 +150,11 @@ TEST(held_memory_of_the_roster)
 		for (int32_t node = 1; node < layout.N; node++) {
 			Datagram datagram;
 			datagram.sender = node;
-			datagram.stamp = Stamp{ Incarnation{ 1, 7 }, 1 };
+			datagram.stamp = Stamp{ Incarnation{ 1, 7 }, at(1) };
 			datagram.roster_entries = { RosterEntry{ node, Incarnation{ 1, 7 }, 1,
 				(layout.home_shard(node) + 1) % layout.S, with_extra_shard(),
 				{ 0, 1, 2, 3, 4, 5, 6, 7 } } };
-			roster->record_datagram(datagram, Incarnation{ 1, 1 }, 1);
+			roster->record_datagram(datagram, Incarnation{ 1, 1 }, at(1));
 		}
 		return roster;
 	});
@@ -189,7 +191,7 @@ TEST(held_memory_of_the_provider_slots)
 	constexpr uint64_t names = 200;
 	check_bound("ProviderSlots", ProviderSlots::max_memory_bytes(providers, names), 0.9, [&] {
 		auto slots = std::make_unique<ProviderSlots>(providers);
-		for (int32_t node = 0; node < (int32_t)names; node++)
+		for (int32_t node = 0; node < static_cast<int32_t>(names); node++)
 			slots->add_asked_count(node, 1);
 		return slots;
 	});
@@ -203,11 +205,11 @@ TEST(held_memory_of_the_kept_asks)
 	check_bound("KeptAskTable", KeptAskTable::max_memory_bytes(asks), 0.95, [&] {
 		auto table = std::make_unique<KeptAskTable>(
 			fixture.env, fixture.verify, fixture.local_values, LocalPlace::run, asks);
-		for (int32_t step = 0; step < (int32_t)asks; step++)
+		for (int32_t step = 0; step < static_cast<int32_t>(asks); step++)
 			for (uint32_t range = 0; range < PieceAssembly::max_missing_ranges; range++)
 				table->add(Ask{ stage_output_name(fixture.request, 0, step), 2 * range * piece_bytes,
 						   piece_bytes },
-					1, 100);
+					1, at(100));
 		return table;
 	});
 }
@@ -225,20 +227,20 @@ TEST(held_memory_of_what_the_uplink_sent)
 	int64_t most = 0;
 	int32_t step = 0;
 	uint64_t scanned_at = 0;
-	for (uint64_t now = 0; now < 2 * timing.failure_timeout; now += timing.max_wakeup_delay) {
+	for (uint64_t now = 0; ns(now) < 2 * timing.failure_timeout; now += timing.max_wakeup_delay.ns()) {
 		// until the link has been given as much as it takes ahead, and a piece waits
 		do {
 			const Ask ask{ stage_output_name(RequestId{ 99, 1 }, 0, step++), 0, piece_bytes };
-			uplink.enqueue_pieces(1, ask, bytes, now, link);
-			uplink.send_ready_pieces(now, [](int32_t) { return false; },
-				[&](int32_t, Piece &&piece) { uplink.occupy_link(piece.bytes.size(), now); });
-		} while (uplink.next_wakeup_at() == 0);
+			uplink.enqueue_pieces(1, ask, bytes, at(now), link);
+			uplink.send_ready_pieces(at(now), [](int32_t) { return false; },
+				[&](int32_t, Piece &&piece) { uplink.occupy_link(piece.bytes.size(), at(now)); });
+		} while (!uplink.next_wakeup_at());
 		most = std::max(most, held_bytes - before);
-		if (now - scanned_at >= timing.refresh_interval + timing.tick_interval) {
+		if (ns(now - scanned_at) >= timing.refresh_interval + timing.tick_interval) {
 			scanned_at = now;
-			uplink.expire_records(now);
+			uplink.expire_records(at(now));
 		}
 	}
-	CHECK(most <= (int64_t)bound && (double)most >= 0.9 * (double)bound,
+	CHECK(most <= static_cast<int64_t>(bound) && static_cast<double>(most) >= 0.9 * static_cast<double>(bound),
 		std::format("the uplink holds {} bytes; its bound is {}", most, bound));
 }

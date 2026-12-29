@@ -31,7 +31,7 @@ enum class LocalPlace : uint8_t {
 	run,   // the values of the lane's run: held in memory, produced on demand, or table rows read by its tokens
 };
 constexpr std::array all_local_places{ LocalPlace::stored_objects, LocalPlace::logs, LocalPlace::run };
-constexpr size_t local_place_count = all_local_places.size();
+template <class T> using ByLocalPlace = common::EnumArray<LocalPlace, T, all_local_places.size()>;
 
 // Whether the local place takes a piece of this value or an answer about it, if it asked for it. stored_objects: a
 // range (is_range), or a partial sum of the handoff, which it pulls with a snapshot. logs: a request or a token that
@@ -78,18 +78,17 @@ public:
 
 	// Node `asker` asks for a value that is not in memory. A stored value is queued to be read. A value the run
 	// produces on demand becomes a job, and so do table rows that lack a token (OnDemandValues::record_ask).
-	void record_ask(LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
+	void record_ask(LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, Time now);
 	// Pieces of the value were provided to node `asker`. What was read from storage is held a while longer, and a
 	// value produced on demand counts as asked for again.
-	void record_provided(
-		LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
+	void record_provided(LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, Time now);
 	// Queues the table rows asked for whose last token has come, drops what was read and is not needed any more,
 	// then starts the queued reads: of the logs' values and the table rows first, then of the ranges.
-	void start_reads(uint64_t now);
+	void start_reads(Time now);
 	// The storage finished a read. ok is false: it could not read the value.
-	void finish_range_read(const ValueName &range, bool ok, std::vector<char> &&data, uint64_t now);
-	void finish_log_read(const ValueName &name, bool ok, std::vector<char> &&data, uint64_t now);
-	void finish_rows_read(const ValueName &rows, std::vector<char> &&data, uint64_t now);
+	void finish_range_read(const ValueName &range, bool ok, std::vector<char> &&data, Time now);
+	void finish_log_read(const ValueName &name, bool ok, std::vector<char> &&data, Time now);
+	void finish_rows_read(const ValueName &rows, std::vector<char> &&data, Time now);
 
 	// What is held in memory for others.
 	uint64_t memory_bytes() const { return range_reads_.memory_bytes() + log_reads_.memory_bytes(); }

@@ -22,6 +22,9 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
+#include "common/time.h"
 #include "protocol/node/node.h"
 #include "protocol/optimize/snapshots.h"
 #include "simulator/oracle/oracle.h"
@@ -39,16 +42,16 @@ namespace simulator {
 // ---- before it runs
 
 // If the plan does not fit, build gives the reason.
-static void print_plan(const SimulateOptions &options)
+static void print_plan(const RunFacts &facts)
 {
-	const planning::Budget plan = plan_of(options, layout_of(options), run_settings(options));
+	const planning::Budget plan = plan_of(facts);
 	if (!plan.fits())
 		return;
 	for (const planning::KindBudget &kind : plan.kinds)
 		std::println(
 			"plan: {}fits a node of {:.2f} MiB, its heaviest stage {} at {:.2f} MiB (planning/budget.h)",
-			kind.who(), kind.memory / 1048576.0, plan.heaviest().stage_index,
-			plan.heaviest().peak() / 1048576.0);
+			kind.who(), common::ratio(kind.memory, 1 << 20), plan.heaviest().stage_index,
+			common::ratio(plan.heaviest().peak(), 1 << 20));
 }
 
 using EventsFile = std::unique_ptr<std::FILE, int (*)(std::FILE *)>;
@@ -102,14 +105,16 @@ static void write_first_events(
 			.put("faults", faults));
 	// A requester's requests are told apart by their order: none has its number before it is asked.
 	std::map<int, int> asked_count;
-	for (size_t index = 0; index < cluster.requests.size(); index++) {
+	for (int index = 0; index < cluster.requests.size(); index++) {
 		const SimulatedCluster::SimulatedRequester &requester =
-			cluster.requesters[(size_t)cluster.requests[index].requester_index];
+			cluster.requesters[cluster.requests[index].requester_index];
 		cluster.env.record.write_event("run",
 			common::Line("expected")
 				.put("requester", requester.endpoint)
 				.put("ask", ++asked_count[requester.endpoint])
-				.put("tokens", cluster.env.references.at((uint32_t)index + 1).tokens));
+				.put("tokens",
+					cluster.env.references.at(SimulatedCluster::number_of_request_at(index))
+						.tokens.entries()));
 	}
 	cluster.env.record.write_event("run",
 		common::Line("bound")
@@ -123,18 +128,15 @@ static void write_first_events(
 
 // If a setting that was not given by hand breaks a premise of the run's conditions (planning/numbers.h), this throws,
 // as a real node refuses such a plan. One given by hand is used all the same, and is returned.
-static std::vector<UnsuitableSetting> unsuitable_settings_or_throw(
-	const SimulatedCluster &cluster, const SimulateOptions &options, bool prints)
+static std::vector<UnsuitableSetting> unsuitable_settings_or_throw(const RunFacts &facts, bool prints)
 {
-	const Settings &settings = cluster.env.settings;
-	const planning::Chosen chosen = planning::chosen_in(settings);
-	const planning::Numbers numbers =
-		planning::numbers(conditions_of(options, cluster.env.layout, settings), chosen);
-	if (prints && options.account)
+	const planning::Chosen chosen = planning::chosen_in(facts.settings);
+	const planning::Numbers numbers = planning::numbers(facts.conditions, chosen);
+	if (prints && facts.options.account)
 		numbers.print(stdout, chosen);
 	std::vector<UnsuitableSetting> unsuitable;
 	for (const planning::Numbers::Out &failed : numbers.broken_premises) {
-		if (!options.given.contains("set " + failed.setting))
+		if (!facts.options.given.contains("set " + failed.setting))
 			throw std::invalid_argument(std::format(
 				"the settings do not suit the run's conditions: {} (--set {}=... to run so all the same)",
 				failed.why, failed.setting));
@@ -174,9 +176,11 @@ struct Samples {
 }  // namespace
 
 // It moves later when a fault aimed at a moment falls due (latest_end_at).
-static uint64_t time_limit(const SimulatedCluster &cluster, const SimulateOptions &options)
+static Time time_limit(const SimulatedCluster &cluster, const RunFacts &facts)
 {
-	return options.time_limit_s > 0 ? s_to_ns(options.time_limit_s) : latest_end_at(options, cluster);
+	const SimulateOptions &options = facts.options;
+	return options.time_limit_s > 0 ? Time::from_ns(common::s_to_ns(options.time_limit_s))
+					: latest_end_at(facts, cluster);
 }
 
 static bool are_all_requests_over(const SimulatedCluster &cluster, const Oracle &oracle)
@@ -186,12 +190,12 @@ static bool are_all_requests_over(const SimulatedCluster &cluster, const Oracle 
 }
 
 // Until every request is over, or until the time limit. Returns whether they are all over.
-static bool run_to_its_end(
-	SimulatedCluster &cluster, const SimulateOptions &options, const Oracle &oracle, Samples &samples)
+static bool run_to_its_end(SimulatedCluster &cluster, const RunFacts &facts, const Oracle &oracle, Samples &samples)
 {
-	const uint64_t tick = ms_to_ns(cluster.env.settings.tick_ms);
-	const uint64_t counts_period = s_to_ns(10);  // as a real node's process
-	uint64_t next_look_at = 0, next_counts_at = cluster.env.queue.now + counts_period;
+	const SimulateOptions &options = facts.options;
+	const Duration tick = Duration::from_ns(common::ms_to_ns(cluster.env.settings.tick_ms));
+	const Duration counts_period = Duration::from_ns(common::s_to_ns(10));  // as a real node's process
+	Time next_look_at, next_counts_at = cluster.env.queue.now + counts_period;
 	// At most once a tick.
 	const auto is_to_stop = [&] {
 		if (cluster.env.queue.now < next_look_at)
@@ -210,8 +214,8 @@ static bool run_to_its_end(
 		return are_all_requests_over(cluster, oracle);
 	};
 	do
-		cluster.run_until(time_limit(cluster, options), is_to_stop);
-	while (!are_all_requests_over(cluster, oracle) && cluster.env.queue.now < time_limit(cluster, options));
+		cluster.run_until(time_limit(cluster, facts), is_to_stop);
+	while (!are_all_requests_over(cluster, oracle) && cluster.env.queue.now < time_limit(cluster, facts));
 	return are_all_requests_over(cluster, oracle);
 }
 
@@ -294,12 +298,12 @@ static std::vector<std::string> run_on_and_find_unreleased(SimulatedCluster &clu
 {
 	cluster.env.record.verbose = false;
 	cluster.env.record.events_file = nullptr;
-	const uint64_t timeout = ms_to_ns(cluster.env.settings.failure_timeout_ms);
-	const uint64_t refresh_interval = ms_to_ns(cluster.env.settings.refresh_interval_ms);
+	const Duration timeout = Duration::from_ns(common::ms_to_ns(cluster.env.settings.failure_timeout_ms));
+	const Duration refresh_interval = Duration::from_ns(common::ms_to_ns(cluster.env.settings.refresh_interval_ms));
 	constexpr int grace_timeouts = 2;
 	constexpr int grace_refreshes = 4;
-	const uint64_t grace = grace_timeouts * timeout + grace_refreshes * refresh_interval;
-	const uint64_t end = cluster.env.queue.now;
+	const Duration grace = grace_timeouts * timeout + grace_refreshes * refresh_interval;
+	const Time end = cluster.env.queue.now;
 	const auto until = [&] {
 		return std::max(end + grace, cluster.last_fault_at + 2 * (timeout + refresh_interval) + grace);
 	};
@@ -315,7 +319,7 @@ static void fill_counts(RunResult &result, const SimulatedCluster &cluster, cons
 	const Node::Counts counts = cluster.counts();
 	result.hash = cluster.env.record.hash;
 	result.delivered_count = cluster.delivered_count;
-	result.delivered_bytes = (double)cluster.delivered_bytes;
+	result.delivered_bytes = static_cast<double>(cluster.delivered_bytes);
 	result.move_count = counts.moves;
 	result.put_off_count = cluster.moments.count_of(Decision::put_off);
 	result.replayed_step_count = oracle.replayed_step_count;
@@ -329,27 +333,29 @@ static void fill_counts(RunResult &result, const SimulatedCluster &cluster, cons
 
 static void fill_times(RunResult &result, const SimulatedCluster &cluster, const Oracle &oracle)
 {
-	result.end_s = cluster.env.queue.now / 1e9;
+	result.end_s = common::ns_to_s(cluster.env.queue.now.ns());
 	for (const auto &[request, at] : oracle.last_token_produced_at)
-		result.last_request_completed_at_s = std::max(result.last_request_completed_at_s, at / 1e9);
+		result.last_request_completed_at_s =
+			std::max(result.last_request_completed_at_s, common::ns_to_s(at.ns()));
 	const uint32_t first_request = cluster.env.references.begin()->first;
 	if (const auto first = oracle.last_token_produced_at.find(first_request);
 		first != oracle.last_token_produced_at.end())
-		result.first_request_completed_at_s = first->second / 1e9;
+		result.first_request_completed_at_s = common::ns_to_s(first->second.ns());
 	for (const auto &[request, reference] : cluster.env.references) {
 		const Requester *requester = cluster.process_of_request(request);
 		if (!requester || !requester->has_started())
 			continue;
 		result.tokens[request] = requester->tokens().tokens;
-		const std::vector<uint64_t> &came_at = requester->tokens().arrived_at;
+		const IndexedVector<Time> &came_at = requester->tokens().arrived_at;
 		if (came_at.empty())
 			continue;
-		result.max_first_token_s =
-			std::max(result.max_first_token_s, (came_at.front() - requester->started_at()) / 1e9);
-		result.max_last_token_s =
-			std::max(result.max_last_token_s, (came_at.back() - requester->started_at()) / 1e9);
-		for (size_t token = 1; token < came_at.size(); token++)
-			result.max_pause_s = std::max(result.max_pause_s, (came_at[token] - came_at[token - 1]) / 1e9);
+		result.max_first_token_s = std::max(
+			result.max_first_token_s, common::ns_to_s((came_at.front() - requester->started_at()).ns()));
+		result.max_last_token_s = std::max(
+			result.max_last_token_s, common::ns_to_s((came_at.back() - requester->started_at()).ns()));
+		for (int token = 1; token < came_at.size(); token++)
+			result.max_pause_s = std::max(
+				result.max_pause_s, common::ns_to_s((came_at[token] - came_at[token - 1]).ns()));
 	}
 }
 
@@ -370,7 +376,7 @@ namespace {
 
 // Taken when the requests are over and before the run goes on.
 struct RunEnd {
-	uint64_t at = 0;
+	Time at;
 	ResultLine line;
 	uint64_t kv_cache_rollback_count = 0;
 	size_t unexcused_rollback_count = 0;
@@ -385,7 +391,7 @@ static void write_part_events(RunRecord &record, const RecoveryPace &pace)
 	if (!record.has_reader())
 		return;
 	for (const MeasuredPart &part : pace.measured_parts())
-		record.write_event_at((uint64_t)(part.ended_at_s * 1e9), "run",
+		record.write_event_at(Time::from_ns(common::s_to_ns(part.ended_at_s)), "run",
 			common::Line("part")
 				.put("name", name_of(part.part))
 				.put("took_s", part.took_s)
@@ -427,10 +433,18 @@ static void print_reports(
 
 // ---- a run
 
-static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bool prints)
+namespace {
+
+enum class Output { none, printed };
+
+}  // namespace
+
+static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, Output output)
 {
+	const bool prints = output == Output::printed;
+	const RunFacts facts(options);
 	if (prints && options.model_data)
-		print_plan(options);
+		print_plan(facts);
 	// The cluster writes to it, so it must outlive the cluster. A run that prints nothing writes its events all the
 	// same.
 	const EventsFile events = open_events(options.events);
@@ -438,24 +452,25 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		record.events_file = events.get();
 		record.verbose = prints && options.verbose;
 	};
-	const std::unique_ptr<SimulatedCluster> built = build(options, seed);
+	const std::unique_ptr<SimulatedCluster> built = build(facts, seed);
 	SimulatedCluster &cluster = *built;
 	RunResult result;
-	const RecoveryBound bound = recovery_bound_of(options, cluster.env.layout, cluster.env.settings);
+	const RecoveryRates rates = rates_of(facts);
+	const RecoveryBound bound = recovery_bound_of(facts, rates);
 	write_events_from_now(cluster.env.record);
 	write_first_events(cluster, options, seed, bound);
 	Account account;
 	if (prints && options.account)
 		account.attach(cluster, options);
-	result.unsuitable_settings = unsuitable_settings_or_throw(cluster, options, prints);
+	result.unsuitable_settings = unsuitable_settings_or_throw(facts, prints);
 	if (options.protocol_cost >= 0 && device::thread_counters().can_count_instructions_and_cycles())
 		cluster.env.counters = &device::thread_counters();
-	Oracle oracle(cluster, bound, rates_of(options, cluster.env.layout, cluster.env.settings));
+	Oracle oracle(cluster, bound, rates);
 	cluster.watcher = &oracle;
 	report_bytes_ahead_of_weights(cluster, oracle.pace);
 
 	Samples samples;
-	result.is_done = run_to_its_end(cluster, options, oracle, samples);
+	result.is_done = run_to_its_end(cluster, facts, oracle, samples);
 	if (prints && options.verbose)
 		print_where_nodes_stand(cluster);
 	oracle.pace.on_run_end();
@@ -489,11 +504,14 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		report(oracle, result, run_end.line);
 	// Every fault that ends has ended.
 	result.is_feasible = cluster.is_feasible(cluster.present_nodes());
-	result.extra_node_count = (int)cluster.present_nodes().size() - cluster.env.layout.S;
+	result.extra_node_count = common::narrow<int>(cluster.present_nodes().size()) - cluster.env.layout.S;
 	return result;
 }
 
-RunResult run(const SimulateOptions &options, uint64_t seed) { return run_and_judge(options, seed, false); }
-RunResult run_and_print(const SimulateOptions &options, uint64_t seed) { return run_and_judge(options, seed, true); }
+RunResult run(const SimulateOptions &options, uint64_t seed) { return run_and_judge(options, seed, Output::none); }
+RunResult run_and_print(const SimulateOptions &options, uint64_t seed)
+{
+	return run_and_judge(options, seed, Output::printed);
+}
 
 }  // namespace simulator

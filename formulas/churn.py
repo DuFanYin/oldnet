@@ -28,7 +28,10 @@ nodes back before their shard is filled by another, too few nodes for a while.
 import math
 import statistics as st
 import sys
+from collections.abc import Callable
 from multiprocessing import Pool
+
+from formulas.churn_drawn import Draw
 
 from . import facts, link, replay, shard_lost, snapshot_cost, token_time
 from .churn_drawn import HOUR, TOKENS, drawn, installed_s
@@ -40,7 +43,7 @@ PULL_S = 8.0  # what the pulls add to a stop on average where nodes to spare are
 GO_S, READY_S = 0.055, 0.084
 
 
-def binom_least(n, p, m):
+def binom_least(n: int, p: float, m: int) -> float:
     """P(at least m of n), each with p"""
     if m <= 0:
         return 1.0
@@ -54,13 +57,27 @@ def binom_least(n, p, m):
     )
 
 
-def among(k, X, A, B, token_s):
+type Cell = tuple[int, int, float, float]  # k, nodes destroyed, hours up, hours off
+type Pace = tuple[float, float, float, float, float]
+type Way = tuple[Callable[[float], float], Callable[[float, float], float]]  # pace_of's redone_s and back_s
+
+
+def among(k: int, X: int, A: float, B: float, token_s: float) -> float:
     """a token with nodes that come and go, but for the request's stops"""
     M = facts.layout()[2] * k - X
     return token_s / (1 - min(0.9, (GO_S + READY_S) * M / (A + B)))
 
 
-def pace_of(k, X, A, B, token_s, n, redone_s, back_s):
+def pace_of(
+    k: int,
+    X: int,
+    A: float,
+    B: float,
+    token_s: float,
+    n: int,
+    redone_s: Callable[[float], float],
+    back_s: Callable[[float, float], float],
+) -> Pace:
     """Of S k nodes, X destroyed: u; the odds of enough nodes; shards vacated a second; a stop's length at the
     request's first step; the pace over n tokens, of one with nobody gone. What is particular to a way of going on after
     a stop: redone_s(p), what is made again p steps on once a vacated shard's weights are in; back_s(p, t), how long
@@ -69,12 +86,15 @@ def pace_of(k, X, A, B, token_s, n, redone_s, back_s):
     N, M, u = S * k, S * k - X, B / (A + B)
     enough = binom_least(M, 1 - u, S)
     left = [math.comb(k, j) * math.comb(N - k, M - j) / math.comb(N, M) for j in range(k + 1)]
-    # of a shard of j nodes, each there v of the time: how many of its last ones go, in A
-    last = lambda j, v: j * v * (1 - v) ** (j - 1)
+
+    def last(j: int, v: float) -> float:
+        """of a shard of j nodes, each there v of the time: how many of its last ones go, in A"""
+        return j * v * (1 - v) ** (j - 1)
+
     emptied = S * (left[0] + sum(left[j] * last(j, 1 - u) for j in range(1, k + 1))) / A
     spare = max(0.0, M * (1 - u) - 1 - S)
     to_spare = [0.0, 0.0] + [left[j] * (j * (1 - u) - 1 + u**j) for j in range(2, k + 1)]
-    again = sum(w * last(j - 1, 1 - u) / (1 + last(j - 1, 1 - u)) for j, w in enumerate(to_spare) if w)
+    again: float = sum(w * last(j - 1, 1 - u) / (1 + last(j - 1, 1 - u)) for j, w in enumerate(to_spare) if w)
     again /= sum(to_spare) or 1
     rate = emptied
     for _ in range(50):  # (those away from home, and who is there with them, are spared at no loss to a home)
@@ -92,7 +112,7 @@ def pace_of(k, X, A, B, token_s, n, redone_s, back_s):
     return u, enough, rate, D0, enough * token_s / t / slow
 
 
-def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
+def closed(k: int, X: int, A: float, B: float, token_s: float, n: int = TOKENS, snapshot: int = 0) -> Pace:
     """pace_of the protocol, the log replayed a step at a time. snapshot: with a snapshot of the KV cache every so many
     steps. Whoever comes on a shard installs the latest that has come to its storage: it replays half as many steps on
     average, and those that the copies' way takes, however long the request. A token is slower by the upkeep
@@ -102,10 +122,10 @@ def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
     from_snapshot_s = installed_s() + (0.5 + way) * snapshot * t_r
     replayed_s = lambda p: from_snapshot_s if snapshot and p > snapshot else p * t_r
     back_s = lambda p, t: (R + replayed_s(p)) / (1 - t_r / t)
-    *rest, pace = pace_of(k, X, A, B, token_s, n, replayed_s, back_s)
+    u, enough, rate, D0, pace = pace_of(k, X, A, B, token_s, n, replayed_s, back_s)
     if snapshot:
         pace /= 1 + snapshot_cost.slower_over(facts.SHARDS_PER_NODE, snapshot, n)
-    return *rest, pace
+    return u, enough, rate, D0, pace
 
 
 # (k, destroyed, up, off): the write-up's cells
@@ -142,7 +162,7 @@ VOLUNTEERS = [
 ]
 
 
-def cell(a):
+def cell(a: tuple[str, Cell, float, int]) -> tuple[str, Cell, Draw | None]:
     """One draw of a cell of the tables, as a process of the pool takes it: (what, the cell, drawn()'s); None in place
     of the draw where too few nodes are there"""
     what, (k, X, up, off), token, seed = a
@@ -153,18 +173,18 @@ def cell(a):
     return what, (k, X, up, off), drawn(k, X, A, B, token, among(k, X, A, B, token), seed)
 
 
-def tables(draws=16, jobs=8):
+def tables(draws: int = 16, jobs: int = 8) -> None:
     """Prints each cell of the write-up's tables: the medians of so many draws"""
     t, core = token_time.MEASURED_DEFAULT_S, token_time.MEASURED_CORE_S
     work = [("default", c, t) for c in WHOLE + HALF + MOST + VOLUNTEERS] + [("core", c, core) for c in CORE]
-    got = {}
+    got: dict[tuple[str, Cell], list[Draw | None]] = {}
     with Pool(jobs) as pool:
         for what, c, r in pool.imap_unordered(cell, [(w, c, t, 100 + i) for w, c, t in work for i in range(draws)]):
             got.setdefault((what, c), []).append(r)
     for what, c, token in work:
-        (k, X, up, off), rs = c, got[what, c]
+        (k, X, up, off), rs = c, [r for r in got[what, c] if r]
         key = f"drawn_{what}_{facts.layout()[2] * k - X}{'_left' if X else ''}_up{up:.3g}h_off{off * 60:.0f}m"
-        if None in rs:
+        if not rs:
             facts.say(key, "too_few")
             continue
         pace = st.median(r[0] for r in rs)
@@ -179,7 +199,7 @@ def tables(draws=16, jobs=8):
         )
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     t = token_time.MEASURED_DEFAULT_S
     facts.print_heading(f"{S} shards, each node storing {facts.SHARDS_PER_NODE}; a token {t} s (measured)")

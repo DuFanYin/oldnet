@@ -24,7 +24,7 @@ TEST(formats_request_decodes_to_what_was_encoded)
 	longer.resize(bytes.size() + 4);
 	CHECK(!decode_request(longer));
 	std::vector<char> negative = bytes;
-	negative[19] = (char)0x80;
+	negative[19] = static_cast<char>(0x80);
 	CHECK(!decode_request(negative));
 }
 
@@ -33,7 +33,7 @@ TEST(formats_token_decodes_to_what_was_encoded)
 	CHECK(encode_token(151643).size() == 4);
 	for (int32_t token : { 151643, no_token })
 		CHECK(decode_token(encode_token(token)) == token);
-	for (size_t size : { 0, 3, 5 })
+	for (size_t size : std::initializer_list<size_t>{ 0, 3, 5 })
 		CHECK(!decode_token(std::vector<char>(size)));
 }
 
@@ -59,6 +59,6 @@ TEST(formats_stage_output_decodes_to_what_was_encoded)
 	CHECK(!decode_stage_output({}) && !decode_stage_output(std::vector<char>(3)));
 	CHECK(!decode_stage_output(std::vector<char>(bytes.begin(), bytes.begin() + 15)));
 	std::vector<char> negative = bytes;
-	negative[3] = (char)0x80;
+	negative[3] = static_cast<char>(0x80);
 	CHECK(!decode_stage_output(negative));
 }

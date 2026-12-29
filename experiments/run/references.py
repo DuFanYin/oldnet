@@ -1,5 +1,6 @@
 """What a run is held to: the prompts' tokens, and the tokens the same split gives in one process (model-check
 --gen)."""
+
 import hashlib
 import os
 import shutil
@@ -21,7 +22,7 @@ def prompt_tokens(said: str, model: Path) -> list[int]:
     if said.startswith("long"):
         name, _, m = said.partition(":")
         tokens = prompt_of(ref_dir_long(model, int(name[4:] or 0)))
-        return tokens[:int(m)] if m else tokens
+        return tokens[: int(m)] if m else tokens
     return [int(x) for x in Path(said).read_text().split()]
 
 
@@ -37,9 +38,14 @@ def references(o: Options, prompts: list[list[int]], splits: str) -> list[list[i
     one's)"""
     runs_dir(RUN_REF)
     binary = hashlib.sha1((o.bin / "model-check").read_bytes()).hexdigest()[:10]
-    paths = [RUN_REF / (f"{model_tag(o.model)}-P{o.P}-C{o.chunk_len}-n{o.n_gen}-t{o.threads}-"
-                        f"{hashlib.sha1(' '.join(map(str, p)).encode()).hexdigest()[:12]}-s{splits}-m{binary}.txt")
-             for p in prompts]
+    paths = [
+        RUN_REF
+        / (
+            f"{model_tag(o.model)}-P{o.P}-C{o.chunk_len}-n{o.n_gen}-t{o.threads}-"
+            f"{hashlib.sha1(' '.join(map(str, p)).encode()).hexdigest()[:12]}-s{splits}-m{binary}.txt"
+        )
+        for p in prompts
+    ]
     missing = [(p, path) for p, path in zip(prompts, paths, strict=True) if not path.exists()]
     if missing:
         make_references(o, missing, splits)
@@ -51,8 +57,23 @@ def make_references(o: Options, missing: list[tuple[list[int], Path]], splits: s
     tmp = RUN_REF / f"tmp-{os.getpid()}"
     tmp.mkdir(exist_ok=True)
     try:
-        cmd = [o.bin / "model-check", "--gen", tmp / "gen", "--model", o.model, "--split", o.P, "--splits", splits,
-               "--chunk-len", o.chunk_len, "--n-gen", o.n_gen, "-t", o.threads * o.P]       # each rank a node's threads
+        cmd = [
+            o.bin / "model-check",
+            "--gen",
+            tmp / "gen",
+            "--model",
+            o.model,
+            "--split",
+            o.P,
+            "--splits",
+            splits,
+            "--chunk-len",
+            o.chunk_len,
+            "--n-gen",
+            o.n_gen,
+            "-t",
+            o.threads * o.P,
+        ]  # each rank a node's threads
         for i, (p, _) in enumerate(missing):
             (tmp / f"prompt{i}.txt").write_text(" ".join(map(str, p)) + "\n")
             cmd += ["--prompt", tmp / f"prompt{i}.txt"]

@@ -9,6 +9,7 @@
 #include "protocol/node/node.h"
 #include "tests/check.h"
 #include "tests/protocol/node/harness.h"
+#include "tests/protocol/times.h"
 
 using namespace node_tests;
 
@@ -36,8 +37,8 @@ struct Others {
 
 	void hear_from_all(std::map<int, std::vector<Answer>> answers)
 	{
-		for (int node : nodes)
-			if (answers.count(node) || fixture.now - last_heard_at[node] > ms_to_ns(500)) {
+		for (int32_t node : nodes)
+			if (answers.count(node) || fixture.now - last_heard_at[node] > common::ms_to_ns(500)) {
 				fixture.hear({ .node = node,
 						     .shard = shard,
 						     .is_loaded = is_loaded,
@@ -80,7 +81,7 @@ TEST(node_pulls_its_weights_and_then_its_tables_when_its_storage_is_empty)
 	CHECK(fixture.storage.stored_objects == (std::vector<ValueName>{ weights, tables }) &&
 		!storage_diff().missing_tables);
 	CHECK(fixture.storage.row_reads == std::vector<ValueName>{ rows } && fixture.compute.jobs.empty());
-	fixture.node.input(fixture.now, RowsRead(rows, true, Bytes(6, 'r')));
+	fixture.node.input(at(fixture.now), RowsRead(rows, true, Bytes(6, 'r')));
 	CHECK(fixture.compute.jobs.size() == 1 && fixture.compute.jobs[0].table_rows == Bytes(6, 'r') &&
 		fixture.compute.epoch == 1);
 	// The log needs no rows: it includes the step without them.
@@ -103,7 +104,7 @@ TEST(node_asks_for_no_table_rows_once_it_holds_the_tables)
 	CHECK(fixture.compute.jobs.size() == 1 && fixture.storage.row_reads.empty());
 	const auto is_asking_for_next_rows = [&] {
 		fixture.network.sent.clear();
-		fixture.now += ms_to_ns(200);
+		fixture.now += common::ms_to_ns(200);
 		fixture.hear_last_node();
 		return fixture.network.asked_any(table_rows_name(request_a, 0, 1));
 	};
@@ -127,9 +128,9 @@ TEST(node_pulls_everything_its_storage_is_to_hold)
 	layout.assigned_nodes_by_shard[1].push_back(4);
 	layout.table_stages = { 0, 1 };
 	OneNode fixture({ .layout = layout, .id = 4, .is_storage_empty = true });
-	const auto hear = [&](int node) {
+	const auto hear = [&](int32_t node) {
 		Datagram datagram =
-			fixture.make_datagram({ .node = node, .shard = node % layout.S, .echo = Stamp{} }, 0);
+			fixture.make_datagram({ .node = node, .shard = layout.home_shard(node), .echo = Stamp{} }, 0);
 		if (const auto last = fixture.network.last_stamps.find(node); last != fixture.network.last_stamps.end())
 			datagram.echo = last->second;
 		// Its roster is the same as the node's, so no entry is sent back.
@@ -138,14 +139,14 @@ TEST(node_pulls_everything_its_storage_is_to_hold)
 	};
 	const auto tick = [&] {  // ... then every node answers
 		fixture.tick();
-		for (int node = 0; node < 4; node++)
+		for (int32_t node = 0; node < 4; node++)
 			if (fixture.network.last_stamps.count(node))
 				hear(node);
 	};
-	const auto receive_range = [&](const ValueName &range, int sender) {
+	const auto receive_range = [&](const ValueName &range, int32_t sender) {
 		hear(sender);
 		fixture.receive_piece(sender, make_piece(range, Bytes(1, 'w'), 0));
-		fixture.node.input(fixture.now, fixture.storage.written(range));
+		fixture.node.input(at(fixture.now), fixture.storage.written(range));
 	};
 	const ValueName weights_0 = weights_name(0, 0), weights_1 = weights_name(1, 0);
 	const ValueName tables_0 = tables_name(0, 0), tables_1 = tables_name(1, 0);
@@ -161,10 +162,10 @@ TEST(node_pulls_everything_its_storage_is_to_hold)
 	CHECK(fixture.network.asked_any(tables_0) && !fixture.network.asked_any(tables_1));
 	CHECK(fixture.storage.stored_objects == (std::vector<ValueName>{ weights_0, weights_1 }));
 	receive_range(tables_0, 0);
-	const auto holds_tables = [&](int stage) {
+	const auto holds_tables = [&](int32_t stage) {
 		return fixture.layout.holds_tables(4, fixture.node.node_record().storage_diff, stage);
 	};
-	for (int shard = 0; shard < fixture.layout.S; shard++)
+	for (int32_t shard = 0; shard < fixture.layout.S; shard++)
 		CHECK(fixture.layout.stores_weights(4, fixture.node.node_record().storage_diff, shard) ==
 			(shard == 0 || shard == 1));
 	CHECK(holds_tables(0) && !holds_tables(1));
@@ -191,12 +192,12 @@ TEST(node_pulls_a_shard_from_all_its_holders_at_once)
 		.shard_bytes = 12 * GroupConfig{}.range_bytes,
 	});
 	fixture.hear_last_node();
-	for (int node : { 2, 4, 6, 8 })
+	for (int32_t node : { 2, 4, 6, 8 })
 		CHECK(fixture.network.asked_about_itself(node), std::format("{}", node));
-	for (int node : { 4, 6, 8 })
+	for (int32_t node : { 4, 6, 8 })
 		fixture.hear_presence(node, 0);
 	fixture.sent_after(fixture.retry_interval());
-	std::set<int> nodes;
+	std::set<int32_t> nodes;
 	std::set<int32_t> all;
 	size_t asks = 0;
 	for (const auto &[node, ranges] : ranges_asked(fixture)) {
@@ -205,7 +206,7 @@ TEST(node_pulls_a_shard_from_all_its_holders_at_once)
 		all.insert(ranges.begin(), ranges.end());
 		asks += ranges.size();
 	}
-	CHECK(nodes == (std::set<int>{ 4, 6, 8 }));
+	CHECK(nodes == (std::set<int32_t>{ 4, 6, 8 }));
 	CHECK(all == (std::set<int32_t>{ 0, 1, 2, 3, 4, 5 }) && asks == 6, std::format("{} asks", asks));
 }
 
@@ -221,7 +222,7 @@ TEST(node_pulls_from_no_more_providers_at_once_than_its_downlink_takes)
 		.shard_bytes = 24 * GroupConfig{}.range_bytes,
 	});
 	fixture.hear_last_node();
-	for (int node : { 2, 4, 6, 8, 10, 12, 14 })
+	for (int32_t node : { 2, 4, 6, 8, 10, 12, 14 })
 		fixture.hear_presence(node, 0);
 	const auto next_asked = [&] {  // by node: the ranges it is asked for next
 		fixture.sent_after(fixture.retry_interval());
@@ -259,11 +260,11 @@ TEST(node_counts_a_provider_slot_as_taken_until_it_expires)
 		std::format("{} slots taken", fixture.slots_taken()));
 	// (It is asked again while it counts as responsive. The time runs from the last ask.)
 	const uint64_t slot_lifetime =
-		fixture.node.env.timing.provider_slot_expires_after(fixture.node.env.config.link);
+		fixture.node.env.timing.provider_slot_expires_after(fixture.node.env.config.link).ns();
 	uint64_t asked_at = fixture.now;
 	int ticks = 0;
-	for (; fixture.now + fixture.node.tick_interval() < asked_at + slot_lifetime && ticks < 1000; ticks++) {
-		fixture.sent_after(fixture.node.tick_interval());
+	for (; at(fixture.now) + fixture.node.tick_interval() < at(asked_at + slot_lifetime) && ticks < 1000; ticks++) {
+		fixture.sent_after(fixture.node.tick_interval().ns());
 		if (fixture.network.asked(2, range))
 			asked_at = fixture.now;
 		CHECK(fixture.slots_taken() == 1);
@@ -286,17 +287,17 @@ TEST(node_asks_other_providers_when_those_with_slots_send_nothing)
 	});
 	fixture.hear_last_node();
 	Others others{ .fixture = fixture, .nodes = { 2, 4, 6, 8, 10, 12, 14 }, .shard = 0 };
-	for (int node : others.nodes)
+	for (int32_t node : others.nodes)
 		fixture.hear({ .node = node, .shard = 0 }, 1000);
 	const uint64_t began_at = fixture.now,
 		       slot_lifetime =
-			       fixture.node.env.timing.provider_slot_expires_after(fixture.node.env.config.link);
+			       fixture.node.env.timing.provider_slot_expires_after(fixture.node.env.config.link).ns();
 	const int max_providers = Link{}.max_providers();
 	std::map<int, uint64_t> first, last;  // by node: when it was first asked, and last
 	int max_at_once = 0;
-	while (fixture.now < began_at + ms_to_ns(6000)) {
+	while (fixture.now < began_at + common::ms_to_ns(6000)) {
 		std::map<int, std::vector<Answer>> answers;
-		for (const Sent &datagram : fixture.sent_after(fixture.node.tick_interval()))
+		for (const Sent &datagram : fixture.sent_after(fixture.node.tick_interval().ns()))
 			for (const Ask &ask : datagram.asks)
 				if (ask.name.kind == ValueKind::weights) {
 					// Only for what is held: no node keeps such an ask.
@@ -315,7 +316,7 @@ TEST(node_asks_other_providers_when_those_with_slots_send_nothing)
 	uint64_t latest = 0;
 	for (const auto &[node, asked_at] : first)
 		latest = std::max(latest, asked_at);
-	CHECK(first.size() == others.nodes.size() && latest < ms_to_ns(3000) && max_at_once == max_providers,
+	CHECK(first.size() == others.nodes.size() && latest < common::ms_to_ns(3000) && max_at_once == max_providers,
 		std::format("{} asked, the last first after {} ms; {} at once", first.size(), latest / 1000000,
 			max_at_once));
 }
@@ -351,14 +352,14 @@ TEST(node_searches_for_a_range_at_one_node_at_a_time)
 	});
 	fixture.hear_last_node();
 	Others others{ .fixture = fixture, .nodes = { 2, 4, 6, 8, 10, 12, 14 }, .shard = 0, .is_loaded = false };
-	for (int node : others.nodes)  // on its shard, with none of its weights
+	for (int32_t node : others.nodes)  // on its shard, with none of its weights
 		fixture.hear({ .node = node, .shard = 0, .is_loaded = false }, 1000);
-	std::set<int> asked;
+	std::set<int32_t> asked;
 	int asks = 0;
-	for (const uint64_t until = fixture.now + ms_to_ns(3000); fixture.now < until;) {
-		std::map<ValueName, std::set<int>> asked_of;
+	for (const uint64_t until = fixture.now + common::ms_to_ns(3000); fixture.now < until;) {
+		std::map<ValueName, std::set<int32_t>> asked_of;
 		std::map<int, std::vector<Answer>> answers;
-		for (const Sent &datagram : fixture.sent_after(fixture.node.tick_interval()))
+		for (const Sent &datagram : fixture.sent_after(fixture.node.tick_interval().ns()))
 			for (const Ask &ask : datagram.asks)
 				if (ask.name.kind == ValueKind::weights) {
 					asked_of[ask.name].insert(datagram.to);
@@ -381,7 +382,7 @@ TEST(node_searches_for_a_range_at_one_node_at_a_time)
 TEST(node_begins_no_range_of_an_extra_copy_while_other_background_values_are_missing)
 {
 	const Layout layout = make_block_layout(2, 2, 9, 2);
-	const std::set<int> &assigned = layout.assigned_shards_by_node[2];
+	const std::set<int32_t> &assigned = layout.assigned_shards_by_node[2];
 	// the shard it is not on
 	const int32_t other = *assigned.begin() == 2 ? *assigned.rbegin() : *assigned.begin();
 	OneNode fixture({ .layout = layout, .id = 2, .shard_bytes = 8 * GroupConfig{}.range_bytes });
@@ -400,7 +401,7 @@ TEST(node_begins_no_range_of_an_extra_copy_while_other_background_values_are_mis
 				} else if (ask.priority == Priority::background)
 					backfill_asked.insert(ask.name);
 		// The two nodes on that shard are there.
-		for (int node = 0; node < fixture.last_node; node++)
+		for (int32_t node = 0; node < fixture.last_node; node++)
 			if (layout.home_shard(node) == other)
 				fixture.hear_presence(node, other);
 		return ranges;
@@ -413,7 +414,7 @@ TEST(node_begins_no_range_of_an_extra_copy_while_other_background_values_are_mis
 	};
 	const auto receive_range = [&](int32_t range) {
 		fixture.receive_value(weights_name(other, range), Bytes(4, 'w'));
-		fixture.node.input(fixture.now, fixture.storage.written(weights_name(other, range)));
+		fixture.node.input(at(fixture.now), fixture.storage.written(weights_name(other, range)));
 	};
 	// Node 6 is on shard 2 too, and its storage holds the same. Its log goes through that step.
 	const auto hear_stage_peer = [&](int32_t step) {
@@ -453,7 +454,7 @@ TEST(node_backfills_its_log_before_it_pulls_an_extra_copy)
 			.shard_bytes = 2000 * 1024,
 		});
 		const RequestId request_a{ 73, 1 };
-		CHECK(fixture.layout.assigned_shards_by_node[3] == (std::set<int>{ 2, 3 }));
+		CHECK(fixture.layout.assigned_shards_by_node[3] == (std::set<int32_t>{ 2, 3 }));
 		CHECK(fixture.layout.stage(3) == 1 && fixture.layout.stage(4) == 1 && fixture.layout.stage(2) == 0);
 		Others holders{
 			.fixture = fixture, .nodes = { 2, 8, 14, 20, 26, 32, 38, 44, 50, 56, 62, 68 }, .shard = 2
@@ -466,24 +467,24 @@ TEST(node_backfills_its_log_before_it_pulls_an_extra_copy)
 				1000);
 		};
 		fixture.hear_last_node();
-		for (int node : holders.nodes)
+		for (int32_t node : holders.nodes)
 			fixture.hear({ .node = node, .shard = 2 }, 1000);
 
 		const uint64_t started_at = fixture.now;
 		uint64_t began_at = 0, log_asked_at = 0;  // when the request came, and when its log was first asked for
-		std::set<int> log_asked_of;               // the nodes its log was asked of
+		std::set<int32_t> log_asked_of;           // the nodes its log was asked of
 		// The ranges begun, and how many of them between those two times.
 		std::set<ValueName> ranges;
 		int begun_meanwhile = 0;
 		size_t written = 0;
-		while (fixture.now < started_at + ms_to_ns(4000)) {
-			if (!began_at && fixture.now > started_at + ms_to_ns(1000)) {
+		while (fixture.now < started_at + common::ms_to_ns(4000)) {
+			if (!began_at && fixture.now > started_at + common::ms_to_ns(1000)) {
 				fixture.begin_request(
 					Request{ .id = request_a, .n_gen = 12, .chunk_len = 40, .prompt = { 11 } });
 				hear_stage_peer();
 				began_at = fixture.now;
 			}
-			const std::vector<Sent> sent = fixture.sent_after(fixture.node.tick_interval());
+			const std::vector<Sent> sent = fixture.sent_after(fixture.node.tick_interval().ns());
 			std::map<int, std::vector<Answer>> answers;
 			for (const Sent &datagram : sent)
 				for (const Ask &ask : datagram.asks) {
@@ -511,7 +512,8 @@ TEST(node_backfills_its_log_before_it_pulls_an_extra_copy)
 					}
 				}
 			for (; written < fixture.storage.range_writes.size(); written++)
-				fixture.node.input(fixture.now, RangeWritten(fixture.storage.range_writes[written]));
+				fixture.node.input(
+					at(fixture.now), RangeWritten(fixture.storage.range_writes[written]));
 			holders.hear_from_all(answers);
 			if (began_at)
 				hear_stage_peer();
@@ -521,8 +523,8 @@ TEST(node_backfills_its_log_before_it_pulls_an_extra_copy)
 		// (New ranges stop only one round after the log's values are found waiting, so two ranges of each
 		// provider may begin meanwhile.)
 		const int max_ranges_at_once = Link{}.max_providers() * 2;
-		CHECK(waited < ms_to_ns(sends_ranges ? 600 : 1500) && begun_meanwhile <= 2 * max_ranges_at_once &&
-				log_asked_of == std::set<int>{ 4 },
+		CHECK(waited < common::ms_to_ns(sends_ranges ? 600 : 1500) &&
+				begun_meanwhile <= 2 * max_ranges_at_once && log_asked_of == std::set<int32_t>{ 4 },
 			std::format(
 				"{}: the log first asked {} ms after the request, of {} nodes; {} ranges begun meanwhile",
 				sends_ranges ? "given" : "not given", waited / 1000000, log_asked_of.size(),
@@ -553,10 +555,10 @@ TEST(node_pulls_the_first_copy_of_a_shard_before_extra_copies)
 					priorities.insert(ask.priority);
 		return priorities;
 	};
-	const auto entry = [](int node, int32_t shard, const StorageDiff &storage_diff) {
+	const auto entry = [](int32_t node, int32_t shard, const StorageDiff &storage_diff) {
 		return RosterEntry{
 			.node = node,
-			.incarnation = { 1, (uint32_t)node + 10 },
+			.incarnation = { 1, static_cast<uint32_t>(node) + 10 },
 			.version = 1,
 			.shard = shard,
 			.storage_diff = storage_diff,
@@ -570,7 +572,7 @@ TEST(node_pulls_the_first_copy_of_a_shard_before_extra_copies)
 	fixture.hear_last_node();
 	CHECK(pull_priorities() == std::set<Priority>{ Priority::extra_copy });
 	fixture.last_node_message.roster_entries.clear();
-	for (int node : { 0, 2, 6, 8 })
+	for (int32_t node : { 0, 2, 6, 8 })
 		fixture.last_node_message.roster_entries.push_back(entry(node, 0, without_weights));
 	fixture.hear_last_node();
 	CHECK(pull_priorities() == std::set<Priority>{ Priority::extra_copy });
@@ -612,11 +614,11 @@ private:
 		return layout;
 	}
 	// The sender speaks from its home shard, loaded, with these asks, and echoes what it was sent last.
-	void hear_node(int sender, const std::vector<Ask> &asks = {})
+	void hear_node(int32_t sender, const std::vector<Ask> &asks = {})
 	{
 		const auto sent_last = network.last_stamps.find(sender);
 		const Stamp echo = sent_last != network.last_stamps.end() ? sent_last->second : Stamp{};
-		hear({ .node = sender, .shard = sender % layout.S, .asks = asks, .echo = echo }, 0);
+		hear({ .node = sender, .shard = layout.home_shard(sender), .asks = asks, .echo = echo }, 0);
 	}
 	// Every other node speaks, and each tick answers what it was sent, until the records of nodes 0 and 5 are
 	// fresh.
@@ -631,8 +633,8 @@ private:
 			for (int other : others)
 				if (network.last_stamps.count(other))
 					hear_node(other);
-			if (node.membership().peer_records().find_fresh(0, now) &&
-				node.membership().peer_records().find_fresh(5, now))
+			if (node.membership().peer_records().find_fresh(0, at(now)) &&
+				node.membership().peer_records().find_fresh(5, at(now)))
 				return true;
 		}
 		return false;
@@ -651,7 +653,7 @@ TEST(node_sends_weights_first_to_the_nodes_on_that_shard)
 	fixture.hear_asks_from(5, { weights });
 	CHECK(fixture.ranges_read == std::vector<ValueName>{ weights });
 	fixture.network.sent.clear();
-	fixture.node.input(fixture.now, RangeRead(weights, true, Bytes(1, 'w')));
+	fixture.node.input(at(fixture.now), RangeRead(weights, true, Bytes(1, 'w')));
 	for (int k = 0; k < 10; k++)
 		fixture.tick();
 	CHECK(fixture.network.count_pieces(0, weights) > 0 && fixture.network.count_pieces(5, weights) > 0);
@@ -666,12 +668,12 @@ TEST(node_wipes_its_storage_and_restarts_when_a_read_fails)
 	const ValueName weights = weights_name(2, 0);
 	fixture.hear_asks_from(0, { weights });
 	CHECK(fixture.ranges_read == std::vector<ValueName>{ weights } && fixture.storage.restarts == 0);
-	fixture.node.input(fixture.now, RangeRead(weights, false, {}));
+	fixture.node.input(at(fixture.now), RangeRead(weights, false, {}));
 	CHECK(fixture.storage.restarts == 1);
 
 	OneNode reads_rows({ .id = 0 });
 	const ValueName rows_of_no_run = table_rows_name(RequestId{ 9, 1 }, 0, 0);  // it computes no request
-	reads_rows.node.input(reads_rows.now, RowsRead(rows_of_no_run, false, {}));
+	reads_rows.node.input(at(reads_rows.now), RowsRead(rows_of_no_run, false, {}));
 	CHECK(reads_rows.storage.restarts == 1);
 }
 
@@ -692,12 +694,12 @@ TEST(node_reads_for_extra_copies_leave_room_for_other_reads)
 		std::format("{} reads", fixture.ranges_read.size()));
 	fixture.hear_asks_from(0, { weights[0] });
 	CHECK(fixture.ranges_read.size() == 6);
-	fixture.node.input(fixture.now, RangeRead(weights[0], true, Bytes(GroupConfig{}.range_bytes, 'r')));
-	fixture.advance(ms_to_ns(2 * retry_interval_ms(fixture.settings)));
+	fixture.node.input(at(fixture.now), RangeRead(weights[0], true, Bytes(GroupConfig{}.range_bytes, 'r')));
+	fixture.advance(common::ms_to_ns(2 * retry_interval_ms(fixture.settings)));
 	CHECK(fixture.ranges_read.size() == 6);
 	fixture.hear_asks_from(5, weights);
-	fixture.advance(ms_to_ns(2 * retry_interval_ms(fixture.settings)));
-	fixture.advance(ms_to_ns(2 * fixture.settings.tick_ms));
+	fixture.advance(common::ms_to_ns(2 * retry_interval_ms(fixture.settings)));
+	fixture.advance(common::ms_to_ns(2 * fixture.settings.tick_ms));
 	CHECK(fixture.ranges_read.size() == 7 && fixture.ranges_read.back() == weights[3],
 		std::format("{} reads", fixture.ranges_read.size()));
 }

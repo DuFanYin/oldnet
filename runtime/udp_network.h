@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "protocol/base/layout.h"
 #include "protocol/io/network.h"
 #include "runtime/input_gate.h"
@@ -73,7 +74,7 @@ private:
 	Counts counts_;
 	std::function<void(int, std::vector<char> &&)> deliver_;
 	// By node, from the plan. Nothing: what the plan says is no IPv4 address.
-	std::vector<std::optional<sockaddr_in>> node_addresses_;
+	common::IndexedVector<std::optional<sockaddr_in>> node_addresses_;
 	std::map<uint64_t, int> node_by_address_;
 	std::map<int, sockaddr_in> requester_addresses_;  // where each requester was last heard from
 };

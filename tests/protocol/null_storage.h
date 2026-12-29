@@ -21,11 +21,11 @@ struct NullStorage : protocol::NodeStorage {
 	std::vector<protocol::StoredSnapshot> stored_snapshots() const override { return {}; }
 	void drop_object(const protocol::ValueName &) override {}
 	void drop_written_ranges(const protocol::ValueName &) override {}
-	void append_log(const protocol::LogId &, const protocol::ValueName &, std::shared_ptr<const std::vector<char>>,
+	void append_log(const protocol::LogId &, const protocol::ValueName &, protocol::SharedBytes,
 		protocol::StorageTier) override
 	{
 	}
-	void read_log(const protocol::LogId &, const protocol::ValueName &, bool) override {}
+	void read_log(const protocol::LogId &, const protocol::ValueName &, protocol::StorageTier) override {}
 	void drop_log(const protocol::LogId &) override {}
 	void write_mark(const protocol::RequestMark &) override {}
 	void wipe_and_restart() override {}

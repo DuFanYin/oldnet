@@ -80,14 +80,16 @@ TEST(model_data_reads_back_its_own_text_and_refuses_a_faulty_one)
 	CHECK_THROWS(model_data_of(twice(text, "layer 2")), std::invalid_argument);
 	CHECK_THROWS(model_data_of(text + "rows_embd x\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(text + "speeds 1\n"), std::invalid_argument);
+	CHECK_THROWS(model_data_of("layers 3000000000\n"), std::invalid_argument);  // more than an int counts
 	CHECK_THROWS(model_data_of(text + "layer 3 1 1 1 1 1 1 0 0 0\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(text + "graphs 0 0 0 1 0 1 1 1 1 1 1 1 1 1\n"), std::invalid_argument);
-	CHECK_THROWS(model_data_of(without(text, "head_rows") + "head_rows 1 2 3 4 5 6 0 7 8 9\n"), std::invalid_argument);
+	CHECK_THROWS(
+		model_data_of(without(text, "head_rows") + "head_rows 1 2 3 4 5 6 0 7 8 9\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(without(text, "n_ctx") + "n_ctx 64 1\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(without(text, "n_ctx") + "n_ctx -64\n"), std::invalid_argument);
 	// the message gives the text's name and the line
 	try {
-		model_data_of(text + "speeds 1\n", "qwen.txt");
+		(void)model_data_of(text + "speeds 1\n", "qwen.txt");
 		CHECK(false);
 	} catch (const std::invalid_argument &e) {
 		const std::string message = e.what();

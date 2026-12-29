@@ -1,5 +1,6 @@
 // Shared by the planning's tests: the made-up data of a model, and the speeds its times are reckoned from.
 #pragma once
+#include "common/numbers.h"
 #include "planning/model_data.h"
 #include "planning/speeds.h"
 
@@ -30,20 +31,21 @@ inline planning::ModelData make_made_up_data(int layer_count, unsigned seed)
 	data.ple_layers = { 1 };
 	data.embd_table = 100;
 	data.ple_table = 1000;
-	// kind 0: a chunk's graphs; kind 1: a decode step's. Each graph() is one graph: its bytes kept, and in the
-	// scratch.
+	// Each graph() is one graph: its bytes kept, and in the scratch.
 	planning::GraphTable table;
 	table.carry = 1;
-	for (int kind = 0; kind < 2; kind++) {
+	for (const planning::StepKind kind : { planning::prompt_chunk, planning::decode_step }) {
+		const bool is_decode = kind == planning::decode_step;
 		planning::StepGraphs step;
 		step.layer.resize(layer_count);
 		for (int layer = 0; layer < layer_count; layer++) {
-			step.layer[layer].open_first.graph(kind ? 2 : 5, kind ? 1 : 3);
-			step.layer[layer].open_inner.graph(kind ? 1 : 4, kind ? 1 : 2);
-			step.layer[layer].rest.graph(kind ? 3 : 6 + layer, kind ? 2 : 4 + layer);
+			step.layer[layer].open_first.graph(is_decode ? 2 : 5, is_decode ? 1 : 3);
+			step.layer[layer].open_inner.graph(is_decode ? 1 : 4, is_decode ? 1 : 2);
+			const uint64_t number = common::narrow<uint64_t>(layer);
+			step.layer[layer].rest.graph(is_decode ? 3 : 6 + number, is_decode ? 2 : 4 + number);
 		}
-		step.last[0].graph(kind ? 1 : 2, 1);
-		step.last[1].graph(kind ? 2 : 3, 1);
+		step.last[0].graph(is_decode ? 1 : 2, 1);
+		step.last[1].graph(is_decode ? 2 : 3, 1);
 		table.split[kind] = { { step } };
 	}
 	data.graphs = { table };

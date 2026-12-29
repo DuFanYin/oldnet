@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "simulator/oracle/oracle.h"
 #include "simulator/run/options.h"
 
@@ -29,7 +30,7 @@ struct RunResult {
 	size_t wrong_count = 0;  // Oracle::Verdict
 
 	// ---- the tokens, and when they came
-	std::map<uint32_t, std::vector<int32_t>> tokens;  // by request: those its requester has
+	std::map<uint32_t, common::IndexedVector<int32_t>> tokens;  // by request: those its requester has
 	// The largest over the requests: from its start to its first token, to its last, and between two tokens.
 	double max_first_token_s = 0;
 	double max_last_token_s = 0;
@@ -40,7 +41,7 @@ struct RunResult {
 
 	// ---- what the nodes did
 	uint64_t move_count = 0;
-	uint64_t put_off_count = 0;               // Decision::put_off
+	int put_off_count = 0;                    // Decision::put_off
 	uint64_t replayed_step_count = 0;         // Oracle
 	uint64_t installed_snapshot_count = 0;    // Oracle
 	uint64_t kv_cache_rollback_count = 0;     // Oracle

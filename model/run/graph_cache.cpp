@@ -25,7 +25,7 @@ bool GraphCache::begin(KvCache &kv_cache, const StepShape &shape, bool may_keep,
 	if (entry.is_stepping)
 		throw std::logic_error("Runner::run_step: a KV cache whose step is under way");
 	if (!(shape == entry.shape)) {
-		drop(entry, false);
+		drop(entry);
 		entry.shape = shape;
 	}
 	entry.previous_step_number = entry.last_step_number;
@@ -40,7 +40,7 @@ bool GraphCache::begin(KvCache &kv_cache, const StepShape &shape, bool may_keep,
 	if (keeps)
 		make_room(entry, need);
 	if (most_alone > cap || count_others_bytes(entry) + need > cap) {  // its graphs, if any, go
-		drop(entry, true);
+		evict(entry);
 		return false;
 	}
 	if (keeps)
@@ -110,11 +110,11 @@ void GraphCache::make_room(const KvCacheEntry &asker, size_t need)
 		}
 		if (!oldest)
 			return;
-		drop(*oldest, true);
+		evict(*oldest);
 	}
 }
 
-void GraphCache::drop(KvCacheEntry &entry, bool is_evicted)
+size_t GraphCache::drop(KvCacheEntry &entry)
 {
 	const uint64_t id = entry.kv_cache->id;
 	size_t dropped = 0;
@@ -125,9 +125,10 @@ void GraphCache::drop(KvCacheEntry &entry, bool is_evicted)
 	}
 	entry.bytes = entry.bytes_with_refused = 0;
 	stats.kept = graphs.size();
-	if (is_evicted)
-		stats.evicted += dropped;
+	return dropped;
 }
+
+void GraphCache::evict(KvCacheEntry &entry) { stats.evicted += drop(entry); }
 
 void GraphCache::on_destroyed(KvCache &kv_cache)
 {
@@ -136,7 +137,7 @@ void GraphCache::on_destroyed(KvCache &kv_cache)
 		return;
 	if (it->second.is_stepping)
 		throw std::logic_error("a KV cache goes away while its step is under way");
-	drop(it->second, false);
+	drop(it->second);
 	kv_caches.erase(it);
 	kv_cache.watch = nullptr;
 }

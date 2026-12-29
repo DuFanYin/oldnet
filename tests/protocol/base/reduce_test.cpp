@@ -73,9 +73,10 @@ TEST(reduce_slices_joined_are_the_sum)
 	const size_t own = 4, added = 40;
 	std::vector<Bytes> partial_sums;
 	for (int rank = 0; rank < 3; rank++) {
-		std::vector<float> values = { 100.0f + (float)rank };  // its own bytes
+		std::vector<float> values = { 100.0f + static_cast<float>(rank) };  // its own bytes
 		for (int i = 0; i < 10; i++)
-			values.push_back(i * 0.37f + rank * 1e7f - (rank == 2 ? 2e7f : 0));
+			values.push_back(static_cast<float>(i) * 0.37f + static_cast<float>(rank) * 1e7f -
+				(rank == 2 ? 2e7f : 0));
 		partial_sums.push_back(floats(values));
 	}
 	const Bytes whole = sum_partial_sums(partial_sums, added).value();
@@ -84,10 +85,10 @@ TEST(reduce_slices_joined_are_the_sum)
 		const ByteRange range = slice_range(added, slice, 3);
 		std::vector<Bytes> slices;
 		for (int rank = 0; rank < 3; rank++) {
-			const auto begin = partial_sums[(size_t)rank].begin();
-			const auto cut = begin + (long)(own + range.offset);
-			const Bytes own_bytes = rank == slice ? Bytes(begin, begin + (long)own) : Bytes{};
-			slices.push_back(concatenated({ own_bytes, Bytes(cut, cut + (long)range.size) }));
+			const auto begin = partial_sums[static_cast<size_t>(rank)].begin();
+			const auto cut = begin + static_cast<long>(own + range.offset);
+			const Bytes own_bytes = rank == slice ? Bytes(begin, begin + static_cast<long>(own)) : Bytes{};
+			slices.push_back(concatenated({ own_bytes, Bytes(cut, cut + static_cast<long>(range.size)) }));
 		}
 		sums.push_back(sum_partial_sums(slices, range.size).value());
 	}

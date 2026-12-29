@@ -9,13 +9,14 @@
 //
 // Exit status: 1 on an error.
 #include <algorithm>
-#include <cstdlib>
 #include <format>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "common/parse_number.h"
 #include "device/device_lines.h"
 #include "device/kinds.h"
 #include "device/spec.h"
@@ -32,15 +33,14 @@ namespace {
 
 void print_device(const std::string &name, const std::vector<std::string> &options)
 {
-	double host_ghz = 0;
-	bool is_core_charged = true;
+	DeviceLinesOptions lines_options;
 	for (size_t i = 0; i < options.size(); i++) {
 		if (options[i] == "--host-ghz" && i + 1 < options.size()) {
-			host_ghz = std::atof(options[++i].c_str());
-			if (!(host_ghz > 0))
+			lines_options.host_ghz = common::parse_number<double>(options[++i]).value_or(0);
+			if (!(lines_options.host_ghz > 0))
 				usage();
 		} else if (options[i] == "--no-core")
-			is_core_charged = false;
+			lines_options.is_core_charged = false;
 		else
 			usage();
 	}
@@ -51,13 +51,13 @@ void print_device(const std::string &name, const std::vector<std::string> &optio
 			names += std::format("{}{}", names.empty() ? "" : ", ", known.name);
 		throw std::invalid_argument(std::format("--device {}: one of {}", name, names));
 	}
-	for (const std::string &line : device_lines(*facts, host_ghz, is_core_charged))
+	for (const std::string &line : device_lines(*facts, lines_options))
 		std::println("{}", line);
 }
 
 void print_kinds(int node_count, const std::vector<std::string> &given)
 {
-	for (const KindOption &kind : parse_kinds(given, node_count, true)) {
+	for (const KindOption &kind : parse_kinds(given, node_count, SlowOption::allowed)) {
 		std::string line = kind.name + " ";
 		for (size_t i = 0; i < kind.nodes.size(); i++)
 			line += std::format("{}{}", i ? "," : "", kind.nodes[i]);
@@ -75,9 +75,12 @@ try {
 	const std::vector<std::string> rest(argv + std::min(argc, 3), argv + argc);
 	if (mode == "--device")
 		print_device(argv[2], rest);
-	else if (mode == "--kinds")
-		print_kinds(std::atoi(argv[2]), rest);
-	else
+	else if (mode == "--kinds") {
+		const std::optional<int> node_count = common::parse_number<int>(argv[2]);
+		if (!node_count)
+			usage();
+		print_kinds(*node_count, rest);
+	} else
 		usage();
 	return 0;
 } catch (const std::exception &e) {

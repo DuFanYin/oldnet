@@ -1,6 +1,8 @@
 """llama.cpp's RPC backend on the emulator's nodes (experiments.llama.baseline), from the newest runs under
 runs/baseline/."""
+
 import json
+from typing import Any
 
 import matplotlib.pyplot as plt
 
@@ -11,12 +13,12 @@ from experiments.figures.style import INK, INK2, S, footer, save
 BASELINE = ROOT / "runs" / "baseline"
 
 
-def baseline_run(prefix):
+def baseline_run(prefix: str) -> dict[str, Any] | None:
     """Newest runs/baseline/<prefix>-<time>/ measured with the full test (128-token prompt)."""
     for d in sorted(BASELINE.glob(f"{prefix}-2*"), reverse=True):
         try:
             s = json.loads((d / "summary.json").read_text())
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         r = {x["kind"]: x for x in s.get("results", [])}
         if r.get("prefill", {}).get("tokens") == 128:
@@ -25,7 +27,7 @@ def baseline_run(prefix):
     return None
 
 
-def fig_llama_rpc():
+def fig_llama_rpc() -> None:
     ref = baseline_run("single-pi")
     series = [("layer", "rpc{}-layer"), ("layer, no delay", "rpc{}-layer-nodelay"), ("tensor", "rpc{}-tensor")]
     nodes = (8, 15)
@@ -56,9 +58,13 @@ def fig_llama_rpc():
     fig.tight_layout()
     runs = [r for r in (baseline_run(p.format(n)) for _, p in series for n in nodes) if r] + ([ref] if ref else [])
     stamps = sorted(r["_run"].rsplit("-", 2)[-2] + "-" + r["_run"].rsplit("-", 1)[-1] for r in runs)
-    llama = next((r["_summary"]["llama.cpp"] for r in runs if r["_summary"].get("llama.cpp")), None) \
-        or git_version(ROOT / "third_party" / "llama.cpp", dirty=False)
+    llama = next((r["_summary"]["llama.cpp"] for r in runs if r["_summary"].get("llama.cpp")), None) or git_version(
+        ROOT / "third_party" / "llama.cpp", dirty=False
+    )
     gits = sorted({r["_summary"]["git"] for r in runs if r["_summary"].get("git")})
-    footer(fig, f"llama.cpp {llama} · runs/baseline/*-{stamps[0]} … {stamps[-1]}" +
-           (f" · commit{'s' if len(gits) > 1 else ''} {', '.join(gits)}" if gits else ""))
+    footer(
+        fig,
+        f"llama.cpp {llama} · runs/baseline/*-{stamps[0]} … {stamps[-1]}"
+        + (f" · commit{'s' if len(gits) > 1 else ''} {', '.join(gits)}" if gits else ""),
+    )
     save(fig, "llama_rpc")

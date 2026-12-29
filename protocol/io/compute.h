@@ -58,7 +58,7 @@ struct PartialSums {
 // `slice` has its own bytes first. The compute side sums them and answers the summed slice (SumComputed). The step
 // keeps waiting for the whole sum.
 struct PartialSumSlices {
-	uint32_t slice = 0;
+	int slice = 0;
 	std::vector<std::vector<char>> slices;
 };
 using AllreduceInput = std::variant<WholeSum, PartialSums, PartialSumSlices>;
@@ -92,7 +92,7 @@ struct ComputeSide {
 	// The input for the all-reduce the step waits at. Ignored if it does not match the run's KV cache version, step
 	// and all-reduce, or if the step's wait has already ended.
 	virtual void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step,
-		uint32_t allreduce, AllreduceInput &&input) = 0;
+		uint8_t allreduce, AllreduceInput &&input) = 0;
 	// Drops the run's KV cache and the work that belongs to it: a step, an all-reduce's input. An answer of that
 	// work that still comes has a stale ticket. compute_head() work belongs to the run and not to a KV cache: it is
 	// still done and answered.
@@ -102,7 +102,7 @@ struct ComputeSide {
 	// Loads `shard`, which this node's storage holds, as load epoch `load_epoch`. Every KV cache and all earlier
 	// work is dropped, compute_head() work too, because it used other weights. Answers `loaded` once. Not ok: the
 	// storage does not hold the shard after all or could not read it.
-	virtual void load_shard(int shard, uint32_t load_epoch) = 0;
+	virtual void load_shard(int32_t shard, uint32_t load_epoch) = 0;
 	// Saves the run's KV cache, as it is after the last step answered `done`, as this snapshot (its range 0) in the
 	// node's storage, filled up to `bytes`; the state is copied before a later step changes it. Answers
 	// `snapshot_saved` once the storage holds it whole. One is saved at a time: nothing is saved, and there is no
@@ -115,7 +115,7 @@ struct ComputeSide {
 
 // The order of the ready work on a node's CPU, one job at a time, lowest first. Fewer tokens go first, so the head that
 // another node's step waits for is never behind a prompt chunk.
-inline uint64_t cpu_turn_order(int token_count) { return (uint64_t)(uint32_t)token_count; }
+inline uint64_t cpu_turn_order(int token_count) { return static_cast<uint64_t>(static_cast<uint32_t>(token_count)); }
 
 // What a piece of compute work belongs to. Its answer carries the ticket back, and the node ignores the answer if the
 // ticket does not match its state: weights loaded since, run over, KV cache dropped, step replaced.
@@ -130,13 +130,13 @@ struct Ticket {
 // A step's partial sum of an all-reduce. The step waits there.
 struct PartialSumComputed {
 	Ticket ticket;
-	uint32_t allreduce = 0;
+	uint8_t allreduce = 0;
 	std::vector<char> bytes;
 };
 // The sum of an all-reduce, or the summed slice, added up from what the step was given.
 struct SumComputed {
 	Ticket ticket;
-	uint32_t allreduce = 0;
+	uint8_t allreduce = 0;
 	std::vector<char> bytes;
 };
 struct StageOutputComputed {

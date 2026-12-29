@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "common/find_in.h"
 #include "ggml.h"
 #include "gguf.h"
 
@@ -31,7 +32,7 @@ void GgufModel::open(const std::string &first)
 	for (int i = 0; i < n; i++) {
 		std::string path = i == 0 ? first : file_path(first, i, n);
 		ggml_context *meta = nullptr;
-		gguf_init_params params = { /*no_alloc*/ true, &meta };
+		gguf_init_params params = { .no_alloc = true, .ctx = &meta };
 		gguf_context_ptr file(gguf_init_from_file(path.c_str(), params));
 		if (!file)
 			throw std::runtime_error(std::format("cannot read GGUF {}", path));
@@ -188,11 +189,7 @@ void GgufModel::print_keys(FILE *f) const
 	}
 }
 
-const TensorInfo *TensorIndex::find(const std::string &name) const
-{
-	auto it = tensors.find(name);
-	return it == tensors.end() ? nullptr : &it->second;
-}
+const TensorInfo *TensorIndex::find(const std::string &name) const { return common::find_in(tensors, name); }
 
 const TensorInfo &TensorIndex::get(const std::string &name) const
 {

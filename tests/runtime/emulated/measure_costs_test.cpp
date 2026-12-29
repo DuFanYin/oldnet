@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "ggml-cpu.h"
 #include "tests/check.h"
 #include "tests/runtime/emulated/harness.h"
@@ -75,5 +76,5 @@ TEST(op_costs_are_the_least_of_the_runs)
 	const OpCosts costs = OpSamples::make_min_costs({ a, b }, 5, 100);
 	CHECK(costs.max_tokens == 5 && costs.single_op_instructions == 40 && costs.outside_ns == 0.8 &&
 		costs.kinds.size() == 1);
-	CHECK(costs.kinds.at("ADD:f32:f32") == std::vector<double>({ 0.5, 0.5, 3, 3, 3 }));
+	CHECK(costs.kinds.at("ADD:f32:f32") == common::IndexedVector<double>({ 0.5, 0.5, 3, 3, 3 }));
 }

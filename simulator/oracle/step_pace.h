@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "common/time.h"
 #include "protocol/base/names.h"
 #include "simulator/oracle/recovery_facts.h"
 #include "simulator/oracle/recovery_part.h"
@@ -48,7 +49,7 @@ private:
 	enum class RecoveryPhase { waiting, catching_up, stepping };
 	struct RecoveringRequest {
 		RecoveryPhase phase = RecoveryPhase::waiting;  // waiting: until every shard has a node that computes
-		uint64_t since = 0;
+		Time since;
 		int32_t last_step_at_start = protocol::before_first_step;  // the last one made
 		double expected_s = 0;
 	};
@@ -56,15 +57,15 @@ private:
 	bool is_behind(uint32_t request) const;
 	void start_catching_up_if_behind(uint32_t request);
 	void start_catching_up(uint32_t request, RecoveringRequest &recovering);
-	void start_step(uint32_t request, RecoveringRequest &recovering, bool has_caught_up);
+	void start_step(uint32_t request, RecoveringRequest &recovering);
 	bool has_ended(uint32_t request, const RecoveringRequest &recovering) const;
 	void record_recovery_step(int node, uint32_t request, RecoveringRequest &recovering);
 	MeasuredPart measured_so_far(uint32_t request, const RecoveringRequest &recovering) const;
 
 	// ---- a request that goes on with nothing lost: its steps of one token, in a row
 	struct SteadySteps {
-		uint64_t since = 0;    // the first step ended
-		uint64_t last_at = 0;  // the last step ended
+		Time since;         // the first step ended
+		Time last_at = {};  // the last step ended
 		int32_t first_step = protocol::no_step;
 		int32_t last_step = protocol::no_step;
 		double expected_s = 0;

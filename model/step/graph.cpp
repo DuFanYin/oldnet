@@ -67,11 +67,24 @@ ggml_tensor *ModelOps::grouped_norm(ggml_tensor *x, ggml_tensor *w)
 	return ggml_mul(ctx, ggml_rms_norm(ctx, t, hp.eps), ggml_reshape_2d(ctx, w, hp.n_embd, hp.hc));
 }
 
-ModelOps::Mix ModelOps::hc_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_tensor *w_up,
-	bool has_inject, bool fused, int watched_il)
+ModelOps::Mix ModelOps::hc_mix(
+	ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_tensor *w_up, int watched_il)
 {
+	constexpr int64_t share_lo = 0;  // all of n_embd
 	ggml_tensor *xn = hc_norm(x, w_norm, watched_il);
-	return hc_up(xn, hc_down(xn, w_down), w_up, has_inject, fused, watched_il);
+	return hc_up(xn, hc_down(xn, w_down, share_lo), w_up, share_lo, watched_il);
+}
+
+ggml_tensor *ModelOps::hc_head_mix(ggml_tensor *x, ggml_tensor *w_norm, ggml_tensor *w_down, ggml_tensor *w_up)
+{
+	const int hc = hp.hc;
+	ggml_tensor *xn = hc_norm(x, w_norm);
+	ggml_tensor *gate = ggml_mul_mat(ctx, w_up, ggml_silu(ctx, hc_down(xn, w_down)));
+	ggml_tensor *gated = ggml_reshape_3d(ctx, ggml_mul(ctx, xn, ggml_sigmoid(ctx, gate)), hp.n_embd, hc, T);
+	ggml_tensor *mixed = ggml_cont(ctx, ggml_view_2d(ctx, gated, hp.n_embd, T, gated->nb[2], 0));
+	for (int64_t c = 1; c < hc; c++)
+		mixed = ggml_add(ctx, mixed, ggml_view_2d(ctx, gated, hp.n_embd, T, gated->nb[2], span(gated, 1, c)));
+	return ggml_scale(ctx, mixed, 1.0f / static_cast<float>(hc));
 }
 
 ggml_tensor *ModelOps::hc_norm(ggml_tensor *x, ggml_tensor *w_norm, int watched_il)
@@ -93,36 +106,24 @@ ggml_tensor *ModelOps::hc_down(ggml_tensor *xn, ggml_tensor *w_down, int64_t sha
 	return ggml_scale(ctx, ggml_mul_mat(ctx, w_down, xn), 1.0f / static_cast<float>(hc));
 }
 
-ModelOps::Mix ModelOps::hc_up(ggml_tensor *xn, ggml_tensor *li, ggml_tensor *w_up, bool has_inject, bool fused,
-	int watched_il, int64_t share_lo)
+ModelOps::Mix ModelOps::hc_up(ggml_tensor *xn, ggml_tensor *li, ggml_tensor *w_up, int64_t share_lo, int watched_il)
 {
 	auto pr = [&](ggml_tensor *t, const char *n) { return watched_il >= 0 ? watch(t, n, watched_il) : t; };
 	const int hc = hp.hc;
 	const int64_t n = w_up->ne[1] / hc;  // the share of n_embd mixed
-	GGML_ASSERT(n * hc == w_up->ne[1] && share_lo >= 0 && share_lo + n <= hp.n_embd && (fused || n == hp.n_embd));
-	ggml_tensor *lo, *inject = nullptr;
-	if (has_inject) {
-		const int64_t n_lo = li->ne[0] - hc;
-		lo = ggml_view_2d(ctx, li, n_lo, T, li->nb[1], 0);
-		inject = ggml_view_2d(ctx, li, hc, T, li->nb[1], ggml_row_size(li->type, n_lo));
-	} else
-		lo = li;
+	GGML_ASSERT(n * hc == w_up->ne[1] && share_lo >= 0 && share_lo + n <= hp.n_embd);
+	const int64_t n_lo = li->ne[0] - hc;
+	ggml_tensor *lo = ggml_view_2d(ctx, li, n_lo, T, li->nb[1], 0);
+	ggml_tensor *inject = ggml_view_2d(ctx, li, hc, T, li->nb[1], ggml_row_size(li->type, n_lo));
 	ggml_tensor *gate = pr(ggml_mul_mat(ctx, w_up, ggml_silu(ctx, lo)), "hc_gate");
-	if (fused) {  // ggml_dsv4_hc_pre_gated(x, gate, 1 / hc), faster (hc_pre_rows)
-		ggml_tensor *x3 = ggml_reshape_3d(ctx, xn, hp.n_embd, hc, T);
-		if (n < hp.n_embd)  // the share's columns of every stream
-			x3 = ggml_view_3d(ctx, x3, n, hc, T, x3->nb[1], x3->nb[2], ggml_row_size(x3->type, share_lo));
-		ggml_tensor *args[2] = { x3, ggml_reshape_3d(ctx, gate, n, hc, T) };
-		return { pr(ggml_custom_4d(
-				    ctx, GGML_TYPE_F32, n, T, 1, 1, args, 2, hc_pre_rows, GGML_N_TASKS_MAX, nullptr),
-				 "hc_mixed"),
-			inject };
-	}
-	ggml_tensor *gated = ggml_reshape_3d(ctx, ggml_mul(ctx, xn, ggml_sigmoid(ctx, gate)), hp.n_embd, hc, T);
-	ggml_tensor *mixed = ggml_cont(ctx, ggml_view_2d(ctx, gated, hp.n_embd, T, gated->nb[2], 0));
-	for (int64_t c = 1; c < hc; c++)
-		mixed = ggml_add(ctx, mixed, ggml_view_2d(ctx, gated, hp.n_embd, T, gated->nb[2], span(gated, 1, c)));
-	return { ggml_scale(ctx, mixed, 1.0f / static_cast<float>(hc)), inject };
+	// ggml_dsv4_hc_pre_gated(x, gate, 1 / hc), faster (hc_pre_rows)
+	ggml_tensor *x3 = ggml_reshape_3d(ctx, xn, hp.n_embd, hc, T);
+	if (n < hp.n_embd)  // the share's columns of every stream
+		x3 = ggml_view_3d(ctx, x3, n, hc, T, x3->nb[1], x3->nb[2], ggml_row_size(x3->type, share_lo));
+	ggml_tensor *args[2] = { x3, ggml_reshape_3d(ctx, gate, n, hc, T) };
+	ggml_tensor *mixed =
+		ggml_custom_4d(ctx, GGML_TYPE_F32, n, T, 1, 1, args, 2, hc_pre_rows, GGML_N_TASKS_MAX, nullptr);
+	return { pr(mixed, "hc_mixed"), inject };
 }
 
 ggml_tensor *ModelOps::hc_combine(ggml_tensor *res, ggml_tensor *block, ggml_tensor *inject)
@@ -376,8 +377,7 @@ ggml_tensor *head_input_graph(ModelOps &g, const Model &m, ggml_tensor *res, boo
 	if (head_T < T)  // the last position alone
 		r = ggml_view_3d(g.ctx, res, g.hp.n_embd, g.hp.hc, 1, res->nb[1], res->nb[2], span(res, 2, T - 1));
 	ModelOps hg{ g.ctx, g.hp, head_T, g.watched_tensors };
-	return g.watch(
-		hg.hc_mix(ggml_cont(g.ctx, r), m.out_norm, m.out_down, m.out_up, false, false).cur, "result_norm");
+	return g.watch(hg.hc_head_mix(ggml_cont(g.ctx, r), m.out_norm, m.out_down, m.out_up), "result_norm");
 }
 
 ggml_tensor *head_rows_graph(ModelOps &g, const Model &m, ggml_tensor *input)

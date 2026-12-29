@@ -37,12 +37,12 @@ SET_BYTES, VECTOR_BYTES, ENTRY_BYTES, OBJECT_ENTRY_BYTES = 48, 24, 48, 80
 SNAPSHOTS = 3  # of a shard in a storage: those kept (Snapshots::kept_count) and one on its way
 
 
-def allocated_bytes(n):
+def allocated_bytes(n: int) -> int:
     """what malloc takes for n bytes (protocol/base/memory.h)"""
     return max(32, (n + 8 + 15) // 16 * 16)
 
 
-def blocks(c):
+def blocks(c: int) -> list[range]:
     """the blocks of homes, a range of shards each"""
     starts = survival.block_starts(facts.layout()[2], c)
     return [range(a, b) for a, b in zip(starts, starts[1:], strict=False)]
@@ -51,7 +51,7 @@ def blocks(c):
 # ---- memory
 
 
-def tables_bytes(N, c):
+def tables_bytes(N: int, c: int) -> int:
     """On each node: the layout's two tables of who stores what (Layout::memory_bytes), and the node's own of what its
     storage holds (StoredObjects::max_memory_bytes)."""
     S = facts.layout()[2]
@@ -67,32 +67,33 @@ def tables_bytes(N, c):
 # ---- storage
 
 
-def block_bytes(block):
+def block_bytes(block: range) -> tuple[float, float]:
     """(weights, tables) that a node of the block stores"""
     P, stages = facts.layout()[1], facts.plan().stages
     weights = sum(stages[q // P]["weights"] for q in block)
     return weights, sum(stages[g]["tables"] for g in sorted({q // P for q in block}))
 
 
-def logs_bytes():
+def logs_bytes() -> float:
     """a longest request's logs, as the plan leaves room for them"""
     p = facts.plan()
     return p.settings["n_ctx"] * p.numbers["logs_token_bytes"]
 
 
-def snapshots_bytes(c):
+def snapshots_bytes(c: int) -> float:
     """a longest request's snapshots in a storage of c shards, as the plan leaves room for them"""
     return facts.plan(shards_per_node=c).numbers["snapshots_bytes"]
 
 
-def fullest(c=facts.SHARDS_PER_NODE):
+def fullest(c: int = facts.SHARDS_PER_NODE) -> tuple[float, ...]:
     """(weights, tables, logs, snapshots) of the storage that holds the most"""
     return *max((block_bytes(b) for b in blocks(c)), key=sum), logs_bytes(), snapshots_bytes(c)
 
 
-def handed_out(N, c):
+def handed_out(N: int, c: int) -> tuple[float, float, int]:
     """(weights, tables) of all the nodes' storages, and how many nodes store tables"""
-    weights = tables = holders = 0
+    weights = tables = 0.0
+    holders = 0
     for block, nodes in zip(blocks(c), survival.block_sizes(N, facts.layout()[2], c), strict=True):
         w, t = block_bytes(block)
         weights, tables, holders = weights + nodes * w, tables + nodes * t, holders + nodes * (t > 0)
@@ -102,12 +103,12 @@ def handed_out(N, c):
 # ---- survival
 
 
-def picked_kill(N, c):
+def picked_kill(N: int, c: int) -> int:
     """the fewest nodes that hold every copy of a shard"""
     return min(survival.block_sizes(N, facts.layout()[2], c))
 
 
-def least_for_most_survival(N):
+def least_for_most_survival(N: int) -> int:
     """the least c with which as many may be killed as with the most c"""
     most = facts.max_killed(N, MOST, 0.99)
     return next(c for c in range(1, MOST + 1) if facts.max_killed(N, c, 0.99) == most)
@@ -116,13 +117,13 @@ def least_for_most_survival(N):
 # ---- pulls
 
 
-def vacated_mean(N, X):
+def vacated_mean(N: int, X: int) -> float:
     """the shards left with no node, on average, X of N killed"""
     S = facts.layout()[2]
     return S * comb(N - N // S, X - N // S) / comb(N, X)
 
 
-def pulls(k, X, c):
+def pulls(k: int, X: int, c: int) -> tuple[float, list[float]]:
     """X of S k nodes killed: the share of the vacated shards that are pulled; the slowest block's pull, (median, nine
     in ten)"""
     N = facts.layout()[2] * k
@@ -130,7 +131,7 @@ def pulls(k, X, c):
     return mean / vacated_mean(N, X), times
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     N = S * 5
     facts.print_heading(f"{G} x {P}; {N} nodes unless said")

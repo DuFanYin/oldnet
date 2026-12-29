@@ -86,10 +86,10 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 		});
 	};
 	const auto always = [] { return true; };
-	slot->load(0, 1, true, false, always);
+	slot->load(0, 1, { .weights = true }, always);
 	CHECK(tests::wait_until([&] { return is_read(1); }));
 	const uint64_t asked_at = device_ns();
-	slot->load(0, 2, true, false, always);
+	slot->load(0, 2, { .weights = true }, always);
 	CHECK(tests::wait_until([&] { return is_read(2); }));  // one thread loads, so it gave the first up
 	CHECK(loads().empty());
 	may_go_on.set_value();

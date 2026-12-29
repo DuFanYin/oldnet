@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "tests/check.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 
@@ -90,20 +91,21 @@ TEST(cached_verifier_reports_a_mismatch_and_aborts)
 TEST(cached_expiry_says_when_to_scan)
 {
 	EarliestExpiry earliest;
-	CHECK(!earliest.may_have_expired(1000, 1000) && earliest.may_have_expired(1001, 1000));
-	earliest.reset_to(100);
-	earliest.add(300);
-	CHECK(!earliest.may_have_expired(1100, 1000) && earliest.may_have_expired(1101, 1000) &&
-		!earliest.may_have_expired(50, 1000));
-	earliest.add(40);
-	CHECK(earliest.may_have_expired(1041, 1000) && !earliest.may_have_expired(1040, 1000));
-	earliest.reset_to(no_time);
-	CHECK(!earliest.may_have_expired(1001, 1000) && !earliest.may_have_expired(no_time, 1000));
-	earliest.add(500);
+	CHECK(!earliest.may_have_expired(at(1000), ns(1000)) && earliest.may_have_expired(at(1001), ns(1000)));
+	earliest.restart();
+	earliest.add(at(100));
+	earliest.add(at(300));
+	CHECK(!earliest.may_have_expired(at(1100), ns(1000)) && earliest.may_have_expired(at(1101), ns(1000)) &&
+		!earliest.may_have_expired(at(50), ns(1000)));
+	earliest.add(at(40));
+	CHECK(earliest.may_have_expired(at(1041), ns(1000)) && !earliest.may_have_expired(at(1040), ns(1000)));
+	earliest.restart();
+	CHECK(!earliest.may_have_expired(at(1001), ns(1000)) && !earliest.may_have_expired(at(~0ull), ns(1000)));
+	earliest.add(at(500));
 	int checked = 0;
 	const Verifier verify{ true, {} }, off{ false, {} };
 	const auto none_expired = [&] { return ++checked > 0; };
-	CHECK(!earliest.may_have_expired(1500, 1000, verify, none_expired, "one was to go") && checked == 1);
-	CHECK(earliest.may_have_expired(1501, 1000, verify, none_expired, "one was to go") && checked == 1);
-	CHECK(!earliest.may_have_expired(1500, 1000, off, none_expired, "one was to go") && checked == 1);
+	CHECK(!earliest.may_have_expired(at(1500), ns(1000), verify, none_expired, "one was to go") && checked == 1);
+	CHECK(earliest.may_have_expired(at(1501), ns(1000), verify, none_expired, "one was to go") && checked == 1);
+	CHECK(!earliest.may_have_expired(at(1500), ns(1000), off, none_expired, "one was to go") && checked == 1);
 }

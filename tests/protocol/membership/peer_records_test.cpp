@@ -4,6 +4,7 @@
 
 #include "protocol/membership/candidate_choice.h"
 #include "tests/check.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 
@@ -11,15 +12,15 @@ namespace {
 
 const uint64_t failure_timeout = 4000, answer_time = 50, refresh_interval = 1000;
 // no tick: an answer takes the one-way delay there and back
-const Timing timing{ 0, refresh_interval, failure_timeout };
-const Link link{ answer_time / 2, 20 };
+const Timing timing{ ns(0), ns(refresh_interval), ns(failure_timeout) };
+const Link link{ ns(answer_time / 2), 20 };
 
 Datagram datagram_from(int32_t node, uint64_t stamp, uint64_t echo, int32_t kv_cache_step)
 {
 	Datagram datagram;
 	datagram.sender = node;
-	datagram.stamp = Stamp{ Incarnation{ 1, 5 }, stamp };
-	datagram.echo = Stamp{ Incarnation{}, echo };
+	datagram.stamp = Stamp{ Incarnation{ 1, 5 }, at(stamp) };
+	datagram.echo = Stamp{ Incarnation{}, at(echo) };
 	datagram.node_record.shard = 2;
 	datagram.lane.record.kv_cache_step = kv_cache_step;
 	return datagram;
@@ -42,16 +43,16 @@ template <class RoleOf> Target ask_target(const PeerRecords &peer_records, const
 	CandidateChoice choice(last_asked, counterpart);
 	for (int32_t node : nodes) {
 		Role role = nothing;
-		if (const PeerRecord *peer = peer_records.find_fresh_and_responsive(node, now))
+		if (const PeerRecord *peer = peer_records.find_fresh_and_responsive(node, at(now)))
 			role = role_of(node, *peer);
-		else if (node == counterpart && !peer_records.is_unresponsive(node, now))
+		else if (node == counterpart && !peer_records.is_unresponsive(node, at(now)))
 			role = soon_producer;
 		(role == holder ? holders : choice).add(node, role);
 	}
 	for (const ChosenCandidate &chosen : { holders.choose(rotation_offset), choice.choose(rotation_offset) })
 		if (chosen.node != no_node)
-			return { .node = chosen.node, .role = (Role)chosen.preference };
-	return { .node = peer_records.next_candidate(nodes, now, rotation_offset, last_asked) };
+			return { .node = chosen.node, .role = static_cast<Role>(chosen.preference) };
+	return { .node = peer_records.next_candidate(nodes, at(now), rotation_offset, last_asked) };
 }
 
 // For datagrams whose arrival time the test does not read.
@@ -68,7 +69,7 @@ TEST(peer_records_keep_the_requester_last_reported_on)
 		if (requester >= 0)
 			datagram.request_reports = { RequestReport{ RequestId{ requester, 1 }, 0 },
 				RequestReport{ RequestId{ 99, 1 }, 0 } };
-		peer_records.record_datagram(datagram, any_time);
+		peer_records.record_datagram(datagram, at(any_time));
 		return peer_records.records().at(5).last_reported_requester;
 	};
 	CHECK(says(100, 0, 20) == 20);  // before any echo: a hint, the latest by its stamp
@@ -81,53 +82,54 @@ TEST(peer_records_keep_the_requester_last_reported_on)
 TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 {
 	PeerRecords peer_records(timing, link, 10);  // ten nodes
-	CHECK(!peer_records.find_fresh(5, 10));
-	CHECK(!peer_records.has_timed_out(5, 10));
-	CHECK(!peer_records.is_unresponsive(5, 10));
+	CHECK(!peer_records.find_fresh(5, at(10)));
+	CHECK(!peer_records.has_timed_out(5, at(10)));
+	CHECK(!peer_records.is_unresponsive(5, at(10)));
 	CHECK(!peer_records.has_heard_from(5));
 	CHECK(peer_records.echo_to(5) == Stamp{});
-	CHECK(peer_records.is_ask_due(5, 10));
+	CHECK(peer_records.is_ask_due(5, at(10)));
 	// Before it echoes anything: kept as a hint, neither fresh nor timed out.
-	CHECK(!peer_records.record_datagram(datagram_from(5, 100, 0, 3), any_time));
-	CHECK(!peer_records.find_fresh(5, 110));
+	CHECK(!peer_records.record_datagram(datagram_from(5, 100, 0, 3), at(any_time)));
+	CHECK(!peer_records.find_fresh(5, at(110)));
 	CHECK(peer_records.has_heard_from(5));
-	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 1, 5 }, 100 }));
+	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 1, 5 }, at(100) }));
 	CHECK(kv_cache_step_of(peer_records.records().at(5)) == 3);
-	peer_records.record_ask(5, 200);
-	CHECK(!peer_records.is_unresponsive(5, 200 + 4 * answer_time) &&
-		peer_records.is_unresponsive(5, 201 + 4 * answer_time));
-	CHECK(!peer_records.has_timed_out(5, 200 + failure_timeout) &&
-		peer_records.has_timed_out(5, 201 + failure_timeout));
+	peer_records.record_ask(5, at(200));
+	CHECK(!peer_records.is_unresponsive(5, at(200 + 4 * answer_time)) &&
+		peer_records.is_unresponsive(5, at(201 + 4 * answer_time)));
+	CHECK(!peer_records.has_timed_out(5, at(200 + failure_timeout)) &&
+		peer_records.has_timed_out(5, at(201 + failure_timeout)));
 	// It echoes stamp 300, sent after the ask: the ask is answered, and it is fresh until 300 + failure_timeout.
-	CHECK(peer_records.record_datagram(datagram_from(5, 400, 300, 4), any_time));
-	CHECK(peer_records.records().at(5).unanswered_since == 0 && !peer_records.is_unresponsive(5, 9000) &&
-		!peer_records.has_timed_out(5, 9000));
-	CHECK(peer_records.find_fresh(5, 300 + failure_timeout) && !peer_records.find_fresh(5, 301 + failure_timeout) &&
-		kv_cache_step_of(*peer_records.find_fresh(5, 350)) == 4);
+	CHECK(peer_records.record_datagram(datagram_from(5, 400, 300, 4), at(any_time)));
+	CHECK(peer_records.records().at(5).unanswered_since == no_time && !peer_records.is_unresponsive(5, at(9000)) &&
+		!peer_records.has_timed_out(5, at(9000)));
+	CHECK(peer_records.find_fresh(5, at(300 + failure_timeout)) &&
+		!peer_records.find_fresh(5, at(301 + failure_timeout)) &&
+		kv_cache_step_of(*peer_records.find_fresh(5, at(350))) == 4);
 	// An older datagram (a lower echo, or the same echo and an older stamp) does not replace it.
-	CHECK(!peer_records.record_datagram(datagram_from(5, 390, 250, 2), any_time) &&
-		!peer_records.record_datagram(datagram_from(5, 399, 300, 2), any_time) &&
+	CHECK(!peer_records.record_datagram(datagram_from(5, 390, 250, 2), at(any_time)) &&
+		!peer_records.record_datagram(datagram_from(5, 399, 300, 2), at(any_time)) &&
 		kv_cache_step_of(peer_records.records().at(5)) == 4);
-	CHECK(peer_records.record_datagram(datagram_from(5, 401, 300, 5), any_time) &&
+	CHECK(peer_records.record_datagram(datagram_from(5, 401, 300, 5), at(any_time)) &&
 		kv_cache_step_of(peer_records.records().at(5)) == 5 &&
-		peer_records.echo_to(5) == (Stamp{ Incarnation{ 1, 5 }, 401 }));
+		peer_records.echo_to(5) == (Stamp{ Incarnation{ 1, 5 }, at(401) }));
 	// Asked again while fresh, it is judged by this ask. An echo between two asks leaves the later one unanswered
 	// and keeps the repeat count.
-	peer_records.record_ask(5, 1000);
-	CHECK(peer_records.record_datagram(datagram_from(5, 402, 900, 6), any_time) &&
-		peer_records.records().at(5).unanswered_since == 1000);
-	peer_records.record_ask(5, 1500);
-	CHECK(peer_records.records().at(5).unanswered_since == 1000 &&
+	peer_records.record_ask(5, at(1000));
+	CHECK(peer_records.record_datagram(datagram_from(5, 402, 900, 6), at(any_time)) &&
+		peer_records.records().at(5).unanswered_since == at(1000));
+	peer_records.record_ask(5, at(1500));
+	CHECK(peer_records.records().at(5).unanswered_since == at(1000) &&
 		peer_records.records().at(5).unanswered_repeats == 1);
-	CHECK(peer_records.record_datagram(datagram_from(5, 403, 1200, 6), any_time) &&
-		peer_records.records().at(5).unanswered_since == 1500 &&
+	CHECK(peer_records.record_datagram(datagram_from(5, 403, 1200, 6), at(any_time)) &&
+		peer_records.records().at(5).unanswered_since == at(1500) &&
 		peer_records.records().at(5).unanswered_repeats == 1);
-	CHECK(!peer_records.has_timed_out(5, 1500 + failure_timeout) &&
-		peer_records.has_timed_out(5, 1501 + failure_timeout));
-	CHECK(peer_records.record_datagram(datagram_from(5, 9000, 8800, 6), any_time));
-	CHECK(peer_records.records().at(5).unanswered_since == 0);
-	CHECK(peer_records.find_fresh(5, 9000));
-	CHECK(!peer_records.has_timed_out(5, 9000));
+	CHECK(!peer_records.has_timed_out(5, at(1500 + failure_timeout)) &&
+		peer_records.has_timed_out(5, at(1501 + failure_timeout)));
+	CHECK(peer_records.record_datagram(datagram_from(5, 9000, 8800, 6), at(any_time)));
+	CHECK(peer_records.records().at(5).unanswered_since == no_time);
+	CHECK(peer_records.find_fresh(5, at(9000)));
+	CHECK(!peer_records.has_timed_out(5, at(9000)));
 }
 
 // Once the node has timed out, due_retries() does not return it, but an ask to it is still due from time to time
@@ -136,32 +138,32 @@ TEST(peer_records_repeat_an_unanswered_ask_with_backoff)
 {
 	PeerRecords peer_records(timing, link, 10);
 	std::vector<uint64_t> repeated_at;
-	peer_records.record_ask(3, 1000);
+	peer_records.record_ask(3, at(1000));
 	for (uint64_t now = 1000; now <= 9000; now += 25)
-		for (int32_t node : peer_records.due_retries(now)) {
+		for (int32_t node : peer_records.due_retries(at(now))) {
 			CHECK(node == 3);
 			repeated_at.push_back(now);
-			peer_records.record_ask(node, now);
+			peer_records.record_ask(node, at(now));
 		}
 	CHECK(repeated_at == (std::vector<uint64_t>{ 1050, 1150, 1350, 1750, 2550, 4150 }));
-	CHECK(!peer_records.has_timed_out(3, 1000 + failure_timeout));
-	CHECK(peer_records.has_timed_out(3, 1001 + failure_timeout));
-	CHECK(!peer_records.is_ask_due(3, 7349));
-	CHECK(peer_records.is_ask_due(3, 7350));
+	CHECK(!peer_records.has_timed_out(3, at(1000 + failure_timeout)));
+	CHECK(peer_records.has_timed_out(3, at(1001 + failure_timeout)));
+	CHECK(!peer_records.is_ask_due(3, at(7349)));
+	CHECK(peer_records.is_ask_due(3, at(7350)));
 
-	peer_records.record_ask(4, 1000);
-	CHECK(peer_records.record_datagram(datagram_from(4, 1, 1000, 0), any_time));
+	peer_records.record_ask(4, at(1000));
+	CHECK(peer_records.record_datagram(datagram_from(4, 1, 1000, 0), at(any_time)));
 	for (uint64_t now = 1000; now <= 9000; now += 25)
-		CHECK(peer_records.due_retries(now).empty());
-	CHECK(!peer_records.is_ask_due(4, 999 + refresh_interval));
-	CHECK(peer_records.is_ask_due(4, 1000 + refresh_interval));
-	CHECK(peer_records.is_ask_due(6, 1000));
+		CHECK(peer_records.due_retries(at(now)).empty());
+	CHECK(!peer_records.is_ask_due(4, at(999 + refresh_interval)));
+	CHECK(peer_records.is_ask_due(4, at(1000 + refresh_interval)));
+	CHECK(peer_records.is_ask_due(6, at(1000)));
 
-	peer_records.record_ask(4, 2000);
-	CHECK(peer_records.find_fresh(4, 2001 + 4 * answer_time));
-	CHECK(peer_records.is_unresponsive(4, 2001 + 4 * answer_time));
-	CHECK(!peer_records.find_fresh_and_responsive(4, 2001 + 4 * answer_time));
-	CHECK(peer_records.find_fresh_and_responsive(4, 2000 + 4 * answer_time));
+	peer_records.record_ask(4, at(2000));
+	CHECK(peer_records.find_fresh(4, at(2001 + 4 * answer_time)));
+	CHECK(peer_records.is_unresponsive(4, at(2001 + 4 * answer_time)));
+	CHECK(!peer_records.find_fresh_and_responsive(4, at(2001 + 4 * answer_time)));
+	CHECK(peer_records.find_fresh_and_responsive(4, at(2000 + 4 * answer_time)));
 }
 
 // A timed-out node that answers in the same incarnation was cut off, not stopped. One that answers in a later
@@ -171,45 +173,45 @@ TEST(peer_records_void_the_timeouts_of_a_cut)
 	for (bool restarted : { false, true }) {
 		PeerRecords peer_records(timing, link, 10);
 		for (int32_t node : { 1, 2, 3 }) {
-			peer_records.record_ask(node, 100);
-			CHECK(peer_records.record_datagram(datagram_from(node, 10, 100, 0), any_time));
+			peer_records.record_ask(node, at(100));
+			CHECK(peer_records.record_datagram(datagram_from(node, 10, 100, 0), at(any_time)));
 		}
 		// a requester, heard without an echo
-		peer_records.record_datagram(datagram_from(12, 5, 0, 0), any_time);
-		peer_records.start_timeout(12, 900);
+		peer_records.record_datagram(datagram_from(12, 5, 0, 0), at(any_time));
+		peer_records.start_timeout(12, at(900));
 		for (int32_t node : { 1, 2, 3 })
-			peer_records.record_ask(node, 1000);
-		CHECK(peer_records.record_datagram(datagram_from(3, 20, 1000, 0), any_time));
+			peer_records.record_ask(node, at(1000));
+		CHECK(peer_records.record_datagram(datagram_from(3, 20, 1000, 0), at(any_time)));
 		const uint64_t now = 1001 + failure_timeout;
-		CHECK(peer_records.has_timed_out(1, now));
-		CHECK(peer_records.has_timed_out(2, now));
-		CHECK(!peer_records.has_timed_out(3, now));
-		CHECK(peer_records.has_timed_out(12, now));
+		CHECK(peer_records.has_timed_out(1, at(now)));
+		CHECK(peer_records.has_timed_out(2, at(now)));
+		CHECK(!peer_records.has_timed_out(3, at(now)));
+		CHECK(peer_records.has_timed_out(12, at(now)));
 		Datagram datagram = datagram_from(1, 20, 1000, 0);
 		if (restarted)
 			datagram.stamp.incarnation = Incarnation{ 2, 5 };
 		// within the timeout
-		CHECK(!peer_records.find_connected_until(datagram, now - 1));
+		CHECK(!peer_records.find_connected_until(datagram, at(now - 1)));
 		// it echoes a stamp before the ask: no answer to it
-		CHECK(!peer_records.find_connected_until(datagram_from(1, 20, 900, 0), now));
+		CHECK(!peer_records.find_connected_until(datagram_from(1, 20, 900, 0), at(now)));
 		// node 3 has not timed out
-		CHECK(!peer_records.find_connected_until(datagram_from(3, 30, 1000, 0), now));
-		CHECK(peer_records.find_connected_until(datagram, now).has_value() == !restarted);
+		CHECK(!peer_records.find_connected_until(datagram_from(3, 30, 1000, 0), at(now)));
+		CHECK(peer_records.find_connected_until(datagram, at(now)).has_value() == !restarted);
 		if (restarted)
 			continue;
 		// its last echo before this: until then the network was not cut
-		CHECK(peer_records.find_connected_until(datagram, now) == 100u);
-		CHECK(peer_records.record_datagram(datagram, any_time));
+		CHECK(peer_records.find_connected_until(datagram, at(now)) == at(100u));
+		CHECK(peer_records.record_datagram(datagram, at(any_time)));
 		// node 1 has answered; the requester is no node
-		CHECK(peer_records.void_timeouts(now, 100) == (std::vector<int32_t>{ 2 }));
-		CHECK(!peer_records.has_timed_out(1, now));
-		CHECK(!peer_records.has_timed_out(2, now));
-		CHECK(peer_records.records().at(2).unanswered_since == 0);
-		CHECK(peer_records.is_ask_due(2, now));
-		CHECK(peer_records.has_timed_out(12, now));
-		peer_records.record_ask(2, now);  // asked anew, it has its whole timeout again
-		CHECK(!peer_records.has_timed_out(2, now + failure_timeout) &&
-			peer_records.has_timed_out(2, now + failure_timeout + 1));
+		CHECK(peer_records.void_timeouts(at(now), at(100)) == (std::vector<int32_t>{ 2 }));
+		CHECK(!peer_records.has_timed_out(1, at(now)));
+		CHECK(!peer_records.has_timed_out(2, at(now)));
+		CHECK(peer_records.records().at(2).unanswered_since == no_time);
+		CHECK(peer_records.is_ask_due(2, at(now)));
+		CHECK(peer_records.has_timed_out(12, at(now)));
+		peer_records.record_ask(2, at(now));  // asked anew, it has its whole timeout again
+		CHECK(!peer_records.has_timed_out(2, at(now + failure_timeout)) &&
+			peer_records.has_timed_out(2, at(now + failure_timeout + 1)));
 	}
 }
 
@@ -220,54 +222,54 @@ TEST(peer_records_keep_a_timeout_from_before_the_cut)
 {
 	PeerRecords peer_records(timing, link, 10);
 	for (int32_t node : { 1, 2, 4 }) {
-		peer_records.record_ask(node, 100);
-		CHECK(peer_records.record_datagram(datagram_from(node, 10, 100, 0), any_time));
+		peer_records.record_ask(node, at(100));
+		CHECK(peer_records.record_datagram(datagram_from(node, 10, 100, 0), at(any_time)));
 	}
-	peer_records.record_ask(4, 500);
-	peer_records.record_ask(1, 500 + failure_timeout + 500);
-	CHECK(peer_records.record_datagram(datagram_from(1, 20, 500 + failure_timeout + 500, 0), any_time));
+	peer_records.record_ask(4, at(500));
+	peer_records.record_ask(1, at(500 + failure_timeout + 500));
+	CHECK(peer_records.record_datagram(datagram_from(1, 20, 500 + failure_timeout + 500, 0), at(any_time)));
 	for (int32_t node : { 1, 2 })
-		peer_records.record_ask(node, 500 + failure_timeout + 700);
+		peer_records.record_ask(node, at(500 + failure_timeout + 700));
 	const uint64_t now = 500 + failure_timeout + 701 + failure_timeout;
-	CHECK(peer_records.has_timed_out(1, now) && peer_records.has_timed_out(2, now) &&
-		peer_records.has_timed_out(4, now));
+	CHECK(peer_records.has_timed_out(1, at(now)) && peer_records.has_timed_out(2, at(now)) &&
+		peer_records.has_timed_out(4, at(now)));
 	const Datagram datagram = datagram_from(1, 30, 500 + failure_timeout + 700, 0);
-	const std::optional<uint64_t> until = peer_records.find_connected_until(datagram, now);
-	CHECK(until == 500 + failure_timeout + 500);
-	CHECK(peer_records.record_datagram(datagram, any_time));
-	CHECK(peer_records.void_timeouts(now, *until) == (std::vector<int32_t>{ 2 }));
-	CHECK(!peer_records.has_timed_out(1, now));
-	CHECK(!peer_records.has_timed_out(2, now));
-	CHECK(peer_records.has_timed_out(4, now));
-	CHECK(peer_records.records().at(4).unanswered_since == 500);
+	const std::optional<Time> until = peer_records.find_connected_until(datagram, at(now));
+	CHECK(until == at(500 + failure_timeout + 500));
+	CHECK(peer_records.record_datagram(datagram, at(any_time)));
+	CHECK(peer_records.void_timeouts(at(now), *until) == (std::vector<int32_t>{ 2 }));
+	CHECK(!peer_records.has_timed_out(1, at(now)));
+	CHECK(!peer_records.has_timed_out(2, at(now)));
+	CHECK(peer_records.has_timed_out(4, at(now)));
+	CHECK(peer_records.records().at(4).unanswered_since == at(500));
 }
 
 // A requester that is not fresh times out unless it speaks again.
 TEST(peer_records_forget_a_silent_requester)
 {
 	PeerRecords peer_records(timing, link, 10);
-	CHECK(peer_records.record_datagram(datagram_from(12, 5, 100, 0), any_time));
-	peer_records.start_timeout(12, 100 + failure_timeout);  // still fresh: no timeout starts
-	CHECK(peer_records.records().at(12).unanswered_since == 0);
-	peer_records.start_timeout(12, 101 + failure_timeout);
-	peer_records.start_timeout(12, 500 + failure_timeout);  // one runs already, from the first call
-	CHECK(peer_records.records().at(12).unanswered_since == 101 + failure_timeout &&
-		!peer_records.has_timed_out(12, 101 + 2 * failure_timeout) &&
-		peer_records.has_timed_out(12, 102 + 2 * failure_timeout));
-	CHECK(peer_records.record_datagram(datagram_from(12, 6, 200 + failure_timeout, 0), any_time) &&
-		peer_records.records().at(12).unanswered_since == 0 &&
-		peer_records.find_fresh(12, 102 + 2 * failure_timeout));
+	CHECK(peer_records.record_datagram(datagram_from(12, 5, 100, 0), at(any_time)));
+	peer_records.start_timeout(12, at(100 + failure_timeout));  // still fresh: no timeout starts
+	CHECK(peer_records.records().at(12).unanswered_since == no_time);
+	peer_records.start_timeout(12, at(101 + failure_timeout));
+	peer_records.start_timeout(12, at(500 + failure_timeout));  // one runs already, from the first call
+	CHECK(peer_records.records().at(12).unanswered_since == at(101 + failure_timeout) &&
+		!peer_records.has_timed_out(12, at(101 + 2 * failure_timeout)) &&
+		peer_records.has_timed_out(12, at(102 + 2 * failure_timeout)));
+	CHECK(peer_records.record_datagram(datagram_from(12, 6, 200 + failure_timeout, 0), at(any_time)) &&
+		peer_records.records().at(12).unanswered_since == no_time &&
+		peer_records.find_fresh(12, at(102 + 2 * failure_timeout)));
 	// A requester that was asked and never answered leaves no repeat behind, which would look for its erased
 	// record.
-	peer_records.record_ask(12, 300 + failure_timeout);
-	peer_records.record_ask(13, 300 + failure_timeout);
-	CHECK(peer_records.due_retries(300 + failure_timeout + answer_time) == (std::vector<int32_t>{ 12, 13 }) &&
-		peer_records.has_timed_out(12, 301 + 2 * failure_timeout) &&
-		peer_records.has_timed_out(13, 301 + 2 * failure_timeout));
-	const std::vector<int32_t> forgotten = peer_records.forget_timed_out_requesters(301 + 2 * failure_timeout);
+	peer_records.record_ask(12, at(300 + failure_timeout));
+	peer_records.record_ask(13, at(300 + failure_timeout));
+	CHECK(peer_records.due_retries(at(300 + failure_timeout + answer_time)) == (std::vector<int32_t>{ 12, 13 }) &&
+		peer_records.has_timed_out(12, at(301 + 2 * failure_timeout)) &&
+		peer_records.has_timed_out(13, at(301 + 2 * failure_timeout)));
+	const std::vector<int32_t> forgotten = peer_records.forget_timed_out_requesters(at(301 + 2 * failure_timeout));
 	CHECK(!peer_records.records().count(12) && !peer_records.records().count(13) &&
 		forgotten == (std::vector<int32_t>{ 12, 13 }));
-	CHECK(peer_records.due_retries(301 + 2 * failure_timeout).empty());
+	CHECK(peer_records.due_retries(at(301 + 2 * failure_timeout)).empty());
 }
 
 // Node 5 restarts, its clock back near its start: the stamps of its later incarnation are the later ones, and are
@@ -276,33 +278,33 @@ TEST(peer_records_forget_a_silent_requester)
 TEST(peer_records_ignore_an_echo_of_another_incarnation)
 {
 	PeerRecords peer_records(timing, link, 10);  // ten nodes
-	peer_records.incarnation = Incarnation{ 2, 7 };
+	peer_records.start_process(no_time, Incarnation{ 2, 7 });
 	Datagram datagram = datagram_from(5, 9000, 0, 3);
-	peer_records.record_datagram(datagram, any_time);
+	peer_records.record_datagram(datagram, at(any_time));
 	datagram = datagram_from(5, 50, 0, 4);
 	datagram.stamp.incarnation = Incarnation{ 2, 1 };
-	peer_records.record_datagram(datagram, any_time);
-	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 2, 1 }, 50 }) &&
+	peer_records.record_datagram(datagram, at(any_time));
+	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 2, 1 }, at(50) }) &&
 		kv_cache_step_of(peer_records.records().at(5)) == 4);
 	datagram = datagram_from(5, 9500, 0, 9);  // of its earlier incarnation, and late
-	peer_records.record_datagram(datagram, any_time);
-	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 2, 1 }, 50 }) &&
+	peer_records.record_datagram(datagram, at(any_time));
+	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 2, 1 }, at(50) }) &&
 		kv_cache_step_of(peer_records.records().at(5)) == 4);
 	for (Incarnation other : { Incarnation{ 1, 7 }, Incarnation{ 2, 8 } }) {
 		datagram = datagram_from(5, 60, 300, 5);
 		datagram.stamp.incarnation = Incarnation{ 2, 1 };
 		datagram.echo.incarnation = other;
 		peer_records.clear_foreign_echo(datagram);
-		CHECK(datagram.echo == Stamp{} && !peer_records.record_datagram(datagram, any_time) &&
-			!peer_records.find_fresh(5, 400));
+		CHECK(datagram.echo == Stamp{} && !peer_records.record_datagram(datagram, at(any_time)) &&
+			!peer_records.find_fresh(5, at(400)));
 	}
 	datagram = datagram_from(5, 61, 300, 6);
 	datagram.stamp.incarnation = Incarnation{ 2, 1 };
 	datagram.echo.incarnation = Incarnation{ 2, 7 };
 	peer_records.clear_foreign_echo(datagram);
-	CHECK(datagram.echo == (Stamp{ Incarnation{ 2, 7 }, 300 }));
-	CHECK(peer_records.record_datagram(datagram, any_time));
-	CHECK(peer_records.find_fresh(5, 400));
+	CHECK(datagram.echo == (Stamp{ Incarnation{ 2, 7 }, at(300) }));
+	CHECK(peer_records.record_datagram(datagram, at(any_time)));
+	CHECK(peer_records.find_fresh(5, at(400)));
 	CHECK(kv_cache_step_of(peer_records.records().at(5)) == 6);
 }
 
@@ -325,17 +327,17 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 		return target_at(now, candidates, last_asked, rotation_offset);
 	};
 	auto answers = [&](int32_t node, int32_t kv_cache_step, uint64_t time) {
-		peer_records.record_ask(node, time);
-		CHECK(peer_records.record_datagram(datagram_from(node, 1, time, kv_cache_step), any_time));
+		peer_records.record_ask(node, at(time));
+		CHECK(peer_records.record_datagram(datagram_from(node, 1, time, kv_cache_step), at(any_time)));
 	};
-	answers(1, 2, now - 10);                                // neither
-	peer_records.record_ask(2, now - failure_timeout - 1);  // timed out
-	answers(4, 6, now - 10);                                // produces it
-	answers(5, 7, now - 10);                                // produces it
-	answers(6, 9, now - 300);                               // holds it
-	answers(7, 9, now - 10);                                // holds it
-	CHECK(peer_records.has_timed_out(2, now) && !peer_records.find_fresh(3, now) &&
-		!peer_records.has_timed_out(3, now));
+	answers(1, 2, now - 10);                                    // neither
+	peer_records.record_ask(2, at(now - failure_timeout - 1));  // timed out
+	answers(4, 6, now - 10);                                    // produces it
+	answers(5, 7, now - 10);                                    // produces it
+	answers(6, 9, now - 300);                                   // holds it
+	answers(7, 9, now - 10);                                    // holds it
+	CHECK(peer_records.has_timed_out(2, at(now)) && !peer_records.find_fresh(3, at(now)) &&
+		!peer_records.has_timed_out(3, at(now)));
 	const std::vector<int32_t> all{ 1, 2, 3, 4, 5, 6, 7 }, no_holder{ 1, 2, 3, 4, 5 }, neither{ 1, 2, 3 };
 	// Among several holders, the one at `rotation_offset`; the one asked last stays while it is one of them.
 	Target chosen = target(all, -1, 0);
@@ -365,8 +367,9 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	CHECK(target(no_holder, 4, 1).node == 4);
 	CHECK(target_with_counterpart(no_holder, -1, 0, 5).node == 5);
 	// A holder that does not answer is not asked by what it said: another holder is, or a producer.
-	peer_records.record_ask(6, now - 4 * answer_time - 1);
-	CHECK(peer_records.find_fresh(6, now) && target(all, 6, 0).node == 7 && target({ 1, 4, 6 }, 6, 0).node == 4);
+	peer_records.record_ask(6, at(now - 4 * answer_time - 1));
+	CHECK(peer_records.find_fresh(6, at(now)) && target(all, 6, 0).node == 7 &&
+		target({ 1, 4, 6 }, 6, 0).node == 4);
 	// Neither known: the candidates in rotation. One that has timed out too: asking is how it is heard again. If
 	// the node asked last is no candidate, the rotation starts at `rotation_offset`.
 	chosen = target(neither, -1, 0);
@@ -382,7 +385,7 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	CHECK(target({ 1 }, 1, 0).node == 1 && target({}, -1, 0).node == -1);
 	// The rotation is the value's own: a candidate just asked for something else, answered or not, is asked for
 	// this value all the same.
-	peer_records.record_ask(3, now);
+	peer_records.record_ask(3, at(now));
 	answers(1, 2, now);
 	CHECK(target(neither, 2, 0).node == 3);
 	CHECK(target(neither, 3, 0).node == 1);
@@ -390,7 +393,7 @@ TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 	CHECK(target({ 3 }, 3, 0).node == 3);
 	// Whether a node is unresponsive does not depend on the value: such a node is skipped until an ask to it is
 	// due, twice as long after each, and the one after it is asked.
-	peer_records.record_ask(2, now);
+	peer_records.record_ask(2, at(now));
 	CHECK(target(neither, 1, 0).node == 3 && target({ 2 }, -1, 0).node == -1);
 	CHECK(target_at(now + 2 * answer_time - 1, neither, 1, 0).node == 3 &&
 		target_at(now + 2 * answer_time, neither, 1, 0).node == 2);
@@ -418,8 +421,8 @@ TEST(peer_records_choose_a_soon_producer_before_a_later_one)
 	};
 	for (const auto &[node, kv_cache_step] :
 		std::vector<std::pair<int32_t, int32_t>>{ { 1, 9 }, { 2, 7 }, { 3, 5 }, { 4, 7 } }) {
-		peer_records.record_ask(node, now - 10);
-		CHECK(peer_records.record_datagram(datagram_from(node, 1, now - 10, kv_cache_step), any_time));
+		peer_records.record_ask(node, at(now - 10));
+		CHECK(peer_records.record_datagram(datagram_from(node, 1, now - 10, kv_cache_step), at(any_time)));
 	}
 	const std::vector<int32_t> all{ 1, 2, 3, 4 }, producers{ 2, 3, 4 };
 	// The holder, although the counterpart or the node asked last will produce the value soon.
@@ -454,9 +457,9 @@ TEST(peer_records_choose_an_unheard_counterpart_as_a_soon_producer)
 	auto target = [&](uint64_t time, int32_t last_asked, int32_t counterpart) {
 		return ask_target(peer_records, { 1, 2, 3 }, time, role_of, last_asked, 0, counterpart);
 	};
-	peer_records.record_ask(1, now - 10);
+	peer_records.record_ask(1, at(now - 10));
 	// node 1 produces it soon; 2 and 3 were not heard
-	CHECK(peer_records.record_datagram(datagram_from(1, 1, now - 10, 7), any_time));
+	CHECK(peer_records.record_datagram(datagram_from(1, 1, now - 10, 7), at(any_time)));
 	Target chosen = target(now, -1, 2);
 	CHECK(chosen.node == 2);
 	CHECK(chosen.role == soon_producer);
@@ -465,19 +468,19 @@ TEST(peer_records_choose_an_unheard_counterpart_as_a_soon_producer)
 	// asked last; not a candidate
 	CHECK(target(now, 1, 2).node == 1 && ask_target(peer_records, { 1, 3 }, now, role_of, -1, 0, 2).node == 1);
 	// Asked, it stays the choice while an answer may come. Once it is unresponsive, the other is asked.
-	peer_records.record_ask(2, now);
+	peer_records.record_ask(2, at(now));
 	CHECK(target(now + 4 * answer_time, 2, 2).node == 2 && target(now + 4 * answer_time + 1, 2, 2).node == 1 &&
 		target(now + failure_timeout - 20, -1, 2).node == 1);
 	// It answers, and what it says counts. It produces the value later: the other is asked. Soon: it is asked
 	// before the other.
-	CHECK(peer_records.record_datagram(datagram_from(2, 1, now, 5), any_time));
+	CHECK(peer_records.record_datagram(datagram_from(2, 1, now, 5), at(any_time)));
 	CHECK(target(now + 20, 2, 2).node == 1 && target(now + 20, -1, 2).node == 1);
-	CHECK(peer_records.record_datagram(datagram_from(2, 2, now, 7), any_time));
+	CHECK(peer_records.record_datagram(datagram_from(2, 2, now, 7), at(any_time)));
 	chosen = target(now + 20, 2, 2);
 	CHECK(chosen.node == 2 && chosen.role == soon_producer && target(now + 20, -1, 2).node == 2);
 	// A node that holds the value comes before the counterpart, heard or not.
-	peer_records.record_ask(3, now);
-	CHECK(peer_records.record_datagram(datagram_from(3, 1, now, 9), any_time));
+	peer_records.record_ask(3, at(now));
+	CHECK(peer_records.record_datagram(datagram_from(3, 1, now, 9), at(any_time)));
 	chosen = target(now + 20, 2, 2);
 	CHECK(chosen.node == 3 && chosen.role == holder &&
 		ask_target(peer_records, { 1, 3 }, now + 20, role_of, -1, 0, 2).node == 3);
@@ -494,9 +497,9 @@ TEST(peer_records_rotate_through_every_candidate)
 			ask_target(peer_records, { 1, 2, 3 }, now, no_role, asked.empty() ? -1 : asked.back(), 0).node;
 		CHECK(node >= 0);
 		asked.push_back(node);
-		peer_records.record_ask(node, now);
+		peer_records.record_ask(node, at(now));
 		if (node == 1)
-			CHECK(peer_records.record_datagram(datagram_from(1, now, now, 0), any_time));
+			CHECK(peer_records.record_datagram(datagram_from(1, now, now, 0), at(any_time)));
 	}
 	CHECK(asked == (std::vector<int32_t>{ 1, 2, 3, 1, 2, 3 }));
 }
@@ -508,35 +511,36 @@ TEST(peer_records_date_a_lane_record_by_its_echo)
 	const RequestId computed{ 7, 1 }, other{ 8, 1 };
 	Datagram datagram = datagram_from(1, 100, 50, 3);
 	datagram.lane.request = computed;
-	peer_records.record_ask(1, 50);
-	CHECK(peer_records.record_datagram(datagram, any_time));
-	CHECK(peer_records.find_fresh_lane_record(1, computed, 100)->kv_cache_step == 3);
-	CHECK(peer_records.find_fresh_lane_record(1, other, 100) == &not_started_record);
-	CHECK(!peer_records.find_fresh_lane_record(2, computed, 100));
-	CHECK(peer_records.find_fresh_lane_record(1, computed, 50 + failure_timeout) &&
-		!peer_records.find_fresh_lane_record(1, computed, 51 + failure_timeout));
+	peer_records.record_ask(1, at(50));
+	CHECK(peer_records.record_datagram(datagram, at(any_time)));
+	CHECK(peer_records.find_fresh_lane_record(1, computed, at(100))->kv_cache_step == 3);
+	CHECK(peer_records.find_fresh_lane_record(1, other, at(100)) == &not_started_record);
+	CHECK(!peer_records.find_fresh_lane_record(2, computed, at(100)));
+	CHECK(peer_records.find_fresh_lane_record(1, computed, at(50 + failure_timeout)) &&
+		!peer_records.find_fresh_lane_record(1, computed, at(51 + failure_timeout)));
 	datagram = datagram_from(7, 10, 4000, 0);
 	datagram.lane.request = computed;
 	datagram.lane.record.first_missing_token_step = 6;
-	CHECK(peer_records.record_datagram(datagram, any_time) &&
-		peer_records.find_fresh(7, 4100)->lane.request == computed &&
-		peer_records.find_fresh(7, 4100)->lane.record.first_missing_token_step == 6);
+	CHECK(peer_records.record_datagram(datagram, at(any_time)) &&
+		peer_records.find_fresh(7, at(4100))->lane.request == computed &&
+		peer_records.find_fresh(7, at(4100))->lane.record.first_missing_token_step == 6);
 }
 
 // The node need not have echoed anything.
 TEST(peer_records_allow_an_ask_until_the_node_is_unresponsive)
 {
 	PeerRecords peer_records(timing, link, 3);
-	CHECK(!peer_records.can_be_asked(1, 100) && !peer_records.can_be_asked(7, 100));
+	CHECK(!peer_records.can_be_asked(1, at(100)) && !peer_records.can_be_asked(7, at(100)));
 	for (const int32_t node : { 1, 7 }) {
-		peer_records.record_datagram(datagram_from(node, 100, 0, 0), 100);  // it echoes nothing yet
-		CHECK(peer_records.can_be_asked(node, 200) && !peer_records.find_fresh(node, 200));
-		peer_records.record_ask(node, 200);
-		const uint64_t unresponsive_at = 200 + timing.unresponsive_after(link);
-		CHECK(peer_records.can_be_asked(node, unresponsive_at) &&
-			!peer_records.can_be_asked(node, unresponsive_at + 1));
-		CHECK(peer_records.record_datagram(datagram_from(node, unresponsive_at, 200, 0), unresponsive_at + 1) &&
-			peer_records.can_be_asked(node, unresponsive_at + 2));
+		peer_records.record_datagram(datagram_from(node, 100, 0, 0), at(100));  // it echoes nothing yet
+		CHECK(peer_records.can_be_asked(node, at(200)) && !peer_records.find_fresh(node, at(200)));
+		peer_records.record_ask(node, at(200));
+		const uint64_t unresponsive_at = (at(200) + timing.unresponsive_after(link)).ns();
+		CHECK(peer_records.can_be_asked(node, at(unresponsive_at)) &&
+			!peer_records.can_be_asked(node, at(unresponsive_at + 1)));
+		CHECK(peer_records.record_datagram(
+			      datagram_from(node, unresponsive_at, 200, 0), at(unresponsive_at + 1)) &&
+			peer_records.can_be_asked(node, at(unresponsive_at + 2)));
 	}
 }
 
@@ -549,66 +553,67 @@ TEST(peer_records_report_what_a_datagram_changed)
 		return datagram;
 	};
 	// Without an echo it is only a hint. Nothing was believed before, so all it says is a change.
-	RecordChange change = peer_records.record_datagram(datagram_from(5, 100, 0, 3), 150);
+	RecordChange change = peer_records.record_datagram(datagram_from(5, 100, 0, 3), at(150));
 	CHECK(!change);
 	CHECK(change.node_changed);
 	CHECK(change.lane_changed);
 	CHECK(!change.responsiveness_changed);
 	CHECK(!change.has_restarted);
 	// With an echo it is believed, and the node is responsive.
-	change = peer_records.record_datagram(datagram_from(5, 200, 180, 3), 220);
+	change = peer_records.record_datagram(datagram_from(5, 200, 180, 3), at(220));
 	CHECK(change);
 	CHECK(change.node_changed);
 	CHECK(change.lane_changed);
 	CHECK(change.responsiveness_changed);
 	CHECK(!change.has_restarted);
 	// The same words later: believed, and no change.
-	change = peer_records.record_datagram(datagram_from(5, 300, 280, 3), 320);
+	change = peer_records.record_datagram(datagram_from(5, 300, 280, 3), at(320));
 	CHECK(change);
 	CHECK(!change.node_changed);
 	CHECK(!change.lane_changed);
 	CHECK(!change.responsiveness_changed);
 	// Its KV cache moved on: its lane changed, nothing of itself.
-	change = peer_records.record_datagram(datagram_from(5, 400, 380, 4), 420);
+	change = peer_records.record_datagram(datagram_from(5, 400, 380, 4), at(420));
 	CHECK(change);
 	CHECK(!change.node_changed);
 	CHECK(change.lane_changed);
 	CHECK(!change.responsiveness_changed);
 	// On another shard, with the same lane.
 	Datagram datagram = on_shard_3(500, 480);
-	change = peer_records.record_datagram(datagram, 520);
+	change = peer_records.record_datagram(datagram, at(520));
 	CHECK(change && change.node_changed && !change.lane_changed);
 	// The same again, later: no change. One older than the record changes nothing.
 	datagram = on_shard_3(600, 580);
-	change = peer_records.record_datagram(datagram, 620);
+	change = peer_records.record_datagram(datagram, at(620));
 	CHECK(change && !change.node_changed && !change.lane_changed);
-	change = peer_records.record_datagram(datagram_from(5, 550, 500, 9), 630);
+	change = peer_records.record_datagram(datagram_from(5, 550, 500, 9), at(630));
 	CHECK(!change);
 	CHECK(!change.node_changed);
 	CHECK(!change.lane_changed);
 	CHECK(!change.responsiveness_changed);
 	CHECK(kv_cache_step_of(peer_records.records().at(5)) == 4);
 	// No longer fresh, then heard with the same words: believed again, which is a change.
-	CHECK(!peer_records.find_fresh(5, 580 + failure_timeout + 100));
-	change = peer_records.record_datagram(on_shard_3(700, 580 + failure_timeout + 80), 580 + failure_timeout + 100);
+	CHECK(!peer_records.find_fresh(5, at(580 + failure_timeout + 100)));
+	change = peer_records.record_datagram(
+		on_shard_3(700, 580 + failure_timeout + 80), at(580 + failure_timeout + 100));
 	CHECK(change);
 	CHECK(change.node_changed);
 	CHECK(change.lane_changed);
 	CHECK(change.responsiveness_changed);
 	// Unresponsive, then it answers: nothing it says has changed.
-	const uint64_t asked = 580 + failure_timeout + 120, later = asked + timing.unresponsive_after(link) + 1;
-	peer_records.record_ask(5, asked);
-	CHECK(peer_records.is_unresponsive(5, later) && !peer_records.find_fresh_and_responsive(5, later));
-	change = peer_records.record_datagram(on_shard_3(800, asked), later);
+	const uint64_t asked = 580 + failure_timeout + 120, later = asked + timing.unresponsive_after(link).ns() + 1;
+	peer_records.record_ask(5, at(asked));
+	CHECK(peer_records.is_unresponsive(5, at(later)) && !peer_records.find_fresh_and_responsive(5, at(later)));
+	change = peer_records.record_datagram(on_shard_3(800, asked), at(later));
 	CHECK(change);
 	CHECK(!change.node_changed);
 	CHECK(!change.lane_changed);
 	CHECK(change.responsiveness_changed);
-	CHECK(peer_records.find_fresh_and_responsive(5, later));
+	CHECK(peer_records.find_fresh_and_responsive(5, at(later)));
 	// It is in a later incarnation.
 	datagram = on_shard_3(1, asked + 10);
 	datagram.stamp.incarnation = Incarnation{ 2, 5 };
-	change = peer_records.record_datagram(datagram, later + 10);
+	change = peer_records.record_datagram(datagram, at(later + 10));
 	CHECK(change.has_restarted &&
-		!peer_records.record_datagram(on_shard_3(2, asked + 20), later + 20).has_restarted);
+		!peer_records.record_datagram(on_shard_3(2, asked + 20), at(later + 20)).has_restarted);
 }

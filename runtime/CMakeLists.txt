@@ -19,3 +19,7 @@ add_executable(model-info node/model_info.cpp)
 target_link_libraries(model-info PRIVATE node)
 add_executable(requester requester/requester.cpp)
 target_link_libraries(requester PRIVATE runtime)
+
+foreach(target runtime node emulated compute-node model-info requester)
+  target_compile_options(${target} PRIVATE ${PART_WARNINGS})
+endforeach()

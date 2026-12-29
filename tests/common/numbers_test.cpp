@@ -34,9 +34,17 @@ TEST(ratio_divides_whole_numbers_as_floating_numbers)
 	CHECK_EQ(ratio(uint64_t{ 1 } << 40, 1 << 20), 1048576.0);
 }
 
+TEST(mebibytes_as_bytes)
+{
+	CHECK_EQ(mib_to_bytes(16), 16777216u);
+	CHECK_EQ(mib_to_bytes(0.5), 524288u);
+}
+
 TEST(nanoseconds_as_seconds_and_as_milliseconds)
 {
 	CHECK_EQ(ns_to_s(uint64_t{ 2'500'000'000 }), 2.5);
 	CHECK_EQ(ns_to_ms(uint64_t{ 2'500'000 }), 2.5);
 	CHECK_EQ(ns_to_s(int64_t{ -500'000'000 }), -0.5);
+	CHECK_EQ(s_to_ns(2.5), 2'500'000'000);
+	CHECK_EQ(ms_to_ns(0.0000019), 1);
 }

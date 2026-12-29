@@ -4,8 +4,8 @@
 #pragma once
 #include <cstdint>
 #include <optional>
-#include <vector>
 
+#include "common/indexed_vector.h"
 #include "planning/model_data.h"
 #include "planning/speeds.h"
 #include "protocol/base/settings.h"
@@ -15,7 +15,7 @@ namespace planning {
 // What a node of a stage of layers [first_layer, end_layer) holds, in bytes. Every stage has rows of the output head.
 // The stage with the last layer also has the head's mix.
 struct StageCost {
-	int layers = 0;
+	uint64_t layers = 0;  // how many
 	uint64_t weights = 0, experts = 0, read = 0, tables = 0;
 	uint64_t kv_cache = 0;  // one request's
 	// What a snapshot has of it: at any position, and more for each position (ModelData::Item)
@@ -51,11 +51,13 @@ using SavedStateLength = uint64_t;
 // (model::KvCache::save) and zeros up to this size: a tensor with a row for several positions saves a little less.
 struct SnapshotBytes {
 	uint64_t fixed = 0, per_position = 0;
-	uint64_t at(int positions) const { return fixed + (uint64_t)positions * per_position; }
+	uint64_t at(int positions) const { return fixed + static_cast<uint64_t>(positions) * per_position; }
 };
 SnapshotBytes snapshot_bytes(const StageCost &cost);
-// Puts into a stage's shape the sizes of what a storage holds of it: weights, tables, and snapshots if taken.
-void set_stored_sizes(protocol::ModelShape::StageShape &shape, const StageCost &cost, bool takes_snapshots);
+// Puts into a stage's shape the sizes of what a storage holds of it: its weights and tables, and, of a group that takes
+// snapshots, those too.
+void set_stored_sizes(protocol::ModelShape::StageShape &shape, const StageCost &cost);
+void set_snapshot_sizes(protocol::ModelShape::StageShape &shape, const StageCost &cost);
 // What the compute side holds besides the KV cache while it makes one from a snapshot: the snapshot's state, of
 // `positions` positions at the most (0: no snapshots). A state that it saved is in protocol::MemoryBudget::to_storage.
 uint64_t snapshot_install_bytes(const StageCost &cost, int positions);
@@ -73,8 +75,8 @@ uint64_t node_peak(const StageCost &cost, const MemoryOverhead &overhead);
 // Milliseconds that a step of one chunk (ModelData::tokens) waits at the all-reduces of that layer.
 double allreduces_ms(const ModelData &data, int layer, const Speeds &speeds);
 
-// Divides the layers into G contiguous stages of at least one layer. Returns each stage's first layer, then the number
-// of layers (G + 1 entries). memory: a node's, in bytes (0: unknown). Throws if G is not 1 to n_layer.
+// Divides the layers into G contiguous stages of at least one layer. Returns the division: each stage's first layer,
+// then the number of layers (G + 1 entries). memory: a node's, in bytes (0: unknown). Throws if G is not 1 to n_layer.
 //
 // It looks at the divisions whose heaviest node (node_peak) fits the memory. If the memory is unknown or no division
 // fits, it looks at those whose heaviest node is as light as it can be. Of these it takes, in this order of preference,
@@ -84,7 +86,7 @@ double allreduces_ms(const ModelData &data, int layer, const Speeds &speeds);
 // - the lightest heaviest node;
 // - the most even reads;
 // - the last stage that begins earliest, then the stage before it, and so on.
-std::vector<int> divide_layers(const ModelData &data, int G, const MemoryOverhead &overhead, const Speeds &speeds,
-	std::optional<uint64_t> graph_cap = {}, uint64_t memory = 0);
+common::IndexedVector<int> divide_layers(const ModelData &data, int G, const MemoryOverhead &overhead,
+	const Speeds &speeds, std::optional<uint64_t> graph_cap = {}, uint64_t memory = 0);
 
 }  // namespace planning

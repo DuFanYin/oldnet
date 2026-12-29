@@ -5,6 +5,7 @@
 #include <set>
 #include <vector>
 
+#include "common/numbers.h"
 #include "simulator/oracle/ground_truth.h"
 #include "simulator/oracle/recovery_rates.h"
 
@@ -19,10 +20,10 @@ struct RecoveryFacts {
 	std::set<uint32_t> requests_to_progress = {};  // that should make progress
 
 	bool is_measuring() const { return !connected_nodes.empty(); }
-	double now_s() const { return truth.cluster.env.queue.now / 1e9; }
+	double now_s() const { return common::ns_to_s(truth.cluster.env.queue.now.ns()); }
 	const RecoveryRates::Storage &storage_rates_of(int node) const
 	{
-		return rates.storage_by_device_kind.at((size_t)truth.cluster.env.devices.kind_or_nominal(node));
+		return rates.storage_by_device_kind[truth.cluster.env.devices.kind_or_nominal(node)];
 	}
 };
 

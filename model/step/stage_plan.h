@@ -118,9 +118,10 @@ inline StageOutputFormat stage_output_format(const UnsplitHparams &hp, int P)
 	return { int64_t{ hp.n_embd } * hp.hc, P > 1 ? hp.hc : 0 };
 }
 inline int64_t stage_output_floats(const UnsplitHparams &hp, int P) { return stage_output_format(hp, P).floats(); }
-// layers [first, last] split over P nodes as sp says; handoff: its ends go by the handoff (with P > 1, a stage after
-// the first waits for the stage before's, a stage before the last hands off its last all-reduce), else the hidden state
-// whole in and out
-StagePlan stage_plan(const UnsplitHparams &hp, int P, const Splits &sp, int first, int last, bool handoff);
+// What a stage takes from the one before it and gives to the one after it. handoff: with P > 1, a stage after the first
+// waits for the handoff of the stage before, and a stage before the last hands off its last all-reduce.
+enum class StageEnds : uint8_t { handoff, whole_hidden_state };
+// layers [first, last] split over P nodes as sp says
+StagePlan stage_plan(const UnsplitHparams &hp, int P, const Splits &sp, int first, int last, StageEnds ends);
 
 }  // namespace model

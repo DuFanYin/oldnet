@@ -120,8 +120,7 @@ bool check_ref(const CheckOptions &o)
 	const common::IndexedVector<int32_t> &gen = reference.generated;
 	const int prompt_length = common::narrow<int>(prompt.size());
 	Model m;
-	if (!m.load(o.model, ShardSpec::whole()))
-		throw std::runtime_error(std::format("{} not loaded", o.model));
+	m.load(o.model, ShardSpec::whole());
 	const CpuBackend cpu(o.threads);
 	KvCache kv;
 	kv.init(m, cpu.backend, std::max(2048, prompt_length + gen.size()));
@@ -145,7 +144,7 @@ bool check_ref(const CheckOptions &o)
 		last = std::min(ubatch, prompt_length - b0);
 		const int end = b0 + last;
 		noted.before_step(step0 && end == prompt_length);
-		StepInput in{ prompt.data() + b0, nullptr, last, true };
+		StepInput in{ .tokens = prompt.data() + b0, .token_count = last, .wants_all_positions = true };
 		in.next_has_same_size = again_after(prompt_length, end, last, gen.size() > 1);
 		if (end < prompt_length) {  // the next ubatch's rows read ahead, as a node of stage 0 reads them
 			in.next_tokens = prompt.data() + end;
@@ -156,8 +155,10 @@ bool check_ref(const CheckOptions &o)
 	}
 	if (step0) {
 		std::println("prefill:");
-		worst = fmax(worst, compare(*step0, noted.tensors, false));
+		worst = fmax(worst, compare(*step0, noted.tensors, ErrorsPrinted::largest));
 	}
+	const ErrorsPrinted errors_printed =
+		getenv("MODEL_CHECK_VERBOSE") ? ErrorsPrinted::every : ErrorsPrinted::largest;
 	int match = 0, first_miss = -1;
 	int tok = greedy(logits.data() + int64_t{ V } * (last - 1), V);
 	for (int k = 0; k < gen.size(); k++) {
@@ -170,13 +171,13 @@ bool check_ref(const CheckOptions &o)
 		const std::optional<ReferenceStep> step = k + 1 <= 2 ? reference.find_step(k + 1) : std::nullopt;
 		noted.before_step(step.has_value());
 		int32_t t = gen[k];  // the reference token, so that the steps stay comparable
-		StepInput in{ &t, nullptr, 1, false };
+		StepInput in{ .tokens = &t, .token_count = 1 };
 		in.next_has_same_size = k + 2 < gen.size();
 		r.run_step(kv, in, out);
 		r.compute_head(out.head_input.data(), 1, logits);
 		if (step) {
 			std::println("decode step {}:", k + 1);
-			worst = fmax(worst, compare(*step, noted.tensors, getenv("MODEL_CHECK_VERBOSE") != nullptr));
+			worst = fmax(worst, compare(*step, noted.tensors, errors_printed));
 		}
 		tok = greedy(logits.data(), V);
 	}
@@ -196,8 +197,7 @@ bool check_layerwise(const CheckOptions &o)
 	const Reference reference(o.dir);
 	const std::vector<int32_t> &prompt = reference.prompt;
 	Model m;
-	if (!m.load(o.model, ShardSpec::whole()))
-		throw std::runtime_error(std::format("{} not loaded", o.model));
+	m.load(o.model, ShardSpec::whole());
 	const CpuBackend cpu(o.threads);
 	KvCache kv;
 	kv.init(m, cpu.backend, m.hp.qsa_budget);
@@ -212,7 +212,9 @@ bool check_layerwise(const CheckOptions &o)
 		if (il > 0)
 			in = layer_output(ref, il - 1);
 		kv.clear();
-		r.run_step(kv, { prompt.data(), il > 0 ? in.data() : nullptr, T, false }, out);
+		r.run_step(kv,
+			{ .tokens = prompt.data(), .hidden_state = il > 0 ? in.data() : nullptr, .token_count = T },
+			out);
 		double rel = relative_error(out.hidden_state, layer_output(ref, il));
 		std::println("  layer {:2} ({}): rel {:.2e}", il, m.hp.is_recurrent(il) ? "deltanet" : "qsa", rel);
 		if (rel > worst) {
@@ -253,25 +255,23 @@ bool check_split(const CheckOptions &o)
 	common::IndexedVector<StepOutput> out;
 	std::vector<float> logits;
 	bool same_state = true;
-	// next: the next prompt chunk's tokens, its rows read ahead as a node of stage 0 reads them
-	// (StepJob::next_tokens)
-	auto run = [&](const int32_t *tokens, int T, bool final, bool again, const int32_t *next = nullptr,
-			   int next_T = 0) {
-		StepInput in{ tokens, nullptr, T, false };
-		in.skips_head = !final;
-		in.next_has_same_size = again;
-		in.next_tokens = next;
-		in.next_token_count = next_T;
+	auto run = [&](const StepInput &in) {
 		nodes.run_step(in, out);
 		same_state = nodes.outputs_agree() && same_state;
-		if (final)
+		if (!in.skips_head)
 			logits = nodes.compute_head(out);
 	};
 	for (int b0 = 0; b0 < prompt_length; b0 += ubatch) {
 		const int n = std::min(ubatch, prompt_length - b0), end = b0 + n;
-		const bool more = end < prompt_length;
-		run(prompt.data() + b0, n, !more, again_after(prompt_length, end, n, gen.size() > 1),
-			more ? prompt.data() + end : nullptr, more ? std::min(ubatch, prompt_length - end) : 0);
+		StepInput in{ .tokens = prompt.data() + b0,
+			.token_count = n,
+			.skips_head = end < prompt_length,
+			.next_has_same_size = again_after(prompt_length, end, n, gen.size() > 1) };
+		if (end < prompt_length) {  // the next ubatch's rows read ahead, as a node of stage 0 reads them
+			in.next_tokens = prompt.data() + end;
+			in.next_token_count = std::min(ubatch, prompt_length - end);
+		}
+		run(in);
 	}
 
 	// the prefill's last position against llama.cpp's
@@ -309,7 +309,7 @@ bool check_split(const CheckOptions &o)
 		if (k + 1 == gen.size())
 			break;
 		int32_t t = gen[k];  // the reference token, so that the steps stay comparable
-		run(&t, 1, true, k + 2 < gen.size());
+		run({ .tokens = &t, .token_count = 1, .next_has_same_size = k + 2 < gen.size() });
 		times.add(out[0].times);
 	}
 	times.print("decode, node 0");
@@ -348,10 +348,12 @@ bool check_split_layerwise(const CheckOptions &o)
 	for (int il = 0; il < L; il++) {
 		// layer il alone, as check_layerwise: the hidden state whole in and out, as the reference has it
 		nodes.narrow_to_layers(il, il);
-		nodes.restart(false);
+		nodes.restart();
 		if (il > 0)
 			in = layer_output(ref, il - 1);
-		nodes.run_step({ prompt.data(), il > 0 ? in.data() : nullptr, T, false }, out);
+		nodes.run_step(
+			{ .tokens = prompt.data(), .hidden_state = il > 0 ? in.data() : nullptr, .token_count = T },
+			out);
 		const bool same = nodes.outputs_agree();
 		const double rel = relative_error(out[0].hidden_state, layer_output(ref, il));
 		int rerouted = -1;

@@ -29,19 +29,19 @@ TEST(layout_a_node_stores_the_block_of_its_home)
 	CHECK(block_starts(1, 3) == (std::vector<int>{ 0, 1 }));
 
 	const Layout two_stored = make_block_layout(3, 4, 29, 2);
-	CHECK(two_stored.assigned_shards_by_node[11] == (std::set<int>{ 10, 11 }));
-	CHECK(two_stored.assigned_shards_by_node[13] == (std::set<int>{ 0, 1 }));
+	CHECK(two_stored.assigned_shards_by_node[11] == (std::set<int32_t>{ 10, 11 }));
+	CHECK(two_stored.assigned_shards_by_node[13] == (std::set<int32_t>{ 0, 1 }));
 	CHECK(two_stored.assigned_shards(13) == two_stored.assigned_shards_by_node[13]);
 	CHECK(two_stored.assigned_shards(29).empty() && two_stored.assigned_shards(-1).empty());  // not a node
 
 	// three shards per node: each shard is stored by the six nodes whose home is in its block
 	const Layout three_stored = make_block_layout(3, 4, 24, 3);
-	CHECK(three_stored.assigned_shards_by_node[5] == (std::set<int>{ 3, 4, 5 }));
-	CHECK(three_stored.assigned_shards_by_node[17] == (std::set<int>{ 3, 4, 5 }));
-	std::vector<int> copies((size_t)three_stored.S);
-	for (const std::set<int> &shards : three_stored.assigned_shards_by_node)
-		for (int shard : shards)
-			copies[(size_t)shard]++;
+	CHECK(three_stored.assigned_shards_by_node[5] == (std::set<int32_t>{ 3, 4, 5 }));
+	CHECK(three_stored.assigned_shards_by_node[17] == (std::set<int32_t>{ 3, 4, 5 }));
+	std::vector<int> copies(static_cast<size_t>(three_stored.S));
+	for (const std::set<int32_t> &shards : three_stored.assigned_shards_by_node)
+		for (int32_t shard : shards)
+			copies[static_cast<size_t>(shard)]++;
 	CHECK(std::count(copies.begin(), copies.end(), 6) == three_stored.S);
 }
 
@@ -50,7 +50,7 @@ TEST(layout_a_node_holds_the_tables_of_its_stages)
 {
 	const Layout one = make_block_layout(3, 4, 29, 2);
 	CHECK(one.reads_tables(0) && !one.reads_tables(1));
-	CHECK(one.assigned_tables(13) == std::set<int>{ 0 });
+	CHECK(one.assigned_tables(13) == std::set<int32_t>{ 0 });
 	CHECK(!one.assigns_tables(11, 0) && !one.assigns_tables(7, 1));
 	CHECK(one.assigned_tables(5).empty());
 
@@ -83,7 +83,7 @@ TEST(layout_reports_weights_shard_by_shard)
 	CHECK(as_layout == StorageDiff{} && as_layout.extra_shards().empty());
 	const StorageDiff moved = layout.make_storage_diff(5, { 3, 5, 9, 11 }, layout.assigned_tables(5));
 	CHECK(moved.missing_weights == 0b010 && moved.extra_shards() == (std::vector<int32_t>{ 9, 11 }));
-	for (int shard = 0; shard < layout.S; shard++) {
+	for (int32_t shard = 0; shard < layout.S; shard++) {
 		CHECK(layout.stores_weights(5, as_layout, shard) == (shard == 3 || shard == 4 || shard == 5));
 		CHECK(layout.stores_weights(5, moved, shard) ==
 			(shard == 3 || shard == 5 || shard == 9 || shard == 11));
@@ -94,7 +94,7 @@ TEST(layout_reports_tables_stage_by_stage)
 {
 	Layout two = make_block_layout(2, 1, 5, 2);  // two one-shard stages; every node stores both shards
 	two.table_stages = { 0, 1 };
-	CHECK(two.assigned_tables(4) == (std::set<int>{ 0, 1 }));
+	CHECK(two.assigned_tables(4) == (std::set<int32_t>{ 0, 1 }));
 	const StorageDiff first = two.make_storage_diff(4, { 0 }, { 0 });
 	const StorageDiff second = two.make_storage_diff(4, { 0, 1 }, { 1 });
 	const StorageDiff none = two.make_storage_diff(4, { 0, 1 }, {});
@@ -122,4 +122,49 @@ TEST(layout_reports_tables_stage_by_stage)
 	CHECK(one.holds_tables(1, {}, 1) && !one.holds_tables(1, {}, 0));
 	CHECK(one.make_storage_diff(1, { 1 }, { 1 }) == StorageDiff{});
 	CHECK(one.make_storage_diff(1, { 1 }, { 0, 1 }) == StorageDiff{});
+}
+
+TEST(layout_counts_and_numbers_the_home_nodes_of_a_shard)
+{
+	// Of 4 shards: two with a node more than the others; one that is nobody's home; all alike.
+	for (int N : { 10, 3, 8 }) {
+		Layout layout;
+		layout.G = layout.P = 2;
+		layout.S = 4;
+		layout.N = N;
+		IndexedVector<std::vector<int32_t>> homes(layout.S);
+		for (int32_t node = 0; node < N; node++)
+			homes[layout.home_shard(node)].push_back(node);
+		for (int32_t shard = 0; shard < layout.S; shard++) {
+			const int32_t count = static_cast<int32_t>(homes[shard].size());
+			CHECK_EQ(layout.home_node_count(shard), count);
+			for (int32_t index = 0; index < count; index++) {
+				const int32_t node = homes[shard][static_cast<size_t>(index)];
+				CHECK(layout.home_node(shard, index) == node && layout.home_index(node) == index);
+				CHECK_EQ(layout.home_nodes_up_to(shard, node), index + 1);
+				CHECK_EQ(layout.home_nodes_up_to(shard, node - 1), index);
+			}
+		}
+		// A span's home nodes, shard by shard.
+		for (int32_t first = 0; first < layout.S; first++)
+			for (int32_t end = first; end <= layout.S; end++) {
+				std::vector<int32_t> of_span;
+				for (int32_t shard = first; shard < end; shard++)
+					of_span.insert(of_span.end(), homes[shard].begin(), homes[shard].end());
+				const ShardSpan span{ first, end };
+				CHECK_EQ(layout.home_node_count(span), static_cast<int32_t>(of_span.size()));
+				for (int32_t index = 0; index < layout.home_node_count(span); index++)
+					CHECK_EQ(layout.home_node_in(span, index), of_span[static_cast<size_t>(index)]);
+			}
+	}
+	const Layout layout = make_block_layout(3, 4, 29, 2);
+	const ShardSpan stage_1 = layout.shards_of_stage(1);
+	CHECK(stage_1 == (ShardSpan{ 4, 8 }) && stage_1.count() == 4);
+	CHECK(stage_1.contains(4) && stage_1.contains(7) && !stage_1.contains(8) && !stage_1.contains(3));
+}
+
+TEST(layout_refuses_more_nodes_than_a_datagram_numbers)
+{
+	CHECK(make_block_layout(1, 1, max_nodes, 1).N == max_nodes);
+	CHECK_THROWS(make_block_layout(1, 1, max_nodes + 1, 1), std::invalid_argument);
 }

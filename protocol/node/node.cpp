@@ -1,7 +1,6 @@
 // A node's loop: where each input goes, what the node does then (reconcile), where a run in its lane begins and ends,
 // and how the node moves to another shard. What it hears and says is in messages.cpp.
 #include "protocol/node/node.h"
-#include "protocol/base/overloaded.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -12,21 +11,25 @@ namespace protocol {
 
 namespace {
 
-Env make_env(const Layout &layout, const ModelShape &model, const Settings &settings, int id)
+Env make_env(const Layout &layout, const ModelShape &model, const Settings &settings, int32_t id)
 {
 	const GroupConfig group_config = make_group_config(settings, model);
 	const Timing timing = make_timing(settings, layout.P, group_config);
-	return Env(id, layout, group_config, timing, make_group_id(layout, group_config, timing));
+	return Env{ .id = id,
+		.layout = layout,
+		.config = group_config,
+		.timing = timing,
+		.group_id = make_group_id(layout, group_config, timing) };
 }
 
-void print_mismatch(int node, const std::string &what)
+void print_mismatch(int32_t node, const std::string &what)
 {
 	std::fputs(std::format("node {}: {}\n", node, what).c_str(), stderr);
 }
 
 }  // namespace
 
-Node::Node(const Layout &layout, const ModelShape &model, const Settings &settings, int id, NodeNetwork &network,
+Node::Node(const Layout &layout, const ModelShape &model, const Settings &settings, int32_t id, NodeNetwork &network,
 	ComputeSide &compute, NodeStorage &storage)
 	: env(make_env(layout, model, settings, id)),
 	  network_(network),
@@ -55,8 +58,8 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	}
 }
 
-void Node::start(
-	uint64_t now, Incarnation incarnation, const std::set<int> &stored_shards, const std::set<int> &stored_tables)
+void Node::start(Time now, Incarnation incarnation, const std::set<int32_t> &stored_shards,
+	const std::set<int32_t> &stored_tables)
 {
 	now_ = now;
 	membership_.start_process(now, incarnation);
@@ -72,13 +75,13 @@ void Node::start(
 
 // ---- what comes in
 
-void Node::input(uint64_t now, DatagramInput &&datagram)
+void Node::input(Time now, DatagramInput &&datagram)
 {
 	now_ = std::max(now_, now);
 	receive_datagram(datagram.sender, std::move(datagram.bytes));
 }
 
-void Node::input(uint64_t now, WakeupInput wakeup)
+void Node::input(Time now, WakeupInput wakeup)
 {
 	now_ = std::max(now_, now);
 	if (wakeup == WakeupInput::link)
@@ -87,142 +90,163 @@ void Node::input(uint64_t now, WakeupInput wakeup)
 		tick();
 }
 
-void Node::input(uint64_t now, ComputeAnswer &&answer)
+void Node::input(Time now, ComputeAnswer &&answer)
 {
 	now_ = std::max(now_, now);
-	// A sum or a stage output is stored by its name, whatever step is current. A partial sum stops the current step
-	// and StepDone ends it, so these two must be of that step. Each returns whether the answer was taken.
-	const bool is_taken = std::visit(
-		Overloaded{
-			[&](PartialSumComputed &partial_sum) {
-		RequestRun *run = current_run(partial_sum.ticket, AnswerScope::step);
-		if (run)
-			run->on_partial_sum(
-				partial_sum.ticket.step, partial_sum.allreduce, std::move(partial_sum.bytes));
-		return run != nullptr;
-	},
-			[&](SumComputed &sum) {
-		RequestRun *run = current_run(sum.ticket, AnswerScope::kv_cache);
-		if (run)
-			run->on_sum(sum.ticket.step, sum.allreduce, std::move(sum.bytes));
-		return run != nullptr;
-	},
-			[&](StageOutputComputed &output) {
-		RequestRun *run = current_run(output.ticket, AnswerScope::kv_cache);
-		if (run)
-			run->on_stage_output(output.ticket.step, std::move(output.hidden_state));
-		return run != nullptr;
-	},
-			[&](StepDone &done) {
-		RequestRun *run = current_run(done.ticket, AnswerScope::step);
-		if (run) {
-			run->on_step_done(done.ticket.step, std::move(done.result));
-			snapshots_.take_after(*run, done.ticket.step, compute_);
-		}
-		return run != nullptr;
-	},
-			[&](HeadPartialSumComputed &head) {
-		// The value is of the shard whose weights produced it, so those must still be loaded.
-		RequestRun *run = current_run(head.ticket, AnswerScope::run);
-		if (!run || hosted_shard_.loaded_shard() == no_shard)
-			return false;
-		run->put_on_demand_value(on_demand_values_->finish_head(head.ticket.step, now_), std::move(head.entry));
-		return true;
-	},
-			[&](KvCacheLost &lost) {
-		if (!current_run(lost.ticket, AnswerScope::kv_cache))
-			return false;
-		lane_.drop_kv_cache();
-		return true;
-	},
-			// A load fails when the storage has no weights of a shard that the node took it to hold. So
-			// what the node says it holds is not so: the storage counts as lost, as with a read that fails.
-			[&](ShardLoaded &loaded) {
-		if (loaded.ok)
-			return hosted_shard_.finish_load(loaded.load_epoch);
-		if (loaded.load_epoch == hosted_shard_.load_epoch())
-			storage_.wipe_and_restart();
-		return false;
-	},
-			[&](SnapshotSaved &saved) {
-		stored_objects_.record_stored(saved.snapshot, saved.bytes);
-		return true;
-	},
-			// A snapshot that is held and cannot be read is a read that fails, too.
-			[&](KvCacheLoaded &loaded) {
-		RequestRun *run = current_run(loaded.ticket, AnswerScope::kv_cache);
-		if (!run || run->kv_cache().installing_step != loaded.ticket.step)
-			return false;
-		if (!loaded.ok && stored_objects_.holds(loaded.snapshot)) {
-			storage_.wipe_and_restart();
-			return false;
-		}
-		run->on_kv_cache_loaded(loaded.ticket.step, loaded.ok);
-		return true;
-	},
-		},
-		answer);
-	if (is_taken)
+	if (std::visit([&](auto &computed) { return take(computed); }, answer))
 		reconcile();
+}
+
+bool Node::take(PartialSumComputed &partial_sum)
+{
+	RequestRun *run = current_run(partial_sum.ticket, AnswerScope::step);
+	if (run)
+		run->on_partial_sum(partial_sum.ticket.step, partial_sum.allreduce, std::move(partial_sum.bytes));
+	return run != nullptr;
+}
+
+bool Node::take(SumComputed &sum)
+{
+	RequestRun *run = current_run(sum.ticket, AnswerScope::kv_cache);
+	if (run)
+		run->on_sum(sum.ticket.step, sum.allreduce, std::move(sum.bytes));
+	return run != nullptr;
+}
+
+bool Node::take(StageOutputComputed &output)
+{
+	RequestRun *run = current_run(output.ticket, AnswerScope::kv_cache);
+	if (run)
+		run->on_stage_output(output.ticket.step, std::move(output.hidden_state));
+	return run != nullptr;
+}
+
+bool Node::take(StepDone &done)
+{
+	RequestRun *run = current_run(done.ticket, AnswerScope::step);
+	if (run) {
+		run->on_step_done(done.ticket.step, std::move(done.result));
+		snapshots_.take_after(*run, done.ticket.step, compute_);
+	}
+	return run != nullptr;
+}
+
+bool Node::take(HeadPartialSumComputed &head)
+{
+	// The value is of the shard whose weights produced it, so those must still be loaded.
+	RequestRun *run = current_run(head.ticket, AnswerScope::run);
+	if (!run || hosted_shard_.loaded_shard() == no_shard)
+		return false;
+	run->put_on_demand_value(on_demand_values_->finish_head(head.ticket.step, now_), std::move(head.entry));
+	return true;
+}
+
+bool Node::take(KvCacheLost &lost)
+{
+	if (!current_run(lost.ticket, AnswerScope::kv_cache))
+		return false;
+	lane_.drop_kv_cache();
+	return true;
+}
+
+// A load fails when the storage has no weights of a shard that the node took it to hold. So what the node says it holds
+// is not so: the storage counts as lost, as with a read that fails.
+bool Node::take(ShardLoaded &loaded)
+{
+	if (loaded.ok)
+		return hosted_shard_.finish_load(loaded.load_epoch);
+	if (loaded.load_epoch == hosted_shard_.load_epoch())
+		storage_.wipe_and_restart();
+	return false;
+}
+
+bool Node::take(SnapshotSaved &saved)
+{
+	stored_objects_.record_stored(saved.snapshot, saved.bytes);
+	return true;
+}
+
+// A snapshot that is held and cannot be read is a read that fails, too.
+bool Node::take(KvCacheLoaded &loaded)
+{
+	RequestRun *run = current_run(loaded.ticket, AnswerScope::kv_cache);
+	if (!run || run->kv_cache().installing_step != loaded.ticket.step)
+		return false;
+	if (!loaded.ok && stored_objects_.holds(loaded.snapshot)) {
+		storage_.wipe_and_restart();
+		return false;
+	}
+	run->on_kv_cache_loaded(loaded.ticket.step, loaded.ok);
+	return true;
 }
 
 // If the storage cannot read a value it holds, the node cannot provide what it said it holds, and a log with a step
 // missing cannot rebuild a KV cache past that step. So the whole storage counts as lost, and the process comes back as
 // a wiped node does (spec/decisions/log-replay-partial-view: AfterUnreadableStep).
-void Node::input(uint64_t now, StorageAnswer &&answer)
+void Node::input(Time now, StorageAnswer &&answer)
 {
 	now_ = std::max(now_, now);
-	std::visit(Overloaded{
-			   [&](RangeRead &read) {
-		// One dropped before its turn to be read came was not there to be read.
-		if (!read.ok && stored_objects_.holds(read.range)) {
-			storage_.wipe_and_restart();
-			return;
-		}
-		local_values_.finish_range_read(read.range, read.ok, std::move(read.data), now_);
+	if (std::visit([&](auto &stored) { return take(stored); }, answer))
 		reconcile();
-	},
-			   [&](RangeWritten &written) {
-		stored_objects_.record_range_written(written);
-		reconcile();
-	},
-			   [&](RowsRead &read) {
-		if (!read.ok) {
-			storage_.wipe_and_restart();
-			return;
-		}
-		local_values_.finish_rows_read(read.rows, std::move(read.data), now_);
-		reconcile();
-	},
-			   // The node does not reconcile for a written value. What it decides by them
-			   // (RequestRun::log_values_to_fetch, RequestRun::start_step) is looked at in its next
-			   // reconcile, a tick later at most.
-			   [&](LogWritten &written) {
-		if (is_header_log(written.log)) {
-			// That was the request's last token: the lane may be done with the request.
-			if (request_headers_.record_token_written(written.log, written.value))
-				reconcile();
-		} else if (Log *log = logs_.find(written.log)) {
-			log->record_written(written.value);
-		}
-	},
-			   [&](MarkWritten &written) {
-		if (request_headers_.record_mark_written(written.mark))
-			request_reporter_.add_news(written.mark.request.requester);
-	},
-			   // read for another node or for the run's own step
-			   [&](LogRead &read) {
-		if (is_header_log(read.log) ? !request_headers_.finish_read(read.value, read.ok, read.data)
-					    : !logs_.finish_read(read.log, read.value, read.ok))
-			storage_.wipe_and_restart();
-		// The run may need the value too, whoever it was read for.
-		if (RequestRun *run = lane_.run(); run && read.ok)
-			run->put_logged_value(read.value, read.data);
-		local_values_.finish_log_read(read.value, read.ok, std::move(read.data), now_);
-		reconcile();
-	},
-		   },
-		answer);
+}
+
+bool Node::take(RangeRead &read)
+{
+	// One dropped before its turn to be read came was not there to be read.
+	if (!read.ok && stored_objects_.holds(read.range)) {
+		storage_.wipe_and_restart();
+		return false;
+	}
+	local_values_.finish_range_read(read.range, read.ok, std::move(read.data), now_);
+	return true;
+}
+
+bool Node::take(RangeWritten &written)
+{
+	stored_objects_.record_range_written(written);
+	return true;
+}
+
+bool Node::take(RowsRead &read)
+{
+	if (!read.ok) {
+		storage_.wipe_and_restart();
+		return false;
+	}
+	local_values_.finish_rows_read(read.rows, std::move(read.data), now_);
+	return true;
+}
+
+// The node does not reconcile for a written value. What it decides by them (RequestRun::log_values_to_fetch,
+// RequestRun::start_step) is looked at in its next reconcile, a tick later at most.
+bool Node::take(LogWritten &written)
+{
+	// The request's last token: the lane may be done with the request.
+	if (is_header_log(written.log))
+		return request_headers_.record_token_written(written.log, written.value);
+	if (Log *log = logs_.find(written.log))
+		log->record_written(written.value);
+	return false;
+}
+
+bool Node::take(MarkWritten &written)
+{
+	if (request_headers_.record_mark_written(written.mark))
+		request_reporter_.add_news(written.mark.request.requester);
+	return false;
+}
+
+// read for another node or for the run's own step
+bool Node::take(LogRead &read)
+{
+	if (is_header_log(read.log) ? !request_headers_.finish_read(read.value, read.ok, read.data)
+				    : !logs_.finish_read(read.log, read.value, read.ok))
+		storage_.wipe_and_restart();
+	// The run may need the value too, whoever it was read for.
+	if (RequestRun *run = lane_.run(); run && read.ok)
+		run->put_logged_value(read.value, read.data);
+	local_values_.finish_log_read(read.value, read.ok, std::move(read.data), now_);
+	return true;
 }
 
 void Node::tick()

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "protocol/base/number.h"
+#include "common/parse_number.h"
 
 namespace runtime {
 
@@ -21,7 +21,7 @@ inline std::vector<int32_t> read_prompt(const std::string &path)
 		throw std::runtime_error(std::format("cannot read {}", path));
 	std::vector<int32_t> tokens;
 	for (std::string word; file >> word;) {
-		const std::optional<int32_t> token = protocol::parse_number<int32_t>(word);
+		const std::optional<int32_t> token = common::parse_number<int32_t>(word);
 		if (!token)
 			throw std::runtime_error(std::format("{}: {} is no token", path, word));
 		tokens.push_back(*token);

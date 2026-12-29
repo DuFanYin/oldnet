@@ -14,22 +14,22 @@ from . import facts
 FILE_HEADER, TOKEN = 40, 4
 
 
-def of_stage(g):
+def of_stage(g: int) -> tuple[int, int]:
     """(bytes at any position, bytes a position)"""
     profile = facts.profile()
     return int(profile["snapshot_bytes"][g]), int(profile["snapshot_position_bytes"][g])
 
 
-def bytes_at(g, n):
+def bytes_at(g: int, n: int) -> int:
     whole, each = of_stage(g)
     return int(whole + each * n)
 
 
-def max_bytes(n):
+def max_bytes(n: int) -> int:
     return max(bytes_at(g, n) for g in range(facts.layout()[0]))
 
 
-def main():
+def main() -> None:
     G, _, _ = facts.layout()
     n = int(facts.plan().settings["n_ctx"])
     facts.print_heading(f"{G} stages; {n} positions at the most")

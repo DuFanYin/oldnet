@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "common/time.h"
 #include "protocol/base/names.h"
 #include "simulator/oracle/copy_pace.h"
 #include "simulator/oracle/core_pace.h"
@@ -62,7 +63,7 @@ private:
 	enum class NodeActivity { none, pulling, loading };
 	struct WatchedNode {  // as last looked at
 		uint64_t power_epoch = 0;
-		uint64_t since = 0;  // it came to its shard; after a pull: it began to load
+		Time since;  // it came to its shard; after a pull: it began to load
 		int shard = protocol::no_shard;
 		NodeActivity activity = NodeActivity::none;
 		bool is_down = false;  // it failed or was stopped, and has not run since
@@ -74,18 +75,18 @@ private:
 
 	// ---- a shard with no node
 	struct VacantShard {
-		uint64_t since = 0;
-		uint64_t due_at = 0;  // a node should have come by then
+		Time since;
+		Time due_at;  // a node should have come by then
 	};
-	void record_vacant_shard(int shard, uint64_t since);
-	uint64_t replacement_due_at(uint64_t failed) const;
-	void postpone_replacements(uint64_t failed);
+	void record_vacant_shard(int shard, Time since);
+	Time replacement_due_at(Time failed) const;
+	void postpone_replacements(Time failed);
 	std::vector<std::string> find_late_replacements() const;
 
 	// ---- every second
 	std::set<int> running_nodes() const;
 	void stop_measuring(const std::set<int> &running);
-	std::map<int, uint64_t> record_failures(const std::set<int> &running);
+	std::map<int, Time> record_failures(const std::set<int> &running);
 
 	const SimulatedCluster &cluster_;
 	RecoveryFacts facts_;

@@ -1,11 +1,12 @@
 """Everything of the emulator's taken out of the kernel, whoever does it: down, a bring-up that failed, the guard."""
+
 import subprocess
 from collections.abc import Sequence
 
 from emulator.kernel import cgroup, netns, rdt, storage
 
 
-def take_down(groups: Sequence[str] | None, burners: list[subprocess.Popen]) -> tuple[dict[str, int], list[str]]:
+def take_down(groups: Sequence[str] | None, burners: list[subprocess.Popen[bytes]]) -> tuple[dict[str, int], list[str]]:
     """Each step whatever the others left: what runs in the nodes and the burners (killed) and their cgroups, the
     nodes' storages, the resctrl groups named (None: all of OldNet's name), the namespaces; the burners this process
     started reaped. {what: how many removed}, and what could not be"""
@@ -19,12 +20,12 @@ def take_down(groups: Sequence[str] | None, burners: list[subprocess.Popen]) -> 
         left += more
     except OSError as e:
         left.append(f"storages ({e})")
-    while burners:                  # killed with their cgroups: reaped
+    while burners:  # killed with their cgroups: reaped
         p = burners.pop()
         if p.poll() is None:
             try:
                 p.wait(timeout=1)
-            except subprocess.TimeoutExpired:       # left to init
+            except subprocess.TimeoutExpired:  # left to init
                 pass
     try:
         gone["resctrl groups"], more = rdt.destroy(groups)
@@ -40,5 +41,8 @@ def take_down(groups: Sequence[str] | None, burners: list[subprocess.Popen]) -> 
 
 
 def describe_removed(gone: dict[str, int], left: Sequence[str] = ()) -> str:
-    return ("removed " + ", ".join(f"{n} {what}" for what, n in gone.items()) +
-            (f"; left: {'; '.join(left)}" if left else ""))
+    return (
+        "removed "
+        + ", ".join(f"{n} {what}" for what, n in gone.items())
+        + (f"; left: {'; '.join(left)}" if left else "")
+    )

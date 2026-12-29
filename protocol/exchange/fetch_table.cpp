@@ -6,17 +6,17 @@ namespace protocol {
 
 // ---- one fetch
 
-FetchState::LostPieces FetchState::take_lost_pieces(uint64_t now)
+FetchState::LostPieces FetchState::take_lost_pieces(Time now)
 {
-	if (loss_deadline_ == 0 || now < loss_deadline_)
+	if (!loss_deadline_.is_set() || now < loss_deadline_)
 		return {};
-	loss_deadline_ = 0;
+	loss_deadline_ = no_time;
 	return std::exchange(lost_pieces_, {});
 }
 
-void FetchState::start_attempt(int32_t counterpart, bool is_paired_first, bool is_counterpart_silent, uint64_t now)
+void FetchState::start_attempt(int32_t counterpart, bool is_paired_first, bool is_counterpart_silent, Time now)
 {
-	if (missing_since_ == 0)
+	if (!missing_since_.is_set())
 		missing_since_ = now;
 	if (is_stalled_)
 		skip_node(last_answer_.node);
@@ -68,7 +68,7 @@ void FetchState::record_holder(int32_t node, const Incarnation &incarnation)
 	}
 }
 
-void FetchState::update_stalled(const Answer &answer, const Stamp &stamp, uint64_t min_gap)
+void FetchState::update_stalled(const Answer &answer, const Stamp &stamp, Duration min_gap)
 {
 	if (answer.is_preparing) {
 		last_answer_ = {};
@@ -151,7 +151,8 @@ void FetchTable::set_missing(size_t group, size_t index, const std::optional<Mis
 	std::optional<MissingValue> &current = groups_[group][index];
 	if (current == missing_value)
 		return;
-	const FetchState::ListPosition position{ .group = (uint32_t)group, .index = (uint32_t)index };
+	const FetchState::ListPosition position{ .group = common::narrow<uint32_t>(group),
+		.index = common::narrow<uint32_t>(index) };
 	const bool is_same_name = current && missing_value && current->name == missing_value->name;
 	if (current && !is_same_name)
 		remove_position(current->name, position);
@@ -166,7 +167,7 @@ void FetchTable::set_missing(size_t group, size_t index, const std::optional<Mis
 	// The node asked must be told of a higher priority. A suspension ends because the ask that the node keeps may
 	// differ from the entry.
 	const bool is_higher_priority = fetch->position() == position && missing_value->priority < fetch->priority_;
-	const bool is_suspended = fetch->suspended_until_ != 0;
+	const bool is_suspended = fetch->suspended_until_.is_set();
 	if (is_higher_priority || is_suspended)
 		make_due(*fetch);
 }
@@ -192,7 +193,7 @@ void FetchTable::remove_position(const ValueName &name, const FetchState::ListPo
 	// Another place still lists the value, and it may want it differently.
 	if (fetch->positions_.empty())
 		unwanted_names_.push_back(name);
-	else if (fetch->suspended_until_ != 0)
+	else if (fetch->suspended_until_.is_set())
 		make_due(*fetch);
 }
 
@@ -290,7 +291,7 @@ void FetchTable::count_asked(const FetchState &fetch, int delta)
 // ---- asking
 
 std::vector<FetchState *> FetchTable::collect_due(
-	const std::vector<int32_t> &changed_nodes, uint64_t now, uint64_t retry_interval)
+	const std::vector<int32_t> &changed_nodes, Time now, Duration retry_interval)
 {
 	for (int32_t node : changed_nodes) {
 		auto suspended = suspended_by_asked_node_.find(node);
@@ -314,7 +315,7 @@ std::vector<FetchState *> FetchTable::collect_due(
 	return due;
 }
 
-bool FetchTable::verify_due(const std::vector<FetchState *> &due, uint64_t now, uint64_t retry_interval) const
+bool FetchTable::verify_due(const std::vector<FetchState *> &due, Time now, Duration retry_interval) const
 {
 	std::vector<const FetchState *> expected;
 	std::set<ValueName> names;
@@ -327,7 +328,7 @@ bool FetchTable::verify_due(const std::vector<FetchState *> &due, uint64_t now, 
 			const FetchState *fetch = find(missing_value->name);
 			if (!fetch || fetch->position() != FetchState::ListPosition{ group, index })
 				return false;
-			const bool is_suspended = fetch->suspended_until_ != 0;
+			const bool is_suspended = fetch->suspended_until_.is_set();
 			// collect_due should have ended this suspension.
 			if (is_suspended && fetch->suspended_until_ <= now)
 				return false;
@@ -343,18 +344,18 @@ bool FetchTable::verify_due(const std::vector<FetchState *> &due, uint64_t now, 
 void FetchTable::make_due(FetchState &fetch)
 {
 	std::list<FetchState *> &list = end_suspension(fetch);
-	fetch.asked_at_ = 0;
+	fetch.asked_at_ = no_time;
 	by_asked_at_.splice(by_asked_at_.begin(), list, fetch.order_entry_);
 }
 
-void FetchTable::restart_retry_interval(FetchState &fetch, uint64_t now)
+void FetchTable::restart_retry_interval(FetchState &fetch, Time now)
 {
 	std::list<FetchState *> &list = end_suspension(fetch);
 	fetch.asked_at_ = now;
 	by_asked_at_.splice(by_asked_at_.end(), list, fetch.order_entry_);
 }
 
-void FetchTable::set_asked_node(FetchState &fetch, int32_t node, TargetRole role, uint64_t now)
+void FetchTable::set_asked_node(FetchState &fetch, int32_t node, TargetRole role, Time now)
 {
 	restart_retry_interval(fetch, now);
 	if (node != fetch.asked_node_)
@@ -386,7 +387,7 @@ std::vector<Ask> FetchTable::make_asks(FetchState &fetch, uint32_t window, const
 
 	const bool is_lost_here = lost.sender != no_node && lost.sender == fetch.asked_node_;
 	const bool is_only_parity_group_lost =
-		is_lost_here && !lost.covers_all_missing && assembly && assembly->kept_parity;
+		is_lost_here && !lost.covers_all_missing && assembly && assembly->kept_parity();
 	if (is_only_parity_group_lost)
 		missing_pieces.ranges = assembly->find_missing_in_parity_group();
 	const bool is_for_lost_bytes = is_lost_here && (lost.covers_all_missing || is_only_parity_group_lost);
@@ -394,8 +395,8 @@ std::vector<Ask> FetchTable::make_asks(FetchState &fetch, uint32_t window, const
 	std::vector<Ask> asks;
 	for (const ByteRange &range : missing_pieces.ranges)
 		asks.push_back(Ask{ .name = missing.name,
-			.offset = (uint32_t)range.offset,
-			.length = (uint32_t)range.size,
+			.offset = common::narrow<uint32_t>(range.offset),
+			.length = common::narrow<uint32_t>(range.size),
 			.only_if_held = needs_slot(missing),
 			.priority = missing.priority,
 			.is_for_lost_bytes = is_for_lost_bytes,
@@ -403,9 +404,9 @@ std::vector<Ask> FetchTable::make_asks(FetchState &fetch, uint32_t window, const
 	return asks;
 }
 
-void FetchTable::suspend_until(FetchState &fetch, uint64_t until)
+void FetchTable::suspend_until(FetchState &fetch, Time until)
 {
-	if (fetch.suspended_until_ != 0 && fetch.suspended_until_ <= until)
+	if (fetch.suspended_until_.is_set() && fetch.suspended_until_ <= until)
 		return;
 	std::list<FetchState *> &list = end_suspension(fetch);
 	fetch.suspended_until_ = until;
@@ -414,7 +415,7 @@ void FetchTable::suspend_until(FetchState &fetch, uint64_t until)
 	suspended_.splice(suspended_.end(), list, fetch.order_entry_);
 }
 
-void FetchTable::limit_suspension(FetchState &fetch, uint64_t deadline)
+void FetchTable::limit_suspension(FetchState &fetch, Time deadline)
 {
 	if (fetch.suspended_until_ > deadline)
 		suspend_until(fetch, deadline);
@@ -422,24 +423,24 @@ void FetchTable::limit_suspension(FetchState &fetch, uint64_t deadline)
 
 std::list<FetchState *> &FetchTable::end_suspension(FetchState &fetch)
 {
-	if (fetch.suspended_until_ == 0)
+	if (!fetch.suspended_until_.is_set())
 		return by_asked_at_;
 	suspended_by_time_.erase(fetch.by_time_entry_);
 	suspended_by_asked_node_.erase(fetch.by_asked_node_entry_);
-	fetch.suspended_until_ = 0;
+	fetch.suspended_until_ = no_time;
 	return suspended_;
 }
 
 // ---- what comes
 
 void FetchTable::record_answer(
-	const Answer &answer, int32_t node, const Stamp &stamp, const std::array<uint64_t, priority_count> &min_gaps)
+	const Answer &answer, int32_t node, const Stamp &stamp, const ByPriority<Duration> &min_gaps)
 {
 	FetchState *fetch = find(answer.name);
 	if (!fetch)
 		return;
 	if (answer.is_held)
-		record_held(*fetch, answer, node, stamp, min_gaps[(size_t)fetch->priority_]);
+		record_held(*fetch, answer, node, stamp, min_gaps[fetch->priority_]);
 	else
 		record_not_held(*fetch, node, answer.is_ask_kept);
 }
@@ -455,17 +456,17 @@ void FetchTable::record_not_held(FetchState &fetch, int32_t node, bool is_ask_ke
 	if (fetch.is_from_holder()) {
 		fetch.skip_node(node);
 		make_due(fetch);
-	} else if (!is_ask_kept && fetch.suspended_until_ != 0) {
+	} else if (!is_ask_kept && fetch.suspended_until_.is_set()) {
 		make_due(fetch);
 	}
 }
 
 void FetchTable::record_held(
-	FetchState &fetch, const Answer &answer, int32_t node, const Stamp &stamp, uint64_t min_gap)
+	FetchState &fetch, const Answer &answer, int32_t node, const Stamp &stamp, Duration min_gap)
 {
 	fetch.record_holder(node, stamp.incarnation);
 	// So that a node that holds the value is asked at once.
-	if (fetch.suspended_until_ != 0)
+	if (fetch.suspended_until_.is_set())
 		make_due(fetch);
 	if (fetch.known_holder_ == node)
 		fetch.update_stalled(answer, stamp, min_gap);
@@ -473,7 +474,7 @@ void FetchTable::record_held(
 
 // A piece counts whichever node sent it: a value's bytes are the same on every node.
 FetchTable::PieceResult FetchTable::take_piece(
-	const Piece &piece, int32_t node, const Incarnation &incarnation, uint64_t now, uint64_t max_jitter)
+	const Piece &piece, int32_t node, const Incarnation &incarnation, Time now, Duration max_jitter)
 {
 	const auto entry = states_.find(piece.name);
 	if (entry == states_.end() || !PieceAssembly::is_valid(piece))
@@ -486,7 +487,7 @@ FetchTable::PieceResult FetchTable::take_piece(
 		.whole = {} };
 	PieceAssembly &assembly = assemblies_[piece.name];
 	const PieceAssembly::AddResult put_result = assembly.add_piece(piece);
-	count_unsized_switches(fetch, assembly.total_bytes);
+	count_unsized_switches(fetch, assembly.total_bytes());
 	if (put_result == PieceAssembly::AddResult::nothing) {
 		// A duplicate still shows that the node is sending.
 		count_duplicate(fetch, piece, node);
@@ -503,21 +504,21 @@ FetchTable::PieceResult FetchTable::take_piece(
 	fetch.record_holder(node, incarnation);
 	fetch.record_sender(node);
 	result.is_added = true;
-	if (assembly.missing_count == 0)
+	if (assembly.missing_count() == 0)
 		result.whole = finish_value(entry);
 	else
 		on_piece_added(fetch, assembly, now);
 	return result;
 }
 
-void FetchTable::on_piece_added(FetchState &fetch, const PieceAssembly &assembly, uint64_t now)
+void FetchTable::on_piece_added(FetchState &fetch, const PieceAssembly &assembly, Time now)
 {
 	// The value is arriving. The rest of it is asked for one retry interval after this piece.
-	if (fetch.suspended_until_ != 0)
+	if (fetch.suspended_until_.is_set())
 		restart_retry_interval(fetch, now);
 	// Without a kept parity, nothing of its group is missing.
-	if (!fetch.lost_pieces_.covers_all_missing && !assembly.kept_parity)
-		fetch.loss_deadline_ = 0;
+	if (!fetch.lost_pieces_.covers_all_missing && !assembly.kept_parity())
+		fetch.loss_deadline_ = no_time;
 	// Except when suspended, a piece does not postpone the next ask: a node may stop sending if it is not asked
 	// again (Timing::ask_expires_after).
 	if (assembly.has_first_half_of_window(fetch.window_offset_, fetch.window_length_))
@@ -528,7 +529,7 @@ std::vector<char> FetchTable::finish_value(std::map<ValueName, FetchState>::iter
 {
 	const ValueName name = entry->first;
 	const auto assembly = assemblies_.find(name);
-	std::vector<char> bytes = std::move(assembly->second.bytes);
+	std::vector<char> bytes = assembly->second.take_bytes();
 	assemblies_.erase(assembly);
 	completed_.emplace_back(name, std::move(entry->second.positions_));
 	erase(entry);
@@ -550,9 +551,9 @@ void FetchTable::record_switch(FetchState &fetch, int32_t node)
 		fetch.add_switched_from(fetch.asked_node_);
 		duplicate_counts_.switches++;
 		const PieceAssembly *assembly = find_assembly(missing_value(fetch).name);
-		if (assembly && !assembly->arrived.empty()) {
+		if (assembly && assembly->piece_count() > 0) {
 			duplicate_counts_.left_in_flight += count_pieces_in_window(
-				fetch.window_offset_, fetch.window_length_, assembly->total_bytes);
+				fetch.window_offset_, fetch.window_length_, assembly->total_bytes());
 		} else {
 			fetch.unsized_switches_++;
 			fetch.unsized_window_ = std::max(fetch.unsized_window_, fetch.window_length_);
@@ -566,8 +567,8 @@ void FetchTable::count_unsized_switches(FetchState &fetch, uint32_t total_bytes)
 {
 	if (fetch.unsized_switches_ == 0)
 		return;
-	duplicate_counts_.left_in_flight +=
-		(uint64_t)fetch.unsized_switches_ * count_pieces_in_window(0, fetch.unsized_window_, total_bytes);
+	duplicate_counts_.left_in_flight += static_cast<uint64_t>(fetch.unsized_switches_) *
+		count_pieces_in_window(0, fetch.unsized_window_, total_bytes);
 	fetch.unsized_switches_ = 0;
 }
 
@@ -583,33 +584,33 @@ void FetchTable::count_duplicate(const FetchState &fetch, const Piece &piece, in
 
 // ---- pieces lost on the way
 
-void FetchTable::set_loss_deadline(const ValueName &name, uint64_t deadline, int32_t sender)
+void FetchTable::set_loss_deadline(const ValueName &name, Time deadline, int32_t sender)
 {
 	if (FetchState *fetch = find(name))
 		set_loss_deadline(*fetch, deadline, { .sender = sender, .covers_all_missing = true });
 }
 
-void FetchTable::set_loss_deadline(FetchState &fetch, uint64_t deadline, const FetchState::LostPieces &lost_pieces)
+void FetchTable::set_loss_deadline(FetchState &fetch, Time deadline, const FetchState::LostPieces &lost_pieces)
 {
-	if (fetch.loss_deadline_ != 0 && fetch.lost_pieces_.covers_all_missing)
+	if (fetch.loss_deadline_.is_set() && fetch.lost_pieces_.covers_all_missing)
 		return;
 	fetch.loss_deadline_ = deadline;
 	fetch.lost_pieces_ = lost_pieces;
 	lower_next_loss_deadline(deadline);
 }
 
-void FetchTable::lower_next_loss_deadline(uint64_t deadline)
+void FetchTable::lower_next_loss_deadline(Time deadline)
 {
-	next_loss_deadline_ = next_loss_deadline_ != 0 ? std::min(next_loss_deadline_, deadline) : deadline;
+	next_loss_deadline_ = next_loss_deadline_ ? std::min(*next_loss_deadline_, deadline) : deadline;
 }
 
-void FetchTable::make_lost_due(uint64_t now)
+void FetchTable::make_lost_due(Time now)
 {
 	if (!is_loss_due(now))
 		return;
-	next_loss_deadline_ = 0;
+	next_loss_deadline_.reset();
 	for (auto &[name, fetch] : states_) {
-		if (fetch.loss_deadline_ == 0)
+		if (!fetch.loss_deadline_.is_set())
 			continue;
 		if (fetch.loss_deadline_ <= now)
 			make_due(fetch);
@@ -624,34 +625,28 @@ uint64_t FetchTable::memory_bytes() const
 {
 	uint64_t bytes = 0;
 	for (const auto &[name, assembly] : assemblies_) {
-		bytes += assembly.bytes.size();
-		if (assembly.kept_parity)
-			bytes += assembly.kept_parity->bytes.size();
+		bytes += assembly.bytes().size();
+		if (assembly.kept_parity())
+			bytes += assembly.kept_parity()->bytes.size();
 	}
 	return bytes;
 }
 
-std::string FetchTable::describe_waiting(uint64_t now) const
+std::string FetchTable::describe_waiting(Time now) const
 {
 	std::string line;
 	for (const auto &[name, fetch] : states_) {
-		const double seconds = (double)(now - fetch.missing_since_) / 1e9;
+		const double seconds = common::ns_to_s((now - fetch.missing_since_).ns());
 		const std::string window = fetch.window_length_ != 0
 			? std::format(", window {}+{}", fetch.window_offset_, fetch.window_length_)
 			: "";
 		line += std::format("; asks {} of {} (for {:.3f} s{})", name.str(), fetch.asked_node_, seconds, window);
 	}
 	for (const auto &[name, assembly] : assemblies_)
-		if (assembly.missing_count != 0)
-			line += std::format("; {} {} of {} pieces missing", name.str(), assembly.missing_count,
-				assembly.arrived.size());
+		if (assembly.missing_count() != 0)
+			line += std::format("; {} {} of {} pieces missing", name.str(), assembly.missing_count(),
+				assembly.piece_count());
 	return line;
-}
-
-const FetchState *FetchTable::find(const ValueName &name) const
-{
-	const auto found = states_.find(name);
-	return found != states_.end() ? &found->second : nullptr;
 }
 
 }  // namespace protocol

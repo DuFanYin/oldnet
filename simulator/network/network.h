@@ -12,6 +12,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/time.h"
 #include "device/network.h"
 #include "protocol/base/layout.h"
 #include "simulator/base/event_queue.h"
@@ -21,8 +23,8 @@ namespace simulator {
 
 // The nodes' network, without loss unless some is given, and what only a simulation sets.
 // A datagram fits in one packet (device::min_mtu). With burst_ms 0 each datagram on an uplink is lost with probability
-// `loss`, independently. Otherwise the uplink loses everything for
-// `loss` of the time, in bursts of burst_ms on average (Gilbert's model), which pass even if the node sends nothing.
+// `loss`, independently. Otherwise the uplink loses everything for `loss` of the time, in bursts of burst_ms on average
+// (Gilbert's model), which pass even if the node sends nothing.
 struct NetworkConfig : device::NetworkSpec {
 	NetworkConfig() { loss = 0; }
 	double burst_ms = 0;
@@ -79,22 +81,22 @@ public:
 	bool is_cut_off_for_good(int endpoint) const { return !has_path(endpoint, Counted::for_good); }
 	// By endpoint, a number for its side of the cuts. Endpoints with the same number reach, and are reached by, the
 	// same others.
-	std::vector<int> side_number_by_endpoint() const;
-	uint64_t unloaded_latency_ns(size_t bytes) const;  // with idle links and no jitter
+	common::IndexedVector<int> side_number_by_endpoint() const;
+	Duration unloaded_latency(size_t bytes) const;  // with idle links and no jitter
 
 	uint64_t lost_count = 0, unknown_address_count = 0;
 	uint64_t duplicated_count = 0;
-	std::vector<uint64_t> uplink_busy_ns;  // by endpoint; it ends at the last that sent
+	common::IndexedVector<uint64_t> uplink_busy_ns;  // by endpoint; it ends at the last that sent
 	// If set, called with each datagram that goes on an uplink, lost later or not: from, to, bytes.
 	std::function<void(int, int, const std::vector<char> &)> on_send;
 
 private:
 	struct LinkState {
-		uint64_t until = 0;  // it lasts until then (0: none drawn yet)
+		Time until;  // it lasts until then (no_time: none drawn yet)
 		bool is_bad = false;
 	};
 	struct Cut {
-		std::vector<char> first_side, second_side;  // by endpoint: it is on that side
+		common::IndexedVector<char> first_side, second_side;  // by endpoint: it is on that side
 		bool is_oneway = false;
 		bool is_from_the_rest = false;  // first_side is cut from all others; second_side is empty
 		bool is_permanent = false;
@@ -103,32 +105,32 @@ private:
 	enum class Counted { every_cut, for_good };
 	struct Flight {  // a datagram on its way
 		int sender = 0, receiver = 0;
-		uint64_t leaves_uplink_at = 0;
+		Time leaves_uplink_at;
 		std::vector<char> datagram = {};
-		uint64_t late_ns = 0;
-		std::optional<uint64_t> copy_delay_ns = {};  // how long after it a copy comes (nullopt: none does)
-		bool is_unsent = false;                      // lost with its sender's power before it was through
+		Duration late = {};
+		std::optional<Duration> copy_delay = {};  // how long after it a copy comes (nullopt: none does)
+		bool is_unsent = false;                   // lost with its sender's power before it was through
 	};
 
-	Rng &stream(std::vector<Rng> &streams, uint64_t use, int endpoint);
+	Rng &stream(common::IndexedVector<Rng> &streams, uint64_t use, int endpoint);
 	// Whether a datagram that leaves the uplink at `at` is lost. For one sender, `at` must not go back between
 	// calls.
-	bool draw_loss(int from, uint64_t at);
+	bool draw_loss(int from, Time at);
 
 	bool is_path_open(int from, int to, Counted counted) const;
 	bool has_path(int endpoint, Counted counted) const;  // from it to another endpoint, or back
 
 	static uint64_t datagram_wire_bytes(size_t bytes);  // with the IP and UDP headers
-	static uint64_t link_ns(size_t bytes, double mbit);
+	static Duration link_time(size_t bytes, double mbit);
 	// Puts a datagram on the link behind what it already carries. Returns when it is through.
-	uint64_t occupy_uplink(int from, size_t bytes);
-	uint64_t occupy_downlink(int to, size_t bytes);
-	uint64_t draw_jitter(Rng &random) const;
+	Time occupy_uplink(int from, size_t bytes);
+	Time occupy_downlink(int to, size_t bytes);
+	Duration draw_jitter(Rng &random) const;
 
-	void put_in_flight(Flight &&flight, uint64_t downlink_at);
-	Flight take_out(uint32_t id);  // of flights_
-	void reach_downlink(uint32_t id);
-	void leave_downlink(uint32_t id);
+	void put_in_flight(Flight &&flight, Time downlink_at);
+	Flight take_out(int32_t id);  // of flights_
+	void reach_downlink(int32_t id);
+	void leave_downlink(int32_t id);
 	void arrive(Flight &&flight);  // takes it to the receiver, unless the path has broken or nobody is there
 
 	const protocol::Layout &layout_;
@@ -137,15 +139,15 @@ private:
 	const uint64_t seed_;
 	int requester_count_ = 0;
 	// One stream per sending endpoint and use, so that one more draw of one does not change the others.
-	std::vector<Rng> rng_network_, rng_loss_;
-	std::vector<LinkState> link_state_;  // by endpoint, of its uplink (NetworkConfig::burst_ms)
+	common::IndexedVector<Rng> rng_network_, rng_loss_;
+	common::IndexedVector<LinkState> link_state_;  // by endpoint, of its uplink (NetworkConfig::burst_ms)
 	std::map<int, Cut> cuts_;
 	int cut_number_ = 0;
-	std::vector<uint64_t> uplink_free_at_, downlink_free_at_;  // by endpoint
+	common::IndexedVector<Time> uplink_free_at_, downlink_free_at_;  // by endpoint
 	// By path (from, to): when its last datagram reaches the downlink.
-	std::unordered_map<uint64_t, uint64_t> last_downlink_at_by_path_;
-	std::vector<Flight> flights_;
-	std::vector<uint32_t> free_flights_;
+	std::unordered_map<uint64_t, Time> last_downlink_at_by_path_;
+	common::IndexedVector<Flight> flights_;
+	std::vector<int32_t> free_flights_;
 };
 
 }  // namespace simulator

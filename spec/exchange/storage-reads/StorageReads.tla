@@ -107,7 +107,8 @@ VARIABLES
 world == <<holds, withholds>>
 provider == <<others_ahead, read_room, is_ask_kept, queued_pieces>>
 notes ==
-    <<last_heard, compared_ahead, newer_ahead, provided_since_compared, losses_at_compared, losses_at_newer, is_stalled>>
+    <<last_heard, compared_ahead, newer_ahead, provided_since_compared, losses_at_compared, losses_at_newer,
+      is_stalled>>
 asking == <<asks, answers, asked_since_last_piece, last_asked>>
 outcome == <<received_pieces, needless_switch>>
 counts == <<losses, withheld, failed_reads>>
@@ -185,7 +186,8 @@ Ask(x) ==
           THEN x \in providers /\ (last_asked \in providers => x = last_asked)
           ELSE IsNextInRound(Nodes, last_asked, x, [y \in Nodes |-> FALSE], [y \in Nodes |-> 0])
        /\ is_stalled' = switched_from
-       /\ needless_switch' = (needless_switch \/ \E y \in Nodes : ComparisonDue(y) /\ IsNeedlessSwitch(y, newer_ahead[y]))
+       /\ needless_switch' =
+            (needless_switch \/ \E y \in Nodes : ComparisonDue(y) /\ IsNeedlessSwitch(y, newer_ahead[y]))
        /\ compared_ahead' = [y \in Nodes |-> IF y = x /\ StartsNewStay(x) THEN None
                                              ELSE IF ComparisonDue(y) THEN newer_ahead[y] ELSE compared_ahead[y]]
        /\ losses_at_compared' = [y \in Nodes |-> IF y = x /\ StartsNewStay(x) THEN 0
@@ -331,7 +333,8 @@ SendPiece(x) ==
                 /\ losses' = losses + 1
                 /\ UNCHANGED <<received_pieces, provided_since_compared>>
     /\ UNCHANGED <<world, others_ahead, read_room, is_ask_kept, asks, answers, last_asked, last_heard, compared_ahead,
-                   newer_ahead, losses_at_compared, losses_at_newer, is_stalled, needless_switch, withheld, failed_reads>>
+                   newer_ahead, losses_at_compared, losses_at_newer, is_stalled, needless_switch, withheld,
+                   failed_reads>>
 
 \* what was read of the value is dropped
 DropRead(x) ==
@@ -379,12 +382,14 @@ TypeOK ==
     /\ read_room \in [Nodes -> {"empty", "other-reading", "other-ready", "reading", "ready"}]
     /\ queued_pieces \in [Nodes -> SUBSET Pieces] /\ \A x \in Nodes : queued_pieces[x] # {} => read_room[x] = "ready"
     /\ asks \subseteq Nodes /\ asked_since_last_piece \in [Nodes -> BOOLEAN] /\ last_asked \in Nodes \cup {None}
-    /\ answers \in [Nodes -> [says : {"none", "holds", "not-held"}, ahead : 0 .. MaxOthersAhead + 1, is_reading : BOOLEAN,
-                              uplink_busy : BOOLEAN, losses_so_far : 0 .. MaxLosses]]
-    /\ last_heard \in [Nodes -> {"none", "holds", "not-held"}] /\ compared_ahead \in [Nodes -> None .. MaxOthersAhead + 1]
+    /\ answers \in [Nodes -> [says : {"none", "holds", "not-held"}, ahead : 0 .. MaxOthersAhead + 1,
+                               is_reading : BOOLEAN, uplink_busy : BOOLEAN, losses_so_far : 0 .. MaxLosses]]
+    /\ last_heard \in [Nodes -> {"none", "holds", "not-held"}]
+    /\ compared_ahead \in [Nodes -> None .. MaxOthersAhead + 1]
     /\ newer_ahead \in [Nodes -> None .. MaxOthersAhead + 1]
     /\ \A x \in Nodes : newer_ahead[x] # None => compared_ahead[x] # None
-    /\ provided_since_compared \in [Nodes -> 0 .. 2] /\ \A x \in Nodes : provided_since_compared[x] = 2 => newer_ahead[x] # None
+    /\ provided_since_compared \in [Nodes -> 0 .. 2]
+    /\ \A x \in Nodes : provided_since_compared[x] = 2 => newer_ahead[x] # None
     /\ losses_at_compared \in [Nodes -> 0 .. MaxLosses] /\ losses_at_newer \in [Nodes -> 0 .. MaxLosses]
     /\ is_stalled \in [Nodes -> BOOLEAN]
     /\ received_pieces \subseteq Pieces /\ needless_switch \in BOOLEAN

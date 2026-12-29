@@ -106,7 +106,7 @@ struct Incarnation {
 // if it carries the receiver's own incarnation.
 struct Stamp {
 	Incarnation incarnation;
-	uint64_t time = 0;  // 0: none
+	Time time;  // no_time: none
 	auto operator<=>(const Stamp &) const = default;
 };
 
@@ -150,7 +150,7 @@ struct Datagram {
 	// As the datagram names it. A node goes by DatagramInput::sender, which the network gives.
 	int32_t sender = no_node;
 	Stamp stamp;
-	Stamp echo;              // the receiver's stamp that the sender last heard (time 0: none)
+	Stamp echo;              // the receiver's stamp that the sender last heard (time no_time: none)
 	NodeRecord node_record;  // set by a node only
 	NamedLaneRecord lane;
 	// The requests reported on, each once. A node reports on up to max_request_reports to another node, and to a
@@ -182,8 +182,8 @@ struct Datagram {
 
 // The most bytes in a datagram: the smallest MTU minus the IP and UDP headers.
 constexpr size_t max_datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
-// the unit of Datagram::liveness_ages, in ns
-constexpr uint64_t age_unit = 25'000'000;
+// the unit of Datagram::liveness_ages
+constexpr Duration age_unit = Duration::from_ns(25'000'000);
 constexpr uint8_t age_unknown = 255;
 // The most nodes in one datagram's liveness_ages, and the bytes that go with them (first_age_node and its count).
 constexpr size_t max_age_nodes = piece_bytes, age_header_bytes = 4;
@@ -217,8 +217,8 @@ constexpr size_t answer_bytes = name_bytes + 4;
 constexpr size_t refresh_bytes = 6;
 constexpr size_t refresh_answer_bytes = 5;
 
-// The bytes that this many answers take, and the answer to a refresh if there is one.
-size_t answers_bytes(size_t answer_count, bool has_refresh_answer);
+// The bytes that this many answers take in a datagram. The answer to a refresh takes refresh_answer_bytes more.
+size_t answers_bytes(size_t answer_count);
 // Adds the refresh answer and the answers to a datagram that has everything else. The last answers are dropped if they
 // do not all fit.
 void add_answers(

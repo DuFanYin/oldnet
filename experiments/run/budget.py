@@ -1,5 +1,6 @@
 """A run's budget (planning/budget.h), asked of model-info with the run's own plan before anything starts: a plan that
 it refuses is not run."""
+
 import math
 import subprocess
 from dataclasses import dataclass
@@ -46,22 +47,26 @@ class RunBudget:
     device, MiB (None: not said). says: the lines that the budget adds to the plan (its lines "plan: ..."), such as a
     failure timeout longer than the default; a node refuses a plan that says otherwise. splits: what of a layer the
     layout splits, as model-check --splits takes it"""
+
     text: str
     memory: float | None
     says: tuple[str, ...]
     splits: str
 
 
-def ask_budget(o: Options, d: Path, memory: float | None, says: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
+def ask_budget(
+    o: Options, d: Path, memory: float | None, says: tuple[str, ...] = ()
+) -> subprocess.CompletedProcess[str]:
     plan = write_plan(plan_lines(o, d, memory, says), d / "budget-plan.txt")
     try:
-        return subprocess.run([str(o.bin / "model-info"), "--budget", str(plan)], capture_output=True, text=True,
-                              preexec_fn=child_setup)
+        return subprocess.run(
+            [str(o.bin / "model-info"), "--budget", str(plan)], capture_output=True, text=True, preexec_fn=child_setup
+        )
     finally:
         plan.unlink()
 
 
-def budget_failure(r: subprocess.CompletedProcess) -> SystemExit:
+def budget_failure(r: subprocess.CompletedProcess[str]) -> SystemExit:
     return refusal(f"model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")
 
 
@@ -87,8 +92,9 @@ def check_budget(o: Options, d: Path) -> RunBudget:
     if says:
         r = ask_budget(o, d, memory, says)
         if tuple(said_of(r.stdout, "plan")) != says:
-            raise refusal(f"the budget of the plan that says what its budget takes ({'; '.join(says)}) takes "
-                          f"other:\n{r.stdout}")
+            raise refusal(
+                f"the budget of the plan that says what its budget takes ({'; '.join(says)}) takes other:\n{r.stdout}"
+            )
     path = d / "budget.txt"
     path.write_text(r.stdout + r.stderr)
     give_back(path)

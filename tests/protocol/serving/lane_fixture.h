@@ -22,7 +22,7 @@ struct Compute : ComputeSide {
 	std::vector<int32_t> heads;  // the steps that compute_head was called for
 	void compute_step(StepJob &&) override {}
 	void compute_head(const RunId &, int32_t step, std::vector<char> &&) override { heads.push_back(step); }
-	void give_allreduce_input(uint32_t, uint32_t, int32_t, uint32_t, AllreduceInput &&) override {}
+	void give_allreduce_input(uint32_t, uint32_t, int32_t, uint8_t, AllreduceInput &&) override {}
 	void drop_kv_cache(uint32_t) override {}
 	void end_run(uint32_t) override {}
 	void load_shard(int, uint32_t) override {}
@@ -55,13 +55,15 @@ struct Storage : tests::NullStorage {
 	void drop_written_ranges(const ValueName &object) override { given_up_objects.push_back(object); }
 	// The values appended to logs, each with the tier it was given.
 	std::vector<std::pair<ValueName, StorageTier>> appended;
-	void append_log(const LogId &, const ValueName &name, std::shared_ptr<const std::vector<char>>,
-		StorageTier tier) override
+	void append_log(const LogId &, const ValueName &name, SharedBytes, StorageTier tier) override
 	{
 		appended.emplace_back(name, tier);
 	}
 	std::vector<std::pair<LogId, ValueName>> log_reads;
-	void read_log(const LogId &id, const ValueName &name, bool) override { log_reads.emplace_back(id, name); }
+	void read_log(const LogId &id, const ValueName &name, StorageTier) override
+	{
+		log_reads.emplace_back(id, name);
+	}
 	void read_table_rows(const ValueName &name, int, std::vector<int32_t> &&tokens) override
 	{
 		rows.emplace_back(name, std::move(tokens));
@@ -84,7 +86,7 @@ struct OneLane {
 	RequestHeaders headers;
 	Lane lane;
 	const RequestId request{ 5, 1 };
-	explicit OneLane(int id = 0, GroupConfig used_config = make_group_config(make_block_layout(2, 1, 5, 1)),
+	explicit OneLane(int32_t id = 0, GroupConfig used_config = make_group_config(make_block_layout(2, 1, 5, 1)),
 		Layout used_layout = make_block_layout(2, 1, 5, 1))
 		: layout(std::move(used_layout)),
 		  group_config(std::move(used_config)),

@@ -97,7 +97,8 @@ said_list == <<said_ask_left, said_version, answered_version>>
 search == <<last_asked, skipped_rounds>>
 kept_copy == <<kept_ask, kept_version>>
 in_flight == <<lists_in_flight, named_asks_in_flight, answers>>
-history == <<provided_value, wasted_provided_count, lost_provided_count, counterpart_faulted, was_blocked, said_history>>
+history ==
+    <<provided_value, wasted_provided_count, lost_provided_count, counterpart_faulted, was_blocked, said_history>>
 counts == <<kills, slow_answers, losses, withdrawals>>
 vars == <<world, need, provider_view, said_list, search, kept_copy, provided_count, in_flight, history, counts>>
 
@@ -167,13 +168,13 @@ SayList(x) ==
           /\ said_history' = IF is_new THEN [said_history EXCEPT ![x] = Append(said_history[x], IsAskLeftWith(x))]
                              ELSE said_history
           /\ lists_in_flight' = IF is_running[x] THEN lists_in_flight
-                                                 \cup {[to |-> x, version |-> version, is_ask_left |-> IsAskLeftWith(x),
-                                                        highest_provided_count_heard |-> highest_provided_count_heard[x]]}
+                                     \cup {[to |-> x, version |-> version, is_ask_left |-> IsAskLeftWith(x),
+                                             highest_provided_count_heard |-> highest_provided_count_heard[x]]}
                                 ELSE lists_in_flight
           /\ awaiting_answer' = [awaiting_answer EXCEPT ![x] = TRUE]
-    /\ UNCHANGED <<world, need, last_heard, heard_since_missing, is_unresponsive, highest_provided_count_heard, answered_version,
-                   search, kept_copy, provided_count, named_asks_in_flight, answers, provided_value, wasted_provided_count, lost_provided_count,
-                   counterpart_faulted, was_blocked, counts>>
+    /\ UNCHANGED <<world, need, last_heard, heard_since_missing, is_unresponsive, highest_provided_count_heard,
+                   answered_version, search, kept_copy, provided_count, named_asks_in_flight, answers, provided_value,
+                   wasted_provided_count, lost_provided_count, counterpart_faulted, was_blocked, counts>>
 
 \* an answer's time goes by with none: x is taken as not answering (a node that is running: its answer was slow)
 Unanswered(x) ==
@@ -182,16 +183,17 @@ Unanswered(x) ==
     /\ is_unresponsive' = [is_unresponsive EXCEPT ![x] = TRUE]
     /\ slow_answers' = IF is_running[x] THEN slow_answers + 1 ELSE slow_answers
     /\ counterpart_faulted' = (counterpart_faulted \/ x = CounterpartNode)
-    /\ UNCHANGED <<world, need, last_heard, heard_since_missing, awaiting_answer, highest_provided_count_heard, said_list,
-                   search, kept_copy, provided_count, in_flight, provided_value, wasted_provided_count, lost_provided_count, was_blocked,
-                   said_history, kills, losses, withdrawals>>
+    /\ UNCHANGED <<world, need, last_heard, heard_since_missing, awaiting_answer, highest_provided_count_heard,
+                   said_list, search, kept_copy, provided_count, in_flight, provided_value, wasted_provided_count,
+                   lost_provided_count, was_blocked, said_history, kills, losses, withdrawals>>
 
 \* the value has held the fetcher up for a period
 BecomeBlocked ==
     /\ IsMissingValue /\ ~is_blocked
     /\ is_blocked' = TRUE /\ was_blocked' = TRUE
     /\ UNCHANGED <<world, is_wanted, has_value, provider_view, said_list, search, kept_copy, provided_count, in_flight,
-                   provided_value, wasted_provided_count, lost_provided_count, counterpart_faulted, said_history, counts>>
+                   provided_value, wasted_provided_count, lost_provided_count, counterpart_faulted, said_history,
+                   counts>>
 
 \* The search, the core's: with no source, or held up for a period, the fetcher asks x for the value by name, the next
 \* in turn; a candidate that does not answer is passed over while it has been fewer than MaxSkips rounds
@@ -204,10 +206,11 @@ AskByName(x) ==
     /\ last_asked' = x
     /\ awaiting_answer' = [awaiting_answer EXCEPT ![x] = TRUE]
     /\ named_asks_in_flight' =
-           IF is_running[x] THEN named_asks_in_flight \cup {[to |-> x, highest_provided_count_heard |-> highest_provided_count_heard[x]]}
+           IF is_running[x]
+           THEN named_asks_in_flight \cup {[to |-> x, highest_provided_count_heard |-> highest_provided_count_heard[x]]}
            ELSE named_asks_in_flight
-    /\ UNCHANGED <<world, need, last_heard, heard_since_missing, is_unresponsive, highest_provided_count_heard, said_list,
-                   kept_copy, provided_count, lists_in_flight, answers, history, counts>>
+    /\ UNCHANGED <<world, need, last_heard, heard_since_missing, is_unresponsive, highest_provided_count_heard,
+                   said_list, kept_copy, provided_count, lists_in_flight, answers, history, counts>>
 
 \* an answer comes: what x says of the value, which version of the list it has, the value if it provides it
 AnswerArrives(x) ==
@@ -256,10 +259,12 @@ ListArrives(m) ==
            version == IF newer THEN m.version ELSE kept_version[x]
        IN /\ kept_ask' = [kept_ask EXCEPT ![x] = is_ask_left]
           /\ kept_version' = [kept_version EXCEPT ![x] = version]
-          /\ IF newer /\ is_ask_left /\ holds[x] /\ (provided_count[x] = 0 \/ m.highest_provided_count_heard >= provided_count[x])
+          /\ IF newer /\ is_ask_left /\ holds[x]
+                /\ (provided_count[x] = 0 \/ m.highest_provided_count_heard >= provided_count[x])
              THEN ProvideValue(x, version)
-             ELSE /\ answers' = [answers EXCEPT ![x] = Append(@, [state |-> StateOfValue(x), version |-> version,
-                                                                  provides_value |-> FALSE, provided_count |-> provided_count[x]])]
+             ELSE /\ answers' = [answers EXCEPT ![x] = Append(@,
+                                             [state |-> StateOfValue(x), version |-> version,
+                                              provides_value |-> FALSE, provided_count |-> provided_count[x]])]
                   /\ UNCHANGED <<provided_count, provided_value, wasted_provided_count>>
     /\ UNCHANGED <<world, need, provider_view, said_list, search, named_asks_in_flight, lost_provided_count,
                    counterpart_faulted, was_blocked, said_history, counts>>
@@ -283,8 +288,9 @@ NamedAskArrives(f) ==
     /\ LET x == f.to
        IN IF holds[x] /\ (provided_count[x] = 0 \/ f.highest_provided_count_heard >= provided_count[x])
           THEN ProvideValue(x, kept_version[x])
-          ELSE /\ answers' = [answers EXCEPT ![x] = Append(@, [state |-> StateOfValue(x), version |-> kept_version[x],
-                                                               provides_value |-> FALSE, provided_count |-> provided_count[x]])]
+          ELSE /\ answers' = [answers EXCEPT ![x] = Append(@,
+                                             [state |-> StateOfValue(x), version |-> kept_version[x],
+                                              provides_value |-> FALSE, provided_count |-> provided_count[x]])]
                /\ UNCHANGED <<provided_count, provided_value, wasted_provided_count>>
     /\ UNCHANGED <<world, need, provider_view, said_list, search, kept_copy, lists_in_flight, lost_provided_count,
                    counterpart_faulted, was_blocked, said_history, counts>>
@@ -300,26 +306,29 @@ Kill(x) ==
     /\ answers' = [answers EXCEPT ![x] = <<>>]
     /\ kills' = kills + 1
     /\ counterpart_faulted' = (counterpart_faulted \/ x = CounterpartNode)
-    /\ UNCHANGED <<holds, will_produce, need, provider_view, said_list, search, kept_copy, provided_count, provided_value,
-                   wasted_provided_count, lost_provided_count, was_blocked, said_history, slow_answers, losses, withdrawals>>
+    /\ UNCHANGED <<holds, will_produce, need, provider_view, said_list, search, kept_copy, provided_count,
+                   provided_value, wasted_provided_count, lost_provided_count, was_blocked, said_history, slow_answers,
+                   losses, withdrawals>>
 
 ListLost(m) ==
     /\ m \in lists_in_flight /\ losses < MaxLosses
     /\ lists_in_flight' = lists_in_flight \ {m}
     /\ losses' = losses + 1
     /\ counterpart_faulted' = (counterpart_faulted \/ m.to = CounterpartNode)
-    /\ UNCHANGED <<world, need, provider_view, said_list, search, kept_copy, provided_count, named_asks_in_flight, answers,
-                   provided_value, wasted_provided_count, lost_provided_count, was_blocked, said_history, kills, slow_answers, withdrawals>>
+    /\ UNCHANGED <<world, need, provider_view, said_list, search, kept_copy, provided_count, named_asks_in_flight,
+                   answers, provided_value, wasted_provided_count, lost_provided_count, was_blocked, said_history,
+                   kills, slow_answers, withdrawals>>
 
 AnswerLost(x) ==
     /\ answers[x] # <<>> /\ losses < MaxLosses
     /\ answers' = [answers EXCEPT ![x] = Tail(@)]
     /\ losses' = losses + 1
-    /\ lost_provided_count' = IF Head(answers[x]).provides_value THEN [lost_provided_count EXCEPT ![x] = @ + 1] ELSE lost_provided_count
+    /\ lost_provided_count' = IF Head(answers[x]).provides_value THEN [lost_provided_count EXCEPT ![x] = @ + 1]
+                              ELSE lost_provided_count
     /\ counterpart_faulted' = (counterpart_faulted \/ x = CounterpartNode)
     /\ UNCHANGED <<world, need, provider_view, said_list, search, kept_copy, provided_count, lists_in_flight,
-                   named_asks_in_flight, provided_value, wasted_provided_count, was_blocked, said_history, kills, slow_answers,
-                   withdrawals>>
+                   named_asks_in_flight, provided_value, wasted_provided_count, was_blocked, said_history, kills,
+                   slow_answers, withdrawals>>
 
 Next ==
     \/ \E x \in Nodes : SayList(x) \/ Unanswered(x) \/ AskByName(x) \/ ProduceValue(x) \/ Kill(x) \/ AnswerArrives(x)
@@ -358,7 +367,8 @@ TypeOK ==
     /\ last_asked \in Nodes \cup {None} /\ skipped_rounds \in [Nodes -> 0 .. MaxSkips]
     /\ lists_in_flight \subseteq [to : Nodes, version : Nat, is_ask_left : BOOLEAN, highest_provided_count_heard : Nat]
     /\ named_asks_in_flight \subseteq [to : Nodes, highest_provided_count_heard : Nat]
-    /\ provided_value \subseteq Nodes /\ wasted_provided_count \in Nat /\ lost_provided_count \in [Nodes -> 0 .. MaxLosses]
+    /\ provided_value \subseteq Nodes /\ wasted_provided_count \in Nat
+    /\ lost_provided_count \in [Nodes -> 0 .. MaxLosses]
     /\ {counterpart_faulted, was_blocked} \subseteq BOOLEAN
     /\ kills \in 0 .. MaxKills /\ slow_answers \in 0 .. MaxSlowAnswers /\ losses \in 0 .. MaxLosses
     /\ withdrawals \in 0 .. MaxWithdrawals
@@ -370,7 +380,8 @@ Fetched == FetchedWhenHeld(\E x \in Nodes : is_running[x] /\ (holds[x] \/ will_p
 \* as not answering) and it is to produce the value, and the value has not held the fetcher up for a period, no other
 \* node provided it: the fetcher stayed on the plan, whatever it heard of the others
 OnlyCounterpartProvides ==
-    (will_produce[CounterpartNode] /\ ~counterpart_faulted /\ ~was_blocked) => provided_value \subseteq {CounterpartNode}
+    (will_produce[CounterpartNode] /\ ~counterpart_faulted /\ ~was_blocked) =>
+         provided_value \subseteq {CounterpartNode}
 
 \* a node's copy of the fetcher's list is what the fetcher said in that version: nothing is added to it, nothing stays
 \* of a version before

@@ -25,19 +25,23 @@ inline int64_t host_socket_limit(const char *name)
 	return limit;
 }
 
-// host_ghz: the frequency that the run's host cores hold, which its CPU is slowed against (0: the one that the core's
-// costs were measured at). is_core_charged: whether there is a core line. Where the device says no socket limits, they
-// are this machine's.
-inline std::vector<std::string> device_lines(const DeviceFacts &facts, double host_ghz, bool is_core_charged)
+struct DeviceLinesOptions {
+	// The frequency that the run's host cores hold, which its CPU is slowed against. 0: the one that the core's
+	// costs were measured at.
+	double host_ghz = 0;
+	bool is_core_charged = true;  // there is a core line
+};
+// Where the device says no socket limits, they are this machine's.
+inline std::vector<std::string> device_lines(const DeviceFacts &facts, const DeviceLinesOptions &options)
 {
 	std::vector<std::string> lines;
 	if (facts.is_cpu_emulated()) {
 		// how many ns more each ns of the host's work takes on the device
-		const double ghz = host_ghz > 0 ? host_ghz : measured_core.host_ghz;
+		const double ghz = options.host_ghz > 0 ? options.host_ghz : measured_core.host_ghz;
 		lines.push_back(std::format("pad {:g} {:g} {:g}", std::max(0.0, ghz / facts.ops_ghz - 1),
 			std::max(0.0, ghz / facts.other_ghz - 1), facts.memory_gbs));
 		lines.push_back(std::format("cache_kib {}", facts.cache_kib));
-		if (is_core_charged) {
+		if (options.is_core_charged) {
 			const CoreCosts core = make_core_costs(facts);
 			lines.push_back(std::format("core {} {} {} {}", core.datagram_in_ns, core.datagram_out_ns,
 				core.instruction_ps, core.message_instructions));

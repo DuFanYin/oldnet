@@ -18,7 +18,10 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "common/line.h"
+#include "common/numbers.h"
+#include "common/options.h"
 #include "device/clock.h"
 #include "planning/sockets.h"
 #include "protocol/optimize/kept_asks.h"
@@ -26,7 +29,6 @@
 #include "runtime/input_gate.h"
 #include "runtime/log.h"
 #include "runtime/loop.h"
-#include "runtime/options.h"
 #include "runtime/process.h"
 #include "runtime/requester/number.h"
 #include "runtime/requester/token_files.h"
@@ -43,13 +45,15 @@ namespace {
 // The program. Returns its exit status.
 int run_requester(int argc, char **argv)
 {
-	const Options options(argc, argv, { "--plan", "--id", "--ip", "--port", "--prompt", "--n-gen", "--timeout" });
+	const common::Options options(
+		argc, argv, { "--plan", "--id", "--ip", "--port", "--prompt", "--n-gen", "--timeout" });
 	const std::string plan_path = options.text("--plan"), ip = options.text("--ip");
 	const std::string prompt_path = options.text("--prompt");
-	const int id = options.number("--id", -1), port = options.number("--port", 0);
+	const int id = options.number("--id", -1);
+	const uint16_t port = options.number("--port", uint16_t{ 0 });
 	const int n_gen = options.number("--n-gen", 0);
 	const double timeout_s = options.number("--timeout", 600.0);
-	if (plan_path.empty() || ip.empty() || prompt_path.empty() || port <= 0 || n_gen <= 0)
+	if (plan_path.empty() || ip.empty() || prompt_path.empty() || port == 0 || n_gen <= 0)
 		throw std::invalid_argument(
 			"usage: requester --plan <file> --id <n> --ip <ip> --port <p> --prompt <file> "
 			"--n-gen <k> [--timeout <s>]");
@@ -63,7 +67,7 @@ int run_requester(int argc, char **argv)
 		set_log_origin(plan.log_t0);
 	const std::vector<int32_t> prompt = read_prompt(prompt_path);
 	// A request that the nodes would not take, or could not compute, is not asked.
-	if (!request_fits((int)prompt.size(), plan.settings.chunk_len, n_gen, plan.settings.n_ctx))
+	if (!request_fits(common::narrow<int>(prompt.size()), plan.settings.chunk_len, n_gen, plan.settings.n_ctx))
 		throw std::runtime_error(std::format(
 			"requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions",
 			id, prompt.size(), n_gen, plan.settings.n_ctx));
@@ -81,26 +85,27 @@ int run_requester(int argc, char **argv)
 	// An event as each token comes: token (requester, request, n, value), its n-th of that request. With the last
 	// comes one more: done (requester, request, tokens).
 	network.start([&requester, id, n_gen](int sender, std::vector<char> &&bytes) {
-		const size_t before = requester.tokens().tokens.size();
-		requester.receive_datagram(device_ns(), sender, std::move(bytes));
-		const size_t after = requester.tokens().tokens.size();
-		for (size_t n = before + 1; n <= after; n++)
+		const common::IndexedVector<int32_t> &tokens = requester.tokens().tokens;
+		const int before = tokens.size();
+		requester.receive_datagram(common::Time::from_ns(device_ns()), sender, std::move(bytes));
+		const int after = tokens.size();
+		for (int n = before + 1; n <= after; n++)
 			log_own(common::Line("token")
 					.put("requester", id)
-					.put("request", requester.request_id.number)
+					.put("request", requester.request_id().number)
 					.put("n", n)
-					.put("value", requester.tokens().tokens[n - 1])
+					.put("value", tokens[n - 1])
 					.str());
-		if (before < (size_t)n_gen && after >= (size_t)n_gen)
+		if (before < n_gen && after >= n_gen)
 			log_own(common::Line("done")
 					.put("requester", id)
-					.put("request", requester.request_id.number)
+					.put("request", requester.request_id().number)
 					.put("tokens", after)
 					.str());
 	});
 	const uint32_t last_used_number = number_by_clock();
 	const uint64_t started_at = device_ns();
-	requester.start(started_at, last_used_number);
+	requester.start(common::Time::from_ns(started_at), last_used_number);
 	// An event: it starts to ask its request, for so many tokens, with a prompt of so many. (The request has no
 	// number yet: the requester takes one above those the nodes tell it were used.)
 	log_own(common::Line("request").put("requester", id).put("tokens", n_gen).put("prompt", prompt.size()).str());
@@ -111,20 +116,20 @@ int run_requester(int argc, char **argv)
 			loop.stop();
 		}
 	});
-	loop.run(requester.tick_interval(), [&] {
+	loop.run(requester.tick_interval().ns(), [&] {
 		const uint64_t now = device_ns();
-		requester.tick(now);
+		requester.tick(common::Time::from_ns(now));
 		if (requester.is_finished() ||
 			(requester.has_all_tokens() &&
-				now - requester.tokens().arrived_at.back() >
-					3 * ms_to_ns(plan.settings.failure_timeout_ms)))
+				now - requester.tokens().arrived_at.back().ns() >
+					3 * common::ms_to_ns(plan.settings.failure_timeout_ms)))
 			loop.stop();
 		else if (requester.is_superseded()) {
 			log_own(std::format(
 				"the nodes know of a later request of requester {}: its clock was set back", id));
 			exit_code = 1;
 			loop.stop();
-		} else if (!requester.has_all_tokens() && now - started_at > s_to_ns(timeout_s)) {
+		} else if (!requester.has_all_tokens() && now - started_at > common::s_to_ns(timeout_s)) {
 			exit_code = 2;
 			loop.stop();
 		}

@@ -3,6 +3,7 @@ with a message's work as the layout's profile has it.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import unittest
 
 from common import ROOT
@@ -50,6 +51,7 @@ class DeviceSpec(unittest.TestCase):
         self.assertEqual(options.parse(layout).device["core"], f"core 23926 10536 3200 {n}")
         self.assertEqual(options.parse(ARGS).device["core"], "core 23926 10536 3200 0")
         self.assertNotIn("core", options.parse([*layout, "--no-core"]).device)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ namespace experiments {
 // Every shard of options.split nodes a stage (one node if 0), loaded one after another as a node loads it. A line for
 // what the load took, for each tensor as it is in memory (type, shape, buffer, bytes, and a hash of them), and for each
 // table that the shard reads rows of.
-bool hash_weights(const CheckOptions &options);
+void hash_weights(const CheckOptions &options);
 
 // options.prompts[0] in steps of at most options.chunk_len tokens, then options.n_gen tokens generated greedily, on
 // options.split nodes a stage, the stages divided as options.division says. Twice: with every named tensor hashed, when

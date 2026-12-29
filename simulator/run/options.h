@@ -98,7 +98,7 @@ void use_small_layout(SimulateOptions &options, int n_gen = 40);
 SimulateOptions small_layout(int n_gen = 40);
 
 // Adds these arguments to the options. The error says which one is not valid, and why.
-std::expected<void, std::string> parse(SimulateOptions &options, const std::vector<std::string> &args);
+[[nodiscard]] std::expected<void, std::string> parse(SimulateOptions &options, const std::vector<std::string> &args);
 std::string describe(const SimulateOptions &options);
 
 }  // namespace simulator

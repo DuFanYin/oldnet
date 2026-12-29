@@ -8,6 +8,7 @@
 #include "protocol/node/node.h"
 #include "tests/check.h"
 #include "tests/protocol/node/harness.h"
+#include "tests/protocol/times.h"
 
 using namespace node_tests;
 
@@ -147,7 +148,7 @@ TEST(node_switches_to_an_earlier_request_after_a_failure_timeout)
 		CHECK(fixture.lane.record().kv_cache_step == 0);
 		if (who_has_every_token == HasEveryToken::a_failed_node)
 			fixture.fail_nodes({ 3 });
-		CHECK(fixture.node.membership().liveness().is_failed(3, fixture.now) ==
+		CHECK(fixture.node.membership().liveness().is_failed(3, at(fixture.now)) ==
 			(who_has_every_token == HasEveryToken::a_failed_node));
 		fixture.begin_request(short_request(request_b, 22));
 		const uint64_t came_at = fixture.now;
@@ -162,15 +163,15 @@ TEST(node_switches_to_an_earlier_request_after_a_failure_timeout)
 			CHECK(fixture.lane.request() == request_a);
 		}
 		// (The last node keeps speaking: a node that hears nobody takes nobody as failed.)
-		while (fixture.now + 2 * fixture.node.tick_interval() <
-			came_at + fixture.node.env.timing.failure_timeout) {
+		while (at(fixture.now) + 2 * fixture.node.tick_interval() <
+			at(came_at) + fixture.node.env.timing.failure_timeout) {
 			fixture.tick();
 			fixture.last_node_message.echo =
-				Stamp{ fixture.node.membership().peer_records().incarnation, fixture.now };
+				Stamp{ fixture.node.membership().peer_records().incarnation(), at(fixture.now) };
 			fixture.hear_last_node();
 		}
-		fixture.node.input(
-			fixture.now = came_at + fixture.node.env.timing.failure_timeout - 1, WakeupInput::tick);
+		fixture.node.input(at(fixture.now = came_at + fixture.node.env.timing.failure_timeout.ns() - 1),
+			WakeupInput::tick);
 		CHECK(fixture.lane.request() == request_a && fixture.lane.run_number() == 1 &&
 			fixture.lane.record().kv_cache_step == 0);
 		fixture.advance(1);
@@ -225,9 +226,9 @@ TEST(node_ignores_what_a_node_said_of_requests_before_its_latest_word)
 TEST(node_wipes_its_storage_and_restarts_when_a_load_fails)
 {
 	OneNode fixture;
-	fixture.node.input(fixture.now, ShardLoaded(fixture.compute.epoch - 1, false));
+	fixture.node.input(at(fixture.now), ShardLoaded(fixture.compute.epoch - 1, false));
 	CHECK(fixture.storage.restarts == 0);
-	fixture.node.input(fixture.now, ShardLoaded(fixture.compute.epoch, false));
+	fixture.node.input(at(fixture.now), ShardLoaded(fixture.compute.epoch, false));
 	CHECK(fixture.storage.restarts == 1);
 }
 
@@ -265,12 +266,14 @@ TEST(node_counts_a_node_that_is_back_as_a_witness_from_the_same_datagram)
 		.is_loaded = false,
 		.request_reports = { { request_a, 4 } },
 		.echo = Stamp{} });
-	CHECK(fixture.lane.request() == request_b && fixture.node.membership().liveness().is_failed(3, fixture.now));
+	CHECK(fixture.lane.request() == request_b &&
+		fixture.node.membership().liveness().is_failed(3, at(fixture.now)));
 	fixture.hear({ .node = 3, .shard = 1, .is_loaded = false, .request_reports = { { request_a, 4 } } });
-	CHECK(fixture.lane.request() == request_b && !fixture.node.membership().liveness().is_failed(3, fixture.now));
+	CHECK(fixture.lane.request() == request_b &&
+		!fixture.node.membership().liveness().is_failed(3, at(fixture.now)));
 	fixture.fail_nodes({ 2 });
-	CHECK(fixture.node.membership().liveness().is_failed(2, fixture.now) &&
-		!fixture.node.membership().liveness().is_failed(3, fixture.now));
+	CHECK(fixture.node.membership().liveness().is_failed(2, at(fixture.now)) &&
+		!fixture.node.membership().liveness().is_failed(3, at(fixture.now)));
 	CHECK(fixture.lane.request() == request_b);
 }
 
@@ -315,7 +318,8 @@ TEST(node_begins_a_step_without_waiting_for_other_nodes)
 	fixture.begin_request(
 		Request{ .id = request_a, .n_gen = 3, .chunk_len = 2, .prompt = std::vector<int32_t>(12, 11) });
 	for (int32_t step = 0; step < 6; step++) {
-		CHECK(fixture.compute.jobs.size() == (size_t)step + 1 && fixture.compute.jobs.back().step == step);
+		CHECK(fixture.compute.jobs.size() == static_cast<size_t>(step) + 1 &&
+			fixture.compute.jobs.back().step == step);
 		fixture.finish_stage_output();
 		CHECK(fixture.lane.is_in_memory(stage_output_name(request_a, 0, step)));
 		fixture.finish_step();
@@ -488,7 +492,7 @@ TEST(node_produces_a_head_partial_sum_even_if_its_kv_cache_is_lost)
 	fixture.receive_value(stage_output_name(request_a, 1, 0), stage_output_bytes(11, 'h'));
 	CHECK(fixture.compute.head_steps == std::vector<int32_t>{ 0 });
 	// The KV cache is lost. What was asked of the head is not, and the answer is taken.
-	fixture.node.input(fixture.now, KvCacheLost(fixture.ticket()));
+	fixture.node.input(at(fixture.now), KvCacheLost(fixture.ticket()));
 	CHECK(fixture.compute.dropped_kv_caches == std::vector<uint32_t>{ 1 } && fixture.compute.ended_runs.empty() &&
 		fixture.compute.head_steps.size() == 1);
 	fixture.finish_on_demand_head(0);

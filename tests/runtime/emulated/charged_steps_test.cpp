@@ -4,9 +4,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <ranges>
 #include <string>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "device/spec.h"
 #include "model/kv_cache.h"
@@ -44,7 +46,7 @@ struct Others final : Communicator {
 		if (charged)
 			CHECK(device > 0 && took >= device,
 				std::format("{}: {:.3f} ms after its work began, {:.3f} ms of the device's", what,
-					(double)took / 1e6, (double)device / 1e6));
+					common::ns_to_ms(took), common::ns_to_ms(device)));
 		given.push_back(what);
 		values.push_back(v);
 	}
@@ -133,11 +135,13 @@ TEST(runner_gives_nothing_before_the_device_made_it)
 			"the head's rows" },
 		{ "a partial sum", "a partial sum", "the step's end", "the head's rows" } };
 	for (int layer = 0; layer < 3; layer++) {
+		const std::vector<std::string> &wanted = want[common::narrow<size_t>(layer)];
 		Model model;
-		CHECK(model.load(tiny.path,
-			ShardSpec::of_layers(layer, layer).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
+		model.load(tiny.path,
+			ShardSpec::of_layers(layer, layer).with_head_rows(0, TinyModel::vocab).split_over(2, 0));
 		const std::vector<float> hidden(
-			(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P), 0.01f);
+			common::narrow<size_t>(stage_output_floats(model.shard().shard_hparams, model.shard().P)),
+			0.01f);
 		Others plain, timed;
 		Runner host(model, cpu.backend);
 		run_steps(model, cpu, host, plain, hidden, 3);
@@ -151,17 +155,16 @@ TEST(runner_gives_nothing_before_the_device_made_it)
 		timed.charged = true;
 		run_steps(model, cpu, runner, timed, hidden, 3);
 		CHECK(timed.values == plain.values && timed.given == plain.given);
-		CHECK(std::vector<std::string>(timed.given.begin(),
-			      timed.given.begin() + (long)want[(size_t)layer].size()) == want[(size_t)layer]);
-		CHECK(timed.given.size() == 3 * want[(size_t)layer].size());
+		CHECK(std::ranges::equal(timed.given | std::views::take(std::ssize(wanted)), wanted));
+		CHECK(timed.given.size() == 3 * wanted.size());
 
 		const uint64_t began_at = device_ns();
 		runner.work_outside_step([] {
 			retire(1000000);
-			return (uint64_t)0;
+			return uint64_t{ 0 };
 		});
 		CHECK(device_ns() - began_at >=
-			(uint64_t)(device.extra_ns_per_other_ns * charged.costs.others.outside_ns * 1e6));
+			static_cast<uint64_t>(device.extra_ns_per_other_ns * charged.costs.others.outside_ns * 1e6));
 	}
 }
 
@@ -203,9 +206,9 @@ TEST(runner_charges_a_step_the_same_if_it_yields_the_cpu_mid_graph)
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
-	CHECK(model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
+	model.load(tiny.path, ShardSpec::of_layers(1, 1).with_head_rows(0, TinyModel::vocab).split_over(2, 0));
 	const std::vector<float> hidden(
-		(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P), 0.01f);
+		common::narrow<size_t>(stage_output_floats(model.shard().shard_hparams, model.shard().P)), 0.01f);
 	const DeviceSpec spec = duo();
 	ChargedRunner charged(model, cpu, spec, hidden);
 	Runner &runner = charged.runner;
@@ -231,14 +234,15 @@ TEST(runner_charges_a_step_the_same_if_it_yields_the_cpu_mid_graph)
 		ops.clear();
 		other.began = device_ns();
 		runner.run_step(kv, in, out, &others);
-		CHECK(out.times.gave == (uint64_t)other.times);
+		CHECK(out.times.gave == static_cast<uint64_t>(other.times));
 		const PadCounts &counts = charged.small.device.counts();
 		return Charged{ ops, counts.pad_ns - counts.pad_ops_ns };
 	};
 	step(nullptr);  // the first step builds the graphs that the others run again
 	const Charged alone = step(nullptr), shared = step(&other);
 	CHECK(other.early == 0);
-	CHECK(other.times > 100 && alone.ops.size() == shared.ops.size() && (size_t)other.times < shared.ops.size());
+	CHECK(other.times > 100 && alone.ops.size() == shared.ops.size() &&
+		std::cmp_less(other.times, shared.ops.size()));
 	uint64_t ops_ns = 0;
 	for (size_t i = 0; i < alone.ops.size(); i++) {
 		const OpTrace &a = alone.ops[i], &b = shared.ops[i];
@@ -248,10 +252,11 @@ TEST(runner_charges_a_step_the_same_if_it_yields_the_cpu_mid_graph)
 		ops_ns += b.device_ns;
 	}
 	// Charged again, the ops or the other step's work would add at least this much to the work between graphs.
-	const double other_ns = (double)((uint64_t)other.times * AlwaysWanted::instructions) *
+	const double other_ns = other.times * static_cast<double>(AlwaysWanted::instructions) *
 		charged.costs.others.outside_ns * spec.extra_ns_per_other_ns;
-	const double charged_again = std::min((double)ops_ns, other_ns);
-	CHECK((double)shared.work_between_graphs < (double)alone.work_between_graphs + charged_again / 2,
+	const double charged_again = std::min(static_cast<double>(ops_ns), other_ns);
+	CHECK(static_cast<double>(shared.work_between_graphs) <
+			static_cast<double>(alone.work_between_graphs) + charged_again / 2,
 		std::format(
 			"work between graphs: {} ns alone, {} ns letting the CPU go; charged again it would be {} ns more",
 			alone.work_between_graphs, shared.work_between_graphs, charged_again));
@@ -264,7 +269,7 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 	const TinyModel tiny;
 	CpuBackend cpu(1);
 	Model model;
-	CHECK(model.load(tiny.path, ShardSpec::of_layers(0, 0).with_head_rows(0, TinyModel::vocab).split_over(2, 0)));
+	model.load(tiny.path, ShardSpec::of_layers(0, 0).with_head_rows(0, TinyModel::vocab).split_over(2, 0));
 	const std::vector<int32_t> tokens = { 5, 9, 33 };
 	struct Ran {
 		std::vector<std::vector<float>> given;
@@ -309,7 +314,7 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 		return t[1].storage_wait_ns > 0 && t[2].storage_wait_ns > 0;
 	};
 	const std::vector<float> hidden(
-		(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P), 0.01f);
+		common::narrow<size_t>(stage_output_floats(model.shard().shard_hparams, model.shard().P)), 0.01f);
 	ChargedRunner charged(model, cpu, emulated, hidden);
 	CHECK(tests::is_once_undisturbed([&] { return check(charged.runner); }));
 	SmallDevice small(model.w, storage_alone, {});

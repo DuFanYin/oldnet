@@ -35,7 +35,9 @@ TEST(model_ops_ple_conv_gives_the_bits_of_llama_cpps)
 				if (output_count > 400000)
 					continue;
 				const int padded_count = token_count + dilation * (kernel_size - 1);
-				ggml_init_params params = { 64 << 20, nullptr, false };
+				ggml_init_params params = {
+					.mem_size = 64 << 20, .mem_buffer = nullptr, .no_alloc = false
+				};
 				ggml_context *context = ggml_init(params);
 				ggml_tensor *padded =
 					ggml_new_tensor_3d(context, GGML_TYPE_F32, padded_count, channels, 1);

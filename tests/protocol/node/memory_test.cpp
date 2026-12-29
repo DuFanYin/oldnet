@@ -67,11 +67,12 @@ TEST(memory_counts_the_values_of_the_request_computed)
 	CHECK(values.current_step_rest ==
 		2 * chunk * bytes_per_token.handoff + 2 * chunk * bytes_per_token.max_partial_sum +
 			3 * 2 * arriving_value + 2 * 4 * 8 + 2 * arriving_value);
-	CHECK(values.bytes_on_stage(10, true) ==
+	constexpr bool with_ple = true, without_ple = false;
+	CHECK(values.bytes_on_stage(10, with_ple) ==
 		10 * (values.whole_per_layer + values.current_step_per_layer) + values.whole_ple +
 			values.current_step_ple + values.whole_rest + values.current_step_rest);
-	CHECK(values.bytes_on_stage(10, false) ==
-		values.bytes_on_stage(10, true) - values.whole_ple - values.current_step_ple);
+	CHECK(values.bytes_on_stage(10, without_ple) ==
+		values.bytes_on_stage(10, with_ple) - values.whole_ple - values.current_step_ple);
 
 	// one step held whole, as its log has it
 	const RunValuesBudget step = step_values_budget(layout, chunk, bytes_per_token);
@@ -115,7 +116,7 @@ TEST(memory_counts_what_is_on_its_way_into_the_storage)
 	model.stages[0].snapshot_bytes = range;
 	model.stages[1].snapshot_bytes = 2 * range;
 	model.stages[1].snapshot_position_bytes = 1;
-	const uint64_t largest_snapshot = 2 * range + (uint64_t)settings.n_ctx;
+	const uint64_t largest_snapshot = 2 * range + static_cast<uint64_t>(settings.n_ctx);
 	CHECK(max_memory_bytes(layout, make_group_config(settings, model), make_timing(settings), chunk, value_bytes())
 			.to_storage ==
 		ranges + largest_snapshot + 3 * (range + value_overhead_bytes) +
@@ -180,8 +181,8 @@ TEST(memory_of_the_tables_grows_with_nodes_uplink_and_request_length)
 	const uint64_t n_ctx = Settings{}.n_ctx, bytes_per_position = 2 * 4 + RequestHeaders::bytes_per_token;
 	// in the pieces of a request that is arriving, one from each requester
 	const uint64_t arriving_bytes_per_position = 4;
-	CHECK(budget({ .n_ctx = 2 * (int)n_ctx }).bookkeeping - tables ==
+	CHECK(budget({ .n_ctx = 2 * static_cast<int>(n_ctx) }).bookkeeping - tables ==
 		n_ctx * (bytes_per_position + Settings{}.max_requesters * arriving_bytes_per_position));
-	CHECK(RequestHeaders::max_memory_bytes((int)n_ctx, 3) ==
+	CHECK(RequestHeaders::max_memory_bytes(static_cast<int>(n_ctx), 3) ==
 		n_ctx * bytes_per_position + 3 * RequestHeaders::bytes_per_requester);
 }

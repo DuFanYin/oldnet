@@ -55,9 +55,12 @@ using Polynomial = common::IndexedVector<double>;  // the coefficients of x^0, x
 // How many nodes have each shard as their home.
 common::IndexedVector<int> count_nodes_by_home(int N, int S)
 {
+	protocol::Layout layout;
+	layout.S = S;
+	layout.N = N;
 	common::IndexedVector<int> node_counts(S);
 	for (int home = 0; home < S; home++)
-		node_counts[home] = N / S + (home < N % S ? 1 : 0);
+		node_counts[home] = layout.home_node_count(home);
 	return node_counts;
 }
 

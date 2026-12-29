@@ -16,9 +16,9 @@ Provider::Provider(const Env &env, const Verifier &verify, Uplink &uplink, Local
 	: env_(env),
 	  uplink_(uplink),
 	  local_values_(local_values),
-	  promised_asks_{ make_table(env, verify, local_values, LocalPlace::stored_objects),
+	  promised_asks_{ { make_table(env, verify, local_values, LocalPlace::stored_objects),
 		  make_table(env, verify, local_values, LocalPlace::logs),
-		  make_table(env, verify, local_values, LocalPlace::run) }
+		  make_table(env, verify, local_values, LocalPlace::run) } }
 {
 }
 
@@ -40,7 +40,7 @@ static Answer merge_answers(const Answer &first, const Answer &second)
 	return first.bytes_ahead <= second.bytes_ahead ? first : second;
 }
 
-Provider::AnswerResult Provider::answer_asks(const Datagram &datagram, const NodeRecord &node_record, uint64_t now)
+Provider::AnswerResult Provider::answer_asks(const Datagram &datagram, const NodeRecord &node_record, Time now)
 {
 	AnswerResult result;
 	if (datagram.kept_ask_refresh && hook_) {
@@ -67,7 +67,7 @@ Provider::AnswerResult Provider::answer_asks(const Datagram &datagram, const Nod
 }
 
 Answer Provider::answer_ask(
-	LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now)
+	LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now)
 {
 	if (const SharedBytes bytes = local_values_.find_bytes(local_place, ask.name, ask.priority))
 		return answer_held(local_place, ask, asker, bytes, now);
@@ -77,8 +77,7 @@ Answer Provider::answer_ask(
 	return answer_missing(local_place, ask, asker, node_record, now);
 }
 
-Answer Provider::answer_held(
-	LocalPlace local_place, const Ask &ask, int32_t asker, const SharedBytes &bytes, uint64_t now)
+Answer Provider::answer_held(LocalPlace local_place, const Ask &ask, int32_t asker, const SharedBytes &bytes, Time now)
 {
 	local_values_.record_provided(local_place, ask.name, asker, ask.priority, now);
 	const uint32_t bytes_ahead = uplink_.enqueue_pieces(asker, ask, bytes, now, env_.config.link);
@@ -92,9 +91,9 @@ Answer Provider::answer_held(
 //
 // If the table is full, the answer is still "held", behind everything that waits, but nothing is kept, read or
 // produced. The asker repeats its ask or goes to another node.
-Answer Provider::answer_later(LocalPlace local_place, const Ask &ask, int32_t asker, uint64_t now)
+Answer Provider::answer_later(LocalPlace local_place, const Ask &ask, int32_t asker, Time now)
 {
-	if (!promised_asks_[(size_t)local_place].add(ask, asker, now)) {
+	if (!promised_asks_[local_place].add(ask, asker, now)) {
 		// At least 1, though nothing may be queued. Once the ask is kept and next to leave the answer is 0,
 		// which the asker must see as progress (FetchState::update_stalled).
 		const uint32_t bytes_ahead = std::max(uplink_.queued_bytes(ask.priority, ask.is_after_paired), 1u);
@@ -113,7 +112,7 @@ Answer Provider::answer_later(LocalPlace local_place, const Ask &ask, int32_t as
 // The answer is "not held". The hook may keep the ask if the run has yet to produce the value. record_ask makes a job
 // of what the run produces on demand but cannot produce yet, and of table rows that lack a token.
 Answer Provider::answer_missing(
-	LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now)
+	LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now)
 {
 	if (ask.only_if_held)
 		return Answer{ .name = ask.name };
@@ -124,13 +123,13 @@ Answer Provider::answer_missing(
 	const bool is_ask_kept = hook && hook->try_keep(ask, asker, node_record, now);
 	if (is_ask_kept)
 		// An ask is kept in one table only.
-		promised_asks_[(size_t)local_place].drop_ask(ask.name, asker);
+		promised_asks_[local_place].drop_ask(ask.name, asker);
 	return Answer{ .name = ask.name, .is_ask_kept = is_ask_kept };
 }
 
 void Provider::drop_step_asks(int32_t asker, const RequestId &request)
 {
-	for (KeptAskTable &table : promised_asks_)
+	for (KeptAskTable &table : promised_asks_.items)
 		for (const ValueName &name : table.drop_step_asks(asker, request))
 			uplink_.release_place(asker, name);
 	if (hook_)
@@ -139,7 +138,7 @@ void Provider::drop_step_asks(int32_t asker, const RequestId &request)
 
 void Provider::on_run_changed()
 {
-	for (const auto &[asker, name] : promised_asks_[(size_t)LocalPlace::run].clear())
+	for (const auto &[asker, name] : promised_asks_[LocalPlace::run].clear())
 		uplink_.release_place(asker, name);
 	if (hook_)
 		hook_->on_run_changed();
@@ -148,7 +147,7 @@ void Provider::on_run_changed()
 // ---- the kept asks
 
 std::set<int32_t> Provider::answer_kept_asks(
-	LocalPlace local_place, const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now)
+	LocalPlace local_place, const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now)
 {
 	std::set<int32_t> unavailable_askers;
 	const std::vector<EndedAsk> ended = take_ended(local_place, held_changed, node_record, now);
@@ -184,11 +183,11 @@ std::set<int32_t> Provider::answer_kept_asks(
 }
 
 std::vector<Provider::EndedAsk> Provider::take_ended(
-	LocalPlace local_place, const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now)
+	LocalPlace local_place, const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now)
 {
 	std::vector<EndedAsk> ended;
 	for (KeptAskTable::EndedAsk &ended_ask :
-		promised_asks_[(size_t)local_place].take_ended(held_changed, node_record, now)) {
+		promised_asks_[local_place].take_ended(held_changed, node_record, now)) {
 		// An asker that stopped repeating its ask has the value or asks another node.
 		const bool is_still_repeated =
 			now - ended_ask.kept_ask.last_asked_at <= env_.timing.ask_expires_after(env_.config.link);

@@ -4,14 +4,17 @@
 #include <format>
 #include <print>
 
+#include "common/numbers.h"
+#include "common/time.h"
+
 using namespace protocol;
 
 namespace simulator {
 
-void RosterConvergence::UnsettledSpans::sample(bool is_unsettled, uint64_t now)
+void RosterConvergence::UnsettledSpans::sample(bool is_unsettled, Time now)
 {
 	if (is_unsettled && !is_open_)
-		spans_.emplace_back(now, 0);
+		spans_.emplace_back(now, Duration{});
 	if (is_open_) {
 		auto &[from, lasted] = spans_.back();
 		lasted = now - from;
@@ -21,20 +24,20 @@ void RosterConvergence::UnsettledSpans::sample(bool is_unsettled, uint64_t now)
 
 std::string RosterConvergence::UnsettledSpans::describe() const
 {
-	uint64_t longest = 0;
+	Duration longest;
 	std::string each;
 	for (const auto &[from, lasted] : spans_) {
 		longest = std::max(longest, lasted);
-		each += std::format(" {:.3f}+{:.3f}", from / 1e9, lasted / 1e9);
+		each += std::format(" {:.3f}+{:.3f}", common::ns_to_s(from.ns()), common::ns_to_s(lasted.ns()));
 	}
 	return std::format("{} spans, the longest {:.3f} s; each from when, for how long (s):{}{}", spans_.size(),
-		longest / 1e9, each, is_open_ ? " (the last not over)" : "");
+		common::ns_to_s(longest.ns()), each, is_open_ ? " (the last not over)" : "");
 }
 
 void RosterConvergence::sample(const SimulatedCluster &cluster)
 {
 	const Layout &layout = cluster.env.layout;
-	const auto process_of = [&](int node) -> const Node & { return *cluster.nodes[(size_t)node].device.node; };
+	const auto process_of = [&](int node) -> const Node & { return *cluster.nodes[node].device.node; };
 	std::vector<int> running_nodes;
 	for (int node = 0; node < layout.N; node++)
 		if (cluster.is_running(node) && !cluster.network.is_cut_off(node))

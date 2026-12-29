@@ -6,9 +6,11 @@
 #include <utility>
 #include <vector>
 
+#include "common/numbers.h"
 #include "simulator/oracle/oracle.h"
 #include "simulator/run/build.h"
 #include "tests/simulator/harness.h"
+#include "tests/simulator/times.h"
 
 using namespace protocol;
 
@@ -30,16 +32,19 @@ struct WatchedRun {
 	std::unique_ptr<SimulatedCluster> sim;
 	Oracle oracle;
 	explicit WatchedRun(const SimulateOptions &options)
-		: sim(build(options, 1)),
-		  oracle(*sim, recovery_bound_of(options, sim->env.layout, sim->env.settings),
-			  rates_of(options, sim->env.layout, sim->env.settings))
+		: WatchedRun(RunFacts(options))
+	{
+	}
+	explicit WatchedRun(const RunFacts &facts)
+		: sim(build(facts, 1)),
+		  oracle(*sim, recovery_bound_of(facts, rates_of(facts)), rates_of(facts))
 	{
 		sim->watcher = &oracle;
 	}
 	bool is_done() const { return sim->process_of_request(1)->has_all_tokens(); }
 	void run_to(double seconds, bool stops_when_done = false)
 	{
-		sim->run_until(s_to_ns(seconds), [&] { return stops_when_done && is_done(); });
+		sim->run_until(at_s(seconds), [&] { return stops_when_done && is_done(); });
 	}
 };
 
@@ -63,7 +68,7 @@ ValueName value_in(const FakeStorage &storage, const LogId &log, ValueKind kind,
 	for (const auto &[name, bytes] : storage.logs.at(log))
 		if (name.kind == kind && name.step == step)
 			return name;
-	CHECK(false, std::format("no value of kind {} and step {} in the log", (int)kind, step));
+	CHECK(false, std::format("no value of kind {} and step {} in the log", std::to_underlying(kind), step));
 	return {};
 }
 
@@ -71,7 +76,7 @@ ValueName value_in(const FakeStorage &storage, const LogId &log, ValueKind kind,
 std::vector<std::string> false_records_without(
 	WatchedRun &watched, int node, const LogId &log, const ValueName &name, const NodeState &before)
 {
-	auto &values = watched.sim->nodes[(size_t)node].storage.logs.at(log);
+	auto &values = watched.sim->nodes[node].storage.logs.at(log);
 	auto value = values.extract(name);
 	CHECK(!value.empty(), name.str());
 	watched.oracle.false_records.clear();
@@ -147,11 +152,11 @@ TEST(oracle_reports_a_stalled_request_whatever_happens_beside_it)
 	for (const std::vector<std::string> &faults : beside) {
 		SimulateOptions options = with(faults);
 		options.faults.push_back("hang:4,13@10");
-		WatchedRun watched(options);
+		const RunFacts facts(options);
+		WatchedRun watched(facts);
 		const std::string name = faults.empty() ? "alone" : faults[0];
 		watched.run_to(11);
-		const RecoveryBound recovery =
-			recovery_bound_of(options, watched.sim->env.layout, watched.sim->env.settings);
+		const RecoveryBound recovery = recovery_bound_of(facts, rates_of(facts));
 		// At most a few steps have to be produced again, and one storage filled.
 		const double max_stall_s = recovery.longest_s(watched.sim->env.references.at(1).steps, 12, 12, 1);
 		watched.run_to(20);
@@ -299,12 +304,12 @@ TEST(oracle_reports_each_claimed_value_that_a_node_does_not_hold)
 			std::format("{}: {} said{}", name.str(), false_records.size(),
 				false_records.empty() ? "" : ": " + false_records[0]));
 	};
-	watched.sim->run_until(s_to_ns(30), [&] { return lane.record().has_request; });
+	watched.sim->run_until(at_s(30), [&] { return lane.record().has_request; });
 	CHECK(!lane.is_in_memory(request_name(request_1)));
 	CHECK(lane.record().first_missing_token_step > 10);
 	check_reported(header_log_id(request_1), request_name(request_1), {});
 	check_reported(header_log_id(request_1), token_name(request_1, lane.record().first_missing_token_step - 1), {});
-	watched.sim->run_until(s_to_ns(30), [&] { return lane.record().log_progress.shared_through > 10; });
+	watched.sim->run_until(at_s(30), [&] { return lane.record().log_progress.shared_through > 10; });
 	const LogId stage_log{ request_1, 1 };
 	check_reported(stage_log, value_in(storage, stage_log, ValueKind::sum, 5), {});
 	check_reported(stage_log, value_in(storage, stage_log, ValueKind::partial_sum, 5), {});
@@ -320,7 +325,7 @@ TEST(oracle_reports_a_claimed_value_of_the_current_step_that_a_node_does_not_hol
 	SimulatedNode &node = watched.sim->nodes[4];
 	const LogId stage_log{ request_1, 1 };
 	const auto record = [&]() -> const LaneRecord & { return node.device.node->lane().record(); };
-	watched.sim->run_until(s_to_ns(60), [&] {
+	watched.sim->run_until(at_s(60), [&] {
 		return record().computing_step > 5 &&
 			record().computing_step <= record().log_progress.partial_sums_through;
 	});
@@ -341,7 +346,7 @@ TEST(oracle_reports_an_idle_node)
 	SimulatedNode &node = watched.sim->nodes[4];
 	const Lane &lane = node.device.node->lane();
 	const auto input = [&] { return stage_output_name(request_1, 0, lane.record().kv_cache_step + 1); };
-	watched.sim->run_until(s_to_ns(30), [&] {
+	watched.sim->run_until(at_s(30), [&] {
 		return lane.record().computing_step == no_step && !lane.is_in_memory(input()) &&
 			node.device.is_core_free();
 	});
@@ -361,8 +366,7 @@ TEST(oracle_reports_a_second_kv_cache_and_a_step_of_an_ended_request)
 	WatchedRun watched(with({}));
 	watched.run_to(20);
 	SimulatedNode &node = watched.sim->nodes[4];
-	watched.sim->run_until(
-		s_to_ns(30), [&] { return node.device.node->lane().record().computing_step != no_step; });
+	watched.sim->run_until(at_s(30), [&] { return node.device.node->lane().record().computing_step != no_step; });
 	NodeState before = node.device.node->state();
 	before.lane_record.computing_step = no_step;  // as if this input began the step
 	watched.oracle.on_input_handled(4, before);
@@ -425,7 +429,7 @@ TEST(oracle_excuses_a_vacant_shard_only_by_a_failure_behind_the_move)
 {
 	WatchedRun watched(with({ "kill:4,5,13,14@10", "stop:3@13-16" }));
 	watched.run_to(30);
-	const auto node = [&](int id) -> const Node & { return *watched.sim->nodes[(size_t)id].device.node; };
+	const auto node = [&](int id) -> const Node & { return *watched.sim->nodes[id].device.node; };
 	CHECK(node(21).current_shard() == 5 && node(21).move_confirmed_by() == 12,
 		std::format("21 on {} by {}", node(21).current_shard(), node(21).move_confirmed_by()));
 	CHECK(node(12).current_shard() == 4 && node(12).move_confirmed_by() == 3,

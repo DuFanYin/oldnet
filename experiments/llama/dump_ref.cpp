@@ -13,7 +13,7 @@
 //   thread is made with -t 1
 //   names: tensor names or prefixes ending in '-' (default
 //   hc_init,l_last-,ffn_out-,ffn_moe_probs-,result_norm,result_output)
-//   --layers 2,3: also every tensor named "<name>-2" or "<name>-3"
+//   --layers 2,3 (rising): also every tensor named "<name>-2" or "<name>-3"
 //
 // <dir>/tokens.txt: prompt tokens, then one line per generated token: id and the top 5 (id:logit)
 // <dir>/step<k>/index.txt: name ne0 ne1 ne2 ne3, one per saved tensor; <dir>/step<k>/<name>.f32
@@ -21,13 +21,18 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
-#include <cstring>
+#include <exception>
+#include <format>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "common/indexed_vector.h"
 #include "common/numbers.h"
+#include "experiments/arguments.h"
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "llama.h"
@@ -42,19 +47,15 @@ static void make_dirs(const std::string &path)
 			mkdir(path.substr(0, i).c_str(), 0755);
 	}
 	struct stat st;
-	if (stat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-		std::println(stderr, "dump-ref: cannot create {}", path);
-		exit(1);
-	}
+	if (stat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+		throw std::runtime_error(std::format("cannot create {}", path));
 }
 
-static FILE *open_or_die(const std::string &path, const char *mode)
+static FILE *open_file(const std::string &path, const char *mode)
 {
 	FILE *f = fopen(path.c_str(), mode);
-	if (!f) {
-		std::println(stderr, "dump-ref: cannot open {}", path);
-		exit(1);
-	}
+	if (!f)
+		throw std::system_error(errno, std::generic_category(), std::format("cannot open {}", path));
 	return f;
 }
 
@@ -67,20 +68,14 @@ struct Dump {
 };
 }  // namespace
 
-static bool wanted(const Dump &d, const char *name)
+static bool wanted(const Dump &d, const std::string &name)
 {
 	for (const auto &n : d.names) {
-		if (n.back() == '-' ? strncmp(name, n.c_str(), n.size()) == 0 : n == name)
+		if (n.back() == '-' ? name.starts_with(n) : name == n)
 			return true;
 	}
-	const char *dash = strrchr(name, '-');
-	if (dash && dash[1] >= '0' && dash[1] <= '9' && !strchr(name, ' ')) {
-		int il = atoi(dash + 1);
-		for (int l : d.layers)
-			if (l == il)
-				return true;
-	}
-	return false;
+	return !name.contains(' ') &&
+		std::ranges::any_of(d.layers, [&](int il) { return name.ends_with(std::format("-{}", il)); });
 }
 
 static bool on_tensor(ggml_tensor *t, bool ask, void *ud)
@@ -111,11 +106,9 @@ static bool on_tensor(ggml_tensor *t, bool ask, void *ud)
 		return true;
 	}
 	std::string path = d.dir + "/" + t->name + ".f32";
-	FILE *fp = open_or_die(path, "wb");
-	if (fwrite(f.data(), sizeof(float), f.size(), fp) != f.size()) {
-		std::println(stderr, "dump-ref: cannot write {}", path);
-		exit(1);
-	}
+	FILE *fp = open_file(path, "wb");
+	if (fwrite(f.data(), sizeof(float), f.size(), fp) != f.size())
+		throw std::system_error(errno, std::generic_category(), std::format("cannot write {}", path));
 	fclose(fp);
 	std::println(d.index, "{} {} {} {} {}", t->name, t->ne[0], t->ne[1], t->ne[2], t->ne[3]);
 	return true;
@@ -131,7 +124,7 @@ static void start_step(Dump &d, const std::string &root, int k, int steps, int f
 		return;
 	d.dir = root + "/step" + std::to_string(k);
 	make_dirs(d.dir);
-	d.index = open_or_die(d.dir + "/index.txt", "w");
+	d.index = open_file(d.dir + "/index.txt", "w");
 }
 
 static void top5(FILE *f, const float *logits, int n_vocab, llama_token *best)
@@ -152,56 +145,47 @@ static void top5(FILE *f, const float *logits, int n_vocab, llama_token *best)
 using namespace experiments;
 
 int main(int argc, char **argv)
-{
+try {
 	std::string model_path, out, prompt = "The history of distributed computing begins with";
 	std::string names = "hc_init,l_last-,ffn_out-,ffn_moe_probs-,result_norm,result_output";
 	Dump d;
 	int n_gen = 64, threads = 16, steps = 2, n_ctx = 2048, from_step = 0;
-	for (int i = 1; i < argc; i++) {
-		std::string a = argv[i];
-		if (i + 1 >= argc) {
-			std::println(stderr, "dump-ref: {} needs a value", a);
-			return 2;
-		}
+	for (Arguments given(argc, argv); given.next_option();) {
+		const std::string &a = given.option();
 		if (a == "-m")
-			model_path = argv[++i];
+			model_path = given.text();
 		else if (a == "-o")
-			out = argv[++i];
+			out = given.text();
 		else if (a == "-p")
-			prompt = argv[++i];
+			prompt = given.text();
 		else if (a == "-f") {
-			FILE *pf = open_or_die(argv[++i], "rb");
+			FILE *pf = open_file(given.text(), "rb");
 			prompt.clear();
 			char buf[65536];
 			for (size_t n; (n = fread(buf, 1, sizeof(buf), pf)) > 0;)
 				prompt.append(buf, n);
 			fclose(pf);
 		} else if (a == "-c")
-			n_ctx = atoi(argv[++i]);
+			n_ctx = given.number<int>();
 		else if (a == "--from-step")
-			from_step = atoi(argv[++i]);
+			from_step = given.number<int>();
 		else if (a == "-n")
-			n_gen = atoi(argv[++i]);
+			n_gen = given.number<int>();
 		else if (a == "-t")
-			threads = atoi(argv[++i]);
+			threads = given.number<int>();
 		else if (a == "--steps")
-			steps = atoi(argv[++i]);
+			steps = given.number<int>();
 		else if (a == "--names")
-			names = argv[++i];
-		else if (a == "--layers") {
-			for (char *p = strtok(argv[++i], ","); p; p = strtok(nullptr, ","))
-				d.layers.push_back(atoi(p));
-		} else {
-			std::println(stderr,
+			names = given.text();
+		else if (a == "--layers")
+			d.layers = given.rising_numbers(0);
+		else
+			throw std::invalid_argument(
 				"usage: dump-ref -m model.gguf -o dir [-p prompt | -f file] [-n 64] [-t 16] [-c 2048] "
-				"[--steps 2] [--from-step 0] [--names ...]");
-			return 2;
-		}
+				"[--steps 2] [--from-step 0] [--names ...] [--layers ...]");
 	}
-	if (model_path.empty() || out.empty()) {
-		std::println(stderr, "dump-ref: -m and -o are required");
-		return 2;
-	}
+	if (model_path.empty() || out.empty())
+		throw std::invalid_argument("-m and -o are required");
 	make_dirs(out);
 
 	for (size_t s = 0, e; s <= names.size(); s = e + 1) {
@@ -216,19 +200,15 @@ int main(int argc, char **argv)
 	llama_model_params mp = llama_model_default_params();
 	mp.n_gpu_layers = 0;
 	llama_model *model = llama_model_load_from_file(model_path.c_str(), mp);
-	if (!model) {
-		std::println(stderr, "dump-ref: cannot load {}", model_path);
-		return 1;
-	}
+	if (!model)
+		throw std::runtime_error(std::format("cannot load {}", model_path));
 	const llama_vocab *vocab = llama_model_get_vocab(model);
 	int n_vocab = llama_vocab_n_tokens(vocab);
 	const int prompt_bytes = common::narrow<int>(prompt.size());
 	int n_prompt = -llama_tokenize(vocab, prompt.c_str(), prompt_bytes, nullptr, 0, true, true);
-	if (n_prompt + n_gen > n_ctx) {
-		std::println(stderr, "dump-ref: {} prompt tokens and {} to generate do not fit -c {}", n_prompt, n_gen,
-			n_ctx);
-		return 1;
-	}
+	if (n_prompt + n_gen > n_ctx)
+		throw std::invalid_argument(
+			std::format("{} prompt tokens and {} to generate do not fit -c {}", n_prompt, n_gen, n_ctx));
 	std::vector<llama_token> toks(static_cast<size_t>(n_prompt));
 	llama_tokenize(vocab, prompt.c_str(), prompt_bytes, toks.data(), n_prompt, true, true);
 
@@ -240,12 +220,10 @@ int main(int argc, char **argv)
 	cp.cb_eval = on_tensor;
 	cp.cb_eval_user_data = &d;
 	llama_context *ctx = llama_init_from_model(model, cp);
-	if (!ctx) {
-		std::println(stderr, "dump-ref: cannot create the context");
-		return 1;
-	}
+	if (!ctx)
+		throw std::runtime_error("cannot create the context");
 
-	FILE *tf = open_or_die(out + "/tokens.txt", "w");
+	FILE *tf = open_file(out + "/tokens.txt", "w");
 	std::print(tf, "prompt");
 	for (auto t : toks)
 		std::print(tf, " {}", t);
@@ -264,10 +242,8 @@ int main(int argc, char **argv)
 			llama_batch_ext_set_pos(batch, idx, &pos);
 			llama_batch_ext_set_output_logits(batch, idx, true);
 		}
-		if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) {
-			std::println(stderr, "dump-ref: prefill failed");
-			return 1;
-		}
+		if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch))
+			throw std::runtime_error("prefill failed");
 	}
 	llama_token next;
 	top5(tf, llama_get_logits_ith(ctx, -1), n_vocab, &next);
@@ -278,10 +254,8 @@ int main(int argc, char **argv)
 		llama_batch_ext_set_pos(batch, idx, &pos);
 		llama_batch_ext_set_output_logits(batch, idx, true);
 		start_step(d, out, k, steps, from_step);
-		if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) {
-			std::println(stderr, "dump-ref: decode step {} failed", k);
-			return 1;
-		}
+		if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch))
+			throw std::runtime_error(std::format("decode step {} failed", k));
 		top5(tf, llama_get_logits_ith(ctx, -1), n_vocab, &next);
 	}
 	start_step(d, out, steps + 1, steps, from_step);
@@ -292,4 +266,7 @@ int main(int argc, char **argv)
 	std::println(stderr, "dump-ref: {} prompt tokens, {} generated, tensors of {} steps in {}", n_prompt, n_gen,
 		steps + 1, out);
 	return 0;
+} catch (const std::exception &error) {
+	std::println(stderr, "dump-ref: {}", error.what());
+	return 1;
 }

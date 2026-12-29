@@ -14,15 +14,18 @@ of experiments.playback.request_text's, with :n its answer's first n tokens; or,
 model's file, by whose vocabulary the run's own prompt and reference are turned into text.
 
 Whether the run passed is not asked here: experiments.record.verdict says."""
+
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from common import line
 from experiments import playback, record
 from experiments.playback.request_text import text_of
-from experiments.record.recoveries import recoveries
+from experiments.record.recoveries import Recovery, recoveries
 
 # the events that the page does not draw: where within a step a node waits; and what the run says of itself for
 # whoever judges it (experiments/record)
@@ -32,7 +35,7 @@ NOT_FOR_THE_PAGE = ("allreduce_started", "allreduce_done", "expected", "bound", 
 OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "restarts")
 
 
-def scene_of(events, nodes, most=False):
+def scene_of(events: Sequence[dict[str, Any]], nodes: int, most: bool = False) -> dict[str, Any]:
     """What the run is of, for the page's choices, by its events: nodes destroyed and nothing else is the scene
     "destroyed", with the percent of the nodes and the number of blows (the times); nothing done to it, "undisturbed";
     anything else, "faults". most: the run was made to destroy as many as the request goes on after, which the page
@@ -42,12 +45,15 @@ def scene_of(events, nodes, most=False):
         return {"name": "faults"}
     if not off:
         return {"name": "undisturbed"}
-    scene = {"name": "destroyed", "destroyed": round(100 * len({e["node"] for e in off}) / nodes),
-             "blows": len({e["t"] for e in off})}
+    scene = {
+        "name": "destroyed",
+        "destroyed": round(100 * len({e["node"] for e in off}) / nodes),
+        "blows": len({e["t"] for e in off}),
+    }
     return {**scene, "max": True} if most else scene
 
 
-def timeline_of(lines, most=False):
+def timeline_of(lines: list[line.Line], most: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """(run, events) of a run's Lines: the timeline's first line, and its events, each {"t", "e": its kind, and what
     it carries}; a node's event has its `node`. The run's `recoveries` are each [[when, the part it is in from then],
     ...], with part -1 from its end, if it ended. ValueError when no `run` event says what the run is."""
@@ -70,30 +76,38 @@ def timeline_of(lines, most=False):
     return run, events
 
 
-def parts_of(recovery):
+def parts_of(recovery: Recovery) -> list[list[float]]:
     """a recovery for the page: [[when, the part it is in from then], ...], the last with part -1 if it ended"""
     ended = [[recovery.ends, -1]] if recovery.ends == recovery.ends else []
     return [[since, part] for since, part in recovery.parts] + ended
 
 
-def read_request_text(name):
+def read_request_text(name: str) -> dict[str, Any]:
     """A request's text from experiments.playback.request_text's file; name:n, with the first n tokens of its answer."""
     path, _, tokens = name.partition(":")
     text = json.loads(Path(path).read_text())
-    return {**text, "answer": text["answer"][:int(tokens) if tokens else None]}
+    return {**text, "answer": text["answer"][: int(tokens) if tokens else None]}
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("outputs", nargs="+", help="a file a process of the run wrote, or a real run's directory")
     parser.add_argument("--title")
     parser.add_argument("--version", help="the code's commit")
-    parser.add_argument("--most", action="store_true",
-                        help="the run destroys as many nodes as the request goes on after (the page's MAX)")
-    parser.add_argument("--said", help="the request's text: a file of experiments.playback.request_text's (:n, its "
-                                       "answer's first n tokens)")
-    parser.add_argument("--model", help="of a run directory: the model's GGUF file that holds its metadata, by which "
-                                        "the run's prompt and reference are turned into text")
+    parser.add_argument(
+        "--most",
+        action="store_true",
+        help="the run destroys as many nodes as the request goes on after (the page's MAX)",
+    )
+    parser.add_argument(
+        "--said",
+        help="the request's text: a file of experiments.playback.request_text's (:n, its answer's first n tokens)",
+    )
+    parser.add_argument(
+        "--model",
+        help="of a run directory: the model's GGUF file that holds its metadata, by which "
+        "the run's prompt and reference are turned into text",
+    )
     args = parser.parse_args()
     try:
         lines = record.read(*args.outputs).lines
@@ -106,10 +120,12 @@ def main():
     elif args.model:
         run_dir = next((Path(output) for output in args.outputs if Path(output).is_dir()), None)
         if run_dir is None:
-            raise SystemExit("experiments.playback.timeline: --model is for a run's directory (its prompt0.txt and "
-                             "reference0.txt)")
-        prompt, answer = ([int(token) for token in (run_dir / name).read_text().split()]
-                          for name in ("prompt0.txt", "reference0.txt"))
+            raise SystemExit(
+                "experiments.playback.timeline: --model is for a run's directory (its prompt0.txt and reference0.txt)"
+            )
+        prompt, answer = (
+            [int(token) for token in (run_dir / name).read_text().split()] for name in ("prompt0.txt", "reference0.txt")
+        )
         run["prompt"] = text_of(prompt, answer, args.model)
     playback.write(run, events, sys.stdout)
     print(f"{len(events)} events of {len(lines)} lines that say something", file=sys.stderr)

@@ -83,7 +83,7 @@ public:
 	std::optional<ValueName> choose_pull() const;
 	// Sets the snapshot to pull (nullopt: none) and its size, and gives up any other pull.
 	void set_pull(StoredObjects &stored_objects, const std::optional<ValueName> &snapshot, uint64_t bytes);
-	void update_pull(StoredObjects &stored_objects);  // set_pull of what choose_pull names
+	void update_pull(StoredObjects &stored_objects);          // set_pull of what choose_pull names
 	const StoredObjects::PullProgress *pull_progress() const  // nullptr: none is being pulled
 	{
 		return pulled_snapshot_ ? stored_objects_.find_pull(*pulled_snapshot_) : nullptr;
@@ -93,7 +93,7 @@ public:
 	// So a node that holds a snapshot holds the partial sums that installing it needs. In the background only where
 	// the node's own shard waits for it: it is the first there and no other is past that step. Else, as a copy.
 	std::vector<MissingValue> values_to_fetch(
-		Logs &logs, const ShardPeers &shard_peers, const Holders &holders, uint64_t now) const;
+		Logs &logs, const ShardPeers &shard_peers, const Holders &holders, Time now) const;
 
 	// ---- memory budget
 	// The most values fetched at once for the snapshot being pulled: as many as ranges of weights.
@@ -108,7 +108,7 @@ public:
 
 private:
 	Priority pull_priority(
-		const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders, uint64_t now) const;
+		const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders, Time now) const;
 
 	const Env &env_;
 	const Verifier &verify_;

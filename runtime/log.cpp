@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "common/line.h"
+#include "common/numbers.h"
 #include "device/clock.h"
 
 namespace runtime {
@@ -36,7 +37,7 @@ void log_own(const std::string &line) { log_own_at_once({ line }); }
 void log_own_at_once(const std::vector<std::string> &lines)
 {
 	const std::lock_guard<std::mutex> lock(log_mutex);
-	const double seconds = (double)(int64_t)(device::device_ns() - origin) / 1e9;
+	const double seconds = common::ns_to_s(static_cast<int64_t>(device::device_ns() - origin));
 	std::string text;
 	for (const std::string &line : lines)
 		text += common::line_at(seconds, line_owner + line) + '\n';
@@ -46,7 +47,7 @@ void log_own_at_once(const std::vector<std::string> &lines)
 			continue;
 		if (size <= 0)
 			return;
-		written += (size_t)size;
+		written += static_cast<size_t>(size);
 	}
 }
 

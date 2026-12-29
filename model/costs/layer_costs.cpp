@@ -42,7 +42,7 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	const ShardHparams hl = model_shard(hp, ShardSpec::whole().split_over(P, 0, sp)).shard_hparams;
 	// the all-reduces' values a token: of a layer's kinds (the PLE layer's own apart, with its products split), as
 	// the plan of all the layers has them, and what a chunk step of each layer waits at them
-	const StagePlan plan = stage_plan(hp, P, sp, 0, hp.n_layer - 1, true);
+	const StagePlan plan = stage_plan(hp, P, sp, 0, hp.n_layer - 1, StageEnds::handoff);
 	bool seen[std::to_underlying(SubgraphKind::last)] = {};
 	for (const Subgraph &p : plan.subgraphs) {
 		if (!p.allreduce || seen[std::to_underlying(p.kind)])
@@ -66,7 +66,7 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	if (S < P || S % P)
 		throw std::runtime_error(std::format("{} shards of {} a stage", S, P));
 	{
-		const TableInfo e = table_info(g.index, tab_embd, true), p = table_info(g.index, tab_ple, true);
+		const TableInfo e = table_info(g.index, tab_embd), p = table_info(g.index, tab_ple);
 		const uint64_t ple_heads = static_cast<uint64_t>(hp.ple_heads);
 		c.rows_embd = e.row_len * sizeof(float);
 		c.rows_raw_embd = e.row_bytes;
@@ -87,7 +87,7 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 			if (is_of_layer && !on.has(row->layer))
 				throw std::out_of_range(std::format("{}: a model of {} layers", name, hp.n_layer));
 			ModelData::Item *p = is_of_layer ? &on[row->layer] : &mix;
-			const TensorRanges ranges = node_ranges(hp, name, P, sp, k, 0, 0);
+			const TensorRanges ranges = split_ranges(hp, name, P, sp, k);
 			const uint64_t b = tensor_buffer_bytes(name, ti, ranges);
 			const bool routed = row->is_routed();
 			p->weights += b;
@@ -120,7 +120,9 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 			max_rows = std::max(max_rows, hi - lo);
 		}
 	// a request's KV cache: its tensors as KvCache::init makes them, in a buffer of ggml's CPU alignment
-	const ggml_init_params ip = { ggml_tensor_overhead() * LayerCache::max_tensors, nullptr, true };
+	const ggml_init_params ip = {
+		.mem_size = ggml_tensor_overhead() * LayerCache::max_tensors, .mem_buffer = nullptr, .no_alloc = true
+	};
 	for (int il = 0; il < hp.n_layer; il++) {
 		ggml_context *ctx = ggml_init(ip);
 		const LayerCache s = layer_cache(ctx, hl, il, kv_cache_cells(n_ctx));
@@ -135,7 +137,7 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	for (const Subgraph &p : plan.subgraphs)  // a step waits at none with one node a layer
 		if (P > 1 && p.allreduce)
 			layers[p.il].allreduces.push_back(bytes_per_token(*p.allreduce));
-	c.layer = layers.entries();
+	c.layer = std::move(layers);
 	auto table = [&](TableId t) {
 		const TensorInfo *info = g.index.find(table_names[t]);
 		return info ? info->nbytes : 0;

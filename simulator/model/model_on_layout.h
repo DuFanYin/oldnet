@@ -5,6 +5,7 @@
 #include <optional>
 #include <vector>
 
+#include "common/numbers.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
@@ -14,7 +15,8 @@ namespace simulator {
 
 struct ModelOnLayout {
 	// Throws std::invalid_argument if a profile has another number of stages than the layout.
-	ModelOnLayout(const protocol::Layout &layout, const protocol::Settings &settings, const FakeModel &model);
+	ModelOnLayout(
+		const protocol::Layout &run_layout, const protocol::Settings &run_settings, const FakeModel &model);
 	ModelOnLayout(const ModelOnLayout &) = delete;
 	ModelOnLayout &operator=(const ModelOnLayout &) = delete;
 	const protocol::Layout &layout;
@@ -31,11 +33,15 @@ struct ModelOnLayout {
 	bool waits_for_handoff(int stage) const { return stage > 0 && has_handoff(stage - 1); }
 	protocol::ModelShape shape;  // as the nodes and requesters get it
 	uint32_t group_id = 0;
-	int stage_allreduce_count(int stage) const { return (int)shape.stages[(size_t)stage].allreduces.size(); }
+	int stage_allreduce_count(int stage) const { return shape.stages[stage].allreduces.size(); }
 	size_t output_bytes_per_token() const
 	{
 		return is_tensor_parallel() ? fake_model.output_bytes_per_token_with_handoff
 					    : fake_model.output_bytes_per_token;
+	}
+	size_t output_bytes(int token_count) const
+	{
+		return output_bytes_per_token() * common::narrow<size_t>(token_count);
 	}
 	int allreduce_count(int shard, bool yields_token) const;  // its own and, if the step yields a token, the head's
 	// A step computes before each all-reduce of its stage, the handoff included, and once more at the end.

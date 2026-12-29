@@ -15,6 +15,7 @@ function it is written in.
      and the lambdas kept in a variable
   6  the fields and methods of protocol/node/'s class Node. Methods of one name count once
 """
+
 import os
 import re
 import sys
@@ -51,6 +52,7 @@ def depth(n):
 
 def bare(e):
     """An expression without its casts, copies, moves, std::move and std::forward."""
+
     def same(a, b):
         return re.sub(r"\bconst\b|[&\s]", "", type_of(a)) == re.sub(r"\bconst\b|[&\s]", "", type_of(b))
 
@@ -59,8 +61,11 @@ def bare(e):
         of = inner(e)
         if e.get("kind") == "CXXConstructExpr" and len(of) == 1 and same(e, of[0]):
             e = of[0]
-        elif (e.get("kind") == "CallExpr" and len(of) == 2
-              and (strip(of[0]) or {}).get("referencedDecl", {}).get("name") in ("move", "forward")):
+        elif (
+            e.get("kind") == "CallExpr"
+            and len(of) == 2
+            and (strip(of[0]) or {}).get("referencedDecl", {}).get("name") in ("move", "forward")
+        ):
             e = of[1]
         else:
             return e
@@ -87,10 +92,11 @@ def hands_on(function, body, known):
     callee = strip(inner(call)[0]) or {}
     if (callee.get("referencedMemberDecl") or callee.get("referencedDecl", {}).get("id")) not in known:
         return False
-    given = [bare(a).get("referencedDecl", {}).get("id") for a in inner(call)[1:]
-             if a.get("kind") != "CXXDefaultArgExpr"]
+    given = [
+        bare(a).get("referencedDecl", {}).get("id") for a in inner(call)[1:] if a.get("kind") != "CXXDefaultArgExpr"
+    ]
     own = {c["id"] for c in inner(function) if c.get("kind") == "ParmVarDecl"}
-    if callee.get("kind") == "MemberExpr":      # a method, called on `this`, a field or a variable
+    if callee.get("kind") == "MemberExpr":  # a method, called on `this`, a field or a variable
         on = callee
         while on.get("kind") == "MemberExpr" or (on.get("kind") == "CXXOperatorCallExpr" and len(inner(on)) == 2):
             on = strip(inner(on)[-1]) or {}
@@ -106,9 +112,9 @@ def read(args):
     root, path = args
     objs, errors, stderr = dump(root, path)
     here = {"file": "", "line": 0}
-    known, records = set(), {}      # the functions' ids; a class's id -> its name, as a prefix
+    known, records = set(), {}  # the functions' ids; a class's id -> its name, as a prefix
     functions, callbacks, node = {}, {}, None
-    made = {}                       # a lambda's id -> (made into a std::function or kept, the variable's name)
+    made = {}  # a lambda's id -> (made into a std::function or kept, the variable's name)
 
     def index(n, outer):
         if n.get("kind") in FUNCS:
@@ -121,8 +127,9 @@ def read(args):
     def place(n):
         """A node's file, first line, last line and offset. clang leaves out a file or line equal to the last one
         printed, so each node must pass here, in order."""
+
         def go(loc):
-            for part in ((loc.get("spellingLoc"), loc.get("expansionLoc")) if "expansionLoc" in loc else (loc,)):
+            for part in (loc.get("spellingLoc"), loc.get("expansionLoc")) if "expansionLoc" in loc else (loc,):
                 here.update({k: part[k] for k in ("file", "line") if k in (part or {})})
             return here["line"]
 
@@ -143,23 +150,38 @@ def read(args):
             cls = cls if closure else records[n["id"]]
             if cls == "Node::" and n.get("completeDefinition") and file.startswith("protocol/node/"):
                 members = [(c.get("kind"), c.get("name")) for c in inner(n) if not c.get("isImplicit")]
-                node = (file, first, sorted({name for k, name in members if k == "FieldDecl"}),
-                        sorted({name for k, name in members if k in FUNCS or k == "FunctionTemplateDecl"}))
+                node = (
+                    file,
+                    first,
+                    sorted({name for k, name in members if k == "FieldDecl"}),
+                    sorted({name for k, name in members if k in FUNCS or k == "FunctionTemplateDecl"}),
+                )
         elif kind in FUNCS and not n.get("isImplicit"):
             body = next((c for c in inner(n) if c.get("kind") == "CompoundStmt"), None)
             params = [c for c in inner(n) if c.get("kind") == "ParmVarDecl"]
             if not closure:
-                name = n.get("name", "?")       # a class template's constructor has the arguments in its name
-                within = (records.get(n.get("parentDeclContextId"), cls)
-                          + (name if name.startswith("operator") else name.split("<")[0]))
+                name = n.get("name", "?")  # a class template's constructor has the arguments in its name
+                within = records.get(n.get("parentDeclContextId"), cls) + (
+                    name if name.startswith("operator") else name.split("<")[0]
+                )
             if ours and (body or n.get("pure")):
                 for i, p in enumerate(params):
                     if is_callable(p):
                         callbacks[file, offset, i] = ("parameters", file, first, f"{within}: {p.get('name', '?')}")
             if ours and body and not closure:
-                f = functions.setdefault((file, offset), {
-                    "name": within, "file": file, "line": first, "lines": last - first + 1, "params": len(params),
-                    "depth": depth(body), "constructor": kind == "CXXConstructorDecl", "hands_on": False})
+                f = functions.setdefault(
+                    (file, offset),
+                    {
+                        "name": within,
+                        "file": file,
+                        "line": first,
+                        "lines": last - first + 1,
+                        "params": len(params),
+                        "depth": depth(body),
+                        "constructor": kind == "CXXConstructorDecl",
+                        "hands_on": False,
+                    },
+                )
                 if kind not in ("CXXConstructorDecl", "CXXDestructorDecl"):
                     f["hands_on"] = f["hands_on"] or hands_on(n, body, known)
         elif kind == "FieldDecl" and n.get("name") and ours and is_callable(n):
@@ -233,18 +255,24 @@ def main():
         group(f"functions over {LINES} lines", of(long, "lines"))
         group(f"functions nested over {NESTING} deep", of(deep, "depth"))
         group("functions that only hand a call on", [f"{f['file']}:{f['line']}  {f['name']}" for f in handing])
-        for kind, title in (("fields", "fields that are a std::function"), ("parameters", "parameters that are one"),
-                            ("made", "lambdas made into one"), ("kept", "lambdas kept in a variable")):
+        for kind, title in (
+            ("fields", "fields that are a std::function"),
+            ("parameters", "parameters that are one"),
+            ("made", "lambdas made into one"),
+            ("kept", "lambdas kept in a variable"),
+        ):
             group(title, [f"{file}:{line}  {what}" for _, file, line, what in back[kind]])
         if node:
             group(f"class Node ({node[0]}:{node[1]}), fields", node[2])
             group("class Node, methods", node[3])
         Path(options["--list"]).write_text("\n".join(said))
-    print(f"shape: {len(functions)} functions: over {PARAMETERS} parameters {len(wide)} (and constructors "
-          f"{len(wide_constructors)}), over {LINES} lines {len(long)}{longest}, nested over {NESTING} deep "
-          f"{len(deep)}, only hand a call on {len(handing)}; callbacks: std::function fields {len(back['fields'])}, "
-          f"parameters {len(back['parameters'])}, lambdas made into one {len(back['made'])}, lambdas kept in a "
-          f"variable {len(back['kept'])}; class Node: {of_node}")
+    print(
+        f"shape: {len(functions)} functions: over {PARAMETERS} parameters {len(wide)} (and constructors "
+        f"{len(wide_constructors)}), over {LINES} lines {len(long)}{longest}, nested over {NESTING} deep "
+        f"{len(deep)}, only hand a call on {len(handing)}; callbacks: std::function fields {len(back['fields'])}, "
+        f"parameters {len(back['parameters'])}, lambdas made into one {len(back['made'])}, lambdas kept in a "
+        f"variable {len(back['kept'])}; class Node: {of_node}"
+    )
 
 
 if __name__ == "__main__":

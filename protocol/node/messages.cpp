@@ -9,7 +9,7 @@ namespace protocol {
 
 // ---- what it hears
 
-void Node::receive_datagram(int sender, std::vector<char> &&bytes)
+void Node::receive_datagram(int32_t sender, std::vector<char> &&bytes)
 {
 	if (sender == env.id || !(env.layout.is_node(sender) || env.layout.is_requester(sender)))
 		return;
@@ -41,7 +41,7 @@ void Node::receive_datagram(int sender, std::vector<char> &&bytes)
 	counts_.datagrams_in++;
 	// In this order: clear_foreign_echo() clears the very echo that shows the storage was wiped.
 	if (membership_.raise_incarnation_past_echo(datagram))
-		storage_.raise_incarnation(membership_.peer_records().incarnation.number);
+		storage_.raise_incarnation(membership_.peer_records().incarnation().number);
 	membership_.peer_records().clear_foreign_echo(datagram);
 	const bool owes_datagram = handle_datagram(std::move(datagram));
 	reconcile();
@@ -75,7 +75,7 @@ bool Node::handle_datagram(Datagram &&datagram)
 		for (const RequestReport &report : datagram.request_reports)
 			fetcher_.record_report(datagram.sender, report);
 	if (membership_.raise_incarnation_past_roster())
-		storage_.raise_incarnation(membership_.peer_records().incarnation.number);
+		storage_.raise_incarnation(membership_.peer_records().incarnation().number);
 	fetcher_.record_answers(datagram);
 	if (datagram.wants_answer || !datagram.asks.empty())
 		answer_asks(datagram);
@@ -132,23 +132,25 @@ Datagram Node::start_datagram(int32_t endpoint, size_t max_bytes)
 uint64_t Node::count_optimization_fields(const Datagram &datagram) const
 {
 	uint64_t words = datagram.kept_ask_refresh.has_value() + datagram.kept_ask_refresh_answer.has_value();
-	for (const Ask &ask : datagram.asks)
-		words += ask.is_for_lost_bytes + (ask.only_if_held && !fetcher_.is_fetched_with_slot(ask.name));
+	for (const Ask &ask : datagram.asks) {
+		words += ask.is_for_lost_bytes;
+		words += ask.only_if_held && !fetcher_.is_fetched_with_slot(ask.name);
+	}
 	for (const Answer &answer : datagram.answers)
 		words += answer.is_ask_kept;
 	return words;
 }
 
-uint64_t Node::send_datagram(int32_t endpoint, Datagram &&datagram)
+Time Node::send_datagram(int32_t endpoint, Datagram &&datagram)
 {
-	const uint64_t stamp = membership_.stamp_and_record(endpoint, datagram, now_);
+	const Time stamp = membership_.stamp_and_record(endpoint, datagram, now_);
 	// An ask that says its bytes were lost may be of either optimization, so it is not counted among the kept
 	// asks'.
 	const uint64_t words = count_optimization_fields(datagram);
 	const auto lost_count = std::count_if(
 		datagram.asks.begin(), datagram.asks.end(), [](const Ask &ask) { return ask.is_for_lost_bytes; });
 	counts_.optimization_words += words;
-	counts_.kept_ask_words += words - (uint64_t)lost_count;
+	counts_.kept_ask_words += words - static_cast<uint64_t>(lost_count);
 	send_bytes(endpoint, encode(datagram, env.group_id));
 	return stamp;
 }
@@ -184,7 +186,7 @@ void Node::add_request_reports(int32_t endpoint, Datagram &datagram)
 void Node::update_own_entry()
 {
 	const OwnEntryKey key{
-		.incarnation = membership_.peer_records().incarnation,
+		.incarnation = membership_.peer_records().incarnation(),
 		.shard = hosted_shard_.current_shard(),
 		.storage_version = hosted_shard_.storage_version(),
 		.logs_version = logs_.version(),
@@ -223,10 +225,11 @@ void Node::start_gossip(bool is_new_interval)
 
 void Node::send_liveness_ages(int32_t node)
 {
-	for (size_t first_node = 0; first_node < (size_t)env.layout.N; first_node += max_age_nodes) {
+	for (size_t first_node = 0; first_node < static_cast<size_t>(env.layout.N); first_node += max_age_nodes) {
 		Datagram datagram = start_datagram(node, max_header_bytes);
-		datagram.first_age_node = (uint16_t)first_node;
-		datagram.liveness_ages = membership_.liveness().make_liveness_ages((int32_t)first_node, env.id, now_);
+		datagram.first_age_node = common::narrow<uint16_t>(first_node);
+		datagram.liveness_ages =
+			membership_.liveness().make_liveness_ages(common::narrow<int32_t>(first_node), env.id, now_);
 		send_datagram(node, std::move(datagram));
 	}
 }
@@ -252,7 +255,7 @@ void Node::answer_asks(const Datagram &datagram)
 	if (!datagram.wants_answer)
 		return;
 	// The answers take fewer bytes than the asks did, so there is room for a header.
-	const size_t size = answers_bytes(result.answers.size(), result.refresh_answer.has_value());
+	const size_t size = answers_bytes(result.answers.size()) + (result.refresh_answer ? refresh_answer_bytes : 0);
 	Datagram answer = start_datagram(datagram.sender, max_datagram_bytes - size);
 	// The header may still take more than it was given: then the last answers are left out.
 	add_answers(answer, std::move(result.answers), result.refresh_answer);

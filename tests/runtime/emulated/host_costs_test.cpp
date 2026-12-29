@@ -40,8 +40,8 @@ TEST(matmul_costs_come_back_from_their_lines)
 			back.kinds[i].type == GGML_TYPE_F32);
 	CHECK(back.find(a) == &back.kinds[0] && back.find(experts) == &back.kinds[1]);
 	auto refused = [&](std::vector<std::string> given) {
-		const auto costs = MatmulCosts::parse(given);
-		return !costs && !costs.error().empty();
+		const auto parsed = MatmulCosts::parse(given);
+		return !parsed && !parsed.error().empty();
 	};
 	CHECK(refused({ lines[1], lines[0] }));                                  // a kind before the extent
 	CHECK(refused({ lines[0], lines[1] + " 1" }));                           // a number too many
@@ -67,8 +67,8 @@ TEST(op_costs_come_back_from_their_lines)
 	CHECK(back.plan_lines() == costs.plan_lines() && back.kinds == costs.kinds &&
 		back.outside_ns == costs.outside_ns);
 	auto refused = [&](std::vector<std::string> given) {
-		const auto costs = OpCosts::parse(given);
-		return !costs && !costs.error().empty();
+		const auto parsed = OpCosts::parse(given);
+		return !parsed && !parsed.error().empty();
 	};
 	CHECK(refused({ "op ADD:f32:f32 0.5 0.25", "ops 2 120 0.75" }));    // a kind before the extent
 	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25 1" }));  // a number too many

@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "common/find_in.h"
 #include "ggml-alloc.h"
 #include "ggml-cpu.h"
 #include "model/direct_read.h"
@@ -19,7 +20,7 @@ namespace {
 
 ggml_context_ptr meta_ctx(size_t n)
 {
-	ggml_init_params ip = { ggml_tensor_overhead() * (n + 1), nullptr, true };
+	ggml_init_params ip = { .mem_size = ggml_tensor_overhead() * (n + 1), .mem_buffer = nullptr, .no_alloc = true };
 	return ggml_context_ptr(ggml_init(ip));
 }
 
@@ -155,7 +156,9 @@ void set_piece(ggml_tensor *t, const std::string &name, const PlannedTensor &pla
 	const char *bytes = files.read(planned.info->file, piece.file_offset, piece.read_bytes);
 	if (piece.expert_count) {
 		// (named as the tensor: ggml tells of its repack once, RepeatedLogFilter)
-		const ggml_init_params vp = { ggml_tensor_overhead(), nullptr, true };
+		const ggml_init_params vp = {
+			.mem_size = ggml_tensor_overhead(), .mem_buffer = nullptr, .no_alloc = true
+		};
 		const ggml_context_ptr view_context(ggml_init(vp));
 		ggml_tensor *v = ggml_view_3d(view_context.get(), t, t->ne[0], t->ne[1],
 			static_cast<int64_t>(piece.expert_count), t->nb[1], t->nb[2], piece.first_expert * t->nb[2]);
@@ -221,6 +224,11 @@ void Weights::describe(const TensorIndex &file, const HeldTensors &held, int n_u
 		t->buffer = no_data_buffer();
 		index[p.name] = t;
 	}
+}
+
+void Weights::load(const TensorIndex &file, const HeldTensors &held, int n_used)
+{
+	(void)load(file, held, n_used, nullptr);  // true: nothing says to stop
 }
 
 // The tensors are made in their two contexts and each context's buffer allocated; then each tensor is filled, piece
@@ -299,8 +307,8 @@ bool Weights::load(const TensorIndex &file, const HeldTensors &held, int n_used,
 
 ggml_tensor *Weights::find(const std::string &name) const
 {
-	auto it = index.find(name);
-	return it == index.end() ? nullptr : it->second;
+	ggml_tensor *const *tensor = common::find_in(index, name);
+	return tensor ? *tensor : nullptr;
 }
 
 ggml_tensor *Weights::get(const std::string &name) const

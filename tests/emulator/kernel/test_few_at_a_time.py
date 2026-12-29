@@ -1,7 +1,8 @@
 """emulator.kernel: what a bring-up and its end do at once does not grow with the nodes; the names in memory.
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import subprocess
 import tempfile
 import threading
@@ -26,6 +27,7 @@ class Few(unittest.TestCase):
             with lock:
                 now[0] -= 1
             return 2 * x
+
         self.assertEqual(side_by_side(one, range(40)), [2 * x for x in range(40)])
         self.assertEqual(most[0], AT_ONCE)
         self.assertEqual(side_by_side(one, []), [])
@@ -69,14 +71,18 @@ class Destroyed(unittest.TestCase):
         def wait_empty(dirs, seconds):
             waits.append(len(list(dirs)))
             return not any(cgroup.there(d) for d in dirs)
+
         with tempfile.TemporaryDirectory() as tmp:
             nodes = Path(tmp)
             for i in range(count):
                 (nodes / f"n{i}").mkdir()
                 (nodes / f"n{i}" / "cgroup.procs").write_text("5\n")
-            with (mock.patch.object(cgroup, "NODES", nodes), mock.patch.object(cgroup, "_w", write),
-                  mock.patch.object(cgroup, "wait_empty", wait_empty),
-                  mock.patch.object(Path, "rmdir", lambda d: None)):
+            with (
+                mock.patch.object(cgroup, "NODES", nodes),
+                mock.patch.object(cgroup, "_w", write),
+                mock.patch.object(cgroup, "wait_empty", wait_empty),
+                mock.patch.object(Path, "rmdir", lambda d: None),
+            ):
                 gone, left = cgroup.destroy()
         return gone, len(left), waits
 
@@ -91,15 +97,19 @@ class Destroyed(unittest.TestCase):
 
 class Names(unittest.TestCase):
     def held(self, *types):
-        with (mock.patch.object(netns, "mounts", lambda: [Mount("x", "/run/netns", t) for t in types]),
-              mock.patch.object(subprocess, "run") as run, mock.patch.object(Path, "mkdir")):
+        with (
+            mock.patch.object(netns, "mounts", lambda: [Mount("x", "/run/netns", t) for t in types]),
+            mock.patch.object(subprocess, "run") as run,
+            mock.patch.object(Path, "mkdir"),
+        ):
             netns.hold_names()
             return run.call_count
 
     def test_names(self):
         """a memory file system is mounted unless one is what is seen there"""
-        self.assertEqual([self.held(), self.held("overlay"), self.held("overlay", "tmpfs"), self.held("tmpfs", "nsfs")],
-                         [1, 1, 0, 1])
+        self.assertEqual(
+            [self.held(), self.held("overlay"), self.held("overlay", "tmpfs"), self.held("tmpfs", "nsfs")], [1, 1, 0, 1]
+        )
 
 
 if __name__ == "__main__":

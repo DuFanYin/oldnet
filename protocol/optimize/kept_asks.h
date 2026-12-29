@@ -49,20 +49,20 @@ public:
 	}
 	static uint64_t max_memory_bytes(const Layout &layout, uint64_t names)
 	{
-		return names * bytes_per_name() + (uint64_t)layout.G * sizeof(int32_t);
+		return names * bytes_per_name() + static_cast<uint64_t>(layout.G) * sizeof(int32_t);
 	}
-	ProducerChoice choose_producer(LocalPlace local_place, const MissingValue &missing_value,
-		const FetchState &fetch, uint64_t now) override;
-	ExtraSearch choose_extra_search(LocalPlace local_place, const MissingValue &missing_value,
-		const FetchState &fetch, uint64_t now) override;
+	ProducerChoice choose_producer(
+		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) override;
+	ExtraSearch choose_extra_search(
+		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) override;
 	std::vector<Ask> take_asks_to_repeat(LocalPlace local_place, const MissingValue &missing_value,
-		const FetchState &fetch, bool says_something_new, uint64_t now) override;
+		const FetchState &fetch, bool says_something_new, Time now) override;
 	std::map<int32_t, CombinedRefresh> take_refreshes() override;
 	void on_answer(LocalPlace local_place, const Answer &answer, const AnswerSource &source) override;
 	void on_answer(const KeptAskRefresh::Answer &answer, const AnswerSource &source) override;
 	std::vector<Deadline> on_piece(LocalPlace local_place, const ValueName &name,
-		const FetchTable::PieceResult &result, int32_t sender, uint64_t now) override;
-	std::vector<Deadline> on_value_put(const ValueName &name, uint64_t now) override;
+		const FetchTable::PieceResult &result, int32_t sender, Time now) override;
+	std::vector<Deadline> on_value_put(const ValueName &name, Time now) override;
 	void on_nodes_changed(const std::vector<int32_t> &nodes) override;
 	void on_fetch_ended(LocalPlace local_place, const ValueName &name) override;
 	void on_run_changed() override;
@@ -70,19 +70,19 @@ public:
 private:
 	// What is known of one ask besides its FetchState.
 	struct KeptAskState {
-		// The last answer in which a node said that it keeps the ask. echo is 0 if none did, or if a piece of
-		// the value came since. It counts only while the ask is with that node (find_fetch_kept_by).
+		// The last answer in which a node said that it keeps the ask. echo is no_time if none did, or if a
+		// piece of the value came since. It counts only while the ask is with that node (find_fetch_kept_by).
 		AnswerSource kept_answer;
-		// The value is late from this time on, because one produced at the same point of the step has come (0:
-		// none has).
-		uint64_t late_at = 0;
+		// The value is late from this time on, because one produced at the same point of the step has come
+		// (no_time: none has).
+		Time late_at;
 		// When other holders were last looked for: the likely ones, and the next candidate of the round.
-		uint64_t searched_likely_at = 0;
-		uint64_t searched_next_at = 0;
+		Time searched_likely_at;
+		Time searched_next_at;
 
 		// Until when the ask need not be repeated: answer_lifetime after kept_answer, but not once the value is
 		// late.
-		uint64_t suspended_until(uint64_t answer_lifetime) const;
+		Time suspended_until(Duration answer_lifetime) const;
 	};
 	// What a node is to a value it does not hold. not_producer: it is not expected to produce it. unconfirmed: it
 	// stands in for a failed counterpart, and nothing fresh is known of it (Holders::is_stand_in). later, soon: it
@@ -94,16 +94,16 @@ private:
 	};
 
 	// By the node's record (Graph::will_produce).
-	ProducerPreference preference_by_record(int32_t node, const ValueName &name, uint64_t now) const;
+	ProducerPreference preference_by_record(int32_t node, const ValueName &name, Time now) const;
 	// The preference for a node of which nothing fresh is known, or which is unresponsive.
 	ProducerPreference preference_for_silent_node(
-		int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+		int32_t node, const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	ProducerPreference preference_to_leave_ask_with(
-		int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+		int32_t node, const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The node to leave the ask with (its node is no_node: none).
-	PreferredProducer find_producer(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
-	bool is_producer_behind(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
-	int32_t last_produced_step(int stage) const;
+	PreferredProducer find_producer(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
+	bool is_producer_behind(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
+	int32_t last_produced_step(int32_t stage) const;
 	void record_produced(int32_t shard, int32_t step);  // a node on this shard computed this step
 	static bool is_ask_kept_by(int32_t node, const KeptAskState &kept_ask, const FetchState &fetch);
 	// The ask, if the node keeps it (nullptr otherwise).
@@ -120,11 +120,11 @@ private:
 	const Fetcher &fetcher_;
 
 	// By LocalPlace, then by name asked for.
-	std::array<std::map<ValueName, KeptAskState>, local_place_count> states_;
+	ByLocalPlace<std::map<ValueName, KeptAskState>> states_;
 	// By stage: the farthest step known to be computed there, over all that nodes said during the run. A node whose
 	// KV cache includes a step proves the step for its own stage and for every earlier one, so an earlier stage is
 	// never behind a later one. This never goes back: a step once computed stays so, whatever becomes of the node.
-	std::vector<int32_t> produced_through_;
+	IndexedVector<int32_t> produced_through_;
 	// The nodes that were sent a refresh and have not confirmed it, each with the digest sent.
 	std::map<int32_t, uint32_t> unconfirmed_digests_;
 	// Since the last take_refreshes: the nodes whose kept asks were repeated because their refresh interval was
@@ -139,11 +139,11 @@ private:
 class KeptAskProvider : public ProvideHook {
 public:
 	KeptAskProvider(const Env &env, const Verifier &verify, const LocalValues &local_values);
-	bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now) override;
+	bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now) override;
 	void drop_ask(const ValueName &name, int32_t asker) override;
 	RefreshResult check_refresh(const KeptAskRefresh &refresh, int32_t asker) const override;
 	std::vector<KeptAskTable::EndedAsk> take_ended(
-		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now) override;
+		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now) override;
 	void drop_step_asks(int32_t asker, const RequestId &request) override;
 	void on_run_changed() override;
 
@@ -159,8 +159,8 @@ public:
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
 	{
 		const uint64_t asks = max_count(layout, group_config);
-		const uint64_t askers =
-			std::min<uint64_t>(asks, (uint64_t)layout.N + (uint64_t)group_config.max_requesters);
+		const uint64_t askers = std::min<uint64_t>(
+			asks, static_cast<uint64_t>(layout.N) + static_cast<uint64_t>(group_config.max_requesters));
 		return KeptAskTable::max_memory_bytes(asks) + asks * tree_entry_bytes<ValueName> +
 			askers * tree_entry_bytes<decltype(names_by_asker_)::value_type>;
 	}

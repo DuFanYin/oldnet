@@ -21,9 +21,12 @@ namespace protocol {
 
 class Holders {
 public:
-	static constexpr int max_candidates_looked_at =
-		32;                            // the most nodes looked at for one value (candidates_from_own_offset)
-	static constexpr int max_skipped = 8;  // the most candidates passed over in one call (next_candidate)
+	// The most nodes looked at for one value (candidates_from_own_offset), and the most candidates passed over in
+	// one call (next_candidate). They bound the work of one ask, which must not grow with the nodes of a shard or
+	// with those that store one. Too few cost time: a holder past them is reached only by going round, a round
+	// later at most. Too many cost only that work.
+	static constexpr int max_candidates_looked_at = 32;
+	static constexpr int max_skipped = 8;
 
 	struct NextCandidate {
 		int32_t node = no_node;             // no_node: ask nobody
@@ -41,7 +44,7 @@ public:
 	void switch_request(const RequestId *request);
 	// Reads the records of these nodes again; the first call after switch_request reads every node heard so far
 	// instead. Returns the nodes it read.
-	std::vector<int32_t> update_nodes(const std::vector<int32_t> &changed_nodes, uint64_t now);
+	std::vector<int32_t> update_nodes(const std::vector<int32_t> &changed_nodes, Time now);
 	// What is known of the node, fresh or not, if its lane record is about the lane's request (nullptr otherwise).
 	const PeerRecord *find_record_of_request(int32_t node) const;
 	// The farthest log step in this node's own stage (no_step: no node reports one, or this node is on no shard).
@@ -61,26 +64,24 @@ public:
 			(env_.layout.is_node(endpoint) || peer_records_.has_heard_from(endpoint));
 	}
 	// It was heard from, and it is not unresponsive.
-	bool can_be_asked(int32_t endpoint, uint64_t now) const { return peer_records_.can_be_asked(endpoint, now); }
+	bool can_be_asked(int32_t endpoint, Time now) const { return peer_records_.can_be_asked(endpoint, now); }
 	// Nothing fresh is known of the node or it is unresponsive, and an ask to it is due.
-	bool should_probe(int32_t node, uint64_t now) const;
+	bool should_probe(int32_t node, Time now) const;
 	// The ask is left with the counterpart, and nothing fresh is known of it, but it does not count as unresponsive
 	// yet.
-	bool is_counterpart_silent(const FetchState &fetch, uint64_t now) const;
+	bool is_counterpart_silent(const FetchState &fetch, Time now) const;
 	// It is responsive and says it holds the value: a node by its record (Graph::holds), a requester its request
 	// and the tokens it has received.
-	bool holds(int32_t endpoint, const ValueName &name, uint64_t now) const;
+	bool holds(int32_t endpoint, const ValueName &name, Time now) const;
 	// It holds the value, this round does not skip it (FetchState::is_skipped), and it has a slot or the value
 	// needs none.
-	bool can_provide(
-		int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	bool can_provide(int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The same for FetchState::known_holder, whatever its record says, until it restarts.
-	bool can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	bool can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The counterpart of the fetch computes the value's request and will produce the value soon
 	// (Graph::will_produce_soon), and this round has not passed over it. Waiting tells the counterpart nothing, so
 	// one that does not compute the request yet does not count.
-	bool will_counterpart_produce_soon(
-		const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	bool will_counterpart_produce_soon(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 
 	// ---- the value's candidates; for the log backfill, the nodes that may store this stage's log
 	// How far past its own place this node starts for the value: for the log backfill and for ranges of weights
@@ -91,7 +92,7 @@ public:
 	uint32_t rotation_offset(const MissingValue &missing_value) const;
 	// The home node of a stage that is `places` after where this node starts there: Placement::home_node_at for
 	// this node's place and places_after. Going on from 0, it goes round the stage's home nodes.
-	int32_t home_node_after_own_place(const MissingValue &missing_value, int stage, uint32_t places) const;
+	int32_t home_node_after_own_place(const MissingValue &missing_value, int32_t stage, uint32_t places) const;
 	// The producer that this node asks first for the value (Placement::counterpart). no_node: there is none, or
 	// none comes first, as for the log backfill. is_stand_in: with failed nodes counted in, the counterpart would
 	// be another node.
@@ -110,13 +111,13 @@ public:
 	std::vector<int32_t> candidates_from_own_offset(const MissingValue &missing_value) const;
 	// How many nearby nodes (candidates_from_own_offset) say they store the object this node is pulling
 	// (HostedShard::pull_progress; 0: it is pulling none).
-	int count_nodes_to_pull_from(uint64_t now) const;
+	int count_nodes_to_pull_from(Time now) const;
 	// A node that can provide the value, by its record (no_node: none was found).
-	int32_t choose_holder(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	int32_t choose_holder(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// To verify, after choose_holder found none: no candidate at all can provide the value. Checked only for a
 	// value that every node of a stage logs. For any other value choose_holder looks at the nearby candidates
 	// alone, so a farther one may hold it.
-	void verify_none_provides(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	void verify_none_provides(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// Visits nodes of the producing stage until is_suitable(node) returns true: first max_candidates_looked_at
 	// home nodes, going round from this node's own place, so that askers at different places stop at different
 	// nodes; then the nodes whose logs do not have the value yet, the farthest log first. Returns false, without
@@ -126,8 +127,8 @@ public:
 		const ValueName &name = missing_value.name;
 		if (!env_.graph.shared_log_stages(name))
 			return false;
-		const int stage = env_.graph.producer_location(name).stage;
-		for (uint32_t places = 0; places < (uint32_t)max_candidates_looked_at; places++)
+		const int32_t stage = env_.graph.producer_location(name).stage;
+		for (uint32_t places = 0; places < static_cast<uint32_t>(max_candidates_looked_at); places++)
 			if (is_suitable(home_node_after_own_place(missing_value, stage, places)))
 				return true;
 		log_progress_.find_closest_behind(stage, name.step, is_suitable);
@@ -141,39 +142,38 @@ public:
 	//
 	// If the next candidate has no slot and none is free, the round stops before it. If it went on, it would come
 	// back to the nodes that hold the slots and renew them by asking again, so none would ever be free.
-	NextCandidate next_candidate(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	NextCandidate next_candidate(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The same while the value is already asked of a node (FetchState::asked_node). It also passes over that node
 	// and over the nodes of this node's own shard, which likely_other_holders returns.
-	NextCandidate next_extra_candidate(
-		const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	NextCandidate next_extra_candidate(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The candidates most likely to hold the value besides the node asked: the counterpart, then the nodes of this
 	// node's own shard, which take the same inputs. Only those that can be tried.
 	std::vector<int32_t> likely_other_holders(
-		const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+		const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// Every candidate, as a list. Only to verify and for tests.
 	std::vector<int32_t> all_candidates(const MissingValue &missing_value) const;
 
 private:
-	int own_stage() const;                         // no_stage: this node is on no shard
+	int32_t own_stage() const;                     // no_stage: this node is on no shard
 	Placement::AskerPlace place_in_stage() const;  // where this node is among its stage's nodes
 	bool is_other_node(int32_t endpoint) const { return env_.layout.is_node(endpoint) && endpoint != env_.id; }
-	void update_progress_of(PeerLogProgress &log_progress, int32_t node, uint64_t now) const;
-	bool holds(int32_t endpoint, const PeerRecord &peer, const ValueName &name, uint64_t now) const;
+	void update_progress_of(PeerLogProgress &log_progress, int32_t node, Time now) const;
+	bool holds(int32_t endpoint, const PeerRecord &peer, const ValueName &name, Time now) const;
 	// The peer's lane record, if it is fresh and about this request (nullptr otherwise).
-	const LaneRecord *find_lane_record(const PeerRecord &peer, const RequestId &request, uint64_t now) const;
+	const LaneRecord *find_lane_record(const PeerRecord &peer, const RequestId &request, Time now) const;
 	// The value needs no slot, or the endpoint has one, or one is free.
-	bool has_slot_for(int32_t endpoint, const MissingValue &missing_value, uint64_t now) const;
-	bool can_be_tried(int32_t endpoint, uint64_t now) const;
+	bool has_slot_for(int32_t endpoint, const MissingValue &missing_value, Time now) const;
+	bool can_be_tried(int32_t endpoint, Time now) const;
 	Candidates candidates_of(const MissingValue &missing_value) const;
 	void add_if_new(std::vector<int32_t> &nodes, int32_t endpoint) const;  // if an ask can be sent to it
 	// first: nobody is asked for the value yet. extra: a node already is (next_extra_candidate).
 	enum class Search { first, extra };
-	bool may_be_next(int32_t endpoint, const FetchState &fetch, Search search, uint64_t now) const;
+	bool may_be_next(int32_t endpoint, const FetchState &fetch, Search search, Time now) const;
 	NextCandidate next_in_round(
-		const MissingValue &missing_value, const FetchState &fetch, Search search, uint64_t now) const;
-	int32_t choose_unlogged_holder(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+		const MissingValue &missing_value, const FetchState &fetch, Search search, Time now) const;
+	int32_t choose_unlogged_holder(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	int32_t choose_logged_holder(const MissingValue &missing_value, const Graph::SharedLogStages &stages,
-		const FetchState &fetch, uint64_t now) const;
+		const FetchState &fetch, Time now) const;
 
 	const Env &env_;
 	const Verifier &verify_;

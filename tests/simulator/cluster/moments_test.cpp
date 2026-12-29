@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/numbers.h"
 #include "tests/simulator/cluster/moment_runs.h"
 
 using namespace protocol;
@@ -49,7 +50,7 @@ TEST(moments_see_one_request_put_off_when_two_halves_meet)
 	const std::vector<SeenMoment> put_off = run.of("after-evict");
 	CHECK_EQ(put_off.size(), 1);
 	CHECK_EQ(put_off[0].moment.node % 2, 1);
-	CHECK(put_off[0].at > s_to_ns(10));
+	CHECK(put_off[0].at > at_s(10));
 }
 
 TEST(moments_name_a_node_only_where_a_node_decides)
@@ -92,7 +93,7 @@ TEST(moments_parse_only_the_names_of_decisions)
 // Several tokens may come at once. The last one and the one before it are also moments of `done`.
 TEST(moments_come_for_every_token_and_for_the_end_of_a_request)
 {
-	const auto seen = [](std::vector<size_t> had, size_t all) {
+	const auto seen = [](std::vector<int> had, int all) {
 		Moments moments;
 		std::vector<std::string> names;
 		moments.on_every_moment = [&](const Moment &moment) {

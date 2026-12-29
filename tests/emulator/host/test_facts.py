@@ -1,7 +1,8 @@
 """emulator.host.facts: /proc/stat, the softirqs, keyed and pressure files.
 
-  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,10 +20,7 @@ from emulator.host.facts import (
 
 
 class Kernel(unittest.TestCase):
-    STAT = ("cpu  10 0 10 100 0 0 0 0 0 0\n"
-            "cpu0 1 2 3 40 5 6 7 8 0 0\n"
-            "cpu7 10 0 0 90 0 0 0 0 0 0\n"
-            "intr 1 2 3\n")
+    STAT = "cpu  10 0 10 100 0 0 0 0 0 0\ncpu0 1 2 3 40 5 6 7 8 0 0\ncpu7 10 0 0 90 0 0 0 0 0 0\nintr 1 2 3\n"
 
     def test_proc_stat(self):
         per = proc_stat(self.STAT)
@@ -49,8 +47,9 @@ class Kernel(unittest.TestCase):
     def test_pressure(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "memory.pressure"
-            p.write_text("some avg10=0.00 avg60=0.00 avg300=0.00 total=99\n"
-                         "full avg10=0.00 avg60=0.00 avg300=0.00 total=1234\n")
+            p.write_text(
+                "some avg10=0.00 avg60=0.00 avg300=0.00 total=99\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1234\n"
+            )
             self.assertEqual(pressure_full_us(p), 1234)
             self.assertIsNone(pressure_full_us(Path(d) / "none"))
 
@@ -63,8 +62,10 @@ class EmulatedTime(unittest.TestCase):
         h = hist_merge([{"b": [[100, 3], [400, 1]], "over": 0, "max_us": 400.5, "count": 4, "sum_us": 700.0}])
         wall = hist_stats(h)
         self.assertEqual(scaled(wall, 1), {k: (v if k == "count" else round(v, 1)) for k, v in wall.items()})
-        self.assertEqual(scaled(wall, 4), {"count": 4, "mean": 43.8, "p50": 25.0, "p90": 100.0, "p99": 100.0,
-                                           "p999": 100.0, "max": 100.1})
+        self.assertEqual(
+            scaled(wall, 4),
+            {"count": 4, "mean": 43.8, "p50": 25.0, "p90": 100.0, "p99": 100.0, "p999": 100.0, "max": 100.1},
+        )
 
 
 if __name__ == "__main__":

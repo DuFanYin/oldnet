@@ -16,29 +16,30 @@ majority of themselves; five nodes that decide for all; no node moving to anothe
 nodes or on one node a shard.
 """
 
+from collections.abc import Callable
 from fractions import Fraction
 from math import ceil, comb
 
 from . import facts
 
 
-def block_starts(S, c):
+def block_starts(S: int, c: int) -> list[int]:
     """The blocks of homes: each block's first home, then S."""
     B = -(-S // c)
     return [b * S // B for b in range(B + 1)]
 
 
-def home_counts(N, S):
+def home_counts(N: int, S: int) -> list[int]:
     return [N // S + (h < N % S) for h in range(S)]
 
 
-def block_sizes(N, S, c):
+def block_sizes(N: int, S: int, c: int) -> list[int]:
     """The nodes of each block: the nodes whose home is one of its homes."""
     homes, st = home_counts(N, S), block_starts(S, c)
     return [sum(homes[st[b] : st[b + 1]]) for b in range(len(st) - 1)]
 
 
-def keeps_at_least(sizes, X, j):
+def keeps_at_least(sizes: list[int], X: int, j: int) -> Fraction:
     """The odds that, X of the sum(sizes) nodes killed at random, every group keeps j nodes or more: the ways to kill a
     of a group's s nodes leaving j (a < s - j + 1), multiplied over the groups, at z^X, over C(N, X) (exact)."""
     poly = [1]
@@ -52,7 +53,7 @@ def keeps_at_least(sizes, X, j):
     return Fraction(poly[X], comb(sum(sizes), X)) if len(poly) > X else Fraction(0)
 
 
-def worst_block(N, c, X, max_left=5):
+def worst_block(N: int, c: int, X: int, max_left: int = 5) -> list[float]:
     """Of the kill sets the request survives, the share whose worst block is left with 1, 2, ... max_left - 1 nodes, and
     with max_left or more."""
     sizes = block_sizes(N, facts.layout()[2], c)
@@ -60,17 +61,17 @@ def worst_block(N, c, X, max_left=5):
     return [float((at[j] - at[j + 1]) / at[0]) for j in range(max_left)]
 
 
-def all_killed(N, X, n):
+def all_killed(N: int, X: int, n: int) -> Fraction:
     """The odds that n nodes given are all among the X of N killed."""
     return Fraction(comb(N - n, X - n), comb(N, X))
 
 
-def most_of(N, X, n):
+def most_of(N: int, X: int, n: int) -> Fraction:
     """The odds that more than half of n nodes given are left."""
     return Fraction(sum(comb(n, a) * comb(N - n, X - a) for a in range((n + 1) // 2)), comb(N, X))
 
 
-def max_killed(odds_of, N, want):
+def max_killed(odds_of: Callable[[int], Fraction], N: int, want: Fraction) -> int:
     """The most of N nodes killed with which odds_of(X), which falls as X grows, is at least `want`."""
     lo, hi = 0, N
     while lo < hi:
@@ -79,18 +80,18 @@ def max_killed(odds_of, N, want):
     return lo
 
 
-def weights_most_killed(N, S, c, want=Fraction(99, 100)):
+def weights_most_killed(N: int, S: int, c: int, want: Fraction = Fraction(99, 100)) -> int:
     """The most killed with which every one of S shards is stored by a node left, with the odds wanted."""
     sizes = block_sizes(N, S, c)
     return max_killed(lambda X: keeps_at_least(sizes, X, 1), N, want)
 
 
-def most_killed(N, S, c, in_turn=1):
+def most_killed(N: int, S: int, c: int, in_turn: int = 1) -> int:
     """The most killed for 99% to finish, a node serving so many shards in turn: the lesser of the two bounds."""
     return min(N - ceil(S / in_turn), weights_most_killed(N, S, c))
 
 
-def none_pulled(N, S, c, X):
+def none_pulled(N: int, S: int, c: int, X: int) -> float:
     """Of the kill sets the request survives, the share with no weights pulled: as many nodes left in every block as it
     has shards."""
     sizes, starts = block_sizes(N, S, c), block_starts(S, c)
@@ -98,7 +99,7 @@ def none_pulled(N, S, c, X):
     return float(keeps_at_least(sizes, X, longest) / keeps_at_least(sizes, X, 1))
 
 
-def bounds(N):
+def bounds(N: int) -> None:
     """the two bounds, by the shards a node stores and those it serves in turn"""
     S, other = facts.layout()[2], facts.layout(facts.OTHER_DATA)[2]
     share = lambda X: f"{X / N * 100:.1f}%"
@@ -119,7 +120,7 @@ def bounds(N):
         facts.say(f"none_pulled_{shards}_shards", f"{none * 100:.0f}%", "three quarters killed: no weights pulled")
 
 
-def compared(k):
+def compared(k: int) -> None:
     """k nodes a shard: what other ways leave"""
     G, P, S = facts.layout()
     N = S * k
@@ -147,7 +148,7 @@ def compared(k):
         facts.say(f"a_stages_logs_gone_{name}", f"{gone:.0e}" if gone < 1e-3 else f"{gone * 100:.0f}%", f"on {n} nodes")
 
 
-def main():
+def main() -> None:
     C, S = facts.SHARDS_PER_NODE, facts.layout()[2]
     N_LARGE, N_640 = S * 5, S * 2
     facts.print_heading(f"{S} shards, each node storing {C}; nodes drawn at random and killed at once")

@@ -3,7 +3,9 @@
 #include <cstring>
 #include <expected>
 #include <type_traits>
+#include <utility>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "model/step/inputs.h"
 #include "protocol/base/overloaded.h"
@@ -21,8 +23,13 @@ static std::vector<char> bytes_of(const std::vector<float> &values)
 	return { begin, begin + values.size() * sizeof(float) };
 }
 
+static std::span<const float> floats_in(const std::vector<char> &bytes)
+{
+	return { reinterpret_cast<const float *>(bytes.data()), bytes.size() / sizeof(float) };
+}
+
 // What copying a KV cache's state goes over: its bytes are read, and written.
-static uint64_t copied_bytes(const std::vector<char> &state) { return 2 * (uint64_t)state.size(); }
+static uint64_t copied_bytes(const std::vector<char> &state) { return 2 * state.size(); }
 
 // An event as the holder of the CPU changes: the step that is computed, this node's or, with the head's rows, another's
 // (-1: none). A slice added while its step waits is not said.
@@ -60,7 +67,7 @@ public:
 	bool exchange_sum(uint32_t number, std::vector<float> &partial_sum, size_t own_floats) override
 	{
 		own_floats_ = own_floats;
-		return wait(number, bytes_of(partial_sum), partial_sum.size() - own_floats);
+		return wait(common::narrow<uint8_t>(number), bytes_of(partial_sum), partial_sum.size() - own_floats);
 	}
 	// The stage before's handoff: this stage gives nothing of its own.
 	bool wait_for_handoff(std::vector<float> &sum) override
@@ -73,7 +80,7 @@ public:
 	{
 		const std::vector<char> sum = std::move(sum_);
 		// every node's own part, then what is added
-		const size_t floats = values.size() + (size_t)(compute_.plan_.layout.P - 1) * own_floats_;
+		const size_t floats = values.size() + common::narrow<size_t>(compute_.plan_.layout.P - 1) * own_floats_;
 		if (sum.size() != floats * sizeof(float)) {
 			if (!sum.empty())  // else logged, as it could not be produced
 				compute_.log_wrong("request {} step {}: a sum of {} bytes for {}",
@@ -97,7 +104,7 @@ public:
 	}
 
 private:
-	bool wait(uint32_t number, std::vector<char> &&partial_sum, size_t added_floats)
+	bool wait(uint8_t number, std::vector<char> &&partial_sum, size_t added_floats)
 	{
 		std::optional<std::vector<char>> sum =
 			compute_.wait_for_sum(step_, number, std::move(partial_sum), added_floats * sizeof(float));
@@ -179,7 +186,9 @@ void RealCompute::start(Node &node) { node_ = &node; }
 
 void RealCompute::answer(ComputeAnswer &&answer)
 {
-	gate_.post([this, answer = std::move(answer)]() mutable { node_->input(device_ns(), std::move(answer)); });
+	gate_.post([this, answer = std::move(answer)]() mutable {
+		node_->input(common::Time::from_ns(device_ns()), std::move(answer));
+	});
 }
 
 template <class Work> void RealCompute::push(Work &&work)
@@ -239,7 +248,7 @@ void RealCompute::save_snapshot(const SnapshotSave &save, ShardSlot::ShardOnCpu 
 	storage_.write_snapshot(save.snapshot, std::move(state), save.bytes, [this, &gate = gate_, save] {
 		gate.post([this, save] {
 			is_saving_snapshot_ = false;
-			node_->input(device_ns(), SnapshotSaved(save.snapshot, save.bytes));
+			node_->input(common::Time::from_ns(device_ns()), SnapshotSaved(save.snapshot, save.bytes));
 		});
 	});
 }
@@ -269,7 +278,7 @@ void RealCompute::compute_head(const RunId &run, int32_t step, std::vector<char>
 }
 
 void RealCompute::give_allreduce_input(
-	uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&input)
+	uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce, AllreduceInput &&input)
 {
 	if (run_number_ == run_number)
 		allreduce_wait_.give({ kv_cache_version, allreduce, step }, std::move(input));
@@ -297,7 +306,9 @@ void RealCompute::load_shard(int shard, uint32_t load_epoch)
 	asked_load_epoch_ = load_epoch;
 	if (run_number_)
 		drop_kv_cache(*run_number_);
-	slot_.load(shard, load_epoch, storage_.holds(shard), storage_.holds_tables(plan_.layout.stage(shard)), [this] {
+	const ShardSlot::Stored stored{ .weights = storage_.holds(shard),
+		.tables = storage_.holds_tables(plan_.layout.stage(shard)) };
+	slot_.load(shard, load_epoch, stored, [this] {
 		const std::lock_guard<std::mutex> lock(ops_mutex_);
 		return last_drop_done_ == first_wanted_op_;
 	});
@@ -324,8 +335,7 @@ void RealCompute::compute_heads()
 			if (!shard.runner() || shard.load_epoch() != job.load_epoch || !shard.model()->shard().has_head)
 				return;
 			const CoreEvents events(job.step);
-			best = best_of_head(shard, (const float *)job.input.data(), job.input.size() / sizeof(float),
-				job.run.request, job.step);
+			best = best_of_head(shard, floats_in(job.input), job.run.request, job.step);
 		});
 		if (!best.empty())
 			answer(HeadPartialSumComputed(
@@ -335,35 +345,32 @@ void RealCompute::compute_heads()
 
 // ---------------------------------------------------------------- whoever holds the CPU
 
-// The best token of this shard's rows of the head on their input, and its logit: 8 bytes, the head's partial sum. Empty
+// The best token of this shard's rows of the head on their input, and its logit: the head's partial sum. Empty
 // (logged) if the input is not of the model's size.
 std::vector<char> RealCompute::best_of_head(
-	const ShardSlot::ShardOnCpu &shard, const float *input, size_t floats, const RequestId &request, int32_t step)
+	const ShardSlot::ShardOnCpu &shard, std::span<const float> input, const RequestId &request, int32_t step)
 {
 	const int n_embd = shard.model()->hp.n_embd;
-	if (floats != (size_t)n_embd) {
-		log_wrong("request {} step {}: the head's input of {} floats, not {}", request.str(), step, floats,
-			n_embd);
+	if (std::cmp_not_equal(input.size(), n_embd)) {
+		log_wrong("request {} step {}: the head's input of {} floats, not {}", request.str(), step,
+			input.size(), n_embd);
 		return {};
 	}
 	std::vector<float> logits;
-	shard.runner()->compute_head(input, 1, logits);
+	shard.runner()->compute_head(input.data(), 1, logits);
 	const ModelShard &rows = shard.model()->shard();
-	const int row_count = (int)(rows.head_hi - rows.head_lo);
-	if ((int)logits.size() != row_count) {
+	const int row_count = common::narrow<int>(rows.head_hi - rows.head_lo);
+	if (std::cmp_not_equal(logits.size(), row_count)) {
 		log_wrong("request {} step {}: {} logits for {} rows", request.str(), step, logits.size(), row_count);
 		return {};
 	}
 	int best = 0;
 	shard.runner()->work_outside_step([&] {
 		best = greedy(logits.data(), row_count);
-		return (uint64_t)row_count * sizeof(float);
+		return logits.size() * sizeof(float);
 	});
-	const int32_t token = (int32_t)(rows.head_lo + best);
-	std::vector<char> entry(8);
-	memcpy(entry.data(), &token, 4);
-	memcpy(entry.data() + 4, &logits[best], 4);
-	return entry;
+	return encode_argmax({ .token = common::narrow<int32_t>(rows.head_lo + best),
+		.logit = logits[common::narrow<size_t>(best)] });
 }
 
 void RealCompute::record_graphs(const ShardSlot::ShardOnCpu &shard)
@@ -466,7 +473,7 @@ void RealCompute::do_step(uint64_t op_number, const StepJob &job, ShardSlot::Sha
 		!exchange.has_given_stage_output())  // with a handoff it was given as soon as it was produced
 		exchange.give_stage_output(output.hidden_state);
 	count_step(step, output.times);
-	answer(StepDone(step.ticket, std::move(result)));
+	answer(StepDone(step.ticket, result));
 }
 
 // What the job says, as the Runner takes it. Nothing if it is not what the step takes: the protocol is told that the KV
@@ -484,11 +491,11 @@ std::optional<StepInput> RealCompute::take_input(const Step &step)
 		return std::nullopt;
 	}
 	const size_t hidden_state_bytes =
-		(size_t)stage_output_floats(hparams, plan_.layout.P) * job.token_count * sizeof(float);
+		common::narrow<size_t>(stage_output_floats(hparams, plan_.layout.P) * job.token_count) * sizeof(float);
 	const size_t rows_bytes = step.shard.runner()->are_rows_given()
 		? step_rows_bytes(hparams, step.shard.model()->tables, job.token_count)
 		: 0;
-	if ((int)job.tokens.size() != job.token_count ||
+	if (std::cmp_not_equal(job.tokens.size(), job.token_count) ||
 		(has_stage_before && job.hidden_state.size() != hidden_state_bytes) ||
 		job.table_rows.size() != rows_bytes) {
 		log_wrong("request {} step {}: {} tokens for {}, {} bytes of input, {} bytes of rows for {}",
@@ -499,11 +506,11 @@ std::optional<StepInput> RealCompute::take_input(const Step &step)
 	}
 	StepInput input;
 	input.tokens = job.tokens.data();
-	input.hidden_state = has_stage_before ? (const float *)job.hidden_state.data() : nullptr;
+	input.hidden_state = has_stage_before ? floats_in(job.hidden_state).data() : nullptr;
 	input.token_count = job.token_count;
 	input.next_has_same_size = job.next_has_same_size;
 	input.next_tokens = job.next_tokens.empty() ? nullptr : job.next_tokens.data();
-	input.next_token_count = (int)job.next_tokens.size();
+	input.next_token_count = common::narrow<int>(job.next_tokens.size());
 	input.table_rows = rows_bytes ? &job.table_rows : nullptr;
 	return input;
 }
@@ -512,8 +519,7 @@ std::optional<StepInput> RealCompute::take_input(const Step &step)
 // there, or what came is not one.
 std::optional<int32_t> RealCompute::choose_token(Step &step, const std::vector<float> &head_input)
 {
-	std::vector<char> best =
-		best_of_head(step.shard, head_input.data(), head_input.size(), step.job.run.request, step.job.step);
+	std::vector<char> best = best_of_head(step.shard, head_input, step.job.run.request, step.job.step);
 	if (best.empty()) {
 		lose_kv_cache(step);
 		return std::nullopt;
@@ -524,7 +530,7 @@ std::optional<int32_t> RealCompute::choose_token(Step &step, const std::vector<f
 		step.head_wait_ns = device_ns() - since;
 		if (!best_of_all)
 			return std::nullopt;
-		if (best_of_all->size() != 8) {
+		if (best_of_all->size() != local_argmax_bytes) {
 			if (!best_of_all->empty())
 				log_wrong("request {} step {}: the head's sum of {} bytes", step.job.run.request.str(),
 					step.job.step, best_of_all->size());
@@ -534,15 +540,13 @@ std::optional<int32_t> RealCompute::choose_token(Step &step, const std::vector<f
 		}
 		best = std::move(*best_of_all);
 	}
-	int32_t token;
-	memcpy(&token, best.data(), 4);
-	return token;
+	return decode_argmax(best.data()).token;
 }
 
 // Gives the step's partial sum of an all-reduce, and waits without the CPU for the sum. added_bytes: of a partial sum,
 // how many are added. Nothing: the step is left. Empty: the partial sums that came could not be added.
 std::optional<std::vector<char>> RealCompute::wait_for_sum(
-	Step &step, uint32_t allreduce, std::vector<char> &&partial_sum, size_t added_bytes)
+	Step &step, uint8_t allreduce, std::vector<char> &&partial_sum, size_t added_bytes)
 {
 	if (!allreduce_wait_.begin(step.op_number, { step.ticket.kv_cache_version, allreduce, step.job.step }))
 		return std::nullopt;
@@ -558,8 +562,7 @@ std::optional<std::vector<char>> RealCompute::wait_for_sum(
 			}
 			with_cpu([&] {
 				const PartialSumSlices &given = std::get<PartialSumSlices>(*came);
-				const size_t slice_bytes =
-					slice_range(added_bytes, (int)given.slice, plan_.layout.P).size;
+				const size_t slice_bytes = slice_range(added_bytes, given.slice, plan_.layout.P).size;
 				add_partial_sums(step, allreduce, slice_bytes, given.slices);
 			});
 		}
@@ -575,14 +578,14 @@ std::optional<std::vector<char>> RealCompute::wait_for_sum(
 // Adds the partial sums of an all-reduce, or a slice of each, and gives the sum to the protocol too, once the device
 // has it. added_bytes: of each, how many are added. Empty (logged): they cannot be.
 std::vector<char> RealCompute::add_partial_sums(
-	const Step &step, uint32_t allreduce, size_t added_bytes, const std::vector<std::vector<char>> &partial_sums)
+	const Step &step, uint8_t allreduce, size_t added_bytes, const std::vector<std::vector<char>> &partial_sums)
 {
 	std::expected<std::vector<char>, std::string> sum;
 	step.shard.runner()->work_outside_step([&] {
 		sum = allreduce == head_allreduce ? best_argmax(partial_sums)
 						  : sum_partial_sums(partial_sums, added_bytes);
 		const size_t sum_bytes = sum ? sum->size() : 0;
-		return (uint64_t)(partial_sums.size() + 1) * sum_bytes;  // read, and written
+		return (partial_sums.size() + 1) * sum_bytes;  // read, and written
 	});
 	if (!sum || sum->empty()) {
 		log_wrong("request {} step {} all-reduce {}: {}", step.job.run.request.str(), step.job.step, allreduce,
@@ -605,7 +608,7 @@ void RealCompute::count_step(const Step &step, const StepTimes &times)
 	StepCounts &counts = step.job.token_count > 1 ? prompt_counts_ : decode_counts_;
 	const uint64_t waited_ns = times.wait_ns + step.head_wait_ns;
 	counts.steps++;
-	counts.tokens += (uint64_t)step.job.token_count;
+	counts.tokens += common::narrow<uint64_t>(step.job.token_count);
 	counts.compute_ns += device_ns() - step.began_at - waited_ns;
 	counts.allreduce_ns += waited_ns - step.cpu_wait_ns;
 	counts.cpu_ns += step.cpu_wait_ns;

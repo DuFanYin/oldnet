@@ -4,13 +4,14 @@
 #include <cstdint>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "simulator/cluster/simulated_cluster.h"
 
 namespace simulator {
 
 struct GroundTruth {
-	explicit GroundTruth(const SimulatedCluster &cluster)
-		: cluster(cluster)
+	explicit GroundTruth(const SimulatedCluster &run)
+		: cluster(run)
 	{
 	}
 	const SimulatedCluster &cluster;
@@ -37,9 +38,9 @@ struct GroundTruth {
 	// computes on no shard).
 	int32_t kv_cache_step(int node, uint32_t request) const;
 	// By shard: the same of its most advanced node (no_step: no node on it computes).
-	std::vector<int32_t> farthest_step_by_shard(uint32_t request) const;
-	// By the marks in its storage: the request ended; the node has the request, as its requester's latest, and it has
-	// not ended. A node that was told only the request's number has nothing of it: no rule brings it the end.
+	common::IndexedVector<int32_t> farthest_step_by_shard(uint32_t request) const;
+	// By the marks in its storage: the request ended; the node has the request, as its requester's latest, and it
+	// has not ended. A node that was told only the request's number has nothing of it: no rule brings it the end.
 	bool is_ended_on(int node, uint32_t request) const;
 	bool is_open_on(int node, uint32_t request) const;
 	// Its storage has a log of the request, written or being written: the header's or a stage's.

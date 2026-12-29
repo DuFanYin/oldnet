@@ -36,6 +36,7 @@ storage and the network's spec (the device's lines), its datagrams the plan's fo
 
 import dataclasses
 import math
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from . import facts, link, slices
@@ -47,7 +48,7 @@ MEASURED_DEFAULT_S = 6.53
 MEASURED_CORE_S = 12.38
 
 
-def decode_s():
+def decode_s() -> float:
     """A decode token, every optimization on: as measured of the research's layout, by the formula of another."""
     return MEASURED_DEFAULT_S if facts.spec() is facts.RESEARCH else total_s(token(target(), NAMES))
 
@@ -67,17 +68,17 @@ HEAD_QUEUED = 1.4
 ITEMS = ("compute", "work", "know", "queue", "bytes", "way", "repair")
 
 
-class Term(dict):
+class Term(dict[str, float]):
     """ms, by item"""
 
-    def __add__(self, o):
+    def __add__(self, o: Term) -> Term:
         return Term({k: self.get(k, 0.0) + o.get(k, 0.0) for k in ITEMS if k in self or k in o})
 
-    def __rmul__(self, n):
+    def __rmul__(self, n: int) -> Term:
         return Term({k: n * v for k, v in self.items()})
 
     @property
-    def ms(self):
+    def ms(self) -> float:
         return sum(self.values())
 
 
@@ -101,10 +102,10 @@ class TokenInputs:
     call: float = 0.0
     tk: float = 0.0
     cb: float = CB_MS
-    allreduces: list = field(default_factory=list)  # by stage: its own all-reduces' bytes
-    c: list = field(default_factory=list)  # by stage: a stretch of compute, ms
+    allreduces: list[list[int]] = field(default_factory=list)  # by stage: its own all-reduces' bytes
+    c: list[float] = field(default_factory=list)  # by stage: a stretch of compute, ms
     # by stage: what of its last stretches comes after it has given its output, ms
-    tail: list = field(default_factory=list)
+    tail: list[float] = field(default_factory=list)
     stage_output: int = 0
     partial_sum: int = 0
     headin: int = 0
@@ -118,32 +119,32 @@ class TokenInputs:
     ahead: int = 2  # steps whose inputs are asked for at once
 
     @property
-    def A(self):
+    def A(self) -> float:
         return 2 * (self.d + 2 * self.j) + self.tick
 
     @property
-    def T(self):  # asked again as it goes: the first tick after A
+    def T(self) -> float:  # asked again as it goes: the first tick after A
         return self.tick * math.ceil(self.A / self.tick)
 
-    def pieces(self, b):
+    def pieces(self, b: int) -> int:
         return max(1, math.ceil(b / self.piece))
 
-    def wire(self, b):
+    def wire(self, b: int) -> int:
         return b + self.pieces(b) * self.hp
 
-    def uplink_ms(self, b):
+    def uplink_ms(self, b: float) -> float:
         """so many bytes on the uplink"""
         return b * 8 / self.up_mbit / 1e3
 
 
-def rows_ms():
+def rows_ms() -> float:
     """The rows stage 0 reads of its tables for a token: an access of the storage each."""
     p, dev = facts.profile(), facts.device()
     b = p["rows_embd"] * p["row_embd_bytes"] + p["rows_ple"] * p["row_ple_bytes"]
     return (p["rows_embd"] + p["rows_ple"]) * dev["storage_ms"] + b / dev["storage_mbs"] / 1e3
 
 
-def target(k=1, loss=0.0, tokens=1, burst=1.0):
+def target(k: int = 1, loss: float = 0.0, tokens: int = 1, burst: float = 1.0) -> TokenInputs:
     """The profile's layout, k nodes a shard; tokens: a step of so many, a prompt's chunk (each value so many times the
     bytes, but the head's input: a step makes one token at the most)."""
     p, dev, plan = facts.profile(), facts.device(), facts.plan()
@@ -184,7 +185,7 @@ def target(k=1, loss=0.0, tokens=1, burst=1.0):
     )
 
 
-def two_lost(pieces, p, burst=1.0):
+def two_lost(pieces: int, p: float, burst: float = 1.0) -> float:
     """two or more lost of a run of so many pieces and its parity: what the parity does not make up for. burst: the
     datagrams lost on a link come in runs of so many on average (Gilbert's model), so a run begins at p / burst of them:
     two runs among these, or one that goes on to the next"""
@@ -193,7 +194,7 @@ def two_lost(pieces, p, burst=1.0):
     return 1 - (1 - two_runs) * (1 - begins * (1 - 1 / burst)) ** (m - 1)
 
 
-def late(pieces, span, each, twice, once, again):
+def late(pieces: float, span: float, each: float, twice: float, once: float, again: float) -> tuple[float, float]:
     """So many pieces asked for over `span`, each lost with the odds `each`: how likely any is, and how much later the
     last comes then. One lost is there `once` after it was asked for; `twice`, one lost of those had again: `again`."""
     lam = pieces * each
@@ -209,7 +210,7 @@ def late(pieces, span, each, twice, once, again):
 class Token:
     """The terms of a token of these inputs, ms by item, with the optimizations `on` (of NAMES)."""
 
-    def __init__(self, inputs, on=()):
+    def __init__(self, inputs: TokenInputs, on: Collection[str] = ()) -> None:
         self.inputs = inputs
         self.kept, sliced, self.parity = (x in on for x in NAMES)
         P, T, self.n = inputs.P, inputs.T, inputs.P - 1
@@ -246,10 +247,10 @@ class Token:
         self.round = Term(bytes=n * self.slice) + self.top
         self.large = sum(b > inputs.piece for a in inputs.allreduces for b in a)
 
-    def on_link(self, b):
+    def on_link(self, b: int) -> float:
         return self.inputs.uplink_ms(self.inputs.wire(b)) / (1 - self.beta)
 
-    def terms(self):
+    def terms(self) -> dict[str, Term]:
         return dict(
             model=Term(compute=self.compute()),
             core=self.core(),
@@ -261,18 +262,18 @@ class Token:
             parity=Term(work=self.parities() * self.inputs.pc if self.parity else 0.0),
         )
 
-    def compute(self):
+    def compute(self) -> float:
         ends = [2] * (self.inputs.G - 1) + [1]  # a stage's stretches beside its all-reduces
         return sum((len(a) + e) * x for a, e, x in zip(self.inputs.allreduces, ends, self.inputs.c, strict=True))
 
-    def core(self):
+    def core(self) -> Term:
         """what comes to a node whose own values have come, while the others' are on their way"""
         inputs = self.inputs
         rho = min(0.8, self.polls / inputs.T * inputs.msg + inputs.tk / inputs.tick)
         drawn_out = Term(work=self.compute() * rho / (1 - rho), compute=inputs.rows)
         return drawn_out + sum(len(a) + 1 for a in inputs.allreduces) * self.produced
 
-    def allreduce(self, b):
+    def allreduce(self, b: float) -> Term:
         """one of a stage's own all-reduces, of partial sums of so many bytes"""
         inputs, n = self.inputs, self.n
         if b <= inputs.piece:
@@ -287,13 +288,13 @@ class Token:
         backlog = (n - 1) * self.partial_sum - inputs.T * inputs.P / (inputs.P + 1)
         return Term(know=self.W, queue=max(self.behind, backlog), bytes=self.partial_sum) + self.top
 
-    def own(self):
+    def own(self) -> Term:
         out = Term()
         for b in (b for a in self.inputs.allreduces for b in a):
             out += self.allreduce(b)
         return out
 
-    def handoff(self):
+    def handoff(self) -> Term:
         """from a stage's output to the next stage's step begun, but what the stage computes meanwhile"""
         inputs = self.inputs
         if not self.kept:
@@ -302,11 +303,11 @@ class Token:
             return Term(bytes=self.H + inputs.P * self.slice, work=inputs.call) + self.top + self.round
         return Term(bytes=self.H + inputs.P * self.partial_sum) + self.top
 
-    def hop(self):
+    def hop(self) -> Term:
         inputs = self.inputs
         return (inputs.G - 1) * self.handoff() + Term(compute=-sum(min(x, self.H) for x in inputs.tail[:-1]))
 
-    def stages(self, makes_token=True):
+    def stages(self, makes_token: bool = True) -> list[tuple[float, float]]:
         """By stage, ms: its own step (the compute drawn out by the core, its all-reduces, and of the last the head if
         the step makes a token), and from its output to the next stage's step begun. With no loss; the parities' work
         is left out. Of a step that makes a token the two add up to the token's terms but its way back to stage 0."""
@@ -323,7 +324,7 @@ class Token:
                 out.append((own, self.handoff().ms - min(inputs.tail[g], self.H)))
         return out
 
-    def head(self):
+    def head(self) -> Term:
         inputs = self.inputs
         out = Term(compute=inputs.head_ms) + self.produced + 3 * self.says
         if self.kept:
@@ -331,7 +332,7 @@ class Token:
         group = max(1, math.ceil((inputs.G - 1) / inputs.P)) * inputs.P
         return out + Term(know=inputs.T + self.W, bytes=HEAD_QUEUED * group * self.on_link(inputs.headin))
 
-    def loss(self):
+    def loss(self) -> float:
         inputs, P, n, p = self.inputs, self.inputs.P, self.n, self.inputs.loss
         trips = 2 * self.says.ms
         again = inputs.T + trips + (0 if self.kept else inputs.tick * self.full)
@@ -378,28 +379,31 @@ class Token:
         had_by_copy = slices.repeated_ms(P, self.slice, inputs.d, 2 * inputs.j, p) if self.cut and self.parity else 0.0
         return self.large * own + (inputs.G - 1) * hop + (self.large + inputs.G - 1) * had_by_copy
 
-    def parities(self):
+    def parities(self) -> int:
         """Those a node of each stage takes in as it computes, in a token: a run of at most so many pieces to one node
         has one after it (link.max_parity_group; a value of one piece, itself again); of slices, the second round's."""
         inputs, run = self.inputs, link.max_parity_group()
-        of = lambda b: self.n if (self.cut and b > inputs.piece) else self.n * math.ceil(inputs.pieces(b) / run)
+
+        def of(b: int) -> int:
+            return self.n if (self.cut and b > inputs.piece) else self.n * math.ceil(inputs.pieces(b) / run)
+
         handoff_parities = of(inputs.partial_sum) + math.ceil(inputs.pieces(inputs.stage_output) / run)
         return sum(sum(of(b) for b in a) + (handoff_parities if g else 0) for g, a in enumerate(inputs.allreduces))
 
 
-def token(inputs, on=()):
+def token(inputs: TokenInputs, on: Collection[str] = ()) -> dict[str, Term]:
     return Token(inputs, on).terms()
 
 
-def total_s(d):
+def total_s(d: dict[str, Term]) -> float:
     return sum(t.ms for t in d.values()) / 1e3
 
 
-def by_item(d):
+def by_item(d: dict[str, Term]) -> list[float]:
     return [sum(t.get(i, 0.0) for t in d.values()) / 1e3 for i in ITEMS]
 
 
-def account(d):
+def account(d: dict[str, Term]) -> tuple[float, ...]:
     """the token as the simulation's account divides it: computing or waiting for the core; from a stage's end to the
     next one's step asked, and its wait for the handoff's sum; at its own all-reduces, the head's among them; what was
     lost"""
@@ -407,7 +411,7 @@ def account(d):
     return of("model", "core", "parity"), of("hop", "token"), of("own", "head"), of("loss")
 
 
-def datagrams_s(inputs, nodes):
+def datagrams_s(inputs: TokenInputs, nodes: int) -> tuple[float, float, float]:
     """What a node sends a second as it decodes, every optimization on: the datagrams that say something (its asks and
     answers); the pieces, on average over the stages; those of its gossip."""
     token = Token(inputs, NAMES)
@@ -420,7 +424,7 @@ def datagrams_s(inputs, nodes):
 MEASURED_DATAGRAMS_S = (124, 127)
 
 
-def first_token_s(prompt, chunk_len, hands_on_first):
+def first_token_s(prompt: int, chunk_len: int, hands_on_first: bool) -> float:
     """From a prompt of so many tokens at stage 0 to its first token: the chunks go through the stages one behind the
     other. A stage's node begins a chunk once the stage before has handed it on and its own chunk before is done:
     hands_on_first, done once its output is with the next stage (its uplink has the output before the next chunk's
@@ -441,7 +445,7 @@ def first_token_s(prompt, chunk_len, hands_on_first):
 MEASURED_FIRST_S = {8: 13.623, 16: 14.374, 18: 14.841, 64: 18.537, 256: 34.037}
 
 
-def step_sent_bytes(inputs, stage, tokens=1, head=True):
+def step_sent_bytes(inputs: TokenInputs, stage: int, tokens: int = 1, head: bool = True) -> float:
     """what a node of the stage sends in a step of so many tokens, every optimization on: its slices of its own
     all-reduces and of the two handoffs, its output, and (head: the step makes a token) the last one's head's input to a
     node of every other stage, of one token; each with its parity"""
@@ -456,12 +460,12 @@ def step_sent_bytes(inputs, stage, tokens=1, head=True):
     return slices * link.sent_bytes(tokens * inputs.partial_sum / P) + sum(map(link.sent_bytes, whole))
 
 
-def step_uplink_ms(inputs, tokens=1):
+def step_uplink_ms(inputs: TokenInputs, tokens: int = 1) -> float:
     """what a middle stage's node has its uplink in use for in a step of so many tokens"""
     return inputs.uplink_ms(step_sent_bytes(inputs, 1, tokens))
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     facts.print_heading(f"{G} x {P}, no loss; seconds")
     inputs = target()

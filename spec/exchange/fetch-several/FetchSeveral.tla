@@ -142,7 +142,8 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 (* Properties                                                                *)
 
 TypeOK ==
-    /\ is_running \in [Nodes -> BOOLEAN] /\ is_unresponsive \in [Nodes -> BOOLEAN] /\ awaiting_answer \in [Nodes -> BOOLEAN]
+    /\ is_running \in [Nodes -> BOOLEAN] /\ is_unresponsive \in [Nodes -> BOOLEAN]
+    /\ awaiting_answer \in [Nodes -> BOOLEAN]
     /\ last_asked \in [Values -> Nodes \cup {None}]
     /\ skipped_rounds \in [Values -> [Nodes -> 0 .. MaxSkips]]
     /\ asks \subseteq (Values \X {x \in Nodes : is_running[x]})

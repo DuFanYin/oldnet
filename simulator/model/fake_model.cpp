@@ -9,7 +9,8 @@
 #include <stdexcept>
 #include <variant>
 
-#include "protocol/base/number.h"
+#include "common/indexed_vector.h"
+#include "common/parse_number.h"
 
 namespace simulator {
 
@@ -19,19 +20,19 @@ namespace {
 
 template <class Number> bool set_field(Number &field, const std::string &text)
 {
-	const std::optional<Number> number = protocol::parse_number<Number>(text);
+	const std::optional<Number> number = common::parse_number<Number>(text);
 	if (number)
 		field = *number;
 	return number.has_value();
 }
 
 // Numbers by stage, with commas between them.
-bool set_field(std::vector<double> &field, const std::string &text)
+bool set_field(common::IndexedVector<double> &field, const std::string &text)
 {
 	field.clear();
 	for (size_t begin = 0; begin <= text.size();) {
 		const size_t end = std::min(text.find(',', begin), text.size());
-		const std::optional<double> number = protocol::parse_number<double>(text.substr(begin, end - begin));
+		const std::optional<double> number = common::parse_number<double>(text.substr(begin, end - begin));
 		if (!number)
 			return false;
 		field.push_back(*number);
@@ -40,7 +41,7 @@ bool set_field(std::vector<double> &field, const std::string &text)
 	return true;
 }
 
-using Field = std::variant<double *, size_t *, int *, std::vector<double> *>;
+using Field = std::variant<double *, size_t *, int *, common::IndexedVector<double> *>;
 
 std::map<std::string, Field> fields_by_key(FakeModel &model)
 {
@@ -87,11 +88,11 @@ bool add_allreduce(FakeModel &model, const std::vector<std::string> &values)
 {
 	if (values.size() != 3)
 		return false;
-	const std::optional<size_t> stage = protocol::parse_number<size_t>(values[0]);
-	const std::optional<size_t> own = protocol::parse_number<size_t>(values[1]);
-	const std::optional<size_t> added = protocol::parse_number<size_t>(values[2]);
+	const std::optional<int> stage = common::parse_number<int>(values[0]);
+	const std::optional<size_t> own = common::parse_number<size_t>(values[1]);
+	const std::optional<size_t> added = common::parse_number<size_t>(values[2]);
 	const bool are_numbers = stage && own && added;
-	if (!are_numbers || *stage >= model.stage_allreduces.size())
+	if (!are_numbers || !model.stage_allreduces.has(*stage))
 		return false;
 	model.stage_allreduces[*stage].push_back({ .own = *own, .added = *added });
 	return true;
@@ -106,9 +107,11 @@ bool read_line(FakeModel &model, const std::map<std::string, Field> &fields, con
 	if (values.size() != 1)
 		return false;
 	if (key == "stages") {
-		const std::optional<size_t> count = protocol::parse_number<size_t>(values[0]);
-		model.stage_allreduces.assign(count.value_or(0), {});
-		return count.has_value();
+		const std::optional<int> count = common::parse_number<int>(values[0]);
+		if (!count || *count < 0)
+			return false;
+		model.stage_allreduces.assign(*count, {});
+		return true;
 	}
 	const auto found = fields.find(key);
 	return found != fields.end() &&

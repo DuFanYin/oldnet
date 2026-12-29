@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "common/time.h"
 #include "device/devices.h"
 #include "planning/budget.h"
 #include "planning/numbers.h"
@@ -15,31 +16,42 @@
 
 namespace simulator {
 
-protocol::Layout layout_of(const SimulateOptions &options);
-// Throws std::invalid_argument for a kind that no run could use (device/kinds.h), and for a slow node that does not
-// exist or is of another kind already.
-device::Devices devices_of(const SimulateOptions &options);
-// Of the settings not given (SimulateOptions::given), the ones about time and rate follow from the
-// network (set_from_network), and the failure timeout from the run's conditions (planning::run_settings).
-protocol::Settings run_settings(const SimulateOptions &options);
+// What the options of a run come to. It is worked out once: what plans the run, builds it and judges it all goes by it.
+struct RunFacts {
+	// The options must outlive it. Throws std::invalid_argument if no group may run on the layout; for a kind that
+	// no run could use (device/kinds.h); for a slow node that does not exist or is of another kind already; and if
+	// the model's profile is of another layout.
+	explicit RunFacts(const SimulateOptions &run_options);
+
+	const SimulateOptions &options;
+	const protocol::Layout layout;
+	const device::Devices devices;
+	const device::NetworkSpec network;  // with the nominal device's core, as in the plan of a real run
+	// Of the settings not given (SimulateOptions::given), the ones about time and rate follow from the network
+	// (set_from_network), and the failure timeout from the run's conditions (planning::run_settings).
+	const protocol::Settings settings;
+	const ModelOnLayout model;
+	const planning::Conditions conditions;
+
+	// The share of datagrams that are lost, or so late that they are asked for again. Times are divided by the
+	// share that arrives, so it stays below 1.
+	double lost_share() const;
+	double lost_ask_share() const;  // of asks: the ask or its answer is lost
+};
+
 // Only with SimulateOptions::model_data. Throws std::invalid_argument if the data is of another layout.
-planning::Budget plan_of(
-	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
-planning::Conditions conditions_of(
-	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
-// Throws std::invalid_argument if a fault is not valid; if no group may run on the layout; and, with model data, if the
-// data is of another layout or the plan does not fit the nodes.
-std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed);
+planning::Budget plan_of(const RunFacts &facts);
+// Throws std::invalid_argument if a fault is not valid; and, with model data, if the data is of another layout or the
+// plan does not fit the nodes.
+[[nodiscard]] std::unique_ptr<SimulatedCluster> build(const RunFacts &facts, uint64_t seed);
 
 // What the oracle judges recoveries by.
-RecoveryBound recovery_bound_of(
-	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
-RecoveryRates rates_of(
-	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
+RecoveryRates rates_of(const RunFacts &facts);
+RecoveryBound recovery_bound_of(const RunFacts &facts, const RecoveryRates &rates);
 // The longest a run may take.
-uint64_t latest_end_at(const SimulateOptions &options, const SimulatedCluster &cluster);
+protocol::Time latest_end_at(const RunFacts &facts, const SimulatedCluster &cluster);
 // How long after its start a request's last token is due at the latest, if nothing is lost: the time of its steps on
 // the nodes that the run starts with, times what the oracle allows for steady steps (max_ratio_of).
-double longest_unharmed_request_s(const SimulateOptions &options);
+double longest_unharmed_request_s(const RunFacts &facts);
 
 }  // namespace simulator

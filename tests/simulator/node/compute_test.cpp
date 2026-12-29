@@ -7,9 +7,13 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
+#include "common/time.h"
 #include "simulator/model/fake_values.h"
 #include "simulator/run/build.h"
 #include "tests/simulator/harness.h"
+#include "tests/simulator/times.h"
 
 using namespace protocol;
 using namespace simulator;
@@ -38,11 +42,11 @@ struct DrivenCompute {
 			CHECK(node.compute.is_loaded);
 	}
 
-	SimulatedNode &node(int id) { return cluster->nodes[(size_t)id]; }
-	void run_for_ms(double ms) { cluster->run_until(cluster->env.queue.now + ms_to_ns(ms)); }
+	SimulatedNode &node(int id) { return cluster->nodes[id]; }
+	void run_for_ms(double ms) { cluster->run_until(cluster->env.queue.now + milliseconds(ms)); }
 	void run_until(const std::function<bool()> &is_reached)
 	{
-		cluster->run_until(cluster->env.queue.now + s_to_ns(20), is_reached);
+		cluster->run_until(cluster->env.queue.now + seconds(20), is_reached);
 		CHECK(is_reached());
 	}
 	void restart(SimulatedNode &restarted)
@@ -63,7 +67,7 @@ struct DrivenCompute {
 		job.yields_token = steps.yields_token(step);
 		const std::vector<int32_t> &prompt = cluster->requests[0].process->request().prompt;
 		for (int32_t at = job.first_position; at < job.first_position + job.token_count; at++)
-			job.tokens.push_back(at < (int32_t)prompt.size() ? prompt[(size_t)at] : 0);
+			job.tokens.push_back(at < std::ssize(prompt) ? prompt[common::narrow<size_t>(at)] : 0);
 		return job;
 	}
 	// Node 0 computes step 0 up to its first all-reduce.
@@ -78,11 +82,12 @@ struct DrivenCompute {
 		const StepJob job = make_job(0);
 		const AllreduceBytes &bytes = cluster->env.model.shape.stages[0].allreduces[0];
 		const uint64_t running_hash = step_input_hash(job.first_position, job.tokens, 0);
+		const size_t tokens = common::narrow<size_t>(job.token_count);
 		std::vector<std::vector<char>> partial_sums;
 		for (int shard : { 0, 1 })
 			partial_sums.push_back(
 				make_partial_sum(partial_sum_hash(empty_kv_cache_hash(shard, request), running_hash, 0),
-					(bytes.own + bytes.added) * job.token_count, bytes.own * job.token_count, 2));
+					(bytes.own + bytes.added) * tokens, bytes.own * tokens, 2));
 		return partial_sums;
 	}
 	void give(AllreduceInput &&input)
@@ -121,7 +126,7 @@ TEST(compute_adds_partial_sums_once_the_core_is_free)
 {
 	DrivenCompute driven;
 	driven.wait_at_first_allreduce();
-	driven.node(0).device.charge_core(ms_to_ns(50));
+	driven.node(0).device.charge_core(common::ms_to_ns(50));
 	driven.give(PartialSums(driven.first_partial_sums()));
 	driven.run_for_ms(40);
 	CHECK(driven.node(0).compute.steps.at(DrivenCompute::run_number).is_waiting);
@@ -276,10 +281,10 @@ TEST(compute_produces_the_values_written_down)
 	model.head_input_bytes_per_token = 1024;
 	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
 	const Requester &requester = *cluster->process_of_request(1);
-	cluster->run_until(s_to_ns(60), [&] { return requester.tokens().tokens.size() == 6; });
-	CHECK_EQ(requester.tokens().tokens, (std::vector<int32_t>{ 966, 708, 979, 652, 243, 30 }));
+	cluster->run_until(at_s(60), [&] { return requester.tokens().tokens.size() == 6; });
+	CHECK_EQ(requester.tokens().tokens, (IndexedVector<int32_t>{ 966, 708, 979, 652, 243, 30 }));
 
-	const RequestId request = requester.request_id;
+	const RequestId request = requester.request_id();
 	struct Written {
 		int node;  // a node that has it in its log
 		int stage;
@@ -300,7 +305,7 @@ TEST(compute_produces_the_values_written_down)
 		{ 2, 1, sum_name(request, 1, head_allreduce, 3), 0x26f647be4f7c3b14ULL },
 	};
 	for (const Written &written : all) {
-		const auto &log = cluster->nodes[(size_t)written.node].storage.logs.at(LogId{ request, written.stage });
+		const auto &log = cluster->nodes[written.node].storage.logs.at(LogId{ request, written.stage });
 		CHECK(log.contains(written.name), written.name.str());
 		CHECK_EQ(hash_of_bytes(*log.at(written.name)), written.hash, written.name.str());
 	}
@@ -319,12 +324,13 @@ TEST(compute_gives_up_the_read_of_a_snapshot_for_a_run_that_is_over)
 	node.compute.load_kv_cache(driven.run, 1, snapshot);
 	driven.run_for_ms(1);
 	node.compute.end_run(DrivenCompute::run_number);
-	const uint64_t over_at = driven.cluster->env.queue.now;
-	uint64_t done_at = 0;
-	node.device.add_storage_job(
-		StorageTier::others, [] { return ms_to_ns(200); }, [&] { done_at = driven.cluster->env.queue.now; });
-	driven.run_until([&] { return done_at != 0; });
-	CHECK(done_at - over_at < ms_to_ns(230), std::format("{:.1f} ms", (done_at - over_at) / 1e6));
+	const Time over_at = driven.cluster->env.queue.now;
+	Time done_at;
+	node.device.add_storage_job(StorageTier::others, [] { return common::ms_to_ns(200); },
+		[&] { done_at = driven.cluster->env.queue.now; });
+	driven.run_until([&] { return done_at.is_set(); });
+	CHECK(done_at - over_at < milliseconds(230),
+		std::format("{:.1f} ms", common::ns_to_ms((done_at - over_at).ns())));
 	driven.run_for_ms(6000);
 	CHECK(node.compute.kv_caches.empty());
 	CHECK(driven.reported().empty());
@@ -337,17 +343,17 @@ TEST(compute_gives_up_a_load_for_a_later_one)
 	SimulatedNode &node = driven.node(0);
 	const uint64_t alone_ns =
 		node.device.spec.storage.duration_ns(1, driven.cluster->env.model.shape.stages[0].weights_bytes);
-	CHECK(alone_ns > ms_to_ns(1000));
+	CHECK(alone_ns > common::ms_to_ns(1000));
 	node.compute.load_shard(0, 100);
 	driven.run_for_ms(200);
 	CHECK(node.compute.is_loading);
-	const uint64_t asked_at = driven.cluster->env.queue.now;
+	const Time asked_at = driven.cluster->env.queue.now;
 	node.compute.load_shard(0, 101);
 	driven.run_until([&] { return !node.compute.is_loading; });
-	const uint64_t took_ns = driven.cluster->env.queue.now - asked_at;
+	const uint64_t took_ns = (driven.cluster->env.queue.now - asked_at).ns();
 	CHECK(node.compute.is_loaded);
-	CHECK(took_ns >= alone_ns && took_ns < alone_ns + ms_to_ns(30),
-		std::format("{:.1f} ms, alone {:.1f}", took_ns / 1e6, alone_ns / 1e6));
+	CHECK(took_ns >= alone_ns && took_ns < alone_ns + common::ms_to_ns(30),
+		std::format("{:.1f} ms, alone {:.1f}", common::ns_to_ms(took_ns), common::ns_to_ms(alone_ns)));
 	CHECK(driven.reported().empty());
 }
 
@@ -374,9 +380,9 @@ TEST(compute_takes_the_time_the_profile_gives_a_step)
 		with_head_ms.config.model.head_ms = head_ms;
 		with_head_ms.n_gen = 9;
 		const auto sim = build(with_head_ms, 1);
-		sim->run_until(s_to_ns(60),
+		sim->run_until(at_s(60),
 			[&] { return sim->process_of_request(1) && sim->process_of_request(1)->has_all_tokens(); });
-		return (double)sim->env.queue.now / 1e6;
+		return common::ns_to_ms(sim->env.queue.now.ns());
 	};
 	const double more = (total(200) - total(0)) / 9;
 	CHECK(more > 190);
@@ -393,21 +399,21 @@ TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 	options.replication = 2;
 	options.extra_nodes = 0;
 	options.shards_per_node = 4;
-	Layout layout = layout_of(options);
+	const Settings settings = RunFacts(options).settings;
+	Layout layout = RunFacts(options).layout;
 	layout.table_stages = { 0, 1 };
 	for (const double storage_mbs : { 100.0, 0.5 }) {
 		device::DeviceSpec device = options.device;
 		device.storage.rate_mbs = storage_mbs;
-		SimulatedCluster cluster(
-			layout, run_settings(options), device::Devices(device), options.network, options.config, 1);
+		SimulatedCluster cluster(layout, settings, device::Devices(device), options.network, options.config, 1);
 		SimulatedNode &without_tables = cluster.nodes[2];
 		without_tables.storage.tables.erase(1);
 		cluster.add_request({ .prompt = { 3, 1, 4, 1, 5 }, .n_gen = 6, .start_s = 1 });
-		cluster.run_until(s_to_ns(1));
+		cluster.run_until(at_s(1));
 		CHECK_EQ(without_tables.storage_diff_at_load().missing_tables, layout.table_bit(2, 1));
 		CHECK_EQ(cluster.nodes[3].storage_diff_at_load().missing_tables, 0);
 
-		cluster.run_until(s_to_ns(60), [&] { return cluster.process_of_request(1)->has_all_tokens(); });
+		cluster.run_until(at_s(60), [&] { return cluster.process_of_request(1)->has_all_tokens(); });
 		CHECK_EQ(cluster.process_of_request(1)->tokens().tokens, cluster.env.references.at(1).tokens);
 		CHECK(cluster.env.record.failed_checks.empty(), cluster.env.record.failed_checks[0]);
 		CHECK(without_tables.compute.counts.remote_row_count > 0);
@@ -426,11 +432,11 @@ TEST(compute_gives_the_stage_output_before_the_step_ends)
 		options.n_gen = 9;
 		options.config.model.stage_after_output_ms = { tail_ms, 0 };
 		const auto sim = build(options, 1);
-		sim->run_until(s_to_ns(60),
+		sim->run_until(at_s(60),
 			[&] { return sim->process_of_request(1) && sim->process_of_request(1)->has_all_tokens(); });
 		CHECK(sim->process_of_request(1));
 		CHECK(sim->process_of_request(1)->has_all_tokens());
-		return (double)sim->env.queue.now / 9 / 1e6;
+		return static_cast<double>(sim->env.queue.now.ns()) / 9 / 1e6;
 	};
 	const double sooner = token_ms(2, 0) - token_ms(2, 40);
 	std::println("a token is {:.1f} ms sooner of 40", sooner);

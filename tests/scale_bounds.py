@@ -17,6 +17,7 @@ call, not where it is walked later.
 A use is identified by its file, its function and its code, however the code is folded into lines. One listing covers
 equal statements of one function. The head of scale_bounds.tsv says what may stand under `when`.
 """
+
 import re
 import sys
 from pathlib import Path
@@ -28,10 +29,11 @@ NUMBER = re.compile(r"\b[a-z_]+\.N\b")
 COUNT = re.compile(r"\b(?:for|while)\s*\(.*\b[a-z_]+\.[SGP]\b")
 ARGS = r"\((?:[^()]|\([^()]*\))+\)"  # a call's arguments, with calls in them one level deep
 HEAD = re.compile(r"([A-Za-z_]\w*(?:::~?\w+)*)\s*\(")
-POINT = (r"\s*(?:(?:\.|->)\s*(?:find|at|count|contains|insert|emplace|try_emplace|erase|end|cend|size|empty|has|before|"
-         r"put|take)\s*\(|\[)")
-WHEN = {"start", "request", "step", "move", "period", "gossip", "due", "number", "budget", "requester",
-        "check"}
+POINT = (
+    r"\s*(?:(?:\.|->)\s*(?:find|at|count|contains|insert|emplace|try_emplace|erase|end|cend|size|empty|has|before|"
+    r"put|take)\s*\(|\[)"
+)
+WHEN = {"start", "request", "step", "move", "period", "gossip", "due", "number", "budget", "requester", "check"}
 WHEN_NOT = {"message", "question", "tick"}
 OWED = {"owed-" + w for w in WHEN_NOT}
 
@@ -53,14 +55,19 @@ def tables():
     for n, (path, name, _) in rows(TABLES, 3, "file, name, what its entries are of"):
         if fn := re.fullmatch(r"(\w+)\((.*)\)", name):
             word, call = fn.group(1), ARGS if fn.group(2) else r"\(\)"
-            declared = re.compile(rf"^\s*(?:(?:mutable|static|const)\s+)*(?!return\b)[\w:]+(?:<.*>)?\s*[&*]?"
-                                  rf"\s*(?:\w+::)*{word}{call}\s*(?:[;{{]|const\b|$)")
+            declared = re.compile(
+                rf"^\s*(?:(?:mutable|static|const)\s+)*(?!return\b)[\w:]+(?:<.*>)?\s*[&*]?"
+                rf"\s*(?:\w+::)*{word}{call}\s*(?:[;{{]|const\b|$)"
+            )
         else:
             word, call = re.escape(name), r"(?![\w(])"
-            declared = re.compile(rf"^\s*(?:(?:mutable|static|const)\s+)*(?:std::\w+<.*>|Places)\s*[&*]?"
-                                  rf"\s*(?:\w+\s*,\s*)*{word}\s*(?:[;={{,]|const\b)")
-        used = re.compile(rf"(?<![\w]){word}{call}(?!{POINT})")
-        member = re.compile(rf"(?:\.|->)\s*{word}{call}(?!{POINT})")
+            declared = re.compile(
+                rf"^\s*(?:(?:mutable|static|const)\s+)*(?:std::\w+<.*>|IndexedVector<.*>|Places)\s*[&*]?"
+                rf"\s*(?:\w+\s*,\s*)*{word}\s*(?:[;={{,]|const\b)"
+            )
+        # common::find_in(table, key) gets at one entry too
+        used = re.compile(rf"(?<![\w])(?<!find_in\(){word}{call}(?!{POINT})")
+        member = re.compile(rf"(?<!find_in\(self)(?:\.|->)\s*{word}{call}(?!{POINT})")
         out[path, name] = (n, used, member, declared, bool(fn))
     return out
 
@@ -166,8 +173,10 @@ def main():
         print(b)
     if bad:
         sys.exit(1)
-    print(f"scale_bounds: {len(seen)} uses of the layout's counts and of the tables with an entry a node, each listed; "
-          f"{len(owed)} owed, in a message's, a question's or a tick's work")
+    print(
+        f"scale_bounds: {len(seen)} uses of the layout's counts and of the tables with an entry a node, each listed; "
+        f"{len(owed)} owed, in a message's, a question's or a tick's work"
+    )
 
 
 if __name__ == "__main__":

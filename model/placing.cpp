@@ -25,7 +25,7 @@ static ggml_backend_buffer_type_t cpu_repack_buft(ggml_backend_dev_t dev)
 static bool repack_supported(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft, ggml_type type,
 	const TensorPart &part, bool id, int n_used)
 {
-	ggml_init_params ip = { ggml_tensor_overhead() * 8, nullptr, true };
+	ggml_init_params ip = { .mem_size = ggml_tensor_overhead() * 8, .mem_buffer = nullptr, .no_alloc = true };
 	const ggml_context_ptr context(ggml_init(ip));
 	ggml_context *c = context.get();
 	ggml_tensor *w = ggml_new_tensor(c, type, part.n_dims, part.ne);

@@ -25,9 +25,11 @@ uint64_t head_graph_bytes(const GgufModel &g, int64_t rows);
 class Runner;
 struct KvCache;
 struct Sizing;
-// Adds to `sizing` the graphs of a step of token_count tokens from first_position (Runner::size_step) on a KV cache
-// with no data
-void size_step_at(
-	Runner &runner, KvCache &kv_cache, Sizing &sizing, int first_position, int token_count, bool skips_head);
+struct StepToSize {
+	int first_position = 0, token_count = 0;
+	bool skips_head = false;  // StepInput::skips_head
+};
+// Adds to `sizing` the graphs of the step (Runner::size_step) on a KV cache with no data
+void size_step_at(Runner &runner, KvCache &kv_cache, Sizing &sizing, const StepToSize &step);
 
 }  // namespace model

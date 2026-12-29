@@ -28,14 +28,15 @@ struct TableInfo {
 	uint64_t bytes() const { return row_bytes * static_cast<uint64_t>(n_rows); }
 };
 
-// table t of the model, if this node reads it (there false otherwise)
-TableInfo table_info(const TensorIndex &index, TableId t, bool there);
+// table t of the model
+TableInfo table_info(const TensorIndex &index, TableId t);
 
 // a row's bytes as floats (row_len of them), as get_rows makes them
 void row_to_float(const TableInfo &t, const void *row, float *dst);
 
 // Rows read from the model's files, a read a row, on a node whose storage holds the tables.
-struct FileRows {
+class FileRows {
+public:
 	FileRows(const std::vector<std::string> &paths, const TableInfo tables[tab_n]);
 	~FileRows();
 	FileRows(const FileRows &) = delete;
@@ -45,9 +46,9 @@ struct FileRows {
 	void read(TableId t, const int32_t *ids, size_t n, char *dst);
 
 private:
-	common::IndexedVector<std::string> paths;
-	common::IndexedVector<int> fds;
-	TableInfo tab[tab_n];
+	common::IndexedVector<std::string> paths_;
+	common::IndexedVector<int> fds_;
+	TableInfo tables_[tab_n];
 };
 
 // The rows that a step reads of each table (of one that is not there: none).

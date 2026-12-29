@@ -14,8 +14,8 @@ namespace runtime {
 class EmulatedNetwork final : public protocol::NodeNetwork {
 public:
 	// A datagram goes on at once if the core has sent it within this from now. A later one waits until this before
-	// then: a timer for each datagram would cost the loop more.
-	static constexpr uint64_t release_early = 500000;
+	// then: a timer for each datagram would cost the loop more. Chosen by hand.
+	static constexpr uint64_t release_early = 500'000;
 
 	// network: where the datagrams go on to
 	EmulatedNetwork(protocol::NodeNetwork &network, EmulatedCore &core, Loop &loop)

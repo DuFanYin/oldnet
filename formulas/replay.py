@@ -19,7 +19,7 @@ from . import facts, link, log, token_time
 CHUNK = 8  # tokens a step of a prompt
 
 
-def core_share(asked):
+def core_share(asked: bool) -> float:
     """the core's part that the ticks take, and (asked) the asks of the others of the stage"""
     p, s = facts.profile(), link.settings()
     i, o, _, _ = facts.device()["core"]
@@ -28,7 +28,7 @@ def core_share(asked):
     return facts.core_ms(p["work_tick"]) / s["tick_ms"] + others
 
 
-def step_s(stage, tokens=1, asked=True):
+def step_s(stage: int, tokens: int = 1, asked: bool = True) -> float:
     p, G = facts.profile(), facts.layout()[0]
     # a compute's answer reaches the protocol, and it goes on
     stretch = facts.core_ms(p["work_call"]) + token_time.CB_MS / 2
@@ -39,30 +39,30 @@ def step_s(stage, tokens=1, asked=True):
     return (alone + calls + head) / 1e3 / (1 - core_share(asked))
 
 
-def mean_step_s(asked=True):
+def mean_step_s(asked: bool = True) -> float:
     G = facts.layout()[0]
     return sum(step_s(g, asked=asked) for g in range(G)) / G
 
 
-def steps_s(stage, prompt, decoded):
+def steps_s(stage: int, prompt: int, decoded: int) -> float:
     """a prompt's tokens and the steps decoded after it, replayed"""
     chunks = [min(CHUNK, prompt - at) for at in range(0, prompt, CHUNK)]
     return sum(step_s(stage, n) for n in chunks) + decoded * step_s(stage)
 
 
-def going_on_s(n):
+def going_on_s(n: int) -> float:
     t = mean_step_s(asked=False)
     return (link.load_s() + n * t) / (1 - t / token_time.decode_s())
 
 
-def backfill_s(stage, steps, providers):
+def backfill_s(stage: int, steps: int, providers: int) -> float:
     """that many steps filled of so many others of the stage: their uplinks, or the taker's down, the bound"""
     dev = facts.device()
     bits = 8 * sum(link.sent_bytes(b) for b in log.inputs(stage))
     return steps * bits / (min(dev["link_down_mbit"], providers * dev["link_up_mbit"]) * 1e6)
 
 
-def main():
+def main() -> None:
     G, P, _ = facts.layout()
     t = token_time.MEASURED_DEFAULT_S
     facts.print_heading(f"{G} stages; a token {t} s (measured); a shard's weights read in {link.load_s():.2f} s")

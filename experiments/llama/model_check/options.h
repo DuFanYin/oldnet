@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "common/indexed_vector.h"
+#include "model/run/graph_cache.h"
 #include "model/shard.h"
 #include "protocol/base/settings.h"
 
@@ -20,8 +21,7 @@ struct CheckOptions {
 	std::string gen;
 	common::IndexedVector<std::vector<int32_t>> prompts;
 	int chunk_len = protocol::Settings().chunk_len, n_gen = 32;
-	double graph_cap_mib = -1;  // gen_split: the nodes' Runners' cap on the graphs they keep (runner.h);
-				    // below 0 its default
+	size_t graph_cap = model::default_graph_cap;  // gen_split: of each node's Runner, bytes
 	int yield = 0;              // gen_split: every step yields its node's CPU mid-graph after every this many ops
 	std::vector<int> division;  // the hashes (hashes.h): the first layers of the stages after the first, rising
 };

@@ -10,8 +10,10 @@
 #include <string_view>
 #include <utility>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
+#include "common/parse_number.h"
 #include "planning/budget.h"
-#include "protocol/base/number.h"
 
 using namespace protocol;
 
@@ -83,7 +85,7 @@ private:
 	std::vector<std::pair<std::string, std::string>> settings_;  // a setting's name, and its value
 	device::DeviceSpec nominal_device_;
 	std::vector<std::pair<std::string, std::string>> kind_lines_;  // a kind's name, and a line of a device's
-	std::vector<std::string> kind_of_node_;                        // its name. Empty: the nominal device
+	common::IndexedVector<std::string> kind_of_node_;              // its name. Empty: the nominal device
 };
 
 RunPlan PlanReader::read()
@@ -117,7 +119,7 @@ void PlanReader::read_line(const std::string &line)
 	else if (name == "tables") {
 		std::string text;
 		words >> text;
-		table_stages_ = parse_rising(text == "none" ? "" : text, 0);
+		table_stages_ = common::parse_rising(text == "none" ? "" : text, 0);
 		if (!table_stages_)
 			refuse_line("tables <stages, rising> or none", line);
 	} else if (name == "node")
@@ -187,7 +189,7 @@ bool PlanReader::read_device_line(const std::string &line, device::DeviceSpec &s
 	} else if (name == "cache_kib") {
 		double kib = 0;
 		words >> kib;
-		spec.cache_bytes = kib > 0 ? (size_t)(kib * 1024) : 0;
+		spec.cache_bytes = kib > 0 ? static_cast<size_t>(kib * 1024) : 0;
 	} else if (name == "core") {
 		if (!read_to_end(words, spec.core.datagram_in_ns, spec.core.datagram_out_ns, spec.core.instruction_ps,
 			    spec.core.message_instructions))
@@ -203,7 +205,7 @@ bool PlanReader::read_device_line(const std::string &line, device::DeviceSpec &s
 		words >> mib;
 		if (!(mib > 0) || mib > 1e9)
 			refuse_line("memory <MiB>", line);
-		spec.memory_bytes = (uint64_t)(mib * 1048576);
+		spec.memory_bytes = common::mib_to_bytes(mib);
 	} else if (name == "socket_max") {
 		if (!read_to_end(words, spec.socket_limits.max_receive_bytes, spec.socket_limits.max_send_bytes) ||
 			spec.socket_limits.max_receive_bytes <= 0 || spec.socket_limits.max_send_bytes <= 0)
@@ -218,17 +220,20 @@ bool PlanReader::read_device_line(const std::string &line, device::DeviceSpec &s
 void PlanReader::read_node_line(const std::string &line, std::istringstream &words)
 {
 	int node = -1;
+	int port = 0;
 	EndpointAddress address;
 	std::string kind, rest;
-	if (!(words >> node >> address.ip >> address.port) || (words >> kind && words >> rest))
+	if (!(words >> node >> address.ip >> port) || (words >> kind && words >> rest) ||
+		!std::in_range<uint16_t>(port))
 		refuse_line("node <id> <ip> <port> [<device>]", line);
 	words.clear();  // the end was reached, as it should be
+	address.port = common::narrow<uint16_t>(port);
 	if (node < 0 || node >= N_)
 		refuse(std::format("node {} out of the layout's {} nodes", node, N_));
-	plan_.node_addresses.resize((size_t)N_);
-	plan_.node_addresses[(size_t)node] = std::move(address);
-	kind_of_node_.resize((size_t)N_);
-	kind_of_node_[(size_t)node] = std::move(kind);
+	plan_.node_addresses.resize(N_);
+	plan_.node_addresses[node] = std::move(address);
+	kind_of_node_.resize(N_);
+	kind_of_node_[node] = std::move(kind);
 }
 
 void PlanReader::read_stage_line(const std::string &line, std::istringstream &words)
@@ -263,10 +268,10 @@ std::optional<uint64_t> PlanReader::read_graph_cap(const std::string &line, std:
 	words >> text;
 	if (text == "none")
 		return std::nullopt;
-	const std::optional<double> mib = parse_number<double>(text);
+	const std::optional<double> mib = common::parse_number<double>(text);
 	if (!mib || !(*mib >= 0) || *mib > 1e9)
 		refuse_line("graph_cap <MiB> or none", line);
-	return (uint64_t)(*mib * 1048576);
+	return common::mib_to_bytes(*mib);
 }
 
 // ---------------------------------------------------------------- what the lines say together
@@ -274,11 +279,11 @@ std::optional<uint64_t> PlanReader::read_graph_cap(const std::string &line, std:
 void PlanReader::check() const
 {
 	const bool has_layout = G_ >= 1 && P_ >= 1 && N_ >= 1;
-	const bool has_every_node = (int)plan_.node_addresses.size() == N_ &&
-		std::ranges::none_of(plan_.node_addresses, [](const EndpointAddress &a) { return a.port <= 0; });
+	const bool has_every_node = plan_.node_addresses.size() == N_ &&
+		std::ranges::none_of(plan_.node_addresses, [](const EndpointAddress &a) { return a.port == 0; });
 	if (!has_layout || !has_every_node || plan_.model.empty() || plan_.dir.empty())
 		refuse("needs model, dir, layout G P N, and a node line for each node");
-	if (!plan_.division.empty() && (int)plan_.division.size() != G_ - 1)
+	if (!plan_.division.empty() && std::cmp_not_equal(plan_.division.size(), G_ - 1))
 		refuse(std::format(
 			"a division of {} stages: {} first layers, not {}", G_, G_ - 1, plan_.division.size()));
 	if (table_stages_ && !table_stages_->empty() && table_stages_->back() >= G_)
@@ -318,7 +323,7 @@ void PlanReader::fill_in()
 		plan_.layout.table_stages = *table_stages_;
 	plan_.shape = ModelShape(G_);
 	for (auto &[stage, shape] : stages_)
-		plan_.shape.stages[(size_t)stage] = std::move(shape);
+		plan_.shape.stages[stage] = std::move(shape);
 	plan_.network.core = plan_.devices.nominal().core;
 	plan_.settings.compute_threads = plan_.threads;
 	// The times that follow from the network come before the settings, which may say one of them otherwise.
@@ -346,12 +351,12 @@ device::Devices PlanReader::make_devices() const
 	for (const device::DeviceKind &kind : kinds) {
 		std::vector<int> nodes;
 		for (int node = 0; node < N_; node++)
-			if (kind_of_node_[(size_t)node] == kind.name)
+			if (kind_of_node_[node] == kind.name)
 				nodes.push_back(node);
 		devices.add(kind.name, kind.spec, nodes);
 	}
 	for (int node = 0; node < N_; node++)
-		if (const std::string &name = kind_of_node_[(size_t)node];
+		if (const std::string &name = kind_of_node_[node];
 			!name.empty() && !std::ranges::contains(devices.kinds, name, &device::DeviceKind::name))
 			refuse(std::format("node {} is a device {}, which no line says", node, name));
 	for (const device::DeviceKind &kind : devices.kinds)

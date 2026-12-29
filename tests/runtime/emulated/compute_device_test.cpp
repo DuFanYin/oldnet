@@ -155,15 +155,15 @@ TEST(compute_device_charges_work_outside_a_step_as_an_op)
 	const double memory_gbs = spec.memory_gbs;  // bytes a ns
 	CHECK(work(8000000) >= 22400000);           // 8 MB at 0.5 GB/s: 16 ms, under 22.4 x 1 ms
 	CHECK(counts.cold_ops == 1 && counts.cold_bytes == 8000000 &&
-		counts.mem_ns == (uint64_t)(8000000 / memory_gbs));
+		counts.mem_ns == static_cast<uint64_t>(8000000 / memory_gbs));
 	CHECK(counts.pad_ns >= 21400000 && counts.bound_ns == 0);
-	const uint64_t memory_ns = (uint64_t)(80000000 / memory_gbs);
+	const uint64_t memory_ns = static_cast<uint64_t>(80000000 / memory_gbs);
 	CHECK(work(80000000) >= memory_ns);  // 80 MB: 160 ms, the memory the longer
 	CHECK(counts.cold_ops == 1 && counts.mem_ns == memory_ns);
 	CHECK(counts.bound_ns + counts.pad_ns > memory_ns - 10000000 && counts.bound_ns + counts.pad_ns < memory_ns);
 	work(100000);  // less than the cache: from memory all the same
-	CHECK(counts.cold_ops == 1 && counts.mem_ns == (uint64_t)(100000 / memory_gbs) && counts.pad_ns >= 21400000 &&
-		counts.bound_ns == 0);
+	CHECK(counts.cold_ops == 1 && counts.mem_ns == static_cast<uint64_t>(100000 / memory_gbs) &&
+		counts.pad_ns >= 21400000 && counts.bound_ns == 0);
 }
 
 // What an op reads and writes comes from the memory unless the cache holds it, weights like the rest. The cache is
@@ -226,8 +226,8 @@ TEST(compute_device_charges_a_write_of_rows_by_the_rows_written)
 		ggml_tensor *at = ggml_new_tensor_1d(context, GGML_TYPE_I64, 2);
 		ggml_set_zero(into);
 		ggml_set_f32(rows, 1);
-		((int64_t *)at->data)[0] = 3;
-		((int64_t *)at->data)[1] = 40;
+		static_cast<int64_t *>(at->data)[0] = 3;
+		static_cast<int64_t *>(at->data)[1] = 40;
 		ggml_cgraph *graph = ggml_new_graph(context);
 		ggml_build_forward_expand(graph, ggml_set_rows(context, into, rows, at));
 		ggml_backend_t backend = ggml_backend_cpu_init();
@@ -277,8 +277,8 @@ TEST(compute_device_charges_a_product_by_its_measured_cost)
 	SmallDevice small(weights, spec, { costs, made_up_ops({}) });
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
-	const uint64_t want = (uint64_t)((1 + spec.extra_ns_per_op_ns) *
-		costs.dense_product_ns(kind, (double)ggml_nbytes(matrix), 8));
+	const uint64_t want = static_cast<uint64_t>(
+		(1 + spec.extra_ns_per_op_ns) * costs.dense_product_ns(kind, ggml_nbytes(matrix), 8));
 	std::vector<uint64_t> device_times;
 	std::vector<char> junk(64 << 20);
 	for (int i = 0; i < 6; i++) {
@@ -329,10 +329,11 @@ TEST(compute_device_charges_a_product_of_experts_by_its_shape)
 	small.device.trace = &trace;
 	small.device.begin_step();
 	small.device.compute(backend, graph, 3);
-	const double expert_bytes = (double)(ggml_nbytes(experts) / 4);
-	const uint64_t want = (uint64_t)((1 + spec.extra_ns_per_op_ns) *
-		(expert_bytes * (costs.byte_ns_of(kind, 3) + costs.byte_ns_of(kind, 2) + costs.byte_ns_of(kind, 1)) +
-			costs.fixed_ns_of_experts(kind, false, 2, 3)));  // a row a token
+	const uint64_t expert_bytes = ggml_nbytes(experts) / 4;
+	const uint64_t want = static_cast<uint64_t>((1 + spec.extra_ns_per_op_ns) *
+		(static_cast<double>(expert_bytes) *
+				(costs.byte_ns_of(kind, 3) + costs.byte_ns_of(kind, 2) + costs.byte_ns_of(kind, 1)) +
+			costs.fixed_ns_of_experts(kind, ExpertsInput::row_a_token, 2, 3)));  // a row a token
 	CHECK(trace.size() == 1 && trace[0].is_product && trace[0].bytes == 3 * expert_bytes &&
 		trace[0].compute_ns == want);
 	CHECK(ggml_get_f32_1d(product, 0) == 256.0f);
@@ -371,8 +372,8 @@ TEST(compute_device_charges_a_product_by_the_table_given)
 	small.device.trace = &trace;
 	small.device.begin_step();
 	small.device.compute(backend, graph, 3);
-	const uint64_t want =
-		(uint64_t)((1 + spec.extra_ns_per_op_ns) * ((double)ggml_nbytes(matrix) * 0.125 + 3000));  // 3 columns
+	const uint64_t want = static_cast<uint64_t>((1 + spec.extra_ns_per_op_ns) *
+		(static_cast<double>(ggml_nbytes(matrix)) * 0.125 + 3000));  // 3 columns
 	CHECK(trace.size() == 1 && trace[0].is_product && trace[0].compute_ns == want &&
 		trace[0].device_ns == 300 + want);
 	CHECK_THROWS(small.device.check_costs(8, 8), std::runtime_error);  // steps of 8 tokens, a table of 4
@@ -438,9 +439,9 @@ TEST(compute_device_charges_another_op_by_its_instructions)
 			}
 			const bool is_scale = op.op != GGML_OP_ADD && op.op != GGML_OP_UNARY;
 			const double instruction_ns = is_scale ? 0.25 : (op.op == GGML_OP_ADD ? 0.5 : 2);
-			const double host_ns = instruction_ns * (double)(op.instructions - 40);
+			const double host_ns = instruction_ns * static_cast<double>(op.instructions - 40);
 			CHECK(op.instructions > 40 &&
-				op.compute_ns == (uint64_t)(host_ns + spec.extra_ns_per_op_ns * host_ns) &&
+				op.compute_ns == static_cast<uint64_t>(host_ns + spec.extra_ns_per_op_ns * host_ns) &&
 				op.device_ns == 300 + op.compute_ns);
 		}
 		return instructions;

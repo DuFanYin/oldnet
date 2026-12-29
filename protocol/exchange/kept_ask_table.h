@@ -27,7 +27,7 @@ struct KeptAsk {
 		uint32_t offset = 0, length = 0;
 	};
 	std::vector<Range> ranges;
-	uint64_t last_asked_at = 0;
+	Time last_asked_at;
 	Priority priority = Priority::step;
 	bool is_after_paired = false;  // Ask::is_after_paired
 };
@@ -52,12 +52,12 @@ public:
 	// Keeps an ask from `asker` that arrived at time `at`. Asks with the same time add up, since one datagram may
 	// ask for several ranges; a later one replaces them. Returns false if the table is full and the ask is not in
 	// it.
-	bool add(const Ask &ask, int32_t asker, uint64_t at);
+	bool add(const Ask &ask, int32_t asker, Time at);
 	void drop_ask(const ValueName &name, int32_t asker);  // no effect if it is not kept
 	// Removes and returns the finished asks, by name and then by asker. held_changed: the names that came to be
 	// held or were dropped since the last call. node_record: this node's own.
 	std::vector<EndedAsk> take_ended(
-		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now);
+		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now);
 	// Drops what `asker` asked about the steps of this request, and returns the names. Its asks for the request
 	// itself and for tokens stay: its headers may still lack them.
 	std::vector<ValueName> drop_step_asks(int32_t asker, const RequestId &request);
@@ -68,10 +68,11 @@ public:
 
 	// How many asks for stored values to keep: as many as the pieces the uplink sends in one retry interval. So the
 	// kept asks keep the uplink busy, even at one piece each, until an ask that is not kept is repeated.
-	static size_t max_count_for_uplink(const Link &own_link, uint64_t retry_interval)
+	static size_t max_count_for_uplink(const Link &own_link, Duration retry_interval)
 	{
-		return std::max<size_t>(
-			1, (size_t)(own_link.up_mbit * 1e6 / 8 * (double)retry_interval / 1e9 / piece_bytes));
+		return std::max<size_t>(1,
+			static_cast<size_t>(own_link.up_mbit * 1e6 / 8 * static_cast<double>(retry_interval.ns()) /
+				1e9 / piece_bytes));
 	}
 	static uint64_t max_memory_bytes(size_t max_count) { return max_count * kept_ask_bytes(); }
 	// names_per_asker: the names one asker is sent pieces of at the same time. For each of its next
@@ -95,13 +96,12 @@ private:
 	std::set<ValueName> asked_names(const std::vector<ValueName> &names) const;
 	void add_asked_slices(const ValueName &whole, std::set<ValueName> &asked) const;
 	// is_here: the value is in memory for the ask's priority. will_be_here: see LocalValues::will_hold.
-	Outcome outcome_of(const KeptAsk &ask, bool is_here, bool will_be_here, uint64_t now) const;
+	Outcome outcome_of(const KeptAsk &ask, bool is_here, bool will_be_here, Time now) const;
 	// Moves the ended asks for this name to `ended`. Returns the entry after it.
 	ByName::iterator take_ended_for(
-		ByName::iterator entry, const NodeRecord &node_record, uint64_t now, std::vector<EndedAsk> &ended);
-	uint64_t earliest_asked_at() const;  // no_time: no ask is kept
+		ByName::iterator entry, const NodeRecord &node_record, Time now, std::vector<EndedAsk> &ended);
 	// To verify: no ask in the table is finished.
-	void verify_none_ended(const NodeRecord &node_record, uint64_t now) const;
+	void verify_none_ended(const NodeRecord &node_record, Time now) const;
 
 	const Env &env_;
 	const Verifier &verify_;

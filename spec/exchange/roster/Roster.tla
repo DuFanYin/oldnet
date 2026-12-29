@@ -147,8 +147,9 @@ Init ==
 
 \* a node changes its own entry: a new saying under its start number, the next number
 UpdateOwnEntry(x, shard, stored) ==
-    /\ entry_history' = [entry_history EXCEPT ![x] = Append(@, MakeEntry(x, entry_history[x][roster[x][x]].incarnation,
-                                                               entry_history[x][roster[x][x]].number + 1, shard, stored))]
+    /\ entry_history' =
+            [entry_history EXCEPT ![x] = Append(@, MakeEntry(x, entry_history[x][roster[x][x]].incarnation,
+                                                  entry_history[x][roster[x][x]].number + 1, shard, stored))]
     /\ roster' = [roster EXCEPT ![x][x] = Len(entry_history[x]) + 1]
 
 \* x goes to another shard (why, is ../../decisions/vacant-shards/'s)
@@ -208,16 +209,16 @@ DatagramArrives(a, b, again) ==
                                         ELSE in_flight[b][a]]
     /\ declared_failed' = [declared_failed EXCEPT ![b][a] = FALSE]
     /\ duplicates' = IF again THEN duplicates + 1 ELSE duplicates
-    /\ UNCHANGED <<is_running, current_shard, stored_shards, cut_off, next_partner, kills, restarts, wipes, moves, pulls,
-                   cuts, losses>>
+    /\ UNCHANGED <<is_running, current_shard, stored_shards, cut_off, next_partner, kills, restarts, wipes, moves,
+                   pulls, cuts, losses>>
 
 \* a's datagram to b is lost, one of the MaxLosses
 DatagramLost(a, b) ==
     /\ in_flight[a][b] # NoDatagram /\ losses < MaxLosses
     /\ in_flight' = [in_flight EXCEPT ![a][b] = NoDatagram]
     /\ losses' = losses + 1
-    /\ UNCHANGED <<node_state, cut_off, entry_history, roster, next_partner, declared_failed, kills, restarts, wipes, moves,
-                   pulls, cuts, duplicates>>
+    /\ UNCHANGED <<node_state, cut_off, entry_history, roster, next_partner, declared_failed, kills, restarts, wipes,
+                   moves, pulls, cuts, duplicates>>
 
 \* a takes b as failed: b is down or out of reach (PeerRecords's: asked, and no answer for the timeout)
 DeclareFailed(a, b) ==
@@ -269,8 +270,8 @@ CutOff(x) ==
     /\ cut_off' = cut_off \cup {x}
     /\ in_flight' = [a \in Nodes |-> [b \in Nodes |-> IF a = x \/ b = x THEN NoDatagram ELSE in_flight[a][b]]]
     /\ cuts' = cuts + 1
-    /\ UNCHANGED <<node_state, entry_history, roster, next_partner, declared_failed, kills, restarts, wipes, moves, pulls,
-                   losses, duplicates>>
+    /\ UNCHANGED <<node_state, entry_history, roster, next_partner, declared_failed, kills, restarts, wipes, moves,
+                   pulls, losses, duplicates>>
 
 Heal(x) ==
     /\ x \in cut_off
@@ -306,9 +307,10 @@ TypeOK ==
     /\ \A y, x \in Nodes : roster[y][x] \in 1 .. Len(entry_history[x])
     /\ next_partner \in [Nodes -> Nodes] /\ \A x \in Nodes : next_partner[x] # x
     /\ declared_failed \in [Nodes -> [Nodes -> BOOLEAN]]
-    /\ \A a, b \in Nodes : in_flight[a][b] = NoDatagram \/ (in_flight[a][b].kind \in {"ask", "answer"}
-                                                             /\ \A x \in Nodes :
-                                                                   in_flight[a][b].entries[x] \in 0 .. Len(entry_history[x]))
+    /\ \A a, b \in Nodes : in_flight[a][b] = NoDatagram
+            \/ (in_flight[a][b].kind \in {"ask", "answer"}
+                /\ \A x \in Nodes :
+                      in_flight[a][b].entries[x] \in 0 .. Len(entry_history[x]))
     \* what is on its way can come: to a node that is running, within reach (so nothing holds the room for good)
     /\ \A a, b \in Nodes : in_flight[a][b] # NoDatagram => is_running[b] /\ CanReach(a, b)
     /\ InFlightCount <= MaxInFlight
@@ -324,13 +326,15 @@ SaysAllItStores == \A x \in Nodes : is_running[x] => stored_shards[x] \subseteq 
 
 \* an entry a node holds is never put back to one said before it, while the node runs (what it held is lost when
 \* it is killed)
-NoOlderEntryReplacesNewer == [][\A y, x \in Nodes : is_running[y] /\ is_running'[y] => roster'[y][x] >= roster[y][x]]_vars
+NoOlderEntryReplacesNewer ==
+    [][\A y, x \in Nodes : is_running[y] /\ is_running'[y] => roster'[y][x] >= roster[y][x]]_vars
 
 \* what an entry says: where its node is, and what its storage holds
 StateAt(x, g) == <<EntryAt(x, g).on_shard, EntryAt(x, g).stored>>
 \* while two nodes stay running, each comes to hold an entry of the other that says what the other's own says
 EntriesReachEveryone ==
-    \A x, y \in Nodes : <>[](is_running[x] /\ is_running[y]) => <>[](StateAt(x, roster[y][x]) = StateAt(x, roster[x][x]))
+    \A x, y \in Nodes :
+        <>[](is_running[x] /\ is_running[y]) => <>[](StateAt(x, roster[y][x]) = StateAt(x, roster[x][x]))
 \* while two nodes stay running, they come to hold the same entry of every node, of one that was killed too: what
 \* reached one of them reaches the other, with no third running node for it
 RostersAgree == \A x, y, z \in Nodes : <>[](is_running[y] /\ is_running[z]) => <>[](roster[y][x] = roster[z][x])

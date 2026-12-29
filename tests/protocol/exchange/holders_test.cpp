@@ -13,6 +13,7 @@
 #include "protocol/exchange/holders.h"
 #include "tests/check.h"
 #include "tests/protocol/exchange/peers_fixture.h"
+#include "tests/protocol/times.h"
 
 using namespace protocol;
 using namespace peers_fixture;
@@ -38,7 +39,7 @@ TEST(holders_count_the_responsive_nodes_that_store_the_weights_being_pulled)
 		AskerAt asker{ world, now };  // on shard 1, with empty storage
 		if (is_pulling)
 			asker.hosted_shard.start_pull();
-		return asker.holders.count_nodes_to_pull_from(now);
+		return asker.holders.count_nodes_to_pull_from(at(now));
 	};
 	CHECK(count_storing(100) == 0);
 	world.receive_record(3, 1, 2, 150, 200);
@@ -56,8 +57,8 @@ TEST(holders_a_roster_entry_passed_on_says_what_a_node_stores)
 	auto pass_on = [](World &world, uint64_t now) {
 		Datagram datagram;
 		datagram.sender = 0;
-		datagram.stamp = Stamp{ Incarnation{ 1, 5 }, now };
-		datagram.echo = Stamp{ world.membership.peer_records().incarnation, now - 50 };
+		datagram.stamp = Stamp{ Incarnation{ 1, 5 }, at(now) };
+		datagram.echo = Stamp{ world.membership.peer_records().incarnation(), at(now - 50) };
 		RosterEntry entry{ 2, Incarnation{ 1, 7 }, 1, 0, {}, {} };
 		entry.storage_diff.add_extra(1);
 		datagram.roster_entries = { entry };
@@ -81,7 +82,7 @@ TEST(holders_the_counterpart_is_a_node_that_has_not_failed)
 	World world(8);  // shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const ValueName name = stage_output_name(world.request, 0, 3);
 	const auto counterpart = [&](uint64_t now) {
-		world.membership.take_changed_nodes(now);  // failures are taken up in a node's reconcile
+		world.membership.take_changed_nodes(at(now));  // failures are taken up in a node's reconcile
 		return AskerAt{ world, now }.holders.counterpart(MissingValue{ name });
 	};
 	CHECK(counterpart(100) == 0);
@@ -89,8 +90,8 @@ TEST(holders_the_counterpart_is_a_node_that_has_not_failed)
 	CHECK(counterpart(300) == 0);  // not failed yet
 	for (uint64_t t = 200 + failure_timeout / 8; t <= failure_timeout + 200; t += failure_timeout / 8)
 		world.receive_record(2, 0, 3, t - 50, t);
-	CHECK(world.membership.liveness().is_failed(0, failure_timeout + 300) &&
-		!world.membership.liveness().is_failed(2, failure_timeout + 300) &&
+	CHECK(world.membership.liveness().is_failed(0, at(failure_timeout + 300)) &&
+		!world.membership.liveness().is_failed(2, at(failure_timeout + 300)) &&
 		counterpart(failure_timeout + 300) == 2);
 	world.receive_record(4, 0, 3, failure_timeout + 240, failure_timeout + 290);
 	world.receive_record(2, 1, 3, failure_timeout + 250, failure_timeout + 300);
@@ -143,7 +144,8 @@ TEST(holders_askers_of_a_logged_value_each_start_at_another_node)
 				MissingValue missing_value{ stage_output_name(world.request, 0, 3) };
 				missing_value.is_for_log = is_for_log;
 				const AskerAt at(world, 210, layout.home_shard(asker));
-				const int32_t node = at.holders.choose_holder(missing_value, FetchState(), 210);
+				const int32_t node =
+					at.holders.choose_holder(missing_value, FetchState(), Time::from_ns(210));
 				CHECK(node != no_node && node != asker &&
 					layout.stage(layout.home_shard(node)) == (is_for_log ? 1 : 0));
 				asked_counts[node]++;
@@ -174,7 +176,7 @@ TEST(holders_askers_whose_counterparts_are_behind_take_different_nodes)
 		}
 		const MissingValue missing_value{ stage_output_name(world.request, 0, 3) };
 		const AskerAt at(world, 210, layout.home_shard(asker));
-		const int32_t node = at.holders.choose_holder(missing_value, FetchState(), 210);
+		const int32_t node = at.holders.choose_holder(missing_value, FetchState(), Time::from_ns(210));
 		CHECK(node != no_node && layout.stage(layout.home_shard(node)) == 0 && node < layout.S,
 			std::format("asker {} takes node {}", asker, node));
 		asked_counts[node]++;
@@ -192,13 +194,16 @@ TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 	};
 	const int stages = 3, nodes = 40;
 	PeerLogProgress log_progress(stages, nodes);
-	std::vector<std::pair<int, int32_t>> positions((size_t)nodes, { -1, no_step });
+	std::vector<std::pair<int, int32_t>> positions(static_cast<size_t>(nodes), { -1, no_step });
 	for (int iteration = 0; iteration < 4000; iteration++) {
-		const int32_t node = (int32_t)draw_below(nodes);
-		positions[(size_t)node] = { (int)draw_below(stages + 1) - 1, (int32_t)draw_below(9) - 1 };
-		log_progress.set_progress(node, positions[(size_t)node].first, positions[(size_t)node].second);
-		const int stage = (int)draw_below(stages);
-		const int32_t step = (int32_t)draw_below(9), excluded = (int32_t)draw_below(nodes);
+		const int32_t node = static_cast<int32_t>(draw_below(nodes));
+		positions[static_cast<size_t>(node)] = { static_cast<int>(draw_below(stages + 1)) - 1,
+			static_cast<int32_t>(draw_below(9)) - 1 };
+		log_progress.set_progress(
+			node, positions[static_cast<size_t>(node)].first, positions[static_cast<size_t>(node)].second);
+		const int32_t stage = static_cast<int>(draw_below(stages));
+		const int32_t step = static_cast<int32_t>(draw_below(9)),
+			      excluded = static_cast<int32_t>(draw_below(nodes));
 		const uint32_t offset = draw_below(100);
 		const size_t limit = 1 + draw_below(6);
 		const auto is_suitable = [&](int32_t other) { return other % 3 != excluded % 3; };
@@ -206,7 +211,7 @@ TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 		std::vector<std::pair<int32_t, int32_t>> holders;  // the step of the log, the node
 		std::pair<std::pair<int32_t, int32_t>, int32_t> closest_behind{ { INT32_MIN, 0 }, -1 };
 		for (int32_t other = 0; other < nodes; other++) {
-			const auto &[other_stage, other_step] = positions[(size_t)other];
+			const auto &[other_stage, other_step] = positions[static_cast<size_t>(other)];
 			if (other_stage != stage)
 				continue;
 			max_step = std::max(max_step, other_step);
@@ -239,7 +244,7 @@ TEST(holders_askers_of_a_snapshot_take_the_nodes_on_its_shard_in_turn)
 	const int shards_per_stage = 16, nodes = 64, shard = 5;
 	const Layout layout = make_block_layout(2, shards_per_stage, nodes, 32);
 	for (const bool is_partial_sum : { false, true })
-		for (int32_t part = 0; part < 3; part++) {  // a range of the snapshot, or the partial sum of a step
+		for (int32_t part = 0; part < 3; part++) {    // a range of the snapshot, or the partial sum of a step
 			std::map<int32_t, int> asked_counts;  // how many asked each node
 			for (int32_t asker = 0; asker < nodes; asker++) {
 				if (layout.home_shard(asker) == shard)
@@ -254,7 +259,8 @@ TEST(holders_askers_of_a_snapshot_take_the_nodes_on_its_shard_in_turn)
 				missing_value.is_for_log = is_partial_sum;
 				missing_value.priority = Priority::extra_copy;
 				const AskerAt at(world, 210, layout.home_shard(asker));
-				asked_counts[at.holders.choose_holder(missing_value, FetchState(), 210)]++;
+				asked_counts[at.holders.choose_holder(
+					missing_value, FetchState(), Time::from_ns(210))]++;
 			}
 			CHECK(asked_counts == (std::map<int32_t, int>{ { shard, 31 }, { shard + layout.S, 31 } }),
 				std::format("partial sum {}, part {}: {} nodes asked, node {} by {}", is_partial_sum,
@@ -269,7 +275,7 @@ TEST(holders_count_storing_nodes_only_among_the_nearby_candidates)
 	const std::vector<int32_t> nearby =
 		AskerAt(world, 210).holders.candidates_from_own_offset(MissingValue{ object });
 	const std::set<int32_t> nearby_set(nearby.begin(), nearby.end());
-	CHECK(nearby_set.size() + 1 >= (size_t)Holders::max_candidates_looked_at && nearby_set.size() < 49,
+	CHECK(nearby_set.size() + 1 >= static_cast<size_t>(Holders::max_candidates_looked_at) && nearby_set.size() < 49,
 		std::to_string(nearby_set.size()));
 	int nearby_count = 0, other_count = 0;
 	for (int32_t node = 3; node < 100; node += 2)
@@ -281,7 +287,7 @@ TEST(holders_count_storing_nodes_only_among_the_nearby_candidates)
 	AskerAt asker(world, 210);
 	asker.hosted_shard.start_pull();
 	CHECK(asker.hosted_shard.pull_progress() && asker.hosted_shard.pull_progress()->object == object);
-	CHECK(nearby_count == 3 && other_count == 4 && asker.holders.count_nodes_to_pull_from(210) == 3);
+	CHECK(nearby_count == 3 && other_count == 4 && asker.holders.count_nodes_to_pull_from(at(210)) == 3);
 }
 
 TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
@@ -304,7 +310,7 @@ TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 	world.receive_record(3, 1, 4, 150, 200);
 	world.log_step = 9;
 	world.receive_record(2, 0, 6, 150, 200);
-	holders.update_nodes({}, 300);  // the first update: all nodes are read
+	holders.update_nodes({}, at(300));  // the first update: all nodes are read
 	CHECK(max_log_step(holders, 1) == 5 && max_log_step(holders, 0) == 9);
 	// Nodes 3 and 2 both say more, but only the node given is read again.
 	world.log_step = 7;
@@ -314,24 +320,24 @@ TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 	Holders selective(world.env, verify_off, world.membership.peer_records(), world.membership.placement(),
 		hosted_shard, slots);
 	selective.switch_request(&world.request);
-	selective.update_nodes({}, 300);
+	selective.update_nodes({}, at(300));
 	world.log_step = 13;
 	world.receive_record(2, 0, 6, 450, 480);
-	CHECK(selective.update_nodes({ 3 }, 500) == std::vector<int32_t>{ 3 } && max_log_step(selective, 1) == 7 &&
+	CHECK(selective.update_nodes({ 3 }, at(500)) == std::vector<int32_t>{ 3 } && max_log_step(selective, 1) == 7 &&
 		max_log_step(selective, 0) == 11);
-	holders.update_nodes({ 2, 3 }, 500);
+	holders.update_nodes({ 2, 3 }, at(500));
 	CHECK(max_log_step(holders, 1) == 7 && max_log_step(holders, 0) == 13);
 	// On no shard there is no own stage. When the request changes, nothing is kept.
 	CHECK(max_log_step(holders, no_shard) == no_step);
 	Datagram datagram;
 	datagram.sender = 3;
-	datagram.stamp = Stamp{ incarnation_of(3), 600 };
-	datagram.echo = Stamp{ world.membership.peer_records().incarnation, 590 };
+	datagram.stamp = Stamp{ incarnation_of(3), at(600) };
+	datagram.echo = Stamp{ world.membership.peer_records().incarnation(), at(590) };
 	datagram.node_record.shard = 1;
 	datagram.lane.request = world.request;
 	datagram.lane.record.has_request = true;
 	world.receive_datagram(datagram, 600);
-	holders.update_nodes({ 3 }, 600);
+	holders.update_nodes({ 3 }, at(600));
 	CHECK(holders.request_holder() == 3);
 	holders.switch_request(nullptr);
 	CHECK(max_log_step(holders, 1) == no_step && holders.request_holder() == -1);

@@ -1,6 +1,10 @@
 #include "simulator/node/device.h"
 
 #include <algorithm>
+#include <utility>
+
+#include "common/numbers.h"
+#include "common/time.h"
 
 using namespace device;
 using namespace protocol;
@@ -35,23 +39,23 @@ uint64_t average_work(const InputInstructions &instructions, WorkMeter::Input ki
 
 }  // namespace
 
-SimulatedDevice::SimulatedDevice(SimulationEnvironment &env, int id)
-	: env(env),
-	  id(id),
+SimulatedDevice::SimulatedDevice(SimulationEnvironment &environment, int device_id)
+	: env(environment),
+	  id(device_id),
 	  spec(env.devices.at(id)),
-	  callback_random(mix64(env.seed, answer_stream + (uint64_t)id)),
+	  callback_random(mix64(env.seed, answer_stream + common::narrow<uint64_t>(id))),
 	  meter(env),
 	  storage_(device::max_storage_turn_ns(spec.storage))
 {
 }
 
-void SimulatedDevice::call_after(uint64_t delay, std::function<void()> callback)
+void SimulatedDevice::call_after(Duration delay, std::function<void()> callback)
 {
 	env.queue.push(env.queue.now + delay, EventKind::device_callback, id, power_epoch,
 		env.queue.put_callback(std::move(callback)));
 }
 
-void SimulatedDevice::on_callback(uint64_t at_power_epoch, uint32_t slot)
+void SimulatedDevice::on_callback(uint64_t at_power_epoch, int32_t slot)
 {
 	std::function<void()> callback = env.queue.take_callback(slot);
 	if (power_epoch != at_power_epoch || power == Power::off)
@@ -66,24 +70,24 @@ void SimulatedDevice::on_callback(uint64_t at_power_epoch, uint32_t slot)
 
 uint64_t SimulatedDevice::add_storage_job(StorageTier tier, std::function<uint64_t()> start, std::function<void()> done)
 {
-	const uint64_t id = storage_.push((int)tier, takes_turns(tier), env.queue.now);
+	const uint64_t job = storage_.push(std::to_underlying(tier), takes_turns(tier), env.queue.now.ns());
 	if (!spec.storage.has_duration()) {
-		storage_.cancel(id);
-		call_after(0, [start = std::move(start), done = std::move(done)] {
+		storage_.cancel(job);
+		call_after(Duration{}, [start = std::move(start), done = std::move(done)] {
 			start();
 			done();
 		});
-		return id;
+		return job;
 	}
-	storage_calls_[id] = StorageCalls{ .start = std::move(start), .done = std::move(done) };
+	storage_calls_[job] = StorageCalls{ .start = std::move(start), .done = std::move(done) };
 	start_storage_turn();
-	return id;
+	return job;
 }
 
-void SimulatedDevice::cancel_storage_job(uint64_t id)
+void SimulatedDevice::cancel_storage_job(uint64_t job)
 {
-	storage_.cancel(id);
-	storage_calls_.erase(id);
+	storage_.cancel(job);
+	storage_calls_.erase(job);
 }
 
 void SimulatedDevice::drop_storage_jobs()
@@ -91,7 +95,7 @@ void SimulatedDevice::drop_storage_jobs()
 	storage_.clear();
 	storage_calls_.clear();
 	is_storage_running_ = false;
-	storage_wakeup_at_ = 0;
+	storage_wakeup_at_.reset();
 }
 
 void SimulatedDevice::start_storage_turn()
@@ -99,11 +103,11 @@ void SimulatedDevice::start_storage_turn()
 	if (is_storage_running_)
 		return;
 	const std::optional<device::StorageQueue::NextTurn> next =
-		storage_.find_next_turn(env.queue.now, storage_free_at_);
+		storage_.find_next_turn(env.queue.now.ns(), storage_free_at_.ns());
 	if (!next)
 		return;
-	if (next->starts_at > env.queue.now) {
-		wake_storage_at(next->starts_at);
+	if (const Time starts_at = Time::from_ns(next->starts_at); starts_at > env.queue.now) {
+		wake_storage_at(starts_at);
 		return;
 	}
 	StorageCalls &calls = storage_calls_[next->id];
@@ -112,7 +116,7 @@ void SimulatedDevice::start_storage_turn()
 	const uint64_t waited_before = storage_.counts().waited_ns;
 	const device::StorageQueue::Turn turn = storage_.take_turn(next->id, next->starts_at);
 	storage_wait_ns += storage_.counts().waited_ns - waited_before;
-	storage_free_at_ = turn.ends_at;
+	storage_free_at_ = Time::from_ns(turn.ends_at);
 	std::function<void()> done;  // empty: more turns follow
 	if (turn.is_last) {
 		done = std::move(calls.done);
@@ -126,19 +130,18 @@ void SimulatedDevice::start_storage_turn()
 		start_storage_turn();
 	};
 	// The storage goes on while the process is stopped. A turn that ended meanwhile is done at once.
-	const uint64_t left = turn.ends_at > env.queue.now ? turn.ends_at - env.queue.now : 0;
-	call_after(left, std::move(turn_ended));
+	call_after(std::max(storage_free_at_, env.queue.now) - env.queue.now, std::move(turn_ended));
 }
 
 // Unless it is already going to look for the next turn sooner.
-void SimulatedDevice::wake_storage_at(uint64_t at)
+void SimulatedDevice::wake_storage_at(Time at)
 {
 	if (storage_wakeup_at_ && storage_wakeup_at_ <= at)
 		return;
 	storage_wakeup_at_ = at;
 	call_after(at - env.queue.now, [this, at] {
 		if (storage_wakeup_at_ == at)
-			storage_wakeup_at_ = 0;
+			storage_wakeup_at_.reset();
 		start_storage_turn();
 	});
 }
@@ -148,8 +151,9 @@ void SimulatedDevice::wake_storage_at(uint64_t at)
 void SimulatedDevice::give_compute_answer_later(std::function<void(Node &)> callback)
 {
 	const double max_delay_ms = env.config.model.max_callback_delay_ms;
-	const uint64_t delay = max_delay_ms > 0 ? (uint64_t)(max_delay_ms * 1e6 * callback_random.uniform()) : 0;
-	call_after(delay, [this, callback = std::move(callback)]() mutable {
+	const uint64_t delay_ns =
+		max_delay_ms > 0 ? static_cast<uint64_t>(max_delay_ms * 1e6 * callback_random.uniform()) : 0;
+	call_after(Duration::from_ns(delay_ns), [this, callback = std::move(callback)]() mutable {
 		give_answer([this, callback = std::move(callback)] { callback(*node); });
 	});
 }
@@ -170,7 +174,7 @@ void SimulatedDevice::schedule_core_turn()
 	if (is_core_turn_due_ || waiting_for_core_.empty() || power != Power::running)
 		return;
 	is_core_turn_due_ = true;
-	env.queue.push(std::max(env.queue.now, core.free_at()), EventKind::core_turn, id, power_epoch);
+	env.queue.push(std::max(env.queue.now, core_free_at()), EventKind::core_turn, id, power_epoch);
 }
 
 void SimulatedDevice::on_core_turn(uint64_t at_power_epoch)
@@ -178,14 +182,14 @@ void SimulatedDevice::on_core_turn(uint64_t at_power_epoch)
 	if (power_epoch != at_power_epoch)
 		return;
 	is_core_turn_due_ = false;
-	while (!waiting_for_core_.empty() && power == Power::running && core.free_at() <= env.queue.now) {
+	while (!waiting_for_core_.empty() && power == Power::running && core_free_at() <= env.queue.now) {
 		ProtocolInput input = std::move(waiting_for_core_.front());
 		waiting_for_core_.pop_front();
-		const uint64_t waited = env.queue.now - input.arrived_at;
+		const uint64_t waited_ns = (env.queue.now - input.arrived_at).ns();
 		core_wait_count++;
-		core_wait_ns += waited;
-		max_core_wait_ns = std::max(max_core_wait_ns, waited);
-		of_process.max_core_wait_ns = std::max(of_process.max_core_wait_ns, waited);
+		core_wait_ns += waited_ns;
+		max_core_wait_ns = std::max(max_core_wait_ns, waited_ns);
+		of_process.max_core_wait_ns = std::max(of_process.max_core_wait_ns, waited_ns);
 		handle_input(std::move(input));
 	}
 	schedule_core_turn();
@@ -210,15 +214,14 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 	case WorkMeter::Input::bulk_piece: {
 		charge_core(spec.core.datagram_in_ns);
 		charge_instructions(work);
-		env.record.mix_into_hash(
-			(uint64_t)id << 32 ^ (uint64_t)(uint32_t)input.from << 8 ^ input.datagram.size());
+		env.record.mix_datagram_into_hash(id, input.from, input.datagram.size());
 		WorkMeter::ProtocolSection section(meter, input.kind);
 		node->input(local_time(), DatagramInput{ .sender = input.from, .bytes = std::move(input.datagram) });
 		break;
 	}
 	case WorkMeter::Input::tick: {
 		charge_instructions(work);
-		env.record.mix_into_hash(0x7c ^ (uint64_t)id);
+		env.record.mix_into_hash(0x7c ^ common::narrow<uint64_t>(id));
 		{
 			WorkMeter::ProtocolSection section(meter, input.kind);
 			node->input(local_time(), WakeupInput::tick);
@@ -236,7 +239,7 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 		break;
 	}
 	case WorkMeter::Input::link: {
-		link_wakeup_at_ = 0;
+		link_wakeup_at_.reset();
 		WorkMeter::ProtocolSection section(meter, input.kind);
 		node->input(local_time(), WakeupInput::link);
 		break;
@@ -249,10 +252,11 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 
 void SimulatedDevice::schedule_link_wakeup()
 {
-	const uint64_t free_at = node ? node->next_link_wakeup_at() : 0;  // of its clock (0: it asks for no call)
+	// of its clock (nullopt: it asks for no call)
+	const std::optional<Time> free_at = node ? node->next_link_wakeup_at() : std::nullopt;
 	if (!free_at)
 		return;
-	const uint64_t at = std::max(world_time(free_at), env.queue.now);
+	const Time at = std::max(world_time(*free_at), env.queue.now);
 	const bool is_asked = link_wakeup_at_ && link_wakeup_power_epoch_ == power_epoch;
 	if (is_asked && link_wakeup_at_ <= at)
 		return;
@@ -265,7 +269,7 @@ void SimulatedDevice::schedule_link_wakeup()
 	});
 }
 
-uint64_t SimulatedDevice::charge_send(ModelOnLayout::DatagramContent content)
+Time SimulatedDevice::charge_send(ModelOnLayout::DatagramContent content)
 {
 	if (content != ModelOnLayout::DatagramContent::message) {
 		charge_instructions(env.config.model.input_instructions.sent_piece);

@@ -79,7 +79,7 @@ SharedBytes LocalValues::find_run_bytes(const ValueName &name) const
 	if (SharedBytes bytes = lane_.run()->values().share_bytes(name))
 		return bytes;
 	if (std::optional<std::vector<char>> slice = lane_.run()->find_slice(name))
-		return std::make_shared<const std::vector<char>>(std::move(*slice));
+		return share(std::move(*slice));
 	return nullptr;
 }
 
@@ -146,8 +146,7 @@ LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place,
 
 // ---- bringing a value into memory for others
 
-void LocalValues::record_ask(
-	LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now)
+void LocalValues::record_ask(LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, Time now)
 {
 	switch (local_place) {
 	case LocalPlace::stored_objects:
@@ -166,7 +165,7 @@ void LocalValues::record_ask(
 }
 
 void LocalValues::record_provided(
-	LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, uint64_t now)
+	LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, Time now)
 {
 	switch (local_place) {
 	case LocalPlace::stored_objects:
@@ -186,15 +185,15 @@ void LocalValues::record_provided(
 
 // Table rows whose last token has come count as asked for at this moment: a node that left its ask here does not repeat
 // it for that. Only a step waits for table rows, hence the priority.
-void LocalValues::start_reads(uint64_t now)
+void LocalValues::start_reads(Time now)
 {
 	if (on_demand_values_)
 		for (const ValueName &rows : on_demand_values_->take_readable_rows())
 			log_reads_.queue_read(rows, Priority::step, now);
 	log_reads_.start_reads(now, env_.timing, env_.config.link, [&](const ValueName &name) {
 		return (on_demand_values_ && on_demand_values_->start_rows_read(name, storage_)) ||
-			logs_.start_read(name, /*is_for_step=*/false, storage_) ||
-			request_headers_.start_read(name, /*is_for_step=*/false);
+			logs_.start_read(name, StorageTier::others, storage_) ||
+			request_headers_.start_read(name, StorageTier::others);
 	});
 	range_reads_.start_reads(
 		now, env_.timing, env_.config.link, [&](const ValueName &range) { return start_range_read(range); });
@@ -203,33 +202,33 @@ void LocalValues::start_reads(uint64_t now)
 bool LocalValues::start_range_read(const ValueName &range)
 {
 	const uint64_t range_bytes = env_.config.range_bytes;
-	const uint64_t offset = (uint64_t)range.range() * range_bytes;
+	const uint64_t offset = env_.config.range_offset(range.range());
 	const uint64_t object_bytes = stored_objects_.bytes_of(range);
 	if (offset >= object_bytes)
 		return false;
-	storage_.read_range(range, offset, (size_t)std::min(range_bytes, object_bytes - offset));
+	storage_.read_range(range, offset, static_cast<size_t>(std::min(range_bytes, object_bytes - offset)));
 	return true;
 }
 
-void LocalValues::finish_range_read(const ValueName &range, bool ok, std::vector<char> &&data, uint64_t now)
+void LocalValues::finish_range_read(const ValueName &range, bool ok, std::vector<char> &&data, Time now)
 {
 	if (ok)
-		range_reads_.finish_read(range, std::make_shared<const std::vector<char>>(std::move(data)), now);
+		range_reads_.finish_read(range, share(std::move(data)), now);
 	else
 		range_reads_.fail_read(range);
 }
 
-void LocalValues::finish_log_read(const ValueName &name, bool ok, std::vector<char> &&data, uint64_t now)
+void LocalValues::finish_log_read(const ValueName &name, bool ok, std::vector<char> &&data, Time now)
 {
 	if (ok)
-		log_reads_.finish_read(name, std::make_shared<const std::vector<char>>(std::move(data)), now);
+		log_reads_.finish_read(name, share(std::move(data)), now);
 	else
 		log_reads_.fail_read(name);
 }
 
-void LocalValues::finish_rows_read(const ValueName &rows, std::vector<char> &&data, uint64_t now)
+void LocalValues::finish_rows_read(const ValueName &rows, std::vector<char> &&data, Time now)
 {
-	log_reads_.finish_read(rows, std::make_shared<const std::vector<char>>(std::move(data)), now);
+	log_reads_.finish_read(rows, share(std::move(data)), now);
 }
 
 // ---- memory budget

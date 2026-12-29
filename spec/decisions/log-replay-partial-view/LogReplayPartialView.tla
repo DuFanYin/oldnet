@@ -140,7 +140,9 @@ SeemsFilled(n, q) == \E m \in RunningNodes : CanReach(n, m) /\ (IF m = n THEN cu
 \* Who provides what. n provides m a value of its log only if n is running, within reach, among m's candidates for the
 \* stage, says it holds the value, does hold it, and m has not provided n up for it
 SaysItHolds(n, g, t) == t <= ReportedThrough(n, g)
-CanProvide(m, n, g, t) == /\ n \in RunningNodes /\ CanReach(m, n) /\ n \in Candidates(m, g) /\ <<n, g, t>> \notin given_up[m]
+CanProvide(m, n, g, t) ==
+    /\ n \in RunningNodes /\ CanReach(m, n)
+    /\ n \in Candidates(m, g) /\ <<n, g, t>> \notin given_up[m]
                           /\ SaysItHolds(n, g, t) /\ t \in log[n][g]
 CanGet(m, g, t) == t \in log[m][g] \/ \E n \in Nodes : CanProvide(m, n, g, t)
 PartialSumAvailable(m, k, t) == \E n \in RunningNodes : CanReach(m, n) /\ <<k, t>> \in handoff_partial_sums[n]
@@ -155,7 +157,8 @@ InputAvailable(m, g, t) ==
     \/ g = 0 /\ t >= PromptSteps /\ CanGet(m, G - 1, t - 1)
     \/ g > 0 /\ CanGet(m, g - 1, t) /\ (P = 1 \/ \A k \in ShardsOfStage(g - 1) : PartialSumAvailable(m, k, t))
 AllPartialSumsAvailable(n) == \A k \in ShardsOfStage(StageOf(n)) :
-                   \E m \in RunningNodes : /\ current_shard[m] = k /\ awaiting_sum[m] /\ kv_cache_step[m] = kv_cache_step[n]
+                   \E m \in RunningNodes : /\ current_shard[m] = k /\ awaiting_sum[m]
+                                       /\ kv_cache_step[m] = kv_cache_step[n]
                                       /\ CanReach(n, m)
                                       /\ (m = n \/ m \in Candidates(n, StageOf(n)))
 
@@ -322,7 +325,8 @@ AskBringsNothing(m, n, g, t) ==
                    unreadable_steps, request_switches>>
 \* no fault: n switches to a request before this one in its queue, dropping its KV cache of this one, and is back at
 \* this one (when it goes on with it is when it next acts)
-SwitchRequest(n) == /\ request_switches < MaxRequestSwitches /\ request_switches' = request_switches + 1 /\ n \in RunningNodes
+SwitchRequest(n) == /\ request_switches < MaxRequestSwitches /\ request_switches' = request_switches + 1
+                 /\ n \in RunningNodes
                 /\ (kv_cache_step[n] >= 0 \/ awaiting_sum[n])
                 /\ kv_cache_step' = [kv_cache_step EXCEPT ![n] = -1]
                 /\ awaiting_sum' = [awaiting_sum EXCEPT ![n] = FALSE]

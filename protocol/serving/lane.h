@@ -36,11 +36,13 @@ struct CurrentStep {
 	// looked: partial sums, slices of the sum, and at the head's all-reduce the partial sums that this shard
 	// gathers. The next look goes on from there, because none of them is dropped while the step needs it
 	// (Graph::belongs_in_memory).
-	uint32_t arrived_partial_sum_count = 0, arrived_slice_count = 0, arrived_gathered_count = 0;
+	size_t arrived_partial_sum_count = 0, arrived_gathered_count = 0;
+	int arrived_slice_count = 0;
 	void wait_at(uint8_t allreduce)
 	{
 		waiting_allreduce = allreduce;
-		arrived_partial_sum_count = arrived_slice_count = arrived_gathered_count = 0;
+		arrived_partial_sum_count = arrived_gathered_count = 0;
+		arrived_slice_count = 0;
 	}
 	// The all-reduce whose slices the compute side is summing (nullopt: none).
 	std::optional<uint8_t> slicing_allreduce;
@@ -50,24 +52,20 @@ struct CurrentStep {
 // The run's KV cache, for the current shard. When it is dropped, a new KvCacheState with a new version takes its place.
 // The compute side's answers carry the version, so an answer for a dropped one is recognized.
 struct KvCacheState {
-	explicit KvCacheState(uint32_t version = 0)
-		: version(version)
-	{
-	}
-	uint32_t version;
+	uint32_t version = 0;
 	// The last step it includes (no_step: there is no KV cache; before_first_step: it is empty).
 	int32_t last_step = no_step;
-	std::optional<CurrentStep> step;
+	std::optional<CurrentStep> step = {};
 	// Since when the compute side has had nothing to do for this KV cache: no step has started, or the step waits
 	// at an all-reduce. nullopt: record_idle_since has not seen it idle since the KV cache was made or last
 	// computed. Whether it is computing now is said by CurrentStep::is_computing.
-	std::optional<uint64_t> idle_since;
+	std::optional<Time> idle_since = {};
 	// The last_step for which start_log_reads has read what the next steps take.
 	CacheKey<int32_t> log_read_key{ no_step };
 	// The next step has all its inputs and waits for the storage (max_unwritten_steps).
 	bool is_blocked_by_storage = false;
-	std::optional<int32_t> installing_step;  // of the snapshot being installed: no step starts meanwhile
-	int32_t installed_step = no_step;        // of the last snapshot installed (no_step: none)
+	std::optional<int32_t> installing_step = {};  // of the snapshot being installed: no step starts meanwhile
+	int32_t installed_step = no_step;             // of the last snapshot installed (no_step: none)
 };
 
 // ---- a request's run
@@ -98,7 +96,7 @@ public:
 	const Env &env() const { return env_; }
 	bool is_on_shard() const { return hosted_shard_.current_shard() != no_shard; }
 	// Requires is_on_shard().
-	int stage() const { return env_.layout.stage(hosted_shard_.current_shard()); }
+	int32_t stage() const { return env_.layout.stage(hosted_shard_.current_shard()); }
 	// The request itself and its tokens (nullptr: the request itself is not in memory yet).
 	const RequestHeaders::LoadedRequest *loaded_request() const
 	{
@@ -116,15 +114,15 @@ public:
 	std::optional<ValueName> find_missing_rows() const;
 	// Keeps KvCacheState::idle_since up to date. Called at each reconcile, which follows every answer of the
 	// compute side, so that no stop is missed.
-	void record_idle_since(uint64_t now);
+	void record_idle_since(Time now);
 	// What a step of the request takes and gives on the current shard. Requires the request itself and a current
 	// shard. The result is valid until the next call.
 	const StepInputsOutputs &step_inputs_outputs(int32_t step) const;
-	RowTokens find_row_tokens(int tables_stage, int32_t step) const;  // requires loaded_request()
+	RowTokens find_row_tokens(int32_t tables_stage, int32_t step) const;  // requires loaded_request()
 	// The compute side's answers. The caller first checks that an answer still belongs to this run and its KV
 	// cache; for on_partial_sum and on_step_done, also to the current step.
-	void on_partial_sum(int32_t step, uint32_t allreduce, std::vector<char> &&partial_sum);
-	void on_sum(int32_t step, uint32_t allreduce, std::vector<char> &&sum);
+	void on_partial_sum(int32_t step, uint8_t allreduce, std::vector<char> &&partial_sum);
+	void on_sum(int32_t step, uint8_t allreduce, std::vector<char> &&sum);
 	void on_stage_output(int32_t step, std::vector<char> &&hidden_state);
 	void on_step_done(int32_t step, StepResult &&result);
 	// The compute side installed the snapshot of `step`, or could not (ok is false): the KV cache is then as it
@@ -273,7 +271,7 @@ private:
 	// Where first_incomplete_step begins at this stage: the logs hold, written, all it looks for in the steps
 	// before first_step. This stays true while it looks for the same, because nothing is ever taken out of a log.
 	struct BackfillStart {
-		int stage = no_stage;
+		int32_t stage = no_stage;
 		int32_t first_step = 0;
 		int32_t install_target = no_step;  // what it was when this was noted
 	} backfill_start_;
@@ -347,10 +345,10 @@ private:
 struct RunValuesBudget {
 	uint64_t whole_per_layer = 0, whole_ple = 0, whole_rest = 0, current_step_per_layer = 0, current_step_ple = 0,
 		 current_step_rest = 0;
-	uint64_t bytes_on_stage(uint64_t layers, bool ple) const
+	uint64_t bytes_on_stage(uint64_t layers, bool has_ple) const
 	{
-		return layers * (whole_per_layer + current_step_per_layer) + (ple ? whole_ple + current_step_ple : 0) +
-			whole_rest + current_step_rest;
+		return layers * (whole_per_layer + current_step_per_layer) +
+			(has_ple ? whole_ple + current_step_ple : 0) + whole_rest + current_step_rest;
 	}
 };
 // The budget of one step's values, as its log holds them: the whole_ fields alone. tokens: the most tokens of a step (a

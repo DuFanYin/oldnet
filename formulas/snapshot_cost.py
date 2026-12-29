@@ -22,25 +22,25 @@ COPY_GB_S = 0.5  # the simulator's (snapshot_copy_gb_s): a KV cache copied out o
 STAGE_OF = {"stage0": 0, "attention": 1, "other": 2}  # a stage of each kind (snapshot.of_stage)
 
 
-def partial_bytes():
+def partial_bytes() -> float:
     """a shard's partial sum of the handoff, a token"""
     return facts.profile()["partial_bytes"]
 
 
-def hops():
+def hops() -> int:
     """the values a token waits for in turn: each stage's all-reduces and its handoff"""
     return sum(len(facts.profile()["allreduce"][g]) + 1 for g in range(facts.layout()[0]))
 
 
-def copy_s(b):
+def copy_s(b: int) -> float:
     return 2 * b / (COPY_GB_S * 1e9)
 
 
-def install_s(b):
+def install_s(b: int) -> float:
     return link.read_s(b) + copy_s(b)
 
 
-def upkeep(c, E, n, kind="attention"):
+def upkeep(c: int, E: float, n: int, kind: str = "attention") -> tuple[float, ...]:
     """(bytes on the wire a node gives, and takes, an epoch; its share of the uplink, of the core, of the storage; what
     a token is slower), the snapshots those of n positions"""
     b = snapshot.bytes_at(STAGE_OF[kind], n)
@@ -56,30 +56,30 @@ def upkeep(c, E, n, kind="attention"):
     return wire, uplink, core, storage, core + uplink * hops() * blocked / token
 
 
-def least_epoch(c, share, n):
+def least_epoch(c: int, share: float, n: int) -> float:
     """the least E with which the upkeep of the largest snapshots takes no more than `share` of an uplink"""
     token, up = token_time.MEASURED_DEFAULT_S, link.uplink_bps() / 8
     rest = share * up * token - (c - 1) * link.sent_bytes(partial_bytes())
     return (c - 1) * link.sent_bytes(snapshot.max_bytes(n)) / rest if rest > 0 else float("inf")
 
 
-def kept_bytes(c, n):
+def kept_bytes(c: int, n: int) -> float:
     """a storage's snapshots and partial sums of a request of n steps, at the most"""
     return c * 2 * snapshot.max_bytes(n) + (c - 1) * n * partial_bytes()
 
 
-def last_snapshot(n, E, behind=0):
+def last_snapshot(n: int, E: int, behind: int = 0) -> int | None:
     """the step of the snapshot gone on from, n steps made (0 to n - 1); None: none yet"""
     b = n // E * E - 1 - behind * E
     return b if b >= 0 else None
 
 
-def replayed(n, E, behind=0):
+def replayed(n: int, E: int, behind: int = 0) -> int:
     b = last_snapshot(n, E, behind) if E else None
     return n if b is None else n - 1 - b
 
 
-def stop_s(n, E=0, behind=0, stage=None, positions=None):
+def stop_s(n: int, E: int = 0, behind: int = 0, stage: int | None = None, positions: int | None = None) -> float:
     """a shard with no node left after n steps: seconds until the node sent there, which stores its weights and has its
     stage's log, has replayed as far. E 0: no snapshots. stage: the shard's (None: the mean of the stages)"""
     step = replay.mean_step_s() if stage is None else replay.step_s(stage)
@@ -91,19 +91,19 @@ def stop_s(n, E=0, behind=0, stage=None, positions=None):
     return shard_lost.ready_s() + install_s(size) + (n - 1 - b) * step
 
 
-def slower_over(c, E, n):
+def slower_over(c: int, E: int, n: int) -> float:
     """what a request of n tokens takes longer, of its time: each epoch the upkeep of its own snapshots,
     the mean of a stage with an attention layer and one without"""
     kinds = "attention", "other"
     return sum(upkeep(c, E, b, kind)[-1] for b in range(E, n + 1, E) for kind in kinds) / len(kinds) * E / n
 
 
-def mean_stop_s(n, E=0):
+def mean_stop_s(n: int, E: int = 0) -> float:
     """stop_s on average, the shard lost at any step of a request of n tokens"""
     return sum(stop_s(made, E) for made in range(1, n + 1)) / n
 
 
-def main():
+def main() -> None:
     G, P, _ = facts.layout()
     n = int(facts.plan().settings["n_ctx"])
     facts.print_heading(f"{G} x {P}; a snapshot of {n} positions {snapshot.max_bytes(n) / 1e6:.2f} MB at the most")

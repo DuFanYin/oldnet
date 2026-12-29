@@ -1,25 +1,35 @@
 #include "device/kinds.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cstdint>
 #include <format>
 #include <map>
 #include <stdexcept>
-#include <system_error>
+
+#include "common/numbers.h"
+#include "common/parse_number.h"
 
 namespace device {
 
 namespace {
 
 constexpr DeviceOption device_options[] = {
-	{ "mem-mb", false,
-		[](DeviceSpec &spec, double value) { spec.memory_bytes = static_cast<uint64_t>(value * 1048576); } },
-	{ "mem-gbs", false, [](DeviceSpec &spec, double value) { spec.memory_gbs = value; } },
-	{ "storage-mbs", true, [](DeviceSpec &spec, double value) { spec.storage.rate_mbs = value; } },
-	{ "storage-ms", true, [](DeviceSpec &spec, double value) { spec.storage.latency_ms = value; } },
-	{ "storage-gb", true, [](DeviceSpec &spec, double value) { spec.storage.size_gb = value; } },
-	{ "slow", false, nullptr },
+	{ .name = "mem-mb",
+		.may_be_zero = false,
+		.set = [](DeviceSpec &spec, double value) { spec.memory_bytes = common::mib_to_bytes(value); } },
+	{ .name = "mem-gbs",
+		.may_be_zero = false,
+		.set = [](DeviceSpec &spec, double value) { spec.memory_gbs = value; } },
+	{ .name = "storage-mbs",
+		.may_be_zero = true,
+		.set = [](DeviceSpec &spec, double value) { spec.storage.rate_mbs = value; } },
+	{ .name = "storage-ms",
+		.may_be_zero = true,
+		.set = [](DeviceSpec &spec, double value) { spec.storage.latency_ms = value; } },
+	{ .name = "storage-gb",
+		.may_be_zero = true,
+		.set = [](DeviceSpec &spec, double value) { spec.storage.size_gb = value; } },
+	{ .name = "slow", .may_be_zero = false, .set = nullptr },
 };
 
 // An empty list has one item, which is empty.
@@ -47,10 +57,10 @@ bool is_kind_name(std::string_view name)
 // Reads one --kind of a run of N nodes.
 class KindOptionReader {
 public:
-	KindOptionReader(const std::string &given, int N, bool may_be_slow)
+	KindOptionReader(const std::string &given, int N, SlowOption slow)
 		: given_(given),
 		  N_(N),
-		  may_be_slow_(may_be_slow)
+		  slow_(slow)
 	{
 	}
 	KindOption read() const
@@ -74,12 +84,10 @@ private:
 
 	template <class Number> Number read_number(std::string_view text) const
 	{
-		Number number{};
-		const char *const end = text.data() + text.size();
-		const auto [read_to, error] = std::from_chars(text.data(), end, number);
-		if (error != std::errc() || read_to != end)
+		const std::optional<Number> number = common::parse_number<Number>(text);
+		if (!number)
 			refuse_form();
-		return number;
+		return *number;
 	}
 
 	std::vector<int> read_nodes(std::string_view text) const
@@ -121,7 +129,7 @@ private:
 		}
 		return options;
 	}
-	bool is_allowed(const DeviceOption &option) const { return option.set || may_be_slow_; }
+	bool is_allowed(const DeviceOption &option) const { return option.set || slow_ == SlowOption::allowed; }
 	std::string option_names() const
 	{
 		std::string names;
@@ -133,7 +141,7 @@ private:
 
 	const std::string &given_;
 	const int N_;
-	const bool may_be_slow_;
+	const SlowOption slow_;
 };
 
 }  // namespace
@@ -151,12 +159,12 @@ std::expected<void, std::string> check_value(const DeviceOption &option, double 
 	return std::unexpected(std::format("{}: {}", option.name, option.may_be_zero ? "0 or more" : "more than 0"));
 }
 
-std::vector<KindOption> parse_kinds(const std::vector<std::string> &given, int N, bool may_be_slow)
+std::vector<KindOption> parse_kinds(const std::vector<std::string> &given, int N, SlowOption slow)
 {
 	std::vector<KindOption> kinds;
 	std::map<int, std::string> name_by_node;
 	for (const std::string &text : given) {
-		const KindOptionReader reader(text, N, may_be_slow);
+		const KindOptionReader reader(text, N, slow);
 		KindOption kind = reader.read();
 		if (!is_kind_name(kind.name) || std::ranges::contains(kinds, kind.name, &KindOption::name))
 			reader.refuse("a name of its own, one word (nominal is the device's every other node is)");

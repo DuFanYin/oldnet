@@ -58,7 +58,8 @@ VARIABLES
     needless_switch       \* a ghost: a fetcher once switched from a node that kept its ask
 
 vars ==
-    <<kept_asks, asked_node, compared_ahead, sent_since_compared, provided_since_compared, received_pieces, needless_switch>>
+    <<kept_asks, asked_node, compared_ahead, sent_since_compared, provided_since_compared, received_pieces,
+      needless_switch>>
 
 None == -1
 Nodes == 0 .. N - 1
@@ -114,7 +115,8 @@ Ask(a) ==
                /\ IF compared_ahead[a] = None \/ provided_since_compared[a]
                      \/ (sent_since_compared[a] /\ ahead < compared_ahead[a]) THEN StaysWithNode(a, ahead)
                   ELSE IF sent_since_compared[a] THEN SwitchesToNextNode(a, is_kept)
-                  ELSE UNCHANGED <<asked_node, compared_ahead, sent_since_compared, provided_since_compared, needless_switch>>
+                  ELSE UNCHANGED <<asked_node, compared_ahead, sent_since_compared, provided_since_compared,
+                                   needless_switch>>
     /\ UNCHANGED received_pieces
 
 \* x provides for the first of the asks it keeps

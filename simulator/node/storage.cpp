@@ -6,6 +6,9 @@
 #include <optional>
 #include <utility>
 
+#include "common/numbers.h"
+#include "common/time.h"
+
 using namespace protocol;
 
 namespace simulator {
@@ -142,7 +145,7 @@ void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
 	// The log was dropped meanwhile, and other values of it were put since.
 	if (put == log->second.end())
 		return;
-	counts.max_log_unwritten_ns = std::max(counts.max_log_unwritten_ns, env_.queue.now - put->second.put_at);
+	counts.max_log_unwritten_ns = std::max(counts.max_log_unwritten_ns, (env_.queue.now - put->second.put_at).ns());
 	logs[id][name] = std::move(put->second.bytes);
 	log->second.erase(put);
 	if (log->second.empty())
@@ -152,19 +155,19 @@ void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
 }
 
 // A value that is not written yet is read from memory.
-void FakeStorage::read_log(const LogId &id, const ValueName &name, bool is_for_step)
+void FakeStorage::read_log(const LogId &id, const ValueName &name, StorageTier tier)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	if (find_value(unwritten_logs, id, name)) {
 		device_.call_after(
-			0, [this, id, name, bytes = any_value(id, name)] { give_log_value(id, name, bytes); });
+			Duration{}, [this, id, name, bytes = any_value(id, name)] { give_log_value(id, name, bytes); });
 		return;
 	}
 	const auto read_ns = [this, id, name] {
 		const Bytes bytes = written_value(id, name);
 		return device_.spec.storage.duration_ns(1, bytes ? bytes->size() : 0);
 	};
-	device_.add_storage_job(is_for_step ? StorageTier::step : StorageTier::others, read_ns, [this, id, name] {
+	device_.add_storage_job(tier, read_ns, [this, id, name] {
 		const Bytes bytes = written_value(id, name);
 		const LogStep read{ .log = id, .step = name.step };
 		if (bytes)
@@ -239,7 +242,7 @@ void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 	const uint64_t row_count = model.row_count(token_count), bytes = model.rows_bytes(token_count);
 	const auto read_ns = [this, row_count, bytes] { return device_.spec.storage.duration_ns(row_count, bytes); };
 	device_.add_storage_job(StorageTier::step, read_ns, [this, rows, bytes] {
-		std::vector<char> data(bytes, (char)(rows.stage_or_shard * 7 + rows.step));
+		std::vector<char> data(bytes, static_cast<char>(rows.stage_or_shard * 7 + rows.step));
 		device_.give_answer([this, rows, data = std::move(data)]() mutable {
 			device_.node->input(device_.local_time(), RowsRead(rows, true, std::move(data)));
 		});
@@ -254,7 +257,8 @@ void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 		std::vector<char> data = is_held && is_snapshot(range)
 			? make_snapshot_range(range, bytes)
 			: std::vector<char>(is_held ? bytes : 0,
-				  (char)(range.stage_or_shard * 31 + range.step + (int)range.kind));
+				  static_cast<char>(
+					  range.stage_or_shard * 31 + range.step + std::to_underlying(range.kind)));
 		device_.give_answer([this, range, is_held, data = std::move(data)]() mutable {
 			device_.node->input(device_.local_time(), RangeRead(range, is_held, std::move(data)));
 		});
@@ -276,7 +280,7 @@ void FakeStorage::write_range(const ValueName &range, uint64_t, std::vector<char
 
 static char snapshot_filler(uint64_t hash, int32_t range)
 {
-	return (char)((hash >> 8 * (range % 8)) + (uint64_t)range);
+	return static_cast<char>((hash >> 8 * (range % 8)) + common::narrow<uint64_t>(range));
 }
 
 std::vector<char> FakeStorage::make_snapshot_range(const ValueName &range, size_t bytes) const
@@ -309,7 +313,7 @@ std::optional<FakeStorage::FakeSnapshot> FakeStorage::fetched_snapshot(
 		return std::nullopt;
 	FakeSnapshot fetched = arriving.snapshot;
 	fetched.bytes = env_.graph.snapshot_bytes(object.shard(), fetched.position_count);
-	const int32_t range_count = env_.graph.config.count_ranges(fetched.bytes);
+	const int32_t range_count = env_.graph.config().count_ranges(fetched.bytes);
 	for (int32_t range = 0; range < range_count; range++) {
 		const auto filler = arriving.fillers.find(range);
 		if (filler == arriving.fillers.end() || filler->second != snapshot_filler(fetched.hash, range))
@@ -382,7 +386,7 @@ void FakeStorage::raise_incarnation(uint32_t incarnation)
 void FakeStorage::wipe_and_restart()
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	device_.call_after(0, [this] {
+	device_.call_after(Duration{}, [this] {
 		if (device_.on_wipe_and_restart)
 			device_.on_wipe_and_restart();
 	});

@@ -3,6 +3,7 @@
 // Moments are seen from outside, by comparing a node's state (protocol::NodeState) before and after an input, and by
 // counting a requester's tokens. The protocol knows nothing of them.
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -16,7 +17,7 @@
 namespace simulator {
 
 // All nodes order the requests alike, so only the first node to begin a request, or to put it off for another, counts.
-enum class Decision {
+enum class Decision : uint8_t {
 	begin,    // the first node starts to compute a request; before: its requester starts to ask
 	put_off,  // the first node switches from an unfinished request to an earlier one
 	replay,   // a node without a KV cache begins to recompute the steps in its log
@@ -59,7 +60,7 @@ public:
 	void record_node_change(
 		int node, const protocol::NodeState &before, const protocol::NodeState &now, bool is_put_off);
 	void record_request_start() { record_moment({ .decision = Decision::begin, .is_made = false }); }
-	void record_tokens(size_t count_before, size_t count_now, size_t asked_count);
+	void record_tokens(int count_before, int count_now, int asked_count);
 	int count_of(Decision decision) const;  // made so far
 
 	Then on_every_moment;  // if set

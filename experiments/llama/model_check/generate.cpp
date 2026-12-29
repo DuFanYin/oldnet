@@ -90,7 +90,7 @@ struct Mid final : CpuTurn {
 
 // With several requests they are computed at once: each node is one Runner, which one request's step at a time holds,
 // so the requests' steps interleave at every all-reduce, and with o.yield mid-graph too.
-bool gen_split(const CheckOptions &o)
+void gen_split(const CheckOptions &o)
 {
 	const int P = o.split, C = o.prompts.size();
 	const int n_ctx = 2048;  // a node's (runtime/run_plan.h)
@@ -100,8 +100,7 @@ bool gen_split(const CheckOptions &o)
 			.division = {},
 			.threads = o.threads,
 			.n_ctx = 0,
-			.graph_cap = o.graph_cap_mib >= 0 ? static_cast<size_t>(o.graph_cap_mib * 1048576)
-							  : default_graph_cap,
+			.graph_cap = o.graph_cap,
 			.notes_steps = false });
 	for (const auto &pr : o.prompts)
 		if (common::narrow<int>(pr.size()) + o.n_gen > n_ctx)
@@ -132,18 +131,12 @@ bool gen_split(const CheckOptions &o)
 				mid.push_back(std::make_unique<Mid>(o.yield, taken[k], gave, others));
 			}
 			std::vector<float> logits(static_cast<size_t>(V));
-			auto step = [&](const int32_t *tokens, int T, bool final, bool again,
-					    const int32_t *next = nullptr, int next_T = 0) {
+			auto step = [&](const StepInput &input) {
 				common::IndexedVector<StepOutput> out(P);
 				std::vector<std::thread> rk;
 				for (int k = 0; k < P; k++)
 					rk.emplace_back([&, k] {
-						StepInput in{ tokens, nullptr, T, false };
-						in.skips_head = !final;
-						in.next_has_same_size = again;
-						in.next_tokens = next;  // the next chunk's rows read ahead
-									// (StepJob::next_tokens)
-						in.next_token_count = next_T;
+						StepInput in = input;
 						in.cpu_turn = o.yield > 0 ? mid[k].get() : nullptr;
 						std::unique_lock<std::mutex> g(cpu[k]);
 						taken[k]++;
@@ -152,7 +145,7 @@ bool gen_split(const CheckOptions &o)
 					});
 				for (auto &t : rk)
 					t.join();
-				if (final)
+				if (!input.skips_head)
 					for (int k = 0; k < P; k++) {
 						std::lock_guard<std::mutex> g(cpu[k]);
 						nodes.compute_head_rows(0, k, out[k], logits);
@@ -162,18 +155,23 @@ bool gen_split(const CheckOptions &o)
 			// (StepJob::next_has_same_size)
 			const RequestSteps steps(common::narrow<int>(prompt.size()), o.chunk_len, o.n_gen);
 			const int last = steps.prompt_step_count() + o.n_gen - 2;
-			for (int i = 0; i < steps.prompt_step_count(); i++)
-				step(prompt.data() + steps.first_position(i), steps.token_count(i),
-					steps.yields_token(i),
-					i < last && steps.token_count(i + 1) == steps.token_count(i),
-					i + 1 < steps.prompt_step_count() ? prompt.data() + steps.first_position(i + 1)
-									  : nullptr,
-					i + 1 < steps.prompt_step_count() ? steps.token_count(i + 1) : 0);
+			for (int i = 0; i < steps.prompt_step_count(); i++) {
+				StepInput input{ .tokens = prompt.data() + steps.first_position(i),
+					.token_count = steps.token_count(i),
+					.skips_head = !steps.yields_token(i),
+					.next_has_same_size =
+						i < last && steps.token_count(i + 1) == steps.token_count(i) };
+				if (i + 1 < steps.prompt_step_count()) {  // its rows are read ahead
+					input.next_tokens = prompt.data() + steps.first_position(i + 1);
+					input.next_token_count = steps.token_count(i + 1);
+				}
+				step(input);
+			}
 			for (int g = 0; g < o.n_gen; g++) {
 				const int32_t t = greedy(logits.data(), V);
 				gen[c].push_back(t);
 				if (g + 1 < o.n_gen)
-					step(&t, 1, true, g + 2 < o.n_gen);
+					step({ .tokens = &t, .token_count = 1, .next_has_same_size = g + 2 < o.n_gen });
 			}
 			for (int k = 0; k < P; k++) {  // its graphs go with it
 				std::lock_guard<std::mutex> g(cpu[k]);
@@ -214,7 +212,6 @@ bool gen_split(const CheckOptions &o)
 				.prompt_step_count(),
 			o.chunk_len, o.n_gen);
 	}
-	return true;
 }
 
 }  // namespace experiments

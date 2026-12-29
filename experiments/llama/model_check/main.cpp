@@ -19,16 +19,19 @@
 //   --handoff          the same steps on one stage and on two: exit 0 only if every layer's output is the same bits
 //   --division F1,..   the first layers of the stages after the first (--handoff: by default the layers halved)
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <exception>
 #include <format>
+#include <fstream>
 #include <print>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <vector>
 
+#include "common/numbers.h"
+#include "experiments/arguments.h"
 #include "experiments/llama/model_check/compare.h"
 #include "experiments/llama/model_check/generate.h"
 #include "experiments/llama/model_check/hashes.h"
@@ -49,6 +52,20 @@ namespace experiments {
 		"                   [--chunk-len C] [--n-gen n] [-t N]");
 }
 
+// The token ids that the file has, and nothing else.
+static std::vector<int32_t> read_prompt(const std::string &path)
+{
+	std::ifstream file(path);
+	if (!file)
+		throw std::system_error(errno, std::generic_category(), std::format("cannot read {}", path));
+	std::vector<int32_t> tokens;
+	for (std::string word; file >> word;)
+		tokens.push_back(to_number<int>(word, path));
+	if (tokens.empty())
+		throw std::invalid_argument(std::format("{}: no token ids", path));
+	return tokens;
+}
+
 }  // namespace experiments
 
 using namespace experiments;
@@ -57,59 +74,36 @@ int main(int argc, char **argv)
 try {
 	std::string mode;
 	CheckOptions o;
-	for (int i = 1; i < argc; i++) {
-		const std::string a = argv[i];
-		if (a == "--hash-weights" || a == "--hash-steps" || a == "--handoff") {
+	for (Arguments given(argc, argv); given.next_option();) {
+		const std::string &a = given.option();
+		if (a == "--hash-weights" || a == "--hash-steps" || a == "--handoff")
 			mode = a;
-			continue;
-		}
-		if (i + 1 >= argc)
-			usage();
-		if (a == "--gen") {
+		else if (a == "--gen") {
 			mode = a;
-			o.gen = argv[++i];
-		} else if (a == "--prompt") {
-			FILE *f = fopen(argv[++i], "r");
-			if (!f)
-				throw std::system_error(
-					errno, std::generic_category(), std::format("cannot read {}", argv[i]));
-			std::vector<int32_t> p;
-			int t;
-			while (fscanf(f, "%d", &t) == 1)
-				p.push_back(t);
-			const bool all = feof(f);
-			fclose(f);
-			if (!all || p.empty())
-				throw std::invalid_argument(std::format(
-					"{}: {}", argv[i], p.empty() ? "no token ids" : "not only token ids"));
-			o.prompts.push_back(p);
-		} else if (a == "--chunk-len")
-			o.chunk_len = atoi(argv[++i]);
+			o.gen = given.text();
+		} else if (a == "--prompt")
+			o.prompts.push_back(read_prompt(given.text()));
+		else if (a == "--chunk-len")
+			o.chunk_len = given.number<int>();
 		else if (a == "--n-gen")
-			o.n_gen = atoi(argv[++i]);
+			o.n_gen = given.number<int>();
 		else if (a == "--yield")
-			o.yield = atoi(argv[++i]);
+			o.yield = given.number<int>();
 		else if (a == "--graph-cap")
-			o.graph_cap_mib = atof(argv[++i]);
+			o.graph_cap = common::mib_to_bytes(given.number<double>());
 		else if (a == "--ref" || a == "--layerwise") {
 			mode = a;
-			o.dir = argv[++i];
+			o.dir = given.text();
 		} else if (a == "--model")
-			o.model = argv[++i];
+			o.model = given.text();
 		else if (a == "-t")
-			o.threads = atoi(argv[++i]);
+			o.threads = given.number<int>();
 		else if (a == "--split")
-			o.split = atoi(argv[++i]);
-		else if (a == "--division") {
-			o.division.clear();
-			for (const char *first = argv[++i]; first;
-				first = strchr(first, ',') ? strchr(first, ',') + 1 : nullptr)
-				o.division.push_back(atoi(first));
-			for (size_t stage = 0; stage < o.division.size(); stage++)
-				if (o.division[stage] <= (stage ? o.division[stage - 1] : 0))
-					usage();
-		} else if (a == "--splits") {
-			const std::string v = argv[++i];
+			o.split = given.number<int>();
+		else if (a == "--division")
+			o.division = given.rising_numbers(1);
+		else if (a == "--splits") {
+			const std::string v = given.text();
 			if (v != "none" && v != "mixes" && v != "ple" && v != "mixes,ple")
 				usage();
 			o.splits = { .mixes = v.starts_with("mixes"), .ple = v.ends_with("ple") };
@@ -118,10 +112,16 @@ try {
 	}
 	if (mode.empty() || o.model.empty())
 		usage();
-	if (mode == "--gen")
-		return o.split > 0 && !o.prompts.empty() && gen_split(o) ? 0 : 1;
-	if (mode == "--hash-weights")
-		return hash_weights(o) ? 0 : 1;
+	if (mode == "--gen") {
+		if (o.split < 1 || o.prompts.empty())
+			usage();
+		gen_split(o);
+		return 0;
+	}
+	if (mode == "--hash-weights") {
+		hash_weights(o);
+		return 0;
+	}
 	if (mode == "--hash-steps" || mode == "--handoff") {
 		if (o.split < 1 || o.prompts.size() != 1)
 			usage();

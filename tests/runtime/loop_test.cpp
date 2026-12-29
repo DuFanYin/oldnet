@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "runtime/input_gate.h"
 #include "runtime/udp_network.h"
@@ -183,7 +184,7 @@ TEST(loop_reads_what_came_while_the_gate_was_closed_once_it_opens)
 	std::vector<uint64_t> came_at;
 	bool in_order = true;
 	receiver.start([&](int, std::vector<char> &&bytes) {
-		in_order = in_order && intact(bytes, (int)came_at.size(), 10);
+		in_order = in_order && intact(bytes, common::narrow<int>(came_at.size()), 10);
 		came_at.push_back(device_ns());
 		if (came_at.size() == 1)
 			gate.is_kept_closed = true;

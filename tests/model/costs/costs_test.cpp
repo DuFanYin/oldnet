@@ -33,7 +33,7 @@ TEST(model_costs_are_of_a_nodes_share_of_each_layer)
 	const planning::ModelData whole = model_costs(gguf, 1, 1, n_ctx, chunk, {});
 	const planning::ModelData half = model_costs(gguf, 2, 2, n_ctx, chunk, {});
 	CHECK(whole.layer.size() == 3 && half.layer.size() == 3);
-	for (size_t il = 0; il < 3; il++) {
+	for (int il = 0; il < 3; il++) {
 		CHECK(whole.layer[il].weights > 0 && half.layer[il].weights < whole.layer[il].weights);
 		CHECK(whole.layer[il].allreduces.empty() && !half.layer[il].allreduces.empty());
 		CHECK(half.layer[il].kv_cache > 0 && half.layer[il].kv_cache <= whole.layer[il].kv_cache);

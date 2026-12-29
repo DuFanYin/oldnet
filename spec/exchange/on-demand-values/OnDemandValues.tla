@@ -272,21 +272,22 @@ PieceArrives(f, p) ==
     /\ pieces[p][f] > 0
     /\ has_value' = [has_value EXCEPT ![f] = TRUE]
     /\ SearchEnds(f)
-    /\ UNCHANGED <<producer, work, input_search, is_fetcher_running, at_step, has_input, asks, input_in_flight, counts, ghosts>>
+    /\ UNCHANGED <<producer, work, input_search, is_fetcher_running, at_step, has_input, asks, input_in_flight, counts,
+                   ghosts>>
 
 \* f comes to the input by its own computing
 Computes(f) ==
     /\ is_fetcher_running[f] /\ at_step[f] /\ ~has_input[f]
     /\ has_input' = [has_input EXCEPT ![f] = TRUE]
-    /\ UNCHANGED <<producer, work, input_search, is_fetcher_running, at_step, has_value, search, in_flight, input_in_flight,
-                   counts, ghosts>>
+    /\ UNCHANGED <<producer, work, input_search, is_fetcher_running, at_step, has_value, search, in_flight,
+                   input_in_flight, counts, ghosts>>
 
 \* f comes to the step, at any time or never
 Reaches(f) ==
     /\ is_fetcher_running[f] /\ ~at_step[f]
     /\ at_step' = [at_step EXCEPT ![f] = TRUE]
-    /\ UNCHANGED <<producer, work, input_search, is_fetcher_running, has_input, has_value, search, in_flight, input_in_flight,
-                   counts, ghosts>>
+    /\ UNCHANGED <<producer, work, input_search, is_fetcher_running, has_input, has_value, search, in_flight,
+                   input_in_flight, counts, ghosts>>
 
 \* the ask for the input comes to f: it provides the input if it has it
 InputAskArrives(p, f) ==
@@ -311,7 +312,8 @@ AskArrives(p, f) ==
             /\ IF BeginsProducing(p)
                THEN /\ job' = [job EXCEPT ![p] = IF @ = "none" THEN "asked" ELSE @]
                     /\ last_asker' = [last_asker EXCEPT ![p] = AskerAfter(p, f)]
-                    /\ kept_asks' = IF KeepsAsk /\ can_produce[p] THEN [kept_asks EXCEPT ![p] = @ \cup {f}] ELSE kept_asks
+                    /\ kept_asks' = IF KeepsAsk /\ can_produce[p] THEN [kept_asks EXCEPT ![p] = @ \cup {f}]
+                                    ELSE kept_asks
                     /\ begun' = IF job[p] = "none" /\ begun < MaxBegun THEN begun + 1 ELSE begun
                ELSE UNCHANGED <<job, last_asker, kept_asks, begun>>
             /\ UNCHANGED <<pieces, asked_since>>
@@ -391,7 +393,8 @@ ForgetAsk(p, f) ==
 ComesToProduce(p) ==
     /\ is_running[p] /\ ~can_produce[p]
     /\ can_produce' = [can_produce EXCEPT ![p] = TRUE]
-    /\ UNCHANGED <<is_running, withholds, work, input_search, fetcher, search, in_flight, input_in_flight, counts, ghosts>>
+    /\ UNCHANGED <<is_running, withholds, work, input_search, fetcher, search, in_flight, input_in_flight, counts,
+                   ghosts>>
 
 -----------------------------------------------------------------------------
 (* The world                                                                 *)
@@ -434,8 +437,8 @@ RestartFetcher(f) ==
     /\ at_step' = [at_step EXCEPT ![f] = FALSE]
     /\ has_input' \in {has_input, [has_input EXCEPT ![f] = FALSE]}
     /\ SearchEnds(f)
-    /\ UNCHANGED <<producer, work, input_search, is_fetcher_running, has_value, asks, input_in_flight, kills, losses, withheld,
-                   ghosts>>
+    /\ UNCHANGED <<producer, work, input_search, is_fetcher_running, has_value, asks, input_in_flight, kills, losses,
+                   withheld, ghosts>>
 
 \* p comes to withhold the value for good
 Withhold(p) ==
@@ -466,7 +469,8 @@ Next ==
           \/ AskArrives(p, f) \/ InputUnanswered(p, f) \/ InputAnswerArrives(p, f) \/ ForgetAsk(p, f)
           \/ LoseDatagram(p, f)
     \/ \E p \in Producers :
-          \/ AskForInput(p) \/ ProduceValue(p) \/ DropValue(p) \/ ComesToProduce(p) \/ Kill(p) \/ Restart(p) \/ Withhold(p)
+          \/ AskForInput(p) \/ ProduceValue(p) \/ DropValue(p) \/ ComesToProduce(p)
+          \/ Kill(p) \/ Restart(p) \/ Withhold(p)
     \/ \E f \in Fetchers : Computes(f) \/ Reaches(f) \/ KillFetcher(f) \/ RestartFetcher(f)
 
 \* a node's own acts are taken when they can be, and a datagram on its way arrives unless it is lost
@@ -484,7 +488,8 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 (* Properties                                                                *)
 
 TypeOK ==
-    /\ is_running \in [Producers -> BOOLEAN] /\ can_produce \in [Producers -> BOOLEAN] /\ withholds \in [Producers -> BOOLEAN]
+    /\ is_running \in [Producers -> BOOLEAN] /\ can_produce \in [Producers -> BOOLEAN]
+    /\ withholds \in [Producers -> BOOLEAN]
     /\ job \in [Producers -> {"none", "asked", "producing", "produced"}]
     /\ kept_asks \in [Producers -> SUBSET Fetchers] /\ asked_since \in [Producers -> SUBSET Fetchers]
     /\ last_asker \in [Producers -> Fetchers \cup {None}] /\ input_last_asked \in [Producers -> Fetchers \cup {None}]
@@ -497,7 +502,8 @@ TypeOK ==
     /\ is_fetcher_running \in [Fetchers -> BOOLEAN] /\ at_step \in [Fetchers -> BOOLEAN]
     /\ has_input \in [Fetchers -> BOOLEAN] /\ has_value \in [Fetchers -> BOOLEAN]
     /\ last_asked \in [Fetchers -> Producers \cup {None}]
-    /\ last_heard \in [Fetchers -> [Producers -> {"nothing", "not-held", "has", "sends", "sends-still", "switched-from"}]]
+    /\ last_heard \in
+        [Fetchers -> [Producers -> {"nothing", "not-held", "has", "sends", "sends-still", "switched-from"}]]
     /\ awaiting_answer \in [Fetchers -> SUBSET Producers] /\ unresponsive \in [Fetchers -> SUBSET Producers]
     /\ skipped_rounds \in [Fetchers -> [Producers -> 0 .. MaxSkips]]
     /\ asks \subseteq Fetchers \X Producers /\ input_asks \subseteq Producers \X Fetchers
@@ -511,7 +517,8 @@ TypeOK ==
 \* a fetcher that stays at the step has the value in the end, while a producer goes on that can produce it and provides
 \* it
 Fetched ==
-    \A f \in Fetchers : FetchedWhenHeld(is_fetcher_running[f] /\ at_step[f] /\ \E p \in Producers : CanProvide(p), has_value[f])
+    \A f \in Fetchers :
+        FetchedWhenHeld(is_fetcher_running[f] /\ at_step[f] /\ \E p \in Producers : CanProvide(p), has_value[f])
 
 \* the value is produced once for each fetcher at most, and once more for each fault: a fetcher that asked one producer
 \* that produces it asks no other. (Not where a producer withholds it: with no other that can produce it, that one

@@ -30,30 +30,62 @@ With --requests, of each request: its requester and number, s from the run's ori
 to its first token and to its last, how many tokens it has, and whether it had its done.
 
 A number the run does not have is left empty. A file that holds several runs has a row for each."""
+
 import argparse
 import statistics
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from itertools import pairwise
 
 from experiments import record
 from experiments.record.recoveries import PARTS, last_time, recoveries
 from experiments.record.verdict import passed
 
-COLUMNS = ("nodes", "shards", "destroyed", "alive", "requests", "done", "first", "token", "token_mean", "fault_at",
-           "next_token", "token_after", "pause", "moves", "pulls", "pullers", "last_ready", "last_ready_any",
-           *(f"recovery_{part}" for part in PARTS), "total", "wrong", "problems", "possible", "ok")
+COLUMNS = (
+    "nodes",
+    "shards",
+    "destroyed",
+    "alive",
+    "requests",
+    "done",
+    "first",
+    "token",
+    "token_mean",
+    "fault_at",
+    "next_token",
+    "token_after",
+    "pause",
+    "moves",
+    "pulls",
+    "pullers",
+    "last_ready",
+    "last_ready_any",
+    *(f"recovery_{part}" for part in PARTS),
+    "total",
+    "wrong",
+    "problems",
+    "possible",
+    "ok",
+)
 REQUEST_COLUMNS = ("requester", "number", "asked", "first", "total", "tokens", "done")
 
 
-def row(run):
+def row(run: record.Run) -> dict[str, float | str]:
     """the run's row: {column: number or text}, without the columns it has no number for"""
     kinds = Counter(kind for _, kind, _ in run.problems)
-    found = {"nodes": run.node_count, "shards": run.shards, "destroyed": len(run.off),
-             "alive": run.node_count - len(run.off),
-             "requests": len(run.requests), "done": sum(r.done == r.done for r in run.requests.values()),
-             "moves": len(run.moves), "wrong": len(run.wrong), "ok": int(passed(run)),
-             "problems": ",".join(f"{kind}:{count}" for kind, count in kinds.items()) or "0"}
+    found = {
+        "nodes": run.node_count,
+        "shards": run.shards,
+        "destroyed": len(run.off),
+        "alive": run.node_count - len(run.off),
+        "requests": len(run.requests),
+        "done": sum(r.done == r.done for r in run.requests.values()),
+        "moves": len(run.moves),
+        "wrong": len(run.wrong),
+        "ok": int(passed(run)),
+        "problems": ",".join(f"{kind}:{count}" for kind, count in kinds.items()) or "0",
+    }
     if "possible" in run.end:
         found["possible"] = run.end["possible"]
     spent = [recovery.spent(last_time(run)) for recovery in recoveries(run)]
@@ -92,11 +124,15 @@ def row(run):
     return found
 
 
-def request_rows(run):
+def request_rows(run: record.Run) -> Iterator[dict[str, float | str]]:
     """the run's requests, a row each: {column: number}, without the columns it has no number for"""
     for request in run.requests.values():
-        found = {"requester": request.requester, "number": request.number, "tokens": len(request.tokens),
-                 "done": int(request.done == request.done)}
+        found: dict[str, float | str] = {
+            "requester": request.requester,
+            "number": request.number,
+            "tokens": len(request.tokens),
+            "done": int(request.done == request.done),
+        }
         if request.asked == request.asked:
             found["asked"] = request.asked
             if request.tokens:
@@ -104,11 +140,11 @@ def request_rows(run):
         yield found
 
 
-def text_of(value):
+def text_of(value: str | float) -> str:
     return f"{value:.3f}" if isinstance(value, float) else str(value)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("outputs", nargs="+", help="a file a run's processes wrote, or a real run's directory")
     parser.add_argument("--requests", action="store_true", help="a row a request, not a row a run")

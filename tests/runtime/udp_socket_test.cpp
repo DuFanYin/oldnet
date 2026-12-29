@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/file_descriptor.h"
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "device/network.h"
 #include "planning/sockets.h"
@@ -79,7 +80,7 @@ TEST(udp_socket_buffers_are_for_what_comes_in_two_ticks)
 TEST(udp_socket_has_the_buffers_that_were_counted)
 {
 	const UdpBuffers buffers = buffers_of_a_node();
-	const int port = free_port();
+	const uint16_t port = free_port();
 	const common::FileDescriptor receiver = bind_udp(loopback, port, buffers),
 				     sender = bind_udp(loopback, free_port(), buffers);
 	int in = 0, out = 0;
@@ -110,7 +111,7 @@ TEST(udp_socket_refuses_a_buffer_over_the_hosts_limit_or_the_devices)
 	const int64_t rmem = host_limit("rmem_max"), wmem = host_limit("wmem_max");
 	CHECK(rmem > 0 && wmem > 0);
 	const common::FileDescriptor probe(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
-	const int over = (int)std::min<int64_t>(2 * rmem, INT32_MAX);
+	const int over = common::narrow<int>(std::min<int64_t>(2 * rmem, INT32_MAX));
 	const bool may_force = setsockopt(probe.number(), SOL_SOCKET, SO_RCVBUFFORCE, &over, sizeof(over)) == 0;
 	const auto names = [](const std::string &why, const char *what) { return why.find(what) != std::string::npos; };
 	for (const bool is_receive : { true, false }) {
@@ -141,13 +142,13 @@ TEST(udp_socket_refuses_a_buffer_over_the_hosts_limit_or_the_devices)
 TEST(udp_socket_read_tells_an_empty_socket_from_a_datagram_that_is_lost)
 {
 	const UdpBuffers buffers = buffers_of_a_node();
-	const int port = free_port(), from_port = free_port();
+	const uint16_t port = free_port(), from_port = free_port();
 	const common::FileDescriptor receiver = bind_udp(loopback, port, buffers),
 				     sender = bind_udp(loopback, from_port, buffers);
 	const sockaddr_in to = make_socket_address(loopback, port).value();
 	CHECK(read_udp(receiver.number()).is_empty);
-	send_udp(sender.number(), to, numbered(1, max_datagram_bytes + 1));
-	send_udp(sender.number(), to, numbered(2, max_datagram_bytes));
+	CHECK(send_udp(sender.number(), to, numbered(1, max_datagram_bytes + 1)) == 0);
+	CHECK(send_udp(sender.number(), to, numbered(2, max_datagram_bytes)) == 0);
 	const UdpReadResult longer = read_next(receiver), longest = read_next(receiver);
 	CHECK(!longer.is_empty && !longer.datagram);
 	CHECK(!longest.is_empty && longest.datagram && intact(longest.datagram->bytes, 2, max_datagram_bytes));
@@ -160,7 +161,7 @@ TEST(udp_socket_read_tells_an_empty_socket_from_a_datagram_that_is_lost)
 TEST(udp_socket_tells_when_a_datagram_arrived_once_arrival_times_are_enabled)
 {
 	const UdpBuffers buffers = buffers_of_a_node();
-	const int port = free_port();
+	const uint16_t port = free_port();
 	const common::FileDescriptor receiver = bind_udp(loopback, port, buffers),
 				     sender = bind_udp(loopback, free_port(), buffers);
 	const sockaddr_in to = make_socket_address(loopback, port).value();

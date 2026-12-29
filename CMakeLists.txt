@@ -22,12 +22,10 @@ add_compile_options(-march=native -Wall -Wextra)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wcast-qual;-Wcast-align;-Woverloaded-virtual;-Wformat=2;-Wimplicit-fallthrough;-Wredundant-decls;-Wextra-semi;-Wzero-as-null-pointer-constant;-Wsuggest-override;-Wduplicated-cond;-Wduplicated-branches;-Wundef;-Wunused-macros>")
 # What a part adds for its own files once they hold to it (its CMakeLists.txt; tests/CMakeLists.txt for its tests), until
 # every part does and it is on here: a conversion that may change a value is written, as a C++ cast, and none is written
-# where there is nothing to convert; no local name hides another. A file that includes a header of a part that does
+# where there is nothing to convert; no name hides another. A file that includes a header of a part that does
 # not hold to it yet waits for that part.
-set(PART_WARNINGS -Wold-style-cast -Wconversion -Wsign-conversion -Wshadow=local -Wswitch-enum -Wuseless-cast
+set(PART_WARNINGS -Wold-style-cast -Wconversion -Wsign-conversion -Wshadow -Wswitch-enum -Wuseless-cast
     -Wdouble-promotion -Wlogical-op -Wnon-virtual-dtor -Wmissing-declarations)
-# For a file of a part that holds to them which waits for another part: the same, off.
-list(TRANSFORM PART_WARNINGS REPLACE "^-W" "-Wno-" OUTPUT_VARIABLE NO_PART_WARNINGS)
 # -DSANITIZE=ON: AddressSanitizer and UndefinedBehaviorSanitizer (a build directory of its own)
 option(SANITIZE "build with ASan and UBSan" OFF)
 if(SANITIZE)

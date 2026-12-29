@@ -5,7 +5,10 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cerrno>
+#include <concepts>
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -18,10 +21,13 @@
 #include <utility>
 
 #include "common/file_descriptor.h"
+#include "common/find_in.h"
 #include "common/hash.h"
 #include "common/line.h"
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "runtime/log.h"
+#include "runtime/node/stored_files.h"
 
 using namespace device;
 using namespace protocol;
@@ -32,6 +38,8 @@ namespace {
 
 // ---- files. The pages of what was read or written are let go of: the kernel counts them in the node's memory.
 
+off_t to_offset(uint64_t bytes) { return common::narrow<off_t>(bytes); }
+
 bool write_all(int file, std::span<const char> bytes)
 {
 	while (!bytes.empty()) {
@@ -40,7 +48,7 @@ bool write_all(int file, std::span<const char> bytes)
 			continue;
 		if (written <= 0)
 			return false;
-		bytes = bytes.subspan((size_t)written);
+		bytes = bytes.subspan(static_cast<size_t>(written));
 	}
 	return true;
 }
@@ -48,33 +56,35 @@ bool write_all(int file, std::span<const char> bytes)
 bool read_all(int file, uint64_t begin, std::span<char> bytes)
 {
 	while (!bytes.empty()) {
-		const ssize_t got = pread(file, bytes.data(), bytes.size(), (off_t)begin);
+		const ssize_t got = pread(file, bytes.data(), bytes.size(), to_offset(begin));
 		if (got < 0 && errno == EINTR)
 			continue;
 		if (got <= 0)
 			return false;
-		begin += (uint64_t)got;
-		bytes = bytes.subspan((size_t)got);
+		begin += static_cast<uint64_t>(got);
+		bytes = bytes.subspan(static_cast<size_t>(got));
 	}
 	return true;
 }
 
-// Writes a file anew, whole or not at all: beside it, synced, and then renamed into its place. The file is closed by
-// hand: if that fails, the file is not written.
+// Gives a file that is written its name. It is synced before: a file of that name is whole whenever the machine stops.
+bool sync_and_name(const common::FileDescriptor &file, const std::string &from, const std::string &name)
+{
+	if (fdatasync(file.number()) != 0)
+		return false;
+	posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
+	return rename(from.c_str(), name.c_str()) == 0;
+}
+
+// Writes a file anew, whole or not at all: beside it, and then in its place.
 bool replace_file(const std::string &path, std::span<const char> bytes)
 {
-	const std::string beside = path + ".tmp";
-	const int file = open(beside.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-	if (file < 0)
-		return false;
-	const bool ok = write_all(file, bytes) && fdatasync(file) == 0;
-	if (ok)
-		posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED);
-	if (close(file) != 0 || !ok || rename(beside.c_str(), path.c_str()) != 0) {
-		unlink(beside.c_str());
-		return false;
-	}
-	return true;
+	const std::string beside = path + replacing_suffix;
+	const common::FileDescriptor file(open(beside.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
+	if (file.is_open() && write_all(file.number(), bytes) && sync_and_name(file, beside, path))
+		return true;
+	unlink(beside.c_str());
+	return false;
 }
 
 // Nothing if the file could not be read.
@@ -85,7 +95,7 @@ std::optional<std::vector<char>> read_file(const std::string &path)
 		return std::nullopt;
 	struct stat about;
 	bool ok = fstat(file.number(), &about) == 0;
-	std::vector<char> bytes(ok ? (size_t)about.st_size : 0);
+	std::vector<char> bytes(ok ? common::narrow<size_t>(about.st_size) : 0);
 	ok = ok && read_all(file.number(), 0, bytes);
 	posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
 	return ok ? std::optional(std::move(bytes)) : std::nullopt;
@@ -93,7 +103,7 @@ std::optional<std::vector<char>> read_file(const std::string &path)
 
 void truncate_file(const std::string &path, uint64_t bytes)
 {
-	if (truncate(path.c_str(), (off_t)bytes) != 0)
+	if (truncate(path.c_str(), to_offset(bytes)) != 0)
 		log_own(std::format("cannot cut {} short", path));
 }
 
@@ -110,7 +120,7 @@ std::optional<uint64_t> append_to_file(const std::string &path, std::initializer
 		ok = ok && write_all(file.number(), part);
 	ok = ok && fdatasync(file.number()) == 0;
 	posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
-	const uint64_t begin = (uint64_t)about.st_size;
+	const uint64_t begin = common::narrow<uint64_t>(about.st_size);
 	if (ok)
 		return begin;
 	truncate_file(path, begin);
@@ -132,19 +142,19 @@ std::set<int> read_numbers(std::ifstream &file) { return { std::istream_iterator
 
 uint64_t digest(std::span<const char> bytes) { return common::fnv1a(bytes); }
 
-// Little-endian numbers of so many bytes.
-void put_number(std::vector<char> &out, uint64_t number, size_t bytes)
+// A number's bytes, little-endian as the host is (protocol/base/names.h asserts it).
+template <std::integral Number> void put_number(std::vector<char> &out, Number number)
 {
-	for (size_t i = 0; i < bytes; i++)
-		out.push_back((char)(number >> (8 * i)));
+	out.append_range(std::bit_cast<std::array<char, sizeof(Number)>>(number));
 }
 
-uint64_t number_at(const char *place, size_t bytes)
+// The numbers at the front of `in`, which then begins after them.
+template <std::integral Number> Number take_number(std::span<const char> &in)
 {
-	uint64_t number = 0;
-	for (size_t i = 0; i < bytes; i++)
-		number |= (uint64_t)(unsigned char)place[i] << (8 * i);
-	return number;
+	std::array<char, sizeof(Number)> bytes;
+	std::ranges::copy(in.first(bytes.size()), bytes.begin());
+	in = in.subspan(bytes.size());
+	return std::bit_cast<Number>(bytes);
 }
 
 // What stands before a value's bytes in its log's file.
@@ -158,24 +168,27 @@ struct ValueHeader {
 std::vector<char> encode_value_header(const ValueHeader &header)
 {
 	std::vector<char> out;
-	put_number(out, header.bytes, 4);
-	out.push_back((char)header.name.kind);
-	out.push_back((char)header.name.allreduce_number);
-	put_number(out, (uint16_t)header.name.slice, 2);
-	put_number(out, (uint32_t)header.name.stage_or_shard, 4);
-	put_number(out, (uint32_t)header.name.step, 4);
-	put_number(out, header.digest, 8);
+	put_number(out, header.bytes);
+	put_number(out, std::to_underlying(header.name.kind));
+	put_number(out, header.name.allreduce_number);
+	put_number(out, header.name.slice);
+	put_number(out, header.name.stage_or_shard);
+	put_number(out, header.name.step);
+	put_number(out, header.digest);
 	return out;
 }
 
-ValueHeader decode_value_header(const RequestId &request, const char *in)
+ValueHeader decode_value_header(const RequestId &request, std::span<const char> in)
 {
 	ValueHeader header;
-	header.bytes = (uint32_t)number_at(in, 4);
-	header.name = make_name(request, (ValueKind)in[4], (uint8_t)in[5], (int32_t)number_at(in + 8, 4),
-		(int32_t)number_at(in + 12, 4));
-	header.name.slice = (int16_t)number_at(in + 6, 2);
-	header.digest = number_at(in + 16, 8);
+	header.name.request = request;
+	header.bytes = take_number<uint32_t>(in);
+	header.name.kind = static_cast<ValueKind>(take_number<uint8_t>(in));
+	header.name.allreduce_number = take_number<uint8_t>(in);
+	header.name.slice = take_number<int16_t>(in);
+	header.name.stage_or_shard = take_number<int32_t>(in);
+	header.name.step = take_number<int32_t>(in);
+	header.digest = take_number<uint64_t>(in);
 	return header;
 }
 
@@ -183,19 +196,24 @@ ValueHeader decode_value_header(const RequestId &request, const char *in)
 std::vector<char> encode_mark(const RequestMark &mark)
 {
 	std::vector<char> out;
-	for (const uint32_t number : { (uint32_t)mark.request.requester, mark.request.number,
-		     (uint32_t)mark.first_token_step, (uint32_t)mark.n_gen })
-		put_number(out, number, 4);
-	put_number(out, digest(out), 4);
+	put_number(out, mark.request.requester);
+	put_number(out, mark.request.number);
+	put_number(out, mark.first_token_step);
+	put_number(out, mark.n_gen);
+	put_number(out, static_cast<uint32_t>(digest(out)));  // its lower half
 	return out;
 }
 
 // Nothing if it is not whole.
-std::optional<RequestMark> decode_mark(std::span<const char> in)
+std::optional<RequestMark> decode_mark(std::span<const char> bytes)
 {
-	const RequestMark mark{ RequestId{ (int32_t)number_at(&in[0], 4), (uint32_t)number_at(&in[4], 4) },
-		(int32_t)number_at(&in[8], 4), (int32_t)number_at(&in[12], 4) };
-	return std::ranges::equal(encode_mark(mark), in) ? std::optional(mark) : std::nullopt;
+	std::span<const char> in = bytes;
+	RequestMark mark;
+	mark.request.requester = take_number<int32_t>(in);
+	mark.request.number = take_number<uint32_t>(in);
+	mark.first_token_step = take_number<int32_t>(in);
+	mark.n_gen = take_number<int32_t>(in);
+	return std::ranges::equal(encode_mark(mark), bytes) ? std::optional(mark) : std::nullopt;
 }
 
 }  // namespace
@@ -260,7 +278,7 @@ uint32_t DiskStorage::begin_incarnation()
 
 std::string DiskStorage::log_path(const LogId &log) const
 {
-	return std::format("{}/logs/{}_{}_{}", dir_, log.request.requester, log.request.number, log.stage);
+	return std::format("{}/logs/{}", dir_, log_file_name(log));
 }
 
 // Reads each log's file through, and finds where its values are. From the first one that is not whole on, the file is
@@ -269,28 +287,25 @@ void DiskStorage::load_log_index()
 {
 	std::error_code error;
 	for (const auto &entry : std::filesystem::directory_iterator(dir_ + "/logs", error)) {
-		LogId log;
-		char rest;
-		if (sscanf(entry.path().filename().c_str(), "%d_%u_%d%c", &log.request.requester, &log.request.number,
-			    &log.stage, &rest) != 3)
-			continue;
-		const std::optional<std::vector<char>> file = read_file(log_path(log));
+		const std::optional<LogId> log = log_of_file(entry.path().filename().string());
+		const std::optional<std::vector<char>> file = log ? read_file(log_path(*log)) : std::nullopt;
 		if (!file)
 			continue;
-		std::map<ValueName, Extent> &index = log_index_[log];
-		StoredLog found{ log, {} };
+		std::map<ValueName, Extent> &index = log_index_[*log];
+		StoredLog found{ *log, {} };
 		size_t end = 0;  // of the last whole value
 		while (end + ValueHeader::size <= file->size()) {
-			const ValueHeader header = decode_value_header(log.request, file->data() + end);
-			const std::span<const char> left = std::span(*file).subspan(end + ValueHeader::size);
-			if (header.bytes > left.size() || header.digest != digest(left.first(header.bytes)))
+			const std::span<const char> left = std::span(*file).subspan(end);
+			const ValueHeader header = decode_value_header(log->request, left);
+			const std::span<const char> after = left.subspan(ValueHeader::size);
+			if (header.bytes > after.size() || header.digest != digest(after.first(header.bytes)))
 				break;
 			index[header.name] = Extent{ end + ValueHeader::size, header.bytes };
 			found.names.push_back(header.name);
 			end += ValueHeader::size + header.bytes;
 		}
 		if (end < file->size())
-			truncate_file(log_path(log), end);
+			truncate_file(log_path(*log), end);
 		found_logs_.push_back(std::move(found));
 	}
 }
@@ -375,21 +390,20 @@ std::set<int> DiskStorage::tables() const
 bool DiskStorage::holds(int shard) const
 {
 	const std::lock_guard<std::mutex> lock(stored_mutex_);
-	return stored_shards_.count(shard) > 0;
+	return stored_shards_.contains(shard);
 }
 
 bool DiskStorage::holds_tables(int tables_stage) const
 {
 	const std::lock_guard<std::mutex> lock(stored_mutex_);
-	return stored_tables_.count(tables_stage) > 0;
+	return stored_tables_.contains(tables_stage);
 }
 
 // ---- snapshots of KV caches
 
 std::string DiskStorage::snapshot_path(const ValueName &snapshot) const
 {
-	return std::format("{}/snapshots/{}_{}_{}_{}", dir_, snapshot.request.requester, snapshot.request.number,
-		snapshot.stage_or_shard, snapshot.step);
+	return std::format("{}/snapshots/{}", dir_, snapshot_file_name(snapshot));
 }
 
 // What was being fetched or saved when the process went is not whole, and is removed.
@@ -397,16 +411,10 @@ void DiskStorage::load_snapshots()
 {
 	std::error_code error;
 	for (const auto &entry : std::filesystem::directory_iterator(dir_ + "/snapshots", error)) {
-		const std::string name = entry.path().filename().string();
-		int32_t requester = 0, shard = 0, step = 0;
-		uint32_t number = 0;
-		char rest = 0;
-		if (sscanf(name.c_str(), "%d_%u_%d_%d%c", &requester, &number, &shard, &step, &rest) != 4) {
+		if (const std::optional<ValueName> snapshot = snapshot_of_file(entry.path().filename().string()))
+			found_snapshots_.push_back({ .snapshot = *snapshot, .bytes = entry.file_size(error) });
+		else
 			unlink(entry.path().c_str());
-			continue;
-		}
-		found_snapshots_.push_back({ .snapshot = snapshot_name(RequestId{ requester, number }, shard, step, 0),
-			.bytes = (uint64_t)entry.file_size(error) });
 	}
 }
 
@@ -424,7 +432,7 @@ void DiskStorage::drop_written_ranges(const ValueName &object)
 	if (!is_snapshot(object))
 		return;
 	add_job(StorageTier::write, [this, object] {
-		unlink((snapshot_path(object) + ".part").c_str());
+		unlink((snapshot_path(object) + fetched_suffix).c_str());
 		return StorageWork{ .accesses = 1 };
 	}, [] {});
 }
@@ -435,16 +443,14 @@ void DiskStorage::write_snapshot(
 	const auto kept = std::make_shared<const std::vector<char>>(std::move(state));
 	const auto is_written = std::make_shared<bool>(false);
 	add_job(StorageTier::write, [this, snapshot, kept, bytes, is_written] {
-		const std::string path = snapshot_path(snapshot), saving = path + ".saving";
+		const std::string path = snapshot_path(snapshot), saving = path + saving_suffix;
 		const planning::SavedStateLength state_bytes = kept->size();
 		const common::FileDescriptor file(open(saving.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
 		*is_written = file.is_open() &&
-			write_all(file.number(), { (const char *)&state_bytes, sizeof state_bytes }) &&
-			write_all(file.number(), *kept) && ftruncate(file.number(), (off_t)bytes) == 0 &&
-			fdatasync(file.number()) == 0 && rename(saving.c_str(), path.c_str()) == 0;
-		if (*is_written)
-			posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
-		else
+			write_all(file.number(), std::bit_cast<std::array<char, sizeof(state_bytes)>>(state_bytes)) &&
+			write_all(file.number(), *kept) && ftruncate(file.number(), to_offset(bytes)) == 0 &&
+			sync_and_name(file, saving, path);
+		if (!*is_written)
 			on_write_failed(std::format("{} ({} bytes)", path, bytes));
 		return StorageWork{ .accesses = 1, .bytes = bytes };
 	}, [is_written, done = std::move(done)] {
@@ -453,13 +459,18 @@ void DiskStorage::write_snapshot(
 	});
 }
 
-// The name and the file change together for whoever reads: a thread that is told where the file is finds it there.
+// A fetched snapshot whose file waits for its name may get it at any moment: a file that has gone from the one name has
+// the other.
 common::FileDescriptor DiskStorage::open_snapshot(const ValueName &snapshot) const
 {
-	const std::lock_guard<std::mutex> lock(stored_mutex_);
-	const bool is_unnamed = unnamed_snapshots_.contains(stored_object_name(snapshot));
-	const std::string path = snapshot_path(snapshot) + (is_unnamed ? ".part" : "");
-	return common::FileDescriptor(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+	const std::string path = snapshot_path(snapshot);
+	common::FileDescriptor file;
+	if (const std::lock_guard<std::mutex> lock(stored_mutex_);
+		unnamed_snapshots_.contains(stored_object_name(snapshot)))
+		file = common::FileDescriptor(open((path + fetched_suffix).c_str(), O_RDONLY | O_CLOEXEC));
+	if (!file.is_open())
+		file = common::FileDescriptor(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+	return file;
 }
 
 std::optional<std::vector<char>> DiskStorage::read_snapshot(
@@ -468,18 +479,19 @@ std::optional<std::vector<char>> DiskStorage::read_snapshot(
 	const uint64_t began_at = device_ns();
 	const common::FileDescriptor file = open_snapshot(snapshot);
 	struct stat about;
-	planning::SavedStateLength state_bytes = 0;
-	if (!file.is_open() || fstat(file.number(), &about) != 0 ||
-		!read_all(file.number(), 0, { (char *)&state_bytes, sizeof state_bytes }) ||
-		!fits_snapshot(state_bytes, (uint64_t)about.st_size))
+	std::array<char, sizeof(planning::SavedStateLength)> length;
+	if (!file.is_open() || fstat(file.number(), &about) != 0 || !read_all(file.number(), 0, length))
+		return std::nullopt;
+	const planning::SavedStateLength state_bytes = std::bit_cast<planning::SavedStateLength>(length);
+	const uint64_t bytes = common::narrow<uint64_t>(about.st_size);
+	if (!fits_snapshot(state_bytes, bytes))
 		return std::nullopt;
 	std::vector<char> state(state_bytes);
-	const bool is_read = read_all(file.number(), sizeof state_bytes, state);
+	const bool is_read = read_all(file.number(), length.size(), state);
 	posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
 	const uint64_t now = device_ns();
 	const std::optional<uint64_t> ended_at = storage_thread_.wait(StorageTier::others, now,
-		StorageWork{ .accesses = 1, .bytes = (uint64_t)about.st_size, .spent_ns = now - began_at },
-		still_wanted);
+		StorageWork{ .accesses = 1, .bytes = bytes, .spent_ns = now - began_at }, still_wanted);
 	return is_read && ended_at ? std::optional(std::move(state)) : std::nullopt;
 }
 
@@ -491,7 +503,7 @@ void DiskStorage::read_snapshot_range(const ValueName &range, uint64_t offset, s
 		const common::FileDescriptor file = open_snapshot(range);
 		*is_read = file.is_open() && read_all(file.number(), offset, *data);
 		if (*is_read)
-			posix_fadvise(file.number(), (off_t)offset, (off_t)data->size(), POSIX_FADV_DONTNEED);
+			posix_fadvise(file.number(), to_offset(offset), to_offset(data->size()), POSIX_FADV_DONTNEED);
 		return StorageWork{ .accesses = 1, .bytes = data->size() };
 	}, [this, range, data, is_read] {
 		hooks_.answer(RangeRead(range, *is_read, *is_read ? std::move(*data) : std::vector<char>{}));
@@ -502,17 +514,17 @@ void DiskStorage::write_snapshot_range(const ValueName &range, uint64_t offset, 
 {
 	const auto kept = std::make_shared<const std::vector<char>>(std::move(data));
 	add_job(StorageTier::write, [this, range, offset, kept] {
-		const std::string part = snapshot_path(range) + ".part";
+		const std::string part = snapshot_path(range) + fetched_suffix;
 		const common::FileDescriptor file(open(part.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644));
 		const bool is_written = file.is_open() &&
-			pwrite(file.number(), kept->data(), kept->size(), (off_t)offset) == (ssize_t)kept->size();
+			std::cmp_equal(
+				pwrite(file.number(), kept->data(), kept->size(), to_offset(offset)), kept->size());
 		if (!is_written)
 			on_write_failed(std::format("{} ({} bytes)", part, kept->size()));
 		return StorageWork{ .accesses = 1, .bytes = kept->size() };
 	}, [this, range, pull] { hooks_.answer(RangeWritten(range, pull)); });
 }
 
-// Synced before it gets its name: a file of that name is whole whenever the machine stops.
 void DiskStorage::name_fetched_snapshot(const ValueName &snapshot)
 {
 	{
@@ -520,17 +532,12 @@ void DiskStorage::name_fetched_snapshot(const ValueName &snapshot)
 		unnamed_snapshots_.insert(snapshot);
 	}
 	add_job(StorageTier::write, [this, snapshot] {
-		const std::string path = snapshot_path(snapshot), part = path + ".part";
+		const std::string path = snapshot_path(snapshot), part = path + fetched_suffix;
 		const common::FileDescriptor file(open(part.c_str(), O_WRONLY | O_CLOEXEC));
-		bool is_named = file.is_open() && fdatasync(file.number()) == 0;
-		if (is_named) {
-			posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
-			const std::lock_guard<std::mutex> lock(stored_mutex_);
-			is_named = rename(part.c_str(), path.c_str()) == 0;
-			unnamed_snapshots_.erase(snapshot);
-		}
-		if (!is_named)
+		if (!file.is_open() || !sync_and_name(file, part, path))
 			on_write_failed(std::format("{} (renamed)", path));
+		const std::lock_guard<std::mutex> lock(stored_mutex_);
+		unnamed_snapshots_.erase(snapshot);
 		return StorageWork{ .accesses = 1 };
 	}, [] {});
 }
@@ -544,7 +551,8 @@ void DiskStorage::read_range(const ValueName &range, uint64_t offset, size_t byt
 		[this, range, bytes] {
 		const bool ok = range.kind == ValueKind::weights ? holds(range.stage_or_shard)
 								 : holds_tables(range.stage_or_shard);
-		const char filler = (char)(range.stage_or_shard * 31 + range.step + (int)range.kind);
+		const char filler =
+			static_cast<char>(range.stage_or_shard * 31 + range.step + std::to_underlying(range.kind));
 		hooks_.answer(RangeRead(range, ok, std::vector<char>(ok ? bytes : 0, filler)));
 	});
 }
@@ -610,19 +618,16 @@ uint64_t DiskStorage::log_bytes() const
 // Where a value that was written is. Nothing if it was not, or if its log was dropped. Under logs_mutex_.
 std::optional<DiskStorage::Extent> DiskStorage::find_extent(const LogId &log, const ValueName &name) const
 {
-	const auto values = log_index_.find(log);
-	if (values == log_index_.end() || dropping_.count(log))
-		return std::nullopt;
-	const auto value = values->second.find(name);
-	return value != values->second.end() ? std::optional(value->second) : std::nullopt;
+	const auto *values = common::find_in(log_index_, log);
+	const Extent *extent = values && !dropping_.contains(log) ? common::find_in(*values, name) : nullptr;
+	return extent ? std::optional(*extent) : std::nullopt;
 }
 
-void DiskStorage::append_log(
-	const LogId &log, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, StorageTier tier)
+void DiskStorage::append_log(const LogId &log, const ValueName &name, SharedBytes bytes, StorageTier tier)
 {
 	const std::lock_guard<std::mutex> lock(logs_mutex_);
-	const auto unwritten = unwritten_.find(log);
-	if (find_extent(log, name) || (unwritten != unwritten_.end() && unwritten->second.count(name)))
+	const auto *unwritten = common::find_in(unwritten_, log);
+	if (find_extent(log, name) || (unwritten && unwritten->contains(name)))
 		return;
 	const uint64_t job = add_job(tier, [this, log, name, bytes] { return write_log_value(log, name, *bytes); },
 		[this, log, name, bytes] {
@@ -634,11 +639,12 @@ void DiskStorage::append_log(
 
 StorageWork DiskStorage::write_log_value(const LogId &log, const ValueName &name, const std::vector<char> &bytes)
 {
+	const uint32_t value_bytes = common::narrow<uint32_t>(bytes.size());
 	const std::vector<char> header =
-		encode_value_header({ .name = name, .bytes = (uint32_t)bytes.size(), .digest = digest(bytes) });
+		encode_value_header({ .name = name, .bytes = value_bytes, .digest = digest(bytes) });
 	if (const std::optional<uint64_t> begin = append_to_file(log_path(log), { header, bytes })) {
 		const std::lock_guard<std::mutex> lock(logs_mutex_);
-		log_index_[log][name] = Extent{ *begin + header.size(), (uint32_t)bytes.size() };
+		log_index_[log][name] = Extent{ *begin + header.size(), value_bytes };
 	} else
 		on_write_failed(std::format("{} of log {} ({} bytes)", name.str(), log_path(log), bytes.size()));
 	return { .accesses = 1, .bytes = header.size() + bytes.size() };
@@ -646,38 +652,35 @@ StorageWork DiskStorage::write_log_value(const LogId &log, const ValueName &name
 
 // These bytes of the value are written. False: its log was dropped meanwhile (and may have been begun again, with other
 // bytes of the same name), so nobody is told of them.
-bool DiskStorage::take_unwritten(
-	const LogId &log, const ValueName &name, const std::shared_ptr<const std::vector<char>> &bytes)
+bool DiskStorage::take_unwritten(const LogId &log, const ValueName &name, const SharedBytes &bytes)
 {
 	const std::lock_guard<std::mutex> lock(logs_mutex_);
-	const auto values = unwritten_.find(log);
-	if (values == unwritten_.end())
+	auto *values = common::find_in(unwritten_, log);
+	const UnwrittenValue *value = values ? common::find_in(*values, name) : nullptr;
+	if (!value || value->bytes != bytes)
 		return false;
-	const auto value = values->second.find(name);
-	if (value == values->second.end() || value->second.bytes != bytes)
-		return false;
-	values->second.erase(value);
-	if (values->second.empty())
-		unwritten_.erase(values);
+	values->erase(name);
+	if (values->empty())
+		unwritten_.erase(log);
 	return true;
 }
 
 // A value that is not written yet is given from memory, at once.
-void DiskStorage::read_log(const LogId &log, const ValueName &name, bool step)
+void DiskStorage::read_log(const LogId &log, const ValueName &name, StorageTier tier)
 {
-	std::shared_ptr<const std::vector<char>> in_memory;
+	SharedBytes in_memory;
 	{
 		const std::lock_guard<std::mutex> lock(logs_mutex_);
-		if (const auto values = unwritten_.find(log); values != unwritten_.end())
-			if (const auto value = values->second.find(name); value != values->second.end())
-				in_memory = value->second.bytes;
+		if (const auto *values = common::find_in(unwritten_, log))
+			if (const UnwrittenValue *value = common::find_in(*values, name))
+				in_memory = value->bytes;
 	}
 	if (in_memory) {
 		hooks_.answer(LogRead(log, name, true, std::vector<char>(*in_memory)));
 		return;
 	}
 	const auto read = std::make_shared<std::optional<std::vector<char>>>();
-	add_job(step ? StorageTier::step : StorageTier::others, [this, log, name, read] {
+	add_job(tier, [this, log, name, read] {
 		*read = read_log_value(log, name);
 		return *read ? StorageWork{ .accesses = 1, .bytes = (*read)->size() } : StorageWork{};
 	}, [this, log, name, read] {
@@ -735,10 +738,8 @@ void DiskStorage::write_mark(const RequestMark &mark)
 		marks_.put(mark);
 		const std::string path = dir_ + "/requests";
 		std::vector<char> lines;
-		for (const RequestMark &written : is_compacting ? marks_.latest_marks() : std::vector{ mark }) {
-			const std::vector<char> line = encode_mark(written);
-			lines.insert(lines.end(), line.begin(), line.end());
-		}
+		for (const RequestMark &written : is_compacting ? marks_.latest_marks() : std::vector{ mark })
+			lines.append_range(encode_mark(written));
 		if (!(is_compacting ? replace_file(path, lines) : append_to_file(path, { lines }).has_value()))
 			on_write_failed(path);
 		return StorageWork{ .accesses = 1, .bytes = lines.size() };

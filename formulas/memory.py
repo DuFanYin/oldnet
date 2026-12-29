@@ -18,11 +18,11 @@ from . import facts, link
 MIB = 2**20
 
 
-def mib(n):
+def mib(n: float) -> str:
     return f"{n / MIB:.2f}"
 
 
-def max_nodes(over=100, c=facts.SHARDS_PER_NODE):
+def max_nodes(over: int = 100, c: int = facts.SHARDS_PER_NODE) -> int:
     """the most nodes, a whole number a shard (at most `over`) and each storing c shards, with which the heaviest node
     fits its memory"""
     memory = facts.device()["memory"] * MIB
@@ -33,13 +33,13 @@ def max_nodes(over=100, c=facts.SHARDS_PER_NODE):
     return lo * facts.layout()[2]
 
 
-def other_heaviest(N):
+def other_heaviest(N: int) -> dict[str, float]:
     """the heaviest node of the other layout, of as many nodes"""
     S = facts.layout(facts.OTHER_DATA)[2]
     return facts.plan(k=N // S, data=facts.OTHER_DATA).heaviest()
 
 
-def main():
+def main() -> None:
     G, P, S = facts.layout()
     facts.print_heading(f"{G} x {P}, each node storing {facts.SHARDS_PER_NODE} shards, one lane; MiB")
     for k in (1, 2, 3, 4, 5):

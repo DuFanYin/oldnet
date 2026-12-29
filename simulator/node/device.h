@@ -7,11 +7,13 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "common/time.h"
 #include "device/core.h"
 #include "device/storage.h"
 #include "protocol/node/node.h"
@@ -36,7 +38,7 @@ struct SimulatedDevice {
 	const int id;
 	const device::DeviceSpec &spec;
 
-	SimulatedDevice(SimulationEnvironment &env, int id);
+	SimulatedDevice(SimulationEnvironment &environment, int device_id);
 	std::string name() const { return "node " + std::to_string(id); }  // as in the events
 
 	// ---- its process
@@ -59,9 +61,9 @@ struct SimulatedDevice {
 	// ---- its clock, like its kernel's CLOCK_MONOTONIC: it goes back when the device restarts. The protocol gets
 	// this clock; the queue's time is the world's.
 
-	uint64_t booted_at = 0, clock_at_boot = 0;  // when it last booted, in the world's time; its clock then
-	uint64_t local_time() const { return env.queue.now - booted_at + clock_at_boot; }
-	uint64_t world_time(uint64_t local) const { return local + booted_at - clock_at_boot; }
+	Time booted_at, clock_at_boot;  // when it last booted, in the world's time; its clock then
+	Time local_time() const { return clock_at_boot + (env.queue.now - booted_at); }
+	Time world_time(Time local) const { return booted_at + (local - clock_at_boot); }
 
 	// ---- its one core (device/core.h). The work of the protocol and the kernel goes before the compute. The
 	// protocol takes its inputs in the order they came, each once the work before it is done.
@@ -71,9 +73,10 @@ struct SimulatedDevice {
 		int from = protocol::no_node;  // of a datagram
 		std::vector<char> datagram = {};
 		std::function<void()> callback = {};
-		uint64_t arrived_at = 0;  // when it came, if it had to wait for the core
+		Time arrived_at = {};  // when it came, if it had to wait for the core
 	};
 	device::CoreTimeline core;
+	Time core_free_at() const { return Time::from_ns(core.free_at()); }
 	std::function<void()> on_input_handled;  // if set, called after each input
 	void give_input(ProtocolInput &&input);
 	void give_answer(std::function<void()> callback)
@@ -86,26 +89,26 @@ struct SimulatedDevice {
 	}
 	// By up to FakeModel::max_callback_delay_ms, at random.
 	void give_compute_answer_later(std::function<void(protocol::Node &)> callback);
-	void call_after(uint64_t delay, std::function<void()> callback);
+	void call_after(Duration delay, std::function<void()> callback);
 	bool is_core_free() const
 	{
-		return waiting_for_core_.empty() && core.free_at() <= env.queue.now && power == Power::running;
+		return waiting_for_core_.empty() && core_free_at() <= env.queue.now && power == Power::running;
 	}
 	// Returns when the core is done with this work.
-	uint64_t charge_core(uint64_t ns)
+	Time charge_core(uint64_t ns)
 	{
 		core_charged_ns += ns;
-		return core.add_high_work(env.queue.now, ns);
+		return Time::from_ns(core.add_high_work(env.queue.now.ns(), ns));
 	}
 	// The same for the protocol's own work.
-	uint64_t charge_instructions(uint64_t instructions)
+	Time charge_instructions(uint64_t instructions)
 	{
 		const uint64_t ns = spec.core.ns_of(instructions);
 		meter.charged_ns += ns;
 		return charge_core(ns);
 	}
 	// The same for sending a datagram.
-	uint64_t charge_send(ModelOnLayout::DatagramContent content);
+	Time charge_send(ModelOnLayout::DatagramContent content);
 	void reset_core();
 	void schedule_core_turn();
 	Rng callback_random;  // for its compute side
@@ -136,7 +139,7 @@ struct SimulatedDevice {
 
 	// ---- its events from the queue
 
-	void on_callback(uint64_t at_power_epoch, uint32_t slot);
+	void on_callback(uint64_t at_power_epoch, int32_t slot);
 	void on_core_turn(uint64_t at_power_epoch);
 	void on_tick(uint64_t at_power_epoch);
 
@@ -145,21 +148,22 @@ private:
 	bool is_core_turn_due_ = false;
 	void handle_input(ProtocolInput &&input);
 	// The call that the node asks for its uplink (Node::next_link_wakeup_at): when it is due in the world's time,
-	// in the power epoch link_wakeup_power_epoch_ (0: none is due).
-	uint64_t link_wakeup_at_ = 0, link_wakeup_power_epoch_ = 0;
+	// in the power epoch link_wakeup_power_epoch_ (nullopt: none is due).
+	std::optional<Time> link_wakeup_at_;
+	uint64_t link_wakeup_power_epoch_ = 0;
 	void schedule_link_wakeup();
 
 	device::StorageQueue storage_;
-	uint64_t storage_free_at_ = 0;  // a turn under way ends then, even if its process goes
+	Time storage_free_at_;  // a turn under way ends then, even if its process goes
 	struct StorageCalls {
 		std::function<uint64_t()> start;
 		std::function<void()> done;
 	};
 	std::map<uint64_t, StorageCalls> storage_calls_;
-	bool is_storage_running_ = false;  // a turn that this process asked for is under way
-	uint64_t storage_wakeup_at_ = 0;   // when it will look for the next turn (0: not scheduled)
+	bool is_storage_running_ = false;        // a turn that this process asked for is under way
+	std::optional<Time> storage_wakeup_at_;  // when it will look for the next turn (nullopt: not scheduled)
 	void start_storage_turn();
-	void wake_storage_at(uint64_t at);
+	void wake_storage_at(Time at);
 };
 
 }  // namespace simulator
