@@ -83,8 +83,8 @@ struct Numbers {
 	// holds the shard. The replay of the request's earlier steps comes on top.
 	double min_pause_s = 0;
 	double pull_s = 0;  // what the pause is longer by if the replacement must pull the shard first
-	// ---- the verdict: each number out of its range, by its setting's name, and what is wrong. fails: it breaks a
-	// premise of the protocol. costs: it only costs time.
+	// ---- the verdict: each number out of its range, by its setting's name, and what is wrong. broken_premises: it
+	// breaks a premise of the protocol. costs: it only costs time.
 	struct Out {
 		std::string setting, why;
 	};

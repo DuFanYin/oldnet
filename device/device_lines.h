@@ -15,7 +15,7 @@
 
 namespace device {
 
-// The host's net.core.<name>.
+// The host's net.core.<name>. Throws if it cannot be read.
 inline int64_t host_socket_limit(const char *name)
 {
 	std::ifstream file(std::format("/proc/sys/net/core/{}", name));

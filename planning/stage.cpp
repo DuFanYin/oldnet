@@ -73,12 +73,12 @@ GraphTotals kind_graphs(const ModelData &data, const GraphTable &table, StepKind
 	for (int layer = first_layer; layer < end_layer; layer++)
 		attends = attends || data.layer[layer].attention;
 	GraphTotals largest;
-	for (size_t shape_index = 0; shape_index < (attends ? table.split[kind].size() : 1); shape_index++) {
+	for (size_t shape_index = 0; shape_index < (attends ? table.by_step_kind[kind].size() : 1); shape_index++) {
 		GraphTotals shape;
-		for (size_t count_index = 0; count_index < (attends ? table.split[kind][shape_index].size() : 1);
+		for (size_t count_index = 0; count_index < (attends ? table.by_step_kind[kind][shape_index].size() : 1);
 			count_index++)
-			shape.add(stage_graphs(
-				data, kind, table.split[kind][shape_index][count_index], first_layer, end_layer));
+			shape.add(stage_graphs(data, kind, table.by_step_kind[kind][shape_index][count_index],
+				first_layer, end_layer));
 		largest.kept = std::max(largest.kept, shape.kept);
 		largest.max_kept = std::max(largest.max_kept, shape.max_kept);
 		largest.max_scratch = std::max(largest.max_scratch, shape.max_scratch);

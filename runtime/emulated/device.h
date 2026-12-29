@@ -30,8 +30,9 @@ public:
 	// The network that the node's protocol sends on, in front of the real one. Asked once.
 	protocol::NodeNetwork &network(protocol::NodeNetwork &real);
 
-	// What a shard that the node loaded is computed on. It may be asked on any thread.
-	std::unique_ptr<model::ComputeDevice> compute_device(const model::Model &model);
+	// What a shard that the node loaded is computed on. It may be asked on any thread. Made anew at each call;
+	// throws if the costs measured do not cover the model (EmulatedComputeDevice::check_costs).
+	std::unique_ptr<model::ComputeDevice> make_compute_device(const model::Model &model);
 
 	// Of datagrams that leave later.
 	size_t waiting_bytes() const { return network_ ? network_->waiting_bytes() : 0; }

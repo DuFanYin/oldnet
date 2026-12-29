@@ -32,8 +32,6 @@ struct SimulationConfig {
 	PlantedBugs bugs;
 };
 
-struct SimulatedStepTimes;
-
 // One copy of each logged value, shared by all nodes: the nodes of a stage log the same values, and those of a long
 // prompt are large. A value is freed once no storage holds it.
 class LogValuePool {

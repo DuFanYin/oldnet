@@ -17,7 +17,7 @@
 namespace simulator {
 
 // Objects of a storage: the weights of these shards and the tables of these stages.
-struct StoredObjects {
+struct StorageContents {
 	std::set<int> shards, tables;
 
 	bool empty() const { return shards.empty() && tables.empty(); }
@@ -26,11 +26,12 @@ struct StoredObjects {
 struct FakeStorage : protocol::NodeStorage {
 	std::set<int> shards, tables;                       // held, as the process sees it
 	std::set<int> unwritten_weights, unwritten_tables;  // of these, not written yet
+	// Of weights or tables; a snapshot is looked up in `snapshots`.
 	bool holds(const protocol::ValueName &range) const
 	{
 		return (range.kind == protocol::ValueKind::weights ? shards : tables).contains(range.stage_or_shard);
 	}
-	StoredObjects written_objects() const;  // what is left of them if the process goes now
+	StorageContents written_objects() const;  // what is left of them if the process goes now
 	// A snapshot of a made-up KV cache. Its range 0 begins with the hash and the position count, and every byte
 	// after them tells the snapshot and the range: a range that is missing, or of another snapshot, shows.
 	struct FakeSnapshot {

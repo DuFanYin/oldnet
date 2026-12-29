@@ -95,7 +95,7 @@ std::string Fetcher::describe_waiting(LocalPlace local_place, Time now) const
 
 // The order matters: the run's log backfill gets the provider slots that the weights leave, and the headers leave out
 // what the run is fetching. So has_more_urgent_fetch sees what the run asked for at the previous reconcile.
-OutgoingAsks Fetcher::make_asks(const ChangeList &changes, const ShardPeers &shard_peers,
+OutgoingAsks Fetcher::prepare_asks(const ChangeList &changes, const ShardPeers &shard_peers,
 	std::vector<MissingValue> &&more_for_storage, Time now)
 {
 	OutgoingAsks out;
@@ -249,7 +249,7 @@ void Fetcher::send_asks(
 {
 	const Link &link = env_.config.link;
 	const Time now = attempt.now;
-	for (const Ask &ask : attempt.fetch_table.make_asks(attempt.fetch, env_.timing.window_bytes(link), lost))
+	for (const Ask &ask : attempt.fetch_table.prepare_asks(attempt.fetch, env_.timing.window_bytes(link), lost))
 		attempt.out.add(target.node, ask);
 	if (needs_slot(attempt.missing_value))
 		slots_.take_slot(target.node, now, now + env_.timing.provider_slot_expires_after(link));

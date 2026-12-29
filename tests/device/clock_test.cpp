@@ -17,9 +17,9 @@ struct DilatedClock {
 	explicit DilatedClock(double dilation)
 		: origin_ns(host_ns())
 	{
-		dilate(origin_ns, dilation);
+		set_run_clock(origin_ns, dilation);
 	}
-	~DilatedClock() { dilate(0, 1); }
+	~DilatedClock() { set_run_clock(0, 1); }
 	const uint64_t origin_ns;
 };
 

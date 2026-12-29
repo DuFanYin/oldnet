@@ -15,6 +15,7 @@ namespace simulator {
 
 class LivenessAges {
 public:
+	// Does nothing until the next sample is due.
 	void sample(const SimulatedCluster &cluster);
 	void print() const;
 

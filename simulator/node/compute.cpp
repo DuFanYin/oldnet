@@ -84,7 +84,7 @@ void FakeCompute::wait_for_inputs(FakeStep &step)
 	check_rows(step.job, needs_rows);
 	// If its storage has obtained the tables since, the rows came from there and not from another node.
 	if (needs_rows && !storage_.tables.contains(stage))
-		counts.remote_row_count++;
+		counts.remote_row_step_count++;
 	if (env_.model.waits_for_handoff(stage))
 		wait_for_handoff(step);
 	if (takes_rows && are_tables_loaded)

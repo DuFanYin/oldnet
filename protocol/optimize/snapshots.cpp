@@ -50,7 +50,7 @@ void Snapshots::drop_unneeded(StoredObjects &stored_objects)
 		set_pull(stored_objects, std::nullopt, 0);
 	const std::vector<ValueName> unneeded = find_unneeded();
 	for (const ValueName &snapshot : unneeded)
-		stored_objects.drop(snapshot);
+		stored_objects.drop_snapshot(snapshot);
 	if (!gives_up_pull && unneeded.empty())
 		settled_drop_key_.set(key);
 }

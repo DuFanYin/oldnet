@@ -43,7 +43,7 @@ public:
 	{
 		return roster_.set_own_entry(peer_records_.incarnation(), shard, storage_diff, shards);
 	}
-	std::vector<int32_t> due_retries(Time now) { return peer_records_.due_retries(now); }
+	std::vector<int32_t> update_due_retries(Time now) { return peer_records_.update_due_retries(now); }
 
 	// ---- what comes in
 	// Records a datagram from another endpoint: what it says of itself and of its lane, its liveness ages and its

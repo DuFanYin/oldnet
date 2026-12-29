@@ -19,9 +19,13 @@ bool is_near(double a, double b) { return std::fabs(a - b) <= 1e-9; }
 // tests/experiments/record/test_verdict.py holds the copy of this sum that judges a run by its record to these cases.
 TEST(recovery_bound_allows_a_time_by_what_was_lost)
 {
-	const RecoveryBound recovery{
-		.detect_s = 24, .pull_s = 17, .max_pulls = 5, .load_s = 15, .chunk_s = 3, .token_s = 2, .stages = 3
-	};
+	const RecoveryBound recovery{ .detect_s = 24,
+		.pull_and_write_s = 17,
+		.max_pulls = 5,
+		.load_s = 15,
+		.chunk_s = 3,
+		.token_s = 2,
+		.stages = 3 };
 	const RequestSteps steps(20, 8, 40);  // the prompt has steps 0 to 2, and the last step is 41
 	CHECK_EQ(recovery.longest_s(steps, 10, 0, 0), 24 + 15 + 2 + 2 * 2);
 	CHECK_EQ(recovery.longest_s(steps, 10, 10, 0), 24 + 15 + 3 * 3 + 8 * 2 + 2 * 2);
@@ -41,7 +45,7 @@ TEST(recovery_bound_follows_from_the_conditions_and_the_numbers_chosen)
 	const RecoveryBound recovery = recovery_bound(
 		conditions, chosen, 3, { .lost_share = 0.1, .range_retries_s = 0.5, .token_s = 0.3, .chunk_s = 0.7 });
 	CHECK_EQ(recovery.detect_s, 5 * 4 + 4 * 1);
-	CHECK(is_near(recovery.pull_s, 9 / 0.9 + 0.5 + 2), std::format("{}", recovery.pull_s));
+	CHECK(is_near(recovery.pull_and_write_s, 9 / 0.9 + 0.5 + 2), std::format("{}", recovery.pull_and_write_s));
 	CHECK_EQ(recovery.max_pulls, 3 * 3 - 1);
 	CHECK_EQ(recovery.load_s, 2 * 2);
 	CHECK(recovery.token_s == 0.3 && recovery.chunk_s == 0.7 && recovery.stages == 3);

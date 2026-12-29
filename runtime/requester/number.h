@@ -15,7 +15,7 @@
 
 namespace runtime {
 
-inline uint32_t number_by_clock()
+inline uint32_t wait_for_clock_number()
 {
 	using Tenths = std::chrono::duration<int64_t, std::deci>;
 	const auto this_tenth = std::chrono::floor<Tenths>(std::chrono::system_clock::now());

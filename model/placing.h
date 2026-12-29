@@ -27,6 +27,7 @@ public:
 	Placing();
 	// Of a held tensor's part, of that type. n_used: the experts a token, for the question about a stack of them.
 	Place place_of(ggml_type type, const TensorPart &part, const HeldTensor &held, int n_used) const;
+	// Null for Place::repacked on a CPU that repacks nothing.
 	ggml_backend_buffer_type_t buffer_type(Place place) const;
 
 private:

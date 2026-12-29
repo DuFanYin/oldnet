@@ -286,7 +286,7 @@ void PeerRecords::clear_ask(int32_t endpoint, const PeerRecord &peer)
 		timed_out_.erase({ peer.unanswered_since, endpoint });
 }
 
-// The endpoint has timed out: due_retries() does not return it.
+// The endpoint has timed out: update_due_retries() does not return it.
 void PeerRecords::stop_retrying(int32_t endpoint, const PeerRecord &peer)
 {
 	retries_.erase({ next_retry_at(peer), endpoint });
@@ -294,7 +294,7 @@ void PeerRecords::stop_retrying(int32_t endpoint, const PeerRecord &peer)
 		timed_out_.insert({ peer.unanswered_since, endpoint });
 }
 
-std::vector<int32_t> PeerRecords::due_retries(Time now)
+std::vector<int32_t> PeerRecords::update_due_retries(Time now)
 {
 	std::set<int32_t> due;
 	for (auto retry = retries_.begin(); retry != retries_.end() && retry->first <= now; ++retry)

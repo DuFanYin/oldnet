@@ -31,7 +31,7 @@ inline planning::ModelData make_made_up_data(int layer_count, unsigned seed)
 	data.ple_layers = { 1 };
 	data.embd_table = 100;
 	data.ple_table = 1000;
-	// Each graph() is one graph: its bytes kept, and in the scratch.
+	// Each add_graph() is one graph: its bytes kept, and in the scratch.
 	planning::GraphTable table;
 	table.carry = 1;
 	for (const planning::StepKind kind : { planning::prompt_chunk, planning::decode_step }) {
@@ -39,14 +39,14 @@ inline planning::ModelData make_made_up_data(int layer_count, unsigned seed)
 		planning::StepGraphs step;
 		step.layer.resize(layer_count);
 		for (int layer = 0; layer < layer_count; layer++) {
-			step.layer[layer].open_first.graph(is_decode ? 2 : 5, is_decode ? 1 : 3);
-			step.layer[layer].open_inner.graph(is_decode ? 1 : 4, is_decode ? 1 : 2);
+			step.layer[layer].open_first.add_graph(is_decode ? 2 : 5, is_decode ? 1 : 3);
+			step.layer[layer].open_inner.add_graph(is_decode ? 1 : 4, is_decode ? 1 : 2);
 			const uint64_t number = common::narrow<uint64_t>(layer);
-			step.layer[layer].rest.graph(is_decode ? 3 : 6 + number, is_decode ? 2 : 4 + number);
+			step.layer[layer].rest.add_graph(is_decode ? 3 : 6 + number, is_decode ? 2 : 4 + number);
 		}
-		step.last[0].graph(is_decode ? 1 : 2, 1);
-		step.last[1].graph(is_decode ? 2 : 3, 1);
-		table.split[kind] = { { step } };
+		step.last[0].add_graph(is_decode ? 1 : 2, 1);
+		step.last[1].add_graph(is_decode ? 2 : 3, 1);
+		table.by_step_kind[kind] = { { step } };
 	}
 	data.graphs = { table };
 	return data;

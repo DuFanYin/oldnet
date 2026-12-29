@@ -38,7 +38,7 @@ ModelShape::StageShape stage_shape(
 		std::ranges::any_of(hparams.ple_layers, [&](int64_t layer) { return layer >= first && layer < end; });
 	shape.row_history_tokens = reads_ple ? hparams.ple_ngram - 1 : 0;
 	const planning::Budget &budget = model_budget.budget;
-	const planning::StageCost &cost = budget.node[stage].stage;
+	const planning::StageCost &cost = budget.node_by_stage[stage].stage;
 	planning::set_stored_sizes(shape, cost);
 	if (budget.settings.snapshot_every > 0)
 		planning::set_snapshot_sizes(shape, cost);

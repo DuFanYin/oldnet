@@ -46,7 +46,7 @@ protocol::NodeNetwork &EmulatedDevice::network(protocol::NodeNetwork &real)
 	return *network_;
 }
 
-std::unique_ptr<model::ComputeDevice> EmulatedDevice::compute_device(const model::Model &model)
+std::unique_ptr<model::ComputeDevice> EmulatedDevice::make_compute_device(const model::Model &model)
 {
 	auto device = std::make_unique<EmulatedComputeDevice>(
 		model.w, spec_, costs_, core_ ? core_->shared : uncharged_core_, storage_thread_);

@@ -30,7 +30,7 @@ struct AllreduceWay {
 // How long a step of token_count tokens waits at an all-reduce, ms, on the busiest node of a stage of P shards.
 // per_token: the bytes of a node's partial sum. The link carries each way at its own rate, and the core takes each
 // datagram in as it comes. So the longest of the three counts: the uplink, the downlink or the core. Each round adds
-// one delay.
+// one delay_ms, without the jitter.
 inline double allreduce_ms(const device::NetworkSpec &network, int P, const protocol::AllreduceBytes &per_token,
 	int token_count, const AllreduceWay &way = {})
 {

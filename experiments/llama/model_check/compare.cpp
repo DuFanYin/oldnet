@@ -131,7 +131,8 @@ bool check_ref(const CheckOptions &o)
 		"weights: {:.2f} GiB, {:.2f} repacked, {:.2f} private; tables {:.2f} GiB read by rows; prompt {} tokens, {} "
 		"reference tokens",
 		common::ratio(m.w.bytes, 1 << 30), common::ratio(m.w.repacked, 1 << 30),
-		common::ratio(m.w.priv, 1 << 30), common::ratio(m.table_bytes(), 1 << 30), prompt_length, gen.size());
+		common::ratio(m.w.as_in_file, 1 << 30), common::ratio(m.table_bytes(), 1 << 30), prompt_length,
+		gen.size());
 
 	double worst = 0;
 	StepOutput out;

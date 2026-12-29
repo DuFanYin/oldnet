@@ -144,25 +144,25 @@ TEST(stage_graphs_kept_are_those_of_the_shape_that_takes_most)
 	ModelData data = make_made_up_data(4, 7);
 	data.tokens = 8;
 	data.layer[2].attention = true;
-	// Each graph() is one graph: its bytes kept, and in the scratch. scale multiplies them all.
+	// Each add_graph() is one graph: its bytes kept, and in the scratch. scale multiplies them all.
 	auto step_graphs = [](uint64_t scale) {
 		StepGraphs step;
 		step.layer.resize(4);
 		for (int layer = 0; layer < 4; layer++) {
 			const uint64_t number = common::narrow<uint64_t>(layer);
-			step.layer[layer].open_first.graph(scale * (100 + number), scale * (10 + number));
-			step.layer[layer].open_inner.graph(scale * (200 + number), scale * (20 + number));
-			step.layer[layer].rest.graph(scale * (300 + number), scale * (30 + number));
+			step.layer[layer].open_first.add_graph(scale * (100 + number), scale * (10 + number));
+			step.layer[layer].open_inner.add_graph(scale * (200 + number), scale * (20 + number));
+			step.layer[layer].rest.add_graph(scale * (300 + number), scale * (30 + number));
 		}
-		step.last[0].graph(scale * 50, scale * 5);
-		step.last[1].graph(scale * 70, scale * 7);
+		step.last[0].add_graph(scale * 50, scale * 5);
+		step.last[1].add_graph(scale * 70, scale * 7);
 		return step;
 	};
 	GraphTable table;
 	table.carry = 9;
-	table.split[0] = { { step_graphs(4) } };  // a chunk: one shape, one number of blocks
+	table.by_step_kind[0] = { { step_graphs(4) } };  // a chunk: one shape, one number of blocks
 	// A decode step: two shapes, with two numbers of blocks and one.
-	table.split[1] = { { step_graphs(1), step_graphs(2) }, { step_graphs(5) } };
+	table.by_step_kind[1] = { { step_graphs(1), step_graphs(2) }, { step_graphs(5) } };
 	data.graphs = { table };
 	// layer 2, attention: a chunk takes 4 x 454 = 1816, a decode step the larger of (1 + 2) x 454 and 5 x 454 =
 	// 2270
@@ -175,7 +175,7 @@ TEST(stage_graphs_kept_are_those_of_the_shape_that_takes_most)
 	CHECK(graphs_kept(data, 2, 4) == 5 * (102 + 302 + 203 + 303 + 70));
 	// the most over the groups of ranks
 	GraphTable larger_table = table;
-	larger_table.split[1][1][0] = step_graphs(6);
+	larger_table.by_step_kind[1][1][0] = step_graphs(6);
 	data.graphs = { table, larger_table };
 	CHECK(graphs_kept(data, 2, 3) == 6 * 454);
 	data.graphs = { table };

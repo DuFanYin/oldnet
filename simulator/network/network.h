@@ -42,6 +42,7 @@ struct CutOptions {
 struct EndpointHost {
 	virtual bool has_process(int endpoint) const = 0;  // running or stopped
 	virtual bool is_running(int endpoint) const = 0;
+	// A node: its kernel runs, its process running or stopped. A requester: it has a request.
 	virtual bool can_take_datagrams(int endpoint) const = 0;
 	virtual bool knows_address(int node, int endpoint) const = 0;  // endpoint: a requester
 	virtual void record_address(int node, int requester) = 0;

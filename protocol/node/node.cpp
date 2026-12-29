@@ -267,7 +267,7 @@ void Node::tick()
 	reconcile();
 	// Asks again the nodes that have not answered. This comes after reconcile, because an ask for a value counts
 	// too: a node that was just sent one is not asked again.
-	for (int32_t endpoint : membership_.due_retries(now_))
+	for (int32_t endpoint : membership_.update_due_retries(now_))
 		send_probe(endpoint);
 	start_gossip(is_new_interval);
 }
@@ -292,8 +292,8 @@ void Node::reconcile()
 		.storage_diff = membership_.roster().own_entry().storage_diff };
 	lane_.update_record();
 	// The change list is taken here and nowhere else, each list once. held_changed has two readers,
-	// answer_kept_asks and make_asks, and both read this one copy. changed_nodes is taken before make_asks, which
-	// reads the placement: taking it writes there which nodes have failed.
+	// answer_kept_asks and prepare_asks, and both read this one copy. changed_nodes is taken before prepare_asks,
+	// which reads the placement: taking it writes there which nodes have failed.
 	ChangeList taken_changes;
 	if (lane_.run()) {
 		// the run's values, then those that came into its header's memory, then the table rows that were read:
@@ -317,7 +317,7 @@ void Node::reconcile()
 			membership_.find_liveness_mismatch(now_));
 	});
 	taken_changes.run_value_puts = ChangeList::take(changes_.run_value_puts);
-	send_asks(fetcher_.make_asks(taken_changes, shard_peers_,
+	send_asks(fetcher_.prepare_asks(taken_changes, shard_peers_,
 		snapshots_.values_to_fetch(logs_, shard_peers_, fetcher_.holders(), now_), now_));
 	use_free_uplink();
 }

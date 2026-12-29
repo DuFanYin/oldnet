@@ -29,7 +29,7 @@ NodeTotals node_totals(const SimulatedCluster &cluster)
 	for (const SimulatedNode &simulated_node : cluster.nodes) {
 		totals.written_incarnation_count += simulated_node.storage.counts.written_incarnation_count;
 		totals.storage_wait_ns += simulated_node.device.storage_wait_ns;
-		totals.remote_row_count += simulated_node.compute.counts.remote_row_count;
+		totals.remote_row_step_count += simulated_node.compute.counts.remote_row_step_count;
 		totals.dropped_step_answer_count += simulated_node.compute.counts.dropped_step_answer_count;
 	}
 	return totals;
@@ -72,8 +72,8 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 	}
 	if (totals.storage_wait_ns)
 		line.emplace_back("storage_waited_s", std::format("{:.3f}", common::ns_to_s(totals.storage_wait_ns)));
-	if (totals.remote_row_count)
-		line.emplace_back("rows_remote", std::to_string(totals.remote_row_count));
+	if (totals.remote_row_step_count)
+		line.emplace_back("rows_remote", std::to_string(totals.remote_row_step_count));
 	if (cluster.network.unknown_address_count)
 		line.emplace_back("to_unknown", std::to_string(cluster.network.unknown_address_count));
 	if (cluster.wiped_storage_count) {

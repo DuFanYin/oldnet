@@ -12,10 +12,9 @@
 
 namespace model {
 
-// A node's graphs of model g split over P nodes (Hparams::splits) as sp says with a KV cache of n_ctx positions, steps
-// of a prompt's chunks of `tokens` tokens and decode steps: a table for each group of ranks whose shares of every
-// tensor
-// are alike (one when P divides every tensor evenly). Measured once a model, P, n_ctx and tokens in a process.
+// A node's graphs of model g split over P nodes (Hparams::can_split) as sp says with a KV cache of n_ctx positions,
+// steps of a prompt's chunks of `tokens` tokens and decode steps: a table for each group of ranks whose shares of every
+// tensor are alike (one when P divides every tensor evenly). Measured once a model, P, n_ctx and tokens in a process.
 std::vector<planning::GraphTable> graph_tables(const GgufModel &g, int P, const Splits &sp, int n_ctx, int tokens);
 
 // The graph of a node's rows of the head, `rows` of them, on a token's input (Runner::compute_head, which keeps it):

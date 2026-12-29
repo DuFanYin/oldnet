@@ -80,7 +80,7 @@ void StoredObjects::record_stored(const ValueName &object, uint64_t bytes)
 		weights_and_tables_version_++;
 }
 
-void StoredObjects::drop(const ValueName &object)
+void StoredObjects::drop_snapshot(const ValueName &object)
 {
 	if (!remove_held(object))
 		return;

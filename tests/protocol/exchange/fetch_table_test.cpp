@@ -460,7 +460,7 @@ TEST(fetch_table_ask_says_whether_the_node_asked_is_paired_with_the_asker)
 	FetchState &fetch = *table.find(name);
 	const auto is_after_paired = [&](int32_t node) {
 		table.set_asked_node(fetch, node, TargetRole::holder, at(100));
-		return table.make_asks(fetch, piece_bytes, {}).front().is_after_paired;
+		return table.prepare_asks(fetch, piece_bytes, {}).front().is_after_paired;
 	};
 	// no counterpart: nothing to come after
 	CHECK(!is_after_paired(3));
@@ -506,9 +506,9 @@ TEST(fetch_table_asks_only_for_the_missing_pieces)
 		FetchTable table;
 		table.replace_all({ with_priority(priority, name) });
 		FetchState &fetch = *table.find(name);
-		const auto make_asks = [&](int32_t node, const FetchState::LostPieces &lost = {}) {
+		const auto prepare_asks = [&](int32_t node, const FetchState::LostPieces &lost = {}) {
 			table.set_asked_node(fetch, node, TargetRole::holder, at(100));
-			return table.make_asks(fetch, 4 * one_piece, lost);
+			return table.prepare_asks(fetch, 4 * one_piece, lost);
 		};
 		const auto receive = [&](uint32_t index, uint8_t parity_count = 0) {
 			table.take_piece(Piece{ name, index * one_piece, 8 * one_piece,
@@ -518,22 +518,22 @@ TEST(fetch_table_asks_only_for_the_missing_pieces)
 		const auto expected_ask = [&](uint32_t index, uint32_t count, bool lost = false) {
 			return Ask{ name, index * one_piece, count * one_piece, only_if_held, priority, lost };
 		};
-		CHECK(make_asks(3) == (std::vector<Ask>{ expected_ask(0, 4) }) && fetch.window_offset() == 0 &&
+		CHECK(prepare_asks(3) == (std::vector<Ask>{ expected_ask(0, 4) }) && fetch.window_offset() == 0 &&
 			fetch.window_length() == 4 * one_piece);
 		receive(0);
 		receive(2);
-		CHECK(make_asks(3) == (std::vector<Ask>{ expected_ask(1, 1), expected_ask(3, 2) }) &&
+		CHECK(prepare_asks(3) == (std::vector<Ask>{ expected_ask(1, 1), expected_ask(3, 2) }) &&
 			fetch.window_offset() == one_piece && fetch.window_length() == 4 * one_piece);
-		CHECK(make_asks(3, { 3, true }) ==
+		CHECK(prepare_asks(3, { 3, true }) ==
 			(std::vector<Ask>{ expected_ask(1, 1, true), expected_ask(3, 2, true) }));
-		CHECK(make_asks(4, { 3, true }) == (std::vector<Ask>{ expected_ask(1, 1), expected_ask(3, 2) }));
+		CHECK(prepare_asks(4, { 3, true }) == (std::vector<Ask>{ expected_ask(1, 1), expected_ask(3, 2) }));
 		receive(3, 3);  // a parity of pieces 3 to 5
 		CHECK(table.is_loss_due(at(210)) && !table.is_loss_due(at(209)));
 		const FetchState::LostPieces lost = fetch.take_lost_pieces(at(210));
 		CHECK(lost.sender == 3 && !lost.covers_all_missing);
-		CHECK(make_asks(3, lost) == (std::vector<Ask>{ expected_ask(3, 3, true) }) &&
+		CHECK(prepare_asks(3, lost) == (std::vector<Ask>{ expected_ask(3, 3, true) }) &&
 			fetch.window_offset() == one_piece && fetch.window_length() == 4 * one_piece);
-		CHECK(make_asks(4, lost) == (std::vector<Ask>{ expected_ask(1, 1), expected_ask(3, 2) }));
+		CHECK(prepare_asks(4, lost) == (std::vector<Ask>{ expected_ask(1, 1), expected_ask(3, 2) }));
 	}
 }
 

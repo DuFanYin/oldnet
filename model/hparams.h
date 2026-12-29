@@ -54,8 +54,8 @@ struct Hparams : UnsplitHparams, HeadCounts {
 	// can layers be split over P nodes: whole heads, experts and quantization blocks (Q8_0: 32)
 	// on every node (of the shared expert's inner rows, of n_embd), a node's query heads within one KV head's
 	// group
-	bool splits(int P) const;
-	// one of P nodes' share of the heads; throws unless splits(P)
+	bool can_split(int P) const;
+	// one of P nodes' share of the heads; throws unless can_split(P)
 	ShardHparams share(int P) const;
 };
 

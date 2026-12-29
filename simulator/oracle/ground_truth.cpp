@@ -107,11 +107,11 @@ std::vector<GroundTruth::LoadedNode> GroundTruth::nodes_with_loaded_shard() cons
 	return loaded;
 }
 
-StoredObjects GroundTruth::missing_objects(int node) const
+StorageContents GroundTruth::missing_objects(int node) const
 {
 	const Layout &layout = cluster.env.layout;
 	const FakeStorage &storage = cluster.nodes[node].storage;
-	StoredObjects missing;
+	StorageContents missing;
 	for (int shard : layout.assigned_shards_by_node[node])
 		if (!storage.shards.contains(shard))
 			missing.shards.insert(shard);

@@ -362,7 +362,7 @@ void CopyPace::start_refill(int node, const std::vector<ValueName> &objects)
 std::vector<ValueName> CopyPace::objects_to_pull(int node) const
 {
 	const Pull *pull = pull_of(node);
-	const StoredObjects missing = truth_.missing_objects(node);
+	const StorageContents missing = truth_.missing_objects(node);
 	std::vector<ValueName> objects;
 	if (pull)
 		objects.push_back(weights_name(pull->shard, 0));

@@ -416,8 +416,8 @@ TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 		cluster.run_until(at_s(60), [&] { return cluster.process_of_request(1)->has_all_tokens(); });
 		CHECK_EQ(cluster.process_of_request(1)->tokens().tokens, cluster.env.references.at(1).tokens);
 		CHECK(cluster.env.record.failed_checks.empty(), cluster.env.record.failed_checks[0]);
-		CHECK(without_tables.compute.counts.remote_row_count > 0);
-		CHECK_EQ(cluster.nodes[3].compute.counts.remote_row_count, 0);
+		CHECK(without_tables.compute.counts.remote_row_step_count > 0);
+		CHECK_EQ(cluster.nodes[3].compute.counts.remote_row_step_count, 0);
 	}
 }
 

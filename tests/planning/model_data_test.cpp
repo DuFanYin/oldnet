@@ -35,10 +35,10 @@ static ModelData full()
 	data.head_mix.allreduces = { { 1, 2 } };
 	GraphTable second_table = data.graphs[0];
 	second_table.carry = 77;
-	StepGraphs other = second_table.split[1][0][0];
-	other.layer[1].rest.graph(900, 90);
-	other.last[1].graph(31, 13);
-	second_table.split[1] = { { second_table.split[1][0][0], other }, { other } };
+	StepGraphs other = second_table.by_step_kind[1][0][0];
+	other.layer[1].rest.add_graph(900, 90);
+	other.last[1].add_graph(31, 13);
+	second_table.by_step_kind[1] = { { second_table.by_step_kind[1][0][0], other }, { other } };
 	data.graphs.push_back(second_table);
 	return data;
 }
@@ -63,7 +63,7 @@ TEST(model_data_reads_back_its_own_text_and_refuses_a_faulty_one)
 	CHECK(model_data_of(model_data_text(make_made_up_data(9, 2))) == make_made_up_data(9, 2));
 	// one changed number gives other data, so the comparison covers every item
 	ModelData changed = data;
-	changed.graphs[1].split[1][0][1].layer[2].open_inner.max_scratch++;
+	changed.graphs[1].by_step_kind[1][0][1].layer[2].open_inner.max_scratch++;
 	CHECK(!(model_data_of(model_data_text(changed)) == data) && model_data_of(model_data_text(changed)) == changed);
 	changed = data;
 	changed.layer[1].allreduces[2].own++;

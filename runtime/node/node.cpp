@@ -145,7 +145,7 @@ void check_budget(const RunPlan &plan, int id, const ModelBudget &model_budget)
 	const planning::Budget &budget = model_budget.budget;
 	const planning::KindBudget &kind = budget.kind_of(id);
 	const int stage = plan.layout.stage(plan.layout.home_shard(id));
-	log_own(budget_line(budget.node[stage], kind.memory));
+	log_own(budget_line(budget.node_by_stage[stage], kind.memory));
 	if (const std::string why = budget.refusal(); !why.empty())
 		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
 	if (const std::optional<std::string> why = difference_from_plan(plan, model_budget))
@@ -213,8 +213,9 @@ NodeProcess::NodeProcess(const RunPlan &plan, int id, const planning::UdpBuffers
 	  gate_(emulated_ ? emulated_->gate() : at_once_),
 	  storage_(plan.dir, id, plan.layout.assigned_shards(id), plan.layout.assigned_tables(id), storage_thread_),
 	  compute_(plan, id, gate_, storage_, storage_thread_,
-		  emulated_ ? model::MakeComputeDevice(
-				      [this](const model::Model &model) { return emulated_->compute_device(model); })
+		  emulated_ ? model::MakeComputeDevice([this](const model::Model &model) {
+			  return emulated_->make_compute_device(model);
+		  })
 			    : model::MakeComputeDevice()),
 	  network_(plan, id, plan.node_addresses[id], loop_, gate_, buffers),
 	  node_(plan.layout, plan.shape, plan.settings, id, emulated_ ? emulated_->network(network_) : network_,
@@ -377,13 +378,14 @@ int run_node(int argc, char **argv)
 	if (plan_path.empty() || id < 0)
 		throw std::invalid_argument("usage: compute-node --plan <file> --id <n>");
 	set_up_signals();
-	tight_malloc();
+	set_tight_malloc();
 	set_log_owner(std::format("node {}: ", id));
 	const RunPlan plan = read_plan(plan_path);
 	const ModelBudget model_budget = plan_budget(plan);
 	if (!plan.layout.is_node(id))
 		throw std::invalid_argument(std::format("node {}: the plan has {} nodes", id, plan.layout.N));
-	device::dilate(plan.log_t0, plan.dilation);  // before any thread, and before the clock is read for the run
+	device::set_run_clock(
+		plan.log_t0, plan.dilation);  // before any thread, and before the clock is read for the run
 	if (plan.log_t0)
 		set_log_origin(plan.log_t0);
 	check_budget(plan, id, model_budget);

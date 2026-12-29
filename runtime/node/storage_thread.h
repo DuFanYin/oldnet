@@ -39,7 +39,7 @@ public:
 	uint64_t add_job(protocol::StorageTier tier, uint64_t ready_at, std::function<StorageWork()> start,
 		std::function<void(uint64_t ended_at)> done);
 	// Takes a job back: nothing more of it is done, and its done is not called. A turn of it that is under way
-	// ends.
+	// still takes its whole time.
 	void cancel(uint64_t job);
 	// Takes every read back, and returns once every write is done. The process is ending: nobody waits for a read
 	// any more.

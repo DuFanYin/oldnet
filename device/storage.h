@@ -37,7 +37,7 @@ public:
 		jobs_[++last_id_] = Job{ priority, takes_turns, ready_at, next_queue_order_++ };
 		return last_id_;
 	}
-	// A turn of it that is under way ends.
+	// A turn of it that is under way still takes its whole time.
 	void cancel(uint64_t id) { jobs_.erase(id); }
 	void clear() { jobs_.clear(); }
 	bool is_pending(uint64_t id) const { return jobs_.contains(id); }

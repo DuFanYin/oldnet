@@ -78,8 +78,10 @@ public:
 	// Whether it holds the object that `range` is of, and that object's size (0: it does not).
 	bool holds(const ValueName &range) const { return find_held(stored_object_name(range)) != nullptr; }
 	uint64_t bytes_of(const ValueName &range) const;
+	// record_stored: the storage has the object, and only the record changes. drop_snapshot: the storage
+	// deletes it too.
 	void record_stored(const ValueName &object, uint64_t bytes);
-	void drop(const ValueName &object);
+	void drop_snapshot(const ValueName &object);
 	// Grow by one with each change of what it holds: of any object, and of the weights and tables alone, which the
 	// other nodes are told of (HostedShard::storage_diff).
 	uint64_t version() const { return version_; }

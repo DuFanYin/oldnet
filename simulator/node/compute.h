@@ -83,7 +83,7 @@ class FakeCompute : public FakeComputeState, public protocol::ComputeSide {
 public:
 	// For the report, over all its processes.
 	struct Counts {
-		uint64_t remote_row_count = 0;  // steps whose table rows came from another node
+		uint64_t remote_row_step_count = 0;  // steps whose table rows came from another node
 		uint64_t dropped_step_answer_count = 0;
 		// The steps computed to the end, and their tokens: a step of several tokens is the prompt's. The real
 		// compute side counts the same.

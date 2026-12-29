@@ -33,7 +33,7 @@ struct GroundTruth {
 	};
 	std::vector<LoadedNode> nodes_with_loaded_shard() const;
 	// What the layout assigns to its storage and the storage does not have.
-	StoredObjects missing_objects(int node) const;
+	StorageContents missing_objects(int node) const;
 	// The last step in its KV cache of the request (before_first_step: it has none, or an empty one; no_step: it
 	// computes on no shard).
 	int32_t kv_cache_step(int node, uint32_t request) const;
@@ -55,7 +55,8 @@ struct GroundTruth {
 	// The last step made of the request, by the KV caches on the last stage and the tokens in the storages, written
 	// or being written (before_first_step: the request is known, but no step is made; no_step: it is not known).
 	int32_t last_produced_step(uint32_t request, const std::vector<int> &nodes) const;
-	// The last stage's logs count too: what is left of the steps made once those KV caches are gone.
+	// The same, with the last stage's logs counted too: what is left of the steps made once those KV caches are
+	// gone.
 	int32_t last_step_replayable(uint32_t request, const std::vector<int> &nodes) const;
 };
 

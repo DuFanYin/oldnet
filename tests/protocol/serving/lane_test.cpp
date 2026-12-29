@@ -252,7 +252,7 @@ TEST(lane_goes_on_computing_when_a_snapshot_was_dropped_before_it_was_read)
 		node.log_partial_sum(0, step);
 	}
 	node.advance();
-	node.stored_objects.drop(node.snapshot(0, 1));
+	node.stored_objects.drop_snapshot(node.snapshot(0, 1));
 	node.lane.run()->on_kv_cache_loaded(1, false);
 	node.advance();
 	const RequestRun &run = *node.lane.run();

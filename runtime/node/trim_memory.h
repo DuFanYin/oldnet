@@ -8,7 +8,7 @@
 
 namespace runtime {
 
-inline void tight_malloc()
+inline void set_tight_malloc()
 {
 #if defined(__GLIBC__)
 	mallopt(M_MMAP_THRESHOLD, 128 << 10);  // fixed: not raised by what is freed

@@ -167,9 +167,10 @@ struct SimulatedCluster final : EndpointHost {
 	void power_off_to_restart(int node);  // off until restart(); also marks a node that is already off
 	void wipe_storage(int node);          // only of a node that is off
 	void restart(int node);
-	void restart_wiped(int node);  // the same; its event says `wiped`
-	void stop(int endpoint);       // its process does not run
-	void freeze(int node);         // nor does its kernel: what arrives is lost
+	// The same after wipe_storage, which it does not do itself: its event says `wiped`.
+	void restart_wiped(int node);
+	void stop(int endpoint);  // its process does not run
+	void freeze(int node);    // nor does its kernel: what arrives is lost
 	void resume(int endpoint);
 	// These three break a node on purpose. The run's checks must report them.
 	void corrupt_node(int node);  // changes its KV caches
@@ -182,10 +183,10 @@ struct SimulatedCluster final : EndpointHost {
 	// How many shards have their weights in none of these nodes' storages, as they are now. stored_instead: what to
 	// assume of some nodes' storages in place of what they hold.
 	int count_unstored_shards(
-		const std::set<int> &among, const std::map<int, StoredObjects> &stored_instead = {}) const;
+		const std::set<int> &among, const std::map<int, StorageContents> &stored_instead = {}) const;
 	// Whether these nodes alone can compute a request if nothing more fails: they are at least as many as the
 	// shards, and their storages hold every shard's weights and the tables of every stage that reads tables.
-	bool is_feasible(const std::set<int> &among, const std::map<int, StoredObjects> &stored_instead = {}) const;
+	bool is_feasible(const std::set<int> &among, const std::map<int, StorageContents> &stored_instead = {}) const;
 	bool will_be_there(int node) const;  // it is there once every fault with an end has ended
 	// Whether a request could still be computed with `lost` gone too, once every fault with an end has ended.
 	bool can_lose(const std::set<int> &lost, LossKind loss) const;
@@ -239,8 +240,8 @@ private:
 	common::IndexedVector<protocol::NodeState> before_;  // by node: its state before the current input
 
 	// What stored_instead says of the node, or else what its storage holds.
-	const std::set<int> &shards_of(int node, const std::map<int, StoredObjects> &stored_instead) const;
-	const std::set<int> &tables_of(int node, const std::map<int, StoredObjects> &stored_instead) const;
+	const std::set<int> &shards_of(int node, const std::map<int, StorageContents> &stored_instead) const;
+	const std::set<int> &tables_of(int node, const std::map<int, StorageContents> &stored_instead) const;
 };
 
 }  // namespace simulator

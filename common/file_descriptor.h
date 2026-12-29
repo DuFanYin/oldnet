@@ -18,6 +18,7 @@ public:
 		: number_(std::exchange(other.number_, -1))
 	{
 	}
+	// The two swap: what this one had is closed when `other` goes.
 	FileDescriptor &operator=(FileDescriptor &&other) noexcept
 	{
 		std::swap(number_, other.number_);

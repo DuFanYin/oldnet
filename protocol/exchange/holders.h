@@ -119,7 +119,8 @@ public:
 	// Visits nodes of the producing stage until is_suitable(node) returns true: first max_candidates_looked_at
 	// home nodes, going round from this node's own place, so that askers at different places stop at different
 	// nodes; then the nodes whose logs do not have the value yet, the farthest log first. Returns false, without
-	// a visit, if the value is not one that every node of a stage logs.
+	// a visit, if the value is not one that every node of a stage logs. Returns true otherwise, whether or not a
+	// node was suitable.
 	template <class Suitable> bool visit_producers(const MissingValue &missing_value, Suitable &&is_suitable) const
 	{
 		const ValueName &name = missing_value.name;

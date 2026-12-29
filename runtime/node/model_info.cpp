@@ -178,7 +178,7 @@ struct LaidOutModel {
 	{
 		gguf.open(options.subject);
 		hparams.load(gguf);
-		if (options.G < 1 || options.G > hparams.n_layer || !hparams.splits(options.P))
+		if (options.G < 1 || options.G > hparams.n_layer || !hparams.can_split(options.P))
 			throw std::invalid_argument(
 				std::format("{} stages of {} nodes: 1 to {} stages, and nodes a layer splits over",
 					options.G, options.P, hparams.n_layer));
@@ -254,7 +254,7 @@ int print_sim_profile(const Options &options)
 	std::string stage_ms;
 	double max_stage_ms = 0;
 	uint64_t max_weights = 0, max_tables = 0;
-	for (const NodeBudget &node : model_budget.budget.node) {
+	for (const NodeBudget &node : model_budget.budget.node_by_stage) {
 		// every node computes its rows of the head apart from its stage's step: head_ms
 		const double ms = read_ms(speeds, node.stage.read - data.head_rows.read);
 		stage_ms += std::format("{}{:.3f}", stage_ms.empty() ? "" : ",", ms);
@@ -269,7 +269,7 @@ int print_sim_profile(const Options &options)
 		max_tables = std::max(max_tables, node.stage.tables);
 	}
 	std::string snapshot_fixed, snapshot_per_position;
-	for (const NodeBudget &node : model_budget.budget.node) {
+	for (const NodeBudget &node : model_budget.budget.node_by_stage) {
 		const SnapshotBytes snapshot = snapshot_bytes(node.stage);
 		const char *comma = snapshot_fixed.empty() ? "" : ",";
 		snapshot_fixed += std::format("{}{}", comma, snapshot.fixed);
@@ -325,12 +325,12 @@ int print_layouts(const Options &options)
 	int fastest_G = 0, fastest_P = 0;
 	double fastest_ms = 0;
 	for (int P = 1; P <= options.nodes; P++)
-		for (int G = 1; hparams.splits(P) && G <= hparams.n_layer && G * P <= options.nodes; G++) {
+		for (int G = 1; hparams.can_split(P) && G <= hparams.n_layer && G * P <= options.nodes; G++) {
 			const Deployment deployment = deployment_of(options, G, P, {});
 			const ModelBudget model_budget = layout_budget(model, deployment);
 			const Budget &budget = model_budget.budget;
 			common::IndexedVector<uint64_t> read_bytes;
-			for (const NodeBudget &node : budget.node)
+			for (const NodeBudget &node : budget.node_by_stage)
 				read_bytes.push_back(node.stage.read);
 			const double ms = decode_step_ms(model_budget.shape, P, read_bytes, deployment.speeds());
 			std::println("layout: G {} P {} mixes {:d} ple {:d} step_ms {:.1f} peak_bytes {} fits {:d}", G,

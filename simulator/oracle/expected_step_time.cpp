@@ -69,7 +69,7 @@ static IndexedVector<double> send_count_by_stage(const GroundTruth &truth)
 namespace {
 
 struct Copies {  // under way
-	StoredObjects missing;
+	StorageContents missing;
 	std::set<int> takers;
 };
 
@@ -82,7 +82,7 @@ static Copies copies_under_way(const GroundTruth &truth)
 		const int node = simulated_node.device.id;
 		if (!truth.cluster.is_running(node))
 			continue;
-		StoredObjects missing = truth.missing_objects(node);
+		StorageContents missing = truth.missing_objects(node);
 		if (missing.empty())
 			continue;
 		copies.takers.insert(node);
@@ -92,7 +92,7 @@ static Copies copies_under_way(const GroundTruth &truth)
 	return copies;
 }
 
-static bool holds_any(const FakeStorage &storage, const StoredObjects &objects)
+static bool holds_any(const FakeStorage &storage, const StorageContents &objects)
 {
 	return std::ranges::any_of(objects.shards, [&](int shard) { return storage.shards.contains(shard); }) ||
 		std::ranges::any_of(objects.tables, [&](int stage) { return storage.tables.contains(stage); });

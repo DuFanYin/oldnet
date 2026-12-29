@@ -36,6 +36,7 @@ public:
 	std::optional<RowReads> rows_for_step(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device,
 		const std::vector<char> *given, std::vector<float> floats[tab_n]);
 
+	// Whether this node reads its steps' rows itself, and reads any.
 	bool can_read_ahead() const;
 	// Reads the rows of the KV cache's next step now.
 	RowReads read_ahead(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device);

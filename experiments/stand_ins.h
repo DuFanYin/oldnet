@@ -16,7 +16,8 @@ namespace experiments {
 
 // The other nodes of the shard's stage. An all-reduce takes allreduce_ns, and its value is as if every node had given
 // this one's partial sum: this node's own partial sum stands for each node's, and the rest for the sum. The handoff is
-// given and not waited for. The stage before's sum comes after allreduce_ns too, as zeros.
+// given and not waited for. The stage before's sum comes after allreduce_ns too, and leaves `values` as the Runner
+// filled them, with zeros.
 class StandInCommunicator final : public model::Communicator {
 public:
 	explicit StandInCommunicator(int P, uint64_t allreduce_ns = 0)

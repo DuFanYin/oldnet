@@ -79,8 +79,8 @@ TEST(graph_tables_have_every_layers_graphs_of_a_chunk_and_of_a_decode_step)
 		const std::vector<planning::GraphTable> tables = graph_tables(gguf, P, {}, n_ctx, chunk);
 		CHECK(tables.size() == 1 && tables[0].carry > 0);
 		for (int kind = 0; kind < 2; kind++) {
-			CHECK(!tables[0].split[kind].empty() && !tables[0].split[kind][0].empty());
-			for (const std::vector<planning::StepGraphs> &shape : tables[0].split[kind])
+			CHECK(!tables[0].by_step_kind[kind].empty() && !tables[0].by_step_kind[kind][0].empty());
+			for (const std::vector<planning::StepGraphs> &shape : tables[0].by_step_kind[kind])
 				for (const planning::StepGraphs &graphs : shape) {
 					CHECK(graphs.layer.size() == 3);
 					for (const planning::LayerGraphs &layer : graphs.layer)
@@ -89,7 +89,8 @@ TEST(graph_tables_have_every_layers_graphs_of_a_chunk_and_of_a_decode_step)
 				}
 		}
 		// a chunk's graphs take more than a decode step's
-		CHECK(tables[0].split[0][0][0].layer[1].rest.kept > tables[0].split[1][0][0].layer[1].rest.kept);
+		CHECK(tables[0].by_step_kind[0][0][0].layer[1].rest.kept >
+			tables[0].by_step_kind[1][0][0].layer[1].rest.kept);
 		CHECK(tables == graph_tables(gguf, P, {}, n_ctx, chunk));
 	}
 }

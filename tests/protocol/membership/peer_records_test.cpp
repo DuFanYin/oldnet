@@ -132,7 +132,7 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 	CHECK(!peer_records.has_timed_out(5, at(9000)));
 }
 
-// Once the node has timed out, due_retries() does not return it, but an ask to it is still due from time to time
+// Once the node has timed out, update_due_retries() does not return it, but an ask to it is still due from time to time
 // (is_ask_due).
 TEST(peer_records_repeat_an_unanswered_ask_with_backoff)
 {
@@ -140,7 +140,7 @@ TEST(peer_records_repeat_an_unanswered_ask_with_backoff)
 	std::vector<uint64_t> repeated_at;
 	peer_records.record_ask(3, at(1000));
 	for (uint64_t now = 1000; now <= 9000; now += 25)
-		for (int32_t node : peer_records.due_retries(at(now))) {
+		for (int32_t node : peer_records.update_due_retries(at(now))) {
 			CHECK(node == 3);
 			repeated_at.push_back(now);
 			peer_records.record_ask(node, at(now));
@@ -154,7 +154,7 @@ TEST(peer_records_repeat_an_unanswered_ask_with_backoff)
 	peer_records.record_ask(4, at(1000));
 	CHECK(peer_records.record_datagram(datagram_from(4, 1, 1000, 0), at(any_time)));
 	for (uint64_t now = 1000; now <= 9000; now += 25)
-		CHECK(peer_records.due_retries(at(now)).empty());
+		CHECK(peer_records.update_due_retries(at(now)).empty());
 	CHECK(!peer_records.is_ask_due(4, at(999 + refresh_interval)));
 	CHECK(peer_records.is_ask_due(4, at(1000 + refresh_interval)));
 	CHECK(peer_records.is_ask_due(6, at(1000)));
@@ -263,13 +263,14 @@ TEST(peer_records_forget_a_silent_requester)
 	// record.
 	peer_records.record_ask(12, at(300 + failure_timeout));
 	peer_records.record_ask(13, at(300 + failure_timeout));
-	CHECK(peer_records.due_retries(at(300 + failure_timeout + answer_time)) == (std::vector<int32_t>{ 12, 13 }) &&
+	CHECK(peer_records.update_due_retries(at(300 + failure_timeout + answer_time)) ==
+			(std::vector<int32_t>{ 12, 13 }) &&
 		peer_records.has_timed_out(12, at(301 + 2 * failure_timeout)) &&
 		peer_records.has_timed_out(13, at(301 + 2 * failure_timeout)));
 	const std::vector<int32_t> forgotten = peer_records.forget_timed_out_requesters(at(301 + 2 * failure_timeout));
 	CHECK(!peer_records.records().count(12) && !peer_records.records().count(13) &&
 		forgotten == (std::vector<int32_t>{ 12, 13 }));
-	CHECK(peer_records.due_retries(at(301 + 2 * failure_timeout)).empty());
+	CHECK(peer_records.update_due_retries(at(301 + 2 * failure_timeout)).empty());
 }
 
 // Node 5 restarts, its clock back near its start: the stamps of its later incarnation are the later ones, and are

@@ -119,7 +119,7 @@ static void write_first_events(
 	cluster.env.record.write_event("run",
 		common::Line("bound")
 			.put("detect_s", bound.detect_s)
-			.put("pull_s", bound.pull_s)
+			.put("pull_s", bound.pull_and_write_s)
 			.put("max_pulls", bound.max_pulls)
 			.put("load_s", bound.load_s)
 			.put("token_s", bound.token_s)
@@ -325,7 +325,7 @@ static void fill_counts(RunResult &result, const SimulatedCluster &cluster, cons
 	result.replayed_step_count = oracle.replayed_step_count;
 	result.installed_snapshot_count = oracle.installed_snapshot_count;
 	result.kv_cache_rollback_count = oracle.kv_cache_rollback_count;
-	result.remote_row_count = node_totals(cluster).remote_row_count;
+	result.remote_row_step_count = node_totals(cluster).remote_row_step_count;
 	result.self_emptied_storage_count = cluster.self_emptied_storage_count;
 	result.storage_blocked_count = counts.steps_blocked_by_storage;
 	result.max_unwritten_steps = cluster.max_unwritten_steps;

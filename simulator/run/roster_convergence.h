@@ -13,6 +13,7 @@ namespace simulator {
 
 class RosterConvergence {
 public:
+	// Looks at every node at each call: the caller sets how often.
 	void sample(const SimulatedCluster &cluster);
 	void print() const;
 

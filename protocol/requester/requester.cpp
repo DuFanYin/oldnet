@@ -47,7 +47,7 @@ void Requester::tick(Time now)
 {
 	now_ = std::max(now_, now);
 	if (has_started_)
-		for (int32_t node : peer_records_.due_retries(now_))
+		for (int32_t node : peer_records_.update_due_retries(now_))
 			send(node, start_asking_datagram(node));
 	send_due_datagrams();
 }

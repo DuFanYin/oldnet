@@ -159,8 +159,8 @@ inline void run_passes(Loop &loop, int count)
 // While it lives, the device's clock stands still, however long the host takes: a second of the host's is a nanosecond
 // of it. Then it is the host's again. For a test whose process has no other thread at work.
 struct FrozenClock {
-	FrozenClock() { device::dilate(device::device_ns(), 1e9); }
-	~FrozenClock() { device::dilate(0, 1); }
+	FrozenClock() { device::set_run_clock(device::device_ns(), 1e9); }
+	~FrozenClock() { device::set_run_clock(0, 1); }
 	FrozenClock(const FrozenClock &) = delete;
 	FrozenClock &operator=(const FrozenClock &) = delete;
 };

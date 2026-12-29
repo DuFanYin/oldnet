@@ -114,6 +114,7 @@ public:
 	bool is_said_before_latest(const Datagram &datagram) const;
 	// Whether it ever sent this endpoint a datagram.
 	bool has_heard_from(int32_t endpoint) const;
+	// The latest stamp heard from it (unset: none).
 	Stamp echo_to(int32_t endpoint) const;
 
 	// ---- what is heard, and what time alone changes
@@ -142,8 +143,8 @@ public:
 	void record_ask(int32_t endpoint, Time stamp);
 	// The endpoints whose unanswered ask is due to be repeated, by id. The caller sends each a datagram that wants
 	// an answer, and reports it with record_ask(). A timed-out endpoint is not among them: it is asked again only
-	// when a value or the gossip rotation comes to it.
-	std::vector<int32_t> due_retries(Time now);
+	// when a value or the gossip rotation comes to it. Stops the retries of those that have timed out.
+	std::vector<int32_t> update_due_retries(Time now);
 	// Whether an ask to the endpoint is due. It is if the endpoint was never asked; if an ask is unanswered and the
 	// backoff interval is over (at most a failure timeout, so a timed-out node is still tried); or if it answered,
 	// and a refresh interval has passed since it was asked.

@@ -97,7 +97,7 @@ struct OneFetcher : lane_fixture::OneLane {
 	}
 	// What it asks for at this moment, as in a node's reconcile. shard_peers: who is with it on its shard.
 	// more_for_storage: what it is to pull into its storage besides the weights.
-	OutgoingAsks make_asks(const ShardPeers &shard_peers = {}, std::vector<MissingValue> more_for_storage = {})
+	OutgoingAsks prepare_asks(const ShardPeers &shard_peers = {}, std::vector<MissingValue> more_for_storage = {})
 	{
 		if (lane.run())
 			lane.run()->record_idle_since(at(now));
@@ -105,7 +105,7 @@ struct OneFetcher : lane_fixture::OneLane {
 		since_last.held_changed.insert(since_last.held_changed.end(), since_last.new_header_values.begin(),
 			since_last.new_header_values.end());
 		since_last.changed_nodes = membership.take_changed_nodes(at(now));
-		return fetcher.make_asks(since_last, shard_peers, std::move(more_for_storage), at(now));
+		return fetcher.prepare_asks(since_last, shard_peers, std::move(more_for_storage), at(now));
 	}
 };
 

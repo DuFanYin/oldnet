@@ -580,8 +580,8 @@ static std::vector<std::string> misses_of(
 	std::vector<std::string> misses;
 	if (std::cmp_not_equal(result.move_count, predicted.move_count))
 		misses.push_back(std::format("moves {} (predicted {})", result.move_count, predicted.move_count));
-	if ((result.remote_row_count > 0) != predicted.has_remote_rows)
-		misses.push_back(std::format("rows from another node in {} steps", result.remote_row_count));
+	if ((result.remote_row_step_count > 0) != predicted.has_remote_rows)
+		misses.push_back(std::format("rows from another node in {} steps", result.remote_row_step_count));
 	if (differs(result.put_off_count, predicted.put_off_count))
 		misses.push_back(std::format("went from a request to one before it {} times (predicted {})",
 			result.put_off_count, *predicted.put_off_count));
@@ -599,8 +599,8 @@ static std::string describe_result(const Prediction &predicted, const Deadlines 
 	std::string text =
 		std::format("done {:d}, pause {:.2f} s, first {:.2f} s, total {:.2f} s, moves {}", result.is_done,
 			result.max_pause_s, result.max_first_token_s, result.max_last_token_s, result.move_count);
-	if (result.remote_row_count)
-		text += std::format(", rows from another node in {} steps", result.remote_row_count);
+	if (result.remote_row_step_count)
+		text += std::format(", rows from another node in {} steps", result.remote_row_step_count);
 	if (deadlines.last_token_by_s > 0)
 		text += std::format(", the last token made at {:.2f} s", result.last_request_completed_at_s);
 	if (predicted.first_request_by_s > 0)

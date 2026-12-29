@@ -14,7 +14,7 @@ double RecoveryBound::longest_s(const RequestSteps &steps, int32_t next, int32_t
 	double again_s = (stages - 1) * step_s(next);
 	for (int32_t step = std::max(next - behind, 0); step <= next; step++)
 		again_s += step_s(step);
-	return detect_s + std::min(pulls, max_pulls) * pull_s + load_s + again_s;
+	return detect_s + std::min(pulls, max_pulls) * pull_and_write_s + load_s + again_s;
 }
 
 RecoveryBound recovery_bound(
@@ -26,7 +26,8 @@ RecoveryBound recovery_bound(
 	RecoveryBound recovery;
 	recovery.detect_s =
 		max_timeouts_to_detect * chosen.timeout_s + max_refreshes_to_detect * chosen.refresh_interval_s;
-	recovery.pull_s = conditions.pull_s / (1 - costs.lost_share) + costs.range_retries_s + conditions.load_s;
+	recovery.pull_and_write_s =
+		conditions.pull_s / (1 - costs.lost_share) + costs.range_retries_s + conditions.load_s;
 	recovery.max_pulls = conditions.nodes_a_shard() * shards_per_node - 1;
 	recovery.load_s = loads_with_one_ahead * conditions.load_s;
 	recovery.stages = conditions.G;

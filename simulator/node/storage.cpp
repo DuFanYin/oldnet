@@ -30,9 +30,9 @@ const Value *find_value(const std::map<LogId, std::map<ValueName, Value>> &logs,
 
 // ---- what it holds
 
-StoredObjects FakeStorage::written_objects() const
+StorageContents FakeStorage::written_objects() const
 {
-	StoredObjects written{ .shards = shards, .tables = tables };
+	StorageContents written{ .shards = shards, .tables = tables };
 	for (int shard : unwritten_weights)
 		written.shards.erase(shard);
 	for (int stage : unwritten_tables)
@@ -77,7 +77,7 @@ std::vector<StoredLog> FakeStorage::stored_logs() const
 
 void FakeStorage::drop_unwritten()
 {
-	StoredObjects written = written_objects();
+	StorageContents written = written_objects();
 	shards = std::move(written.shards);
 	tables = std::move(written.tables);
 	unwritten_weights.clear();

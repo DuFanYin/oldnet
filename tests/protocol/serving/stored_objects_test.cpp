@@ -134,8 +134,8 @@ TEST(stored_objects_versions_grow_with_what_is_held)
 	CHECK(stored_objects.version() == 1 && stored_objects.weights_and_tables_version() == 0);
 	stored_objects.record_stored(weights_name(1, 0), 10);
 	CHECK(stored_objects.version() == 2 && stored_objects.weights_and_tables_version() == 1);
-	stored_objects.drop(node.snapshot(0, 1));
-	stored_objects.drop(node.snapshot(0, 1));  // it is gone already
+	stored_objects.drop_snapshot(node.snapshot(0, 1));
+	stored_objects.drop_snapshot(node.snapshot(0, 1));  // it is gone already
 	CHECK(stored_objects.version() == 3 && stored_objects.weights_and_tables_version() == 1);
 	CHECK(node.storage.dropped_objects == std::vector{ node.snapshot(0, 1) });
 }
@@ -163,11 +163,11 @@ TEST(stored_objects_tell_the_snapshots_of_a_request_on_a_shard)
 	CHECK(stored_objects.pulled_snapshot_step(node.request, 1) == no_step);
 	// Dropped one by one; a request's last on a shard takes the group with it.
 	const uint64_t version = stored_objects.version();
-	stored_objects.drop(node.snapshot(0, 1));
-	stored_objects.drop(node.snapshot(0, 1));
+	stored_objects.drop_snapshot(node.snapshot(0, 1));
+	stored_objects.drop_snapshot(node.snapshot(0, 1));
 	CHECK(held_snapshot_steps(stored_objects, node.request, 0) == (std::vector<int32_t>{ 3 }) &&
 		stored_objects.version() == version + 1);
-	stored_objects.drop(node.snapshot(0, 3));
+	stored_objects.drop_snapshot(node.snapshot(0, 3));
 	CHECK(stored_objects.held_snapshots().size() == 2 && !stored_objects.holds(node.snapshot(0, 3)) &&
 		stored_objects.weights_and_tables_version() == 0);
 }

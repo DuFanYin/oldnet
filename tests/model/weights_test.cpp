@@ -224,7 +224,7 @@ TEST(weights_load_fills_a_part_in_each_way_with_the_files_bytes)
 	CHECK(weights.get("by_inputs")->ne[0] == 192 && weights.get("by_inputs")->ne[1] == rows &&
 		has_values(weights.get("by_inputs"), wanted));
 	CHECK(weights.repacked == ggml_nbytes(weights.get("repacked")) &&
-		weights.priv == weights.bytes - weights.repacked);
+		weights.as_in_file == weights.bytes - weights.repacked);
 
 	LoadBuffers largest;
 	for (const auto &[name, tensor] : held)

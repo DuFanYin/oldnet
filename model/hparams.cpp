@@ -145,7 +145,7 @@ bool UnsplitHparams::has(int il, TensorLayers layers) const
 	return false;
 }
 
-bool Hparams::splits(int P) const
+bool Hparams::can_split(int P) const
 {
 	return P >= 1 && ssm_kheads % P == 0 && ssm_vheads % ssm_kheads == 0 && n_head % P == 0 &&
 		(P == 1 || P >= n_head_kv) && n_expert % P == 0 && shexp_ff % P == 0 && (shexp_ff / P) % 32 == 0 &&
@@ -154,7 +154,7 @@ bool Hparams::splits(int P) const
 
 ShardHparams Hparams::share(int P) const
 {
-	if (!splits(P))
+	if (!can_split(P))
 		throw std::runtime_error(
 			std::format("split over {} nodes: needs a divisor of {} key heads, {} query heads, {} experts, "
 				    "{}/32 inner rows of the shared expert and {}/32 of n_embd, at least {}",

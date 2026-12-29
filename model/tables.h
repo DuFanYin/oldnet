@@ -28,7 +28,8 @@ struct TableInfo {
 	uint64_t bytes() const { return row_bytes * static_cast<uint64_t>(n_rows); }
 };
 
-// table t of the model
+// Table t of the model, with `there` set. Throws if the model has no such table, or not one of rows that can be read as
+// floats.
 TableInfo table_info(const TensorIndex &index, TableId t);
 
 // a row's bytes as floats (row_len of them), as get_rows makes them

@@ -107,7 +107,7 @@ public:
 			state_bytes <= bytes - sizeof(planning::SavedStateLength);
 	}
 	// Writes the snapshot, of `bytes` in all, and calls `done` on the storage's thread once it is held whole.
-	// Called on any thread.
+	// Called on any thread. `done` is not called if the write fails.
 	void write_snapshot(const protocol::ValueName &snapshot, std::vector<char> &&state, uint64_t bytes,
 		std::function<void()> done);
 	// The state of a snapshot, read on the calling thread (not the storage's own) in the storage's turn. Nothing:

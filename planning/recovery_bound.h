@@ -16,7 +16,7 @@ namespace planning {
 // a pipeline.
 struct RecoveryBound {
 	double detect_s = 0;
-	double pull_s = 0;   // to pull and write one shard's weights, for each node that pulls at once
+	double pull_and_write_s = 0;  // to pull and write one shard's weights, for each node that pulls at once
 	int max_pulls = 0;   // more pulls than this take no longer
 	double load_s = 0;   // to load a shard
 	double chunk_s = 0;  // a step of a prompt chunk, on the slowest stage
@@ -43,7 +43,8 @@ struct RecoveryCosts {
 //   needs another node's word. It may leave its own shard with no node, and another has to follow. An unrelated node
 //   may fail meanwhile, and every node has to be heard again. The numbers of timeouts and refresh intervals are taken
 //   to cover all of this. They are chosen by hand.
-// - pull_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written as fast
+// - pull_and_write_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written as
+// fast
 //   as it is read.
 // - load_s: the shard is read after the read that the storage is at.
 RecoveryBound recovery_bound(

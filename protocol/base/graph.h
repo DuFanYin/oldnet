@@ -120,7 +120,8 @@ public:
 	int32_t last_stage() const { return layout_.G - 1; }
 	std::vector<int32_t> stage_shards(int32_t stage) const;
 	const ModelShape::StageShape &stage_shape(int32_t stage) const { return config_.model.stages[stage]; }
-	// The size of a shard's weights or a stage's tables, whole. `name` is any range of them.
+	// The size of a shard's weights or a stage's tables, whole. `name` is any range of them. Not of a snapshot:
+	// snapshot_bytes.
 	uint64_t stored_object_bytes(const ValueName &name) const;
 	int32_t range_count(const ValueName &name) const { return config_.count_ranges(stored_object_bytes(name)); }
 	uint64_t snapshot_bytes(int32_t shard, int positions) const  // with so many positions filled

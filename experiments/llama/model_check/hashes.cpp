@@ -188,7 +188,7 @@ void hash_weights(const CheckOptions &options)
 			const std::string node = std::format("node {}.{}", stage, rank);
 			model.load(options.model, shard_spec(stages, P, stage, rank, hparams.n_vocab));
 			std::println("{} load {} bytes, {} repacked, {} private, read buffer {}, gather buffer {}",
-				node, model.w.bytes, model.w.repacked, model.w.priv, model.w.buffers.read,
+				node, model.w.bytes, model.w.repacked, model.w.as_in_file, model.w.buffers.read,
 				model.w.buffers.gather);
 			for (const auto &[name, tensor] : model.w.index)
 				std::println("{} tensor {} {} {}x{}x{}x{} {} {} {}", node, name,

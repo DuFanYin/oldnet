@@ -289,8 +289,8 @@ public:
 	// If that node sent the lost pieces, they are asked for as lost (Ask::is_for_lost_bytes). If only the kept
 	// parity's group was lost, that group alone is asked for, because the rest may still be in flight. A value that
 	// needs a slot is asked with Ask::only_if_held: a node that kept the ask would send the value after its slot
-	// has expired.
-	std::vector<Ask> make_asks(FetchState &fetch, uint32_t window, const FetchState::LostPieces &lost);
+	// has expired. Records in the fetch the window that is asked for.
+	std::vector<Ask> prepare_asks(FetchState &fetch, uint32_t window, const FetchState::LostPieces &lost);
 	// The node asked keeps the ask, and there is nothing to tell it: the fetch is not due before `until`. If it is
 	// suspended already, the earlier time wins. The suspension ends sooner if the value is asked for again, a piece
 	// of it is stored, its entry in the list changes, a node says it holds it, the node asked says it does not keep

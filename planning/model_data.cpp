@@ -119,14 +119,14 @@ std::string model_data_text(const ModelData &data)
 	text += std::format("graph_tables {}\n", data.graphs.size());
 	for (size_t table = 0; table < data.graphs.size(); table++) {
 		const GraphTable &graph_table = data.graphs[table];
-		text += std::format("graph_table {} {} {} {}\n", table, graph_table.carry, graph_table.split[0].size(),
-			graph_table.split[1].size());
+		text += std::format("graph_table {} {} {} {}\n", table, graph_table.carry,
+			graph_table.by_step_kind[0].size(), graph_table.by_step_kind[1].size());
 		for (size_t kind = 0; kind < step_kind_count; kind++)
-			for (size_t shape = 0; shape < graph_table.split[kind].size(); shape++) {
+			for (size_t shape = 0; shape < graph_table.by_step_kind[kind].size(); shape++) {
 				text += std::format("shape {} {} {} {}\n", table, kind, shape,
-					graph_table.split[kind][shape].size());
-				for (size_t count = 0; count < graph_table.split[kind][shape].size(); count++) {
-					const StepGraphs &step = graph_table.split[kind][shape][count];
+					graph_table.by_step_kind[kind][shape].size());
+				for (size_t count = 0; count < graph_table.by_step_kind[kind][shape].size(); count++) {
+					const StepGraphs &step = graph_table.by_step_kind[kind][shape][count];
 					text += std::format("step {} {} {} {} {} {}\n", table, kind, shape, count,
 						totals_text(step.last[0]), totals_text(step.last[1]));
 					for (int layer = 0; layer < step.layer.size(); layer++)
@@ -183,22 +183,22 @@ ModelData model_data_of(const std::string &text, const std::string &name)
 			index(1);
 			if ((is_item = values.size() == 4 && values[0] < data.graphs.size())) {
 				data.graphs[values[0]].carry = values[1];
-				data.graphs[values[0]].split[0].assign(values[2], {});
-				data.graphs[values[0]].split[1].assign(values[3], {});
+				data.graphs[values[0]].by_step_kind[0].assign(values[2], {});
+				data.graphs[values[0]].by_step_kind[1].assign(values[3], {});
 			}
 		} else if (key == "shape") {
 			index(3);
 			if ((is_item = values.size() == 4 && values[0] < data.graphs.size() &&
 					    values[1] < step_kind_count &&
-					    values[2] < data.graphs[values[0]].split[values[1]].size()))
-				data.graphs[values[0]].split[values[1]][values[2]].assign(values[3], {});
+					    values[2] < data.graphs[values[0]].by_step_kind[values[1]].size()))
+				data.graphs[values[0]].by_step_kind[values[1]][values[2]].assign(values[3], {});
 		} else if (key == "step" || key == "graphs") {
 			index(key == "step" ? 4 : 5);
 			StepGraphs *step = values.size() >= 4 && values[0] < data.graphs.size() &&
 					values[1] < step_kind_count &&
-					values[2] < data.graphs[values[0]].split[values[1]].size() &&
-					values[3] < data.graphs[values[0]].split[values[1]][values[2]].size()
-				? &data.graphs[values[0]].split[values[1]][values[2]][values[3]]
+					values[2] < data.graphs[values[0]].by_step_kind[values[1]].size() &&
+					values[3] < data.graphs[values[0]].by_step_kind[values[1]][values[2]].size()
+				? &data.graphs[values[0]].by_step_kind[values[1]][values[2]][values[3]]
 				: nullptr;
 			if (key == "step") {
 				if ((is_item = step && values.size() == 10)) {
@@ -241,9 +241,10 @@ ModelData model_data_of(const std::string &text, const std::string &name)
 	for (size_t table = 0; table < data.graphs.size(); table++) {
 		check_seen(std::format("graph_table {}", table));
 		for (size_t kind = 0; kind < step_kind_count; kind++)
-			for (size_t shape = 0; shape < data.graphs[table].split[kind].size(); shape++) {
+			for (size_t shape = 0; shape < data.graphs[table].by_step_kind[kind].size(); shape++) {
 				check_seen(std::format("shape {} {} {}", table, kind, shape));
-				for (size_t count = 0; count < data.graphs[table].split[kind][shape].size(); count++) {
+				for (size_t count = 0; count < data.graphs[table].by_step_kind[kind][shape].size();
+					count++) {
 					check_seen(std::format("step {} {} {} {}", table, kind, shape, count));
 					for (int layer = 0; layer < data.n_layer(); layer++)
 						check_seen(std::format(

@@ -646,20 +646,20 @@ void SimulatedCluster::remove_cut(int id)
 
 // ---- whether a request can still be computed
 
-const std::set<int> &SimulatedCluster::shards_of(int node, const std::map<int, StoredObjects> &stored_instead) const
+const std::set<int> &SimulatedCluster::shards_of(int node, const std::map<int, StorageContents> &stored_instead) const
 {
 	const auto found = stored_instead.find(node);
 	return found != stored_instead.end() ? found->second.shards : nodes[node].storage.shards;
 }
 
-const std::set<int> &SimulatedCluster::tables_of(int node, const std::map<int, StoredObjects> &stored_instead) const
+const std::set<int> &SimulatedCluster::tables_of(int node, const std::map<int, StorageContents> &stored_instead) const
 {
 	const auto found = stored_instead.find(node);
 	return found != stored_instead.end() ? found->second.tables : nodes[node].storage.tables;
 }
 
 int SimulatedCluster::count_unstored_shards(
-	const std::set<int> &among, const std::map<int, StoredObjects> &stored_instead) const
+	const std::set<int> &among, const std::map<int, StorageContents> &stored_instead) const
 {
 	std::set<int> stored;
 	for (int node : among) {
@@ -669,7 +669,8 @@ int SimulatedCluster::count_unstored_shards(
 	return env.layout.S - common::narrow<int>(stored.size());
 }
 
-bool SimulatedCluster::is_feasible(const std::set<int> &among, const std::map<int, StoredObjects> &stored_instead) const
+bool SimulatedCluster::is_feasible(
+	const std::set<int> &among, const std::map<int, StorageContents> &stored_instead) const
 {
 	const Layout &layout = env.layout;
 	const bool is_one_for_each_shard = std::ssize(among) >= layout.S;
@@ -692,7 +693,7 @@ bool SimulatedCluster::will_be_there(int node) const
 bool SimulatedCluster::can_lose(const std::set<int> &lost, LossKind loss) const
 {
 	std::set<int> remaining_nodes;
-	std::map<int, StoredObjects> stored_instead;
+	std::map<int, StorageContents> stored_instead;
 	for (int node = 0; node < env.layout.N; node++) {
 		const bool is_lost = lost.contains(node);
 		const bool is_node_lost = is_lost && loss == LossKind::node;
@@ -701,7 +702,7 @@ bool SimulatedCluster::can_lose(const std::set<int> &lost, LossKind loss) const
 		remaining_nodes.insert(node);
 		if (is_lost)
 			stored_instead[node] =
-				loss == LossKind::memory ? nodes[node].storage.written_objects() : StoredObjects{};
+				loss == LossKind::memory ? nodes[node].storage.written_objects() : StorageContents{};
 	}
 	return is_feasible(remaining_nodes, stored_instead);
 }

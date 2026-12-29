@@ -74,10 +74,9 @@ struct Settings {
 // (for an integer setting, not a whole number that an int holds).
 bool set_setting(Settings &settings, const std::string &name, const std::string &value);
 
-// Sets the one-way delay, the retry interval, the jitter and the link rates from the network. The retry interval is a
-// round trip at the longest delay plus a tick, as the tick is then: a tick or a retry interval set afterwards changes
-// neither the other nor the delay. The loss is not set: a run's network may lose nothing while its nodes still plan
-// for losses.
+// Sets the one-way delay, the jitter and the link rates from the network. The retry interval is no setting: it follows
+// from the delay and the tick (Timing::retry_interval). The loss is not set: a run's network may lose nothing while its
+// nodes still plan for losses.
 void set_from_network(Settings &settings, const device::NetworkSpec &network);
 
 // ---- the three parts the protocol keeps: GroupConfig, Optimizations, Timing

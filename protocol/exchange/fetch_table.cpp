@@ -372,7 +372,7 @@ void FetchTable::set_asked_node(FetchState &fetch, int32_t node, TargetRole role
 	fetch.last_asked_at_ = now;
 }
 
-std::vector<Ask> FetchTable::make_asks(FetchState &fetch, uint32_t window, const FetchState::LostPieces &lost)
+std::vector<Ask> FetchTable::prepare_asks(FetchState &fetch, uint32_t window, const FetchState::LostPieces &lost)
 {
 	const MissingValue &missing = missing_value(fetch);
 	const PieceAssembly *assembly = find_assembly(missing.name);

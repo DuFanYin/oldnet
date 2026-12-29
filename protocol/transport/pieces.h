@@ -45,7 +45,7 @@ public:
 	static bool is_valid(const Piece &piece);
 
 	// What add_piece did. nothing: the piece was there already, or no piece of the parity's group is missing.
-	// parity_kept: more than one piece of the parity's group is missing. stored: a piece was stored, and with it
+	// parity_kept: more than one piece of the parity's group is missing. added: a piece was put in, and with it
 	// any piece that a parity could then rebuild.
 	enum class AddResult : uint8_t { nothing, parity_kept, added };
 	// Requires is_valid(piece). A piece with another total_bytes than the assembly's starts the value over: what

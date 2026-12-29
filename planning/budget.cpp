@@ -51,7 +51,7 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 	Layout layout_with_tables = layout;
 	layout_with_tables.table_stages = budget.table_stages;
 	NodeStored fullest;
-	for (const NodeBudget &stage_node : budget.node) {
+	for (const NodeBudget &stage_node : budget.node_by_stage) {
 		const RunValuesBudget step_values = step_values_budget(
 			layout_with_tables, 1, value_bytes(data, rows_read(data, layout_with_tables, stage_node)));
 		fullest.logs_token = std::max(
@@ -60,7 +60,7 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 	fullest.logs = static_cast<uint64_t>(settings.n_ctx) * fullest.logs_token;
 	uint64_t largest_snapshot = 0;
 	SnapshotBytes largest_parts;
-	for (const NodeBudget &stage_node : budget.node) {
+	for (const NodeBudget &stage_node : budget.node_by_stage) {
 		const SnapshotBytes snapshot = snapshot_bytes(stage_node.stage);
 		largest_snapshot = std::max(largest_snapshot, snapshot.at(settings.n_ctx));
 		largest_parts.fixed = std::max(largest_parts.fixed, snapshot.fixed);
@@ -81,9 +81,9 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 				count * largest_parts.per_position + shards * data.max_partial_sum_bytes_per_token;
 		}
 		for (int shard : layout.assigned_shards(node))
-			stored.weights += budget.node[layout.stage(shard)].stage.weights;
+			stored.weights += budget.node_by_stage[layout.stage(shard)].stage.weights;
 		for (int stage : layout_with_tables.assigned_tables(node))
-			stored.tables += budget.node[stage].stage.tables;
+			stored.tables += budget.node_by_stage[stage].stage.tables;
 		stored.logs = fullest.logs;
 		stored.logs_token = fullest.logs_token;
 		if (stored.all() > fullest.all() || fullest.node < 0)
@@ -229,7 +229,7 @@ Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings
 		node.bookkeeping = protocol_memory.bookkeeping;
 		node.to_storage = protocol_memory.to_storage;
 		node.snapshot_install = snapshot_install_bytes(node.stage, snapshot_positions(settings));
-		budget.node.push_back(node);
+		budget.node_by_stage.push_back(node);
 	}
 	return budget;
 }
@@ -353,7 +353,7 @@ Budget layout_budget(const ModelData &data, const Deployment &deployment)
 		: budget_at(data, deployment, settings);
 }
 
-const NodeBudget &Budget::heaviest() const { return *std::ranges::max_element(node, {}, &NodeBudget::peak); }
+const NodeBudget &Budget::heaviest() const { return *std::ranges::max_element(node_by_stage, {}, &NodeBudget::peak); }
 
 const KindBudget &Budget::kind_of(int node_id) const
 {
@@ -413,7 +413,7 @@ void Budget::print(FILE *file) const
 	std::println(file,
 		"# stage layers {} pages  running  loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)",
 		names);
-	for (const NodeBudget &stage_node : node) {
+	for (const NodeBudget &stage_node : node_by_stage) {
 		std::string items;
 		for (const NodeBudget::Item &item : stage_node.running_items())
 			items += std::format(" {:.2f}", mib(item.bytes));
@@ -478,7 +478,7 @@ void Budget::print(FILE *file) const
 			      : "");
 	std::println(file,
 		"recovery: detect_s {:.3f} pull_s {:.3f} max_pulls {} load_s {:.3f} token_s {:.3f} chunk_s {:.3f}",
-		recovery.detect_s, recovery.pull_s, recovery.max_pulls, recovery.load_s, recovery.token_s,
+		recovery.detect_s, recovery.pull_and_write_s, recovery.max_pulls, recovery.load_s, recovery.token_s,
 		recovery.chunk_s);
 	if (const std::string why = refusal(); !why.empty())
 		std::println(file, "refused: {}", why);
@@ -486,7 +486,7 @@ void Budget::print(FILE *file) const
 
 void Budget::print_stage_bytes(FILE *file) const
 {
-	for (const NodeBudget &stage_node : node) {
+	for (const NodeBudget &stage_node : node_by_stage) {
 		const StageCost &stage = stage_node.stage;
 		std::string line = std::format("stage_bytes: stage {} first {} last {}", stage_node.stage_index,
 			stage_node.first, stage_node.last);

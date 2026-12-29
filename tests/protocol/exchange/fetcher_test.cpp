@@ -211,7 +211,7 @@ TEST(fetcher_pulls_from_as_many_nodes_as_store_the_weights)
 	CHECK(asker.hosted_shard.start_pull() && asker.hosted_shard.is_pulling_own_shard());
 	const int max_providers = group_config.link.max_providers();
 	const auto count_providers = [&] {
-		asker.make_asks();
+		asker.prepare_asks();
 		return static_cast<int>(std::as_const(asker.fetcher).find_table(LocalPlace::stored_objects)->size()) /
 			StoredObjects::ranges_per_provider;
 	};
@@ -237,7 +237,7 @@ TEST(fetcher_looks_at_a_kept_ask_once_per_refresh_interval)
 	asker.start_run();
 	const ValueName name = stage_output_name(asker.request, 0, 0);
 	hook.choice = { .node = 0, .is_soon = true };
-	CHECK(nodes_asked_for(asker.make_asks(), name) == std::vector<int32_t>{ 0 });
+	CHECK(nodes_asked_for(asker.prepare_asks(), name) == std::vector<int32_t>{ 0 });
 	asker.now += asker.retry_interval;
 	const uint64_t start = asker.now;
 	hook.choice = { .node = 0,
@@ -245,14 +245,15 @@ TEST(fetcher_looks_at_a_kept_ask_once_per_refresh_interval)
 		.is_ask_kept = true,
 		.suspended_until = at(start) + 10 * asker.timing.refresh_interval };
 	hook.choice_counts.clear();
-	CHECK(nodes_asked_for(asker.make_asks(), name).empty() && hook.choice_counts[name] == 1);
+	CHECK(nodes_asked_for(asker.prepare_asks(), name).empty() && hook.choice_counts[name] == 1);
 	for (; at(asker.now + asker.retry_interval) < at(start) + asker.timing.refresh_interval;
 		asker.now += asker.retry_interval)
-		CHECK(nodes_asked_for(asker.make_asks(), name).empty() && hook.choice_counts[name] == 1,
+		CHECK(nodes_asked_for(asker.prepare_asks(), name).empty() && hook.choice_counts[name] == 1,
 			std::format("{} ms after", (asker.now - start) / 1000000));
 	asker.now = (at(start) + asker.timing.refresh_interval).ns();
 	hook.choice.is_ask_kept = false;
-	CHECK(nodes_asked_for(asker.make_asks(), name) == std::vector<int32_t>{ 0 } && hook.choice_counts[name] == 2);
+	CHECK(nodes_asked_for(asker.prepare_asks(), name) == std::vector<int32_t>{ 0 } &&
+		hook.choice_counts[name] == 2);
 }
 
 // The priority is what the node has not been told. Stage 0's output of step 2 is first asked from node 3 for the log,
@@ -270,7 +271,7 @@ TEST(fetcher_sends_an_ask_at_a_new_priority_at_once)
 		return fetch ? std::optional(table.missing_value(*fetch).priority) : std::nullopt;
 	};
 	asker.receive_record(3, 2, 2);
-	CHECK(nodes_asked_for(asker.make_asks(), name) == std::vector<int32_t>{ 3 } &&
+	CHECK(nodes_asked_for(asker.prepare_asks(), name) == std::vector<int32_t>{ 3 } &&
 		listed_priority() == Priority::background);
 	asker.receive_answer(3, name, false);
 	hook.choice = { .node = 0, .is_soon = true, .is_ask_kept = true };
@@ -280,10 +281,10 @@ TEST(fetcher_sends_an_ask_at_a_new_priority_at_once)
 	asker.lane.run()->on_step_done(0, StepResult{ true, 33 });
 	asker.advance();
 	asker.now += asker.retry_interval;
-	CHECK(nodes_asked_for(asker.make_asks(), name) == std::vector<int32_t>{ 0 } &&
+	CHECK(nodes_asked_for(asker.prepare_asks(), name) == std::vector<int32_t>{ 0 } &&
 		listed_priority() == Priority::step);
 	asker.now += asker.retry_interval;
-	CHECK(nodes_asked_for(asker.make_asks(), name).empty());  // nothing new to say
+	CHECK(nodes_asked_for(asker.prepare_asks(), name).empty());  // nothing new to say
 }
 
 // The request takes memory from its first piece on, although the node computes nothing yet. The budget has room for one
@@ -296,7 +297,7 @@ TEST(fetcher_counts_the_memory_of_an_arriving_request)
 	const RequestReport reports[] = { { asker.request, 0 } };
 	asker.headers.merge_reports(requester, reports, 0, true, [](int32_t) { return true; });
 	asker.fetcher.record_report(requester, reports[0]);
-	CHECK(nodes_asked_for(asker.make_asks(), request_name(asker.request)) == std::vector<int32_t>{ requester } &&
+	CHECK(nodes_asked_for(asker.prepare_asks(), request_name(asker.request)) == std::vector<int32_t>{ requester } &&
 		asker.fetcher.memory_bytes() == 0);
 	const uint32_t request_bytes = static_cast<uint32_t>(max_request_bytes(asker.env.config.n_ctx));
 	asker.receive_piece(requester, request_name(asker.request),
@@ -320,10 +321,10 @@ TEST(fetcher_tells_the_hook_which_fetches_ended)
 	asker.start_run();
 	const ValueName name = stage_output_name(asker.request, 0, 0);
 	hook.choice = { .node = 0, .is_soon = true };
-	CHECK(nodes_asked_for(asker.make_asks(), name).size() == 1);
+	CHECK(nodes_asked_for(asker.prepare_asks(), name).size() == 1);
 	hook.ended_values.clear();
 	asker.lane.run()->put_value(name, encode_stage_output({ 11 }, std::vector<char>(8, 'h')));
-	asker.make_asks();
+	asker.prepare_asks();
 	CHECK(hook.ended_values == std::set<ValueName>{ name });
 }
 
@@ -341,10 +342,10 @@ TEST(fetcher_begins_no_extra_copy_for_the_storage_while_weights_are_fetched)
 		later{ .name = snapshot_name(asker.request, 1, 1, 1), .priority = Priority::extra_copy },
 		waited_for{ .name = snapshot_name(asker.request, 0, 1, 0), .priority = Priority::background };
 	const FetchTable &table = *std::as_const(asker.fetcher).find_table(LocalPlace::stored_objects);
-	asker.make_asks({}, { begun });
+	asker.prepare_asks({}, { begun });
 	CHECK(table.find(begun.name), "nothing more urgent is fetched: it is begun");
 	CHECK(asker.hosted_shard.start_pull());
-	asker.make_asks({}, { begun, later, waited_for });
+	asker.prepare_asks({}, { begun, later, waited_for });
 	CHECK(table.find(weights_name(0, 0)) && table.find(begun.name) && !table.find(later.name) &&
 		table.find(waited_for.name));
 }

@@ -136,7 +136,7 @@ ModelShard model_shard(const Hparams &hp, const ShardSpec &spec)
 	const int P = h.P, rank = h.rank;
 	if (!h.has_layers() && !h.has_head)
 		throw std::runtime_error("a node needs layers or rows of the head");
-	// split layers (Hparams::splits: share() throws unless the layers split so)
+	// split layers (Hparams::can_split: share() throws unless the layers split so)
 	if (rank < 0 || rank >= P || (P > 1 && !h.has_layers()))
 		throw std::runtime_error(std::format(
 			"split over {} nodes: rank {}, {}", P, rank, h.has_layers() ? "layers" : "no layers"));

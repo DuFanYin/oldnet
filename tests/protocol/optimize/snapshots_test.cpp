@@ -59,7 +59,7 @@ struct SnapshotPuller : OneFetcher {
 	{
 		const ValueName snapshot = snapshot_name(request, shard, 3, 0);
 		snapshots.set_pull(stored_objects, snapshot, snapshot_bytes);
-		make_asks(shard_peers, snapshots.values_to_fetch(logs, shard_peers, fetcher.holders(), at(now)));
+		prepare_asks(shard_peers, snapshots.values_to_fetch(logs, shard_peers, fetcher.holders(), at(now)));
 		const FetchTable &table = *std::as_const(fetcher).find_table(LocalPlace::stored_objects);
 		return table.missing_value(*table.find(snapshot)).priority;
 	}

@@ -52,8 +52,8 @@ struct NodeBudget {
 	// arrive in pieces and the partial sums (max_run_values). network: network_bound.
 	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0;
 	// From MemoryBudget. for_peers: what the node makes and reads for others, and what waits for its uplink.
-	// tables: the tables that grow with the number of nodes, and the request headers. to_storage: the ranges that
-	// it pulls and a snapshot that it saved, on their way into its storage, while it runs and while it loads.
+	// bookkeeping: the tables that grow with the number of nodes, and the request headers. to_storage: the ranges
+	// that it pulls and a snapshot that it saved, on their way into its storage, while it runs and while it loads.
 	uint64_t for_peers = 0, bookkeeping = 0, to_storage = 0;
 	uint64_t snapshot_install = 0;  // snapshot_install_bytes; none while it loads
 	// What it holds while it runs, but the page tables: each item by the name it is printed under. An item more is
@@ -152,7 +152,7 @@ void assign_settings(
 struct Budget {
 	std::string layout_refused;              // layout_refusal of the layout
 	common::IndexedVector<int> first;        // each stage's first layer, then the number of layers (G + 1 entries)
-	common::IndexedVector<NodeBudget> node;  // by stage: any of its nodes (the most over the ranks)
+	common::IndexedVector<NodeBudget> node_by_stage;  // any of the stage's nodes (the most over the ranks)
 	std::vector<int> table_stages;           // the stages whose layers read a table (Layout::table_stages)
 	std::vector<KindBudget> kinds;           // the kinds of device among the nodes
 	const KindBudget &kind_of(int node_id) const;

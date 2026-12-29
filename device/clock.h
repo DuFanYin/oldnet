@@ -102,14 +102,14 @@ inline uint64_t host_ns()
 }
 
 // The device's time goes `dilation` times slower than the host's from origin_ns on (the plan's log_t0, the same in
-// every process of the run). A time is converted only where it crosses into the host's kernel. dilate is called before
-// the process starts a thread.
+// every process of the run). A time is converted only where it crosses into the host's kernel. set_run_clock is called
+// before the process starts a thread.
 struct RunClock {
 	uint64_t origin_ns = 0;
 	double dilation = 1;
 };
 inline RunClock run_clock;
-inline void dilate(uint64_t origin_ns, double dilation) { run_clock = { origin_ns, dilation }; }
+inline void set_run_clock(uint64_t origin_ns, double dilation) { run_clock = { origin_ns, dilation }; }
 
 // A length of one clock's time as the other clock measures it, ns. It may be below 0.
 inline int64_t host_duration(int64_t device_duration_ns)

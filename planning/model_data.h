@@ -28,7 +28,10 @@ struct GraphTotals {
 		max_kept = std::max(max_kept, other.max_kept);
 		max_scratch = std::max(max_scratch, other.max_scratch);
 	}
-	void graph(uint64_t kept_bytes, uint64_t scratch_buffer) { add({ kept_bytes, kept_bytes, scratch_buffer }); }
+	void add_graph(uint64_t kept_bytes, uint64_t scratch_buffer)
+	{
+		add({ kept_bytes, kept_bytes, scratch_buffer });
+	}
 	bool operator==(const GraphTotals &) const = default;
 };
 
@@ -55,7 +58,7 @@ enum StepKind : uint8_t { prompt_chunk, decode_step, step_kind_count };
 struct GraphTable {
 	// By kind of step: the shapes that steps of this kind have at the longest context, and for each shape the
 	// numbers of QSA blocks a step completes, ascending.
-	std::vector<std::vector<StepGraphs>> split[step_kind_count];
+	std::vector<std::vector<StepGraphs>> by_step_kind[step_kind_count];
 	uint64_t carry = 0;  // the buffer that carries values between the graphs of a step that keeps none
 	bool operator==(const GraphTable &) const = default;
 };

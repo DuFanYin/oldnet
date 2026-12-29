@@ -67,27 +67,28 @@ using AllreduceInput = std::variant<WholeSum, PartialSums, PartialSumSlices>;
 // all-reduce, the head must still be computed, because another stage waits for it.
 //
 // Answers arrive later as ComputeAnswer inputs, each with a Ticket. An answer may come late or belong to work that was
-// replaced; its ticket is then stale, and the protocol ignores it. Between load_shard() and the `loaded` answer of the
-// same load epoch the protocol asks for no step. A step that cannot be computed is answered with `kv_cache_lost`: the
+// replaced; its ticket is then stale, and the protocol ignores it. Between load_shard() and the ShardLoaded answer of
+// the same load epoch the protocol asks for no step. A step that cannot be computed is answered with KvCacheLost: the
 // protocol then drops the run's KV cache.
 struct ComputeSide {
 	virtual ~ComputeSide() = default;
 	// Computes one step. Its answers, in this order:
-	// - on a stage that receives a handoff: `partial_sum` for handoff_allreduce, with no bytes. The step waits for
-	//   the handoff's sum;
-	// - at each all-reduce: `partial_sum`;
-	// - before the last stage: `stage_output`, as soon as it is computed. On a stage that hands off this comes
-	//   before the `partial_sum` for its own handoff, whose sum the step does not wait for;
-	// - at the last stage, if the head runs: `stage_output`, which is the head's input, then, unless the layout has
-	//   a single shard, `partial_sum` for head_allreduce, the best entry of this shard's rows of the head;
-	// - `done`.
+	// - on a stage that receives a handoff: PartialSumComputed for handoff_allreduce, with no bytes. The step waits
+	//   for the handoff's sum;
+	// - at each all-reduce: PartialSumComputed;
+	// - before the last stage: StageOutputComputed, as soon as it is computed. On a stage that hands off this comes
+	//   before the PartialSumComputed for its own handoff, whose sum the step does not wait for;
+	// - at the last stage, if the head runs: StageOutputComputed, which is the head's input, then, unless the
+	//   layout has a single shard, PartialSumComputed for head_allreduce, the best entry of this shard's rows of
+	//   the head;
+	// - StepDone.
 	//
-	// What the step is given at an all-reduce may be answered with `sum` in between (AllreduceInput).
+	// What the step is given at an all-reduce may be answered with SumComputed in between (AllreduceInput).
 	virtual void compute_step(StepJob &&job) = 0;
 	// Computes this shard's rows of the head for a node of the last stage. hidden_state: the hidden state of the
-	// last stage's output of `step`, without the tokens before it. Answers `head_partial_sum` with the best entry,
-	// 8 bytes. It uses no KV cache: nodes at other stages are asked for it, whatever they hold of the request and
-	// whether or not a step is being computed.
+	// last stage's output of `step`, without the tokens before it. Answers HeadPartialSumComputed with the best
+	// entry, 8 bytes. It uses no KV cache: nodes at other stages are asked for it, whatever they hold of the
+	// request and whether or not a step is being computed.
 	virtual void compute_head(const RunId &run, int32_t step, std::vector<char> &&hidden_state) = 0;
 	// The input for the all-reduce the step waits at. Ignored if it does not match the run's KV cache version, step
 	// and all-reduce, or if the step's wait has already ended.
@@ -100,16 +101,17 @@ struct ComputeSide {
 	// The run is over: all its work is dropped, compute_head() work too.
 	virtual void end_run(uint32_t run_number) = 0;
 	// Loads `shard`, which this node's storage holds, as load epoch `load_epoch`. Every KV cache and all earlier
-	// work is dropped, compute_head() work too, because it used other weights. Answers `loaded` once. Not ok: the
-	// storage does not hold the shard after all or could not read it.
+	// work is dropped, compute_head() work too, because it used other weights. Answers ShardLoaded once. Not ok:
+	// the storage does not hold the shard after all or could not read it.
 	virtual void load_shard(int32_t shard, uint32_t load_epoch) = 0;
-	// Saves the run's KV cache, as it is after the last step answered `done`, as this snapshot (its range 0) in the
-	// node's storage, filled up to `bytes`; the state is copied before a later step changes it. Answers
-	// `snapshot_saved` once the storage holds it whole. One is saved at a time: nothing is saved, and there is no
+	// Saves the run's KV cache, as it is after the last step answered StepDone, as this snapshot (its range 0) in
+	// the node's storage, filled up to `bytes`; the state is copied before a later step changes it. Answers
+	// SnapshotSaved once the storage holds it whole. One is saved at a time: nothing is saved, and there is no
 	// answer, while an earlier one is not whole, if the KV cache is dropped first, or if the state does not fit.
 	virtual void save_kv_cache(uint32_t run_number, const ValueName &snapshot, uint64_t bytes) = 0;
 	// Makes the run's KV cache the one of the snapshot in this node's storage. The protocol asks for no step until
-	// the answer `kv_cache_loaded`. Not ok: the snapshot could not be read, and the KV cache is as it was.
+	// the answer KvCacheLoaded. Not ok: the snapshot could not be read, and the KV cache is as it was.
+	// kv_cache_version: of the run's present KV cache. It stays the same, and goes into the answer's ticket.
 	virtual void load_kv_cache(const RunId &run, uint32_t kv_cache_version, const ValueName &snapshot) = 0;
 };
 

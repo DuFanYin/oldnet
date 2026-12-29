@@ -50,7 +50,7 @@ ggml_backend_buffer_t no_data_buffer();
 struct Weights {
 	std::map<std::string, ggml_tensor *> index;
 	// The bytes loaded: in all, repacked, and as the file has them.
-	size_t bytes = 0, repacked = 0, priv = 0;
+	size_t bytes = 0, repacked = 0, as_in_file = 0;
 	LoadBuffers buffers;  // what the last load read through
 
 	Weights() = default;

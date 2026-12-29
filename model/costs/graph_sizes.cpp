@@ -137,7 +137,7 @@ GraphTable split_table(
 	};
 	for (const planning::StepKind k : { planning::prompt_chunk, planning::decode_step }) {
 		const std::vector<std::vector<int>> shapes = near_end(all.shard().shard_hparams, n_cells, Ts[k]);
-		t.split[k].resize(shapes.size());
+		t.by_step_kind[k].resize(shapes.size());
 		for (size_t si = 0; si < shapes.size(); si++)
 			for (int n_past : shapes[si]) {
 				const StepToSize headless{
@@ -166,16 +166,16 @@ GraphTable split_table(
 					const auto [place, mx, flags] = key;
 					const Subgraph &p = *subgraph_at.at(place);
 					if (p.kind == SubgraphKind::last)
-						sg.last[flags & 1].graph(v.first, v.second);
+						sg.last[flags & 1].add_graph(v.first, v.second);
 					else if (!p.opens)
-						layer[p.il].rest.graph(v.first, v.second);
+						layer[p.il].rest.add_graph(v.first, v.second);
 					else if (p.il == 0)
-						layer[0].open_first.graph(v.first, v.second);
+						layer[0].open_first.add_graph(v.first, v.second);
 					else
-						layer[p.il].open_inner.graph(v.first, v.second);
+						layer[p.il].open_inner.add_graph(v.first, v.second);
 				}
 				sg.layer = std::move(layer);
-				t.split[k][si].push_back(std::move(sg));
+				t.by_step_kind[k][si].push_back(std::move(sg));
 			}
 		// each layer but the first as a stage's first: its opening graph, its input the stage before's
 		for (int il = 1; il < L; il++) {
@@ -197,15 +197,15 @@ GraphTable split_table(
 								scratch = std::max(scratch, x.buffer_bytes);
 							}
 					}
-					LayerGraphs &layer = t.split[k][si][vi].layer[il];
-					layer.open_first.graph(kept, scratch);
+					LayerGraphs &layer = t.by_step_kind[k][si][vi].layer[il];
+					layer.open_first.add_graph(kept, scratch);
 				}
 		}
 		// a recurrent layer's graphs, and the last graph, are of no cells or blocks: the same in every shape
 		// (planning/stage.cpp, kind_graphs, takes the first for a stage with no attention layer)
-		for (const std::vector<StepGraphs> &shape : t.split[k])
+		for (const std::vector<StepGraphs> &shape : t.by_step_kind[k])
 			for (const StepGraphs &sg : shape) {
-				const StepGraphs &first = t.split[k][0][0];
+				const StepGraphs &first = t.by_step_kind[k][0][0];
 				bool same = sg.last[0] == first.last[0] && sg.last[1] == first.last[1];
 				for (int il = 0; il < L; il++) {
 					same = same && (!hp.is_recurrent(il) || sg.layer[il] == first.layer[il]);

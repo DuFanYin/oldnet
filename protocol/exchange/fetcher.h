@@ -101,7 +101,7 @@ public:
 	// the run, then the headers. changes: what changed since the last call. shard_peers: the other nodes on this
 	// node's shard. more_for_storage: what it pulls into its storage behind the weights and tables, in this order;
 	// one that only adds a copy is not begun while the run fetches in the background or weights are to be fetched.
-	OutgoingAsks make_asks(const ChangeList &changes, const ShardPeers &shard_peers,
+	OutgoingAsks prepare_asks(const ChangeList &changes, const ShardPeers &shard_peers,
 		std::vector<MissingValue> &&more_for_storage, Time now);
 	// A piece arrived from this node in this incarnation. It goes to every local place that accepts the name and is
 	// fetching it. is_used: at least one of them took it. needs_reconcile: the node must reconcile, because the
@@ -136,7 +136,7 @@ public:
 	// The bytes of the values arriving in pieces, over all local places.
 	uint64_t memory_bytes() const;
 	// How many values are being fetched over all local places, and the most there can be (missing_values.h).
-	// more_for_storage_names: the most that make_asks is given in more_for_storage.
+	// more_for_storage_names: the most that prepare_asks is given in more_for_storage.
 	size_t asked_name_count() const;
 	static uint64_t max_asked_names(
 		const Layout &layout, const GroupConfig &group_config, int tokens, uint64_t more_for_storage_names)

@@ -62,7 +62,7 @@ int run_requester(int argc, char **argv)
 	if (!plan.layout.is_requester(id))
 		throw std::invalid_argument(
 			std::format("a requester's id is at least the number of nodes, {}", plan.layout.N));
-	device::dilate(plan.log_t0, plan.dilation);  // before the clock is read for the run
+	device::set_run_clock(plan.log_t0, plan.dilation);  // before the clock is read for the run
 	if (plan.log_t0)
 		set_log_origin(plan.log_t0);
 	const std::vector<int32_t> prompt = read_prompt(prompt_path);
@@ -103,7 +103,7 @@ int run_requester(int argc, char **argv)
 					.put("tokens", after)
 					.str());
 	});
-	const uint32_t last_used_number = number_by_clock();
+	const uint32_t last_used_number = wait_for_clock_number();
 	const uint64_t started_at = device_ns();
 	requester.start(common::Time::from_ns(started_at), last_used_number);
 	// An event: it starts to ask its request, for so many tokens, with a prompt of so many. (The request has no

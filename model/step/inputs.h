@@ -40,6 +40,7 @@ struct QsaInputs {
 	void build(ggml_context *ctx, const UnsplitHparams &hp, int n_past, int T, int n_kv);
 	void fill(const UnsplitHparams &hp, int n_past, int T, int n_kv);
 
+	// Writes the values into the tensors, once those have buffers.
 	void set() const;
 };
 

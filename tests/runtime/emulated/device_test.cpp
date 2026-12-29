@@ -55,7 +55,7 @@ TEST(device_of_a_node_is_of_its_own_kind)
 		StorageThread storage_thread;
 		const std::unique_ptr<EmulatedDevice> device = EmulatedDevice::for_node(plan, id, loop, storage_thread);
 		CHECK(device != nullptr);
-		const std::unique_ptr<ComputeDevice> compute = device->compute_device(model);
+		const std::unique_ptr<ComputeDevice> compute = device->make_compute_device(model);
 		NotedNetwork real;
 		protocol::NodeNetwork &network = device->network(real);
 

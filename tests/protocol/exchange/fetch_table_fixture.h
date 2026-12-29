@@ -14,7 +14,7 @@ inline std::vector<Ask> ask_node(FetchTable &table, FetchState &fetch, int32_t n
 	TargetRole role = TargetRole::holder, uint32_t window = 64 * 1024)
 {
 	table.set_asked_node(fetch, node, role, at(now));
-	return table.make_asks(fetch, window, {});
+	return table.prepare_asks(fetch, window, {});
 }
 inline MissingValue with_priority(Priority priority, const ValueName &name)
 {

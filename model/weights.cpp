@@ -300,7 +300,7 @@ bool Weights::load(const TensorIndex &file, const HeldTensors &held, int n_used,
 		if (set_bytes != planned.part.nbytes)
 			throw std::logic_error(
 				std::format("{}: {} bytes of a part of {} set", name, set_bytes, planned.part.nbytes));
-		(is_repacked ? repacked : priv) += planned.part.nbytes;
+		(is_repacked ? repacked : as_in_file) += planned.part.nbytes;
 	}
 	return true;
 }

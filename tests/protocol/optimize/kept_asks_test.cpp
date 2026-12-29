@@ -46,7 +46,7 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 		const MissingValue missing_value{ stage_output_name(fixture.request, 0, 3) };
 		FetchState fetch;
 		const auto choose = [&] {
-			fixture.make_asks();
+			fixture.prepare_asks();
 			fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value),
 				fixture.fetcher.holders().is_paired_first(missing_value), false, at(fixture.now));
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
@@ -84,7 +84,7 @@ TEST(kept_asks_a_stand_in_counts_as_the_counterpart_a_failure_timeout_after_the_
 	const MissingValue missing_value{ stage_output_name(fixture.request, 0, 3) };
 	FetchState fetch;
 	const auto choose = [&] {
-		fixture.make_asks();
+		fixture.prepare_asks();
 		fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value),
 			fixture.fetcher.holders().is_paired_first(missing_value), false, at(fixture.now));
 		const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
@@ -130,7 +130,7 @@ TEST(kept_asks_what_the_counterpart_said_before_the_value_went_missing_is_not_he
 	FetchState fetch;
 	fetch.start_attempt(0, true, false, at(fixture.now));  // the value counts as missing since this moment
 	const auto choose = [&] {
-		fixture.make_asks();
+		fixture.prepare_asks();
 		const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
 			LocalPlace::run, missing_value, fetch, at(fixture.now));
 		return std::pair{ choice.node, choice.is_soon };
@@ -176,7 +176,7 @@ TEST(kept_asks_what_a_node_provides_for_its_own_request_alone_is_not_left_with_o
 			fixture.now += common::ms_to_ns(1);
 			if (record != Record::before)
 				receive_from_0(record == Record::since ? other_request : RequestId{});
-			fixture.make_asks();
+			fixture.prepare_asks();
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
 				LocalPlace::run, missing_value, fetch, at(fixture.now));
 			const bool is_for_its_request_alone = kind != ValueKind::stage_output;
@@ -199,7 +199,7 @@ TEST(kept_asks_are_repeated_together_once_per_refresh_interval)
 	const auto advance = [&](uint64_t duration) {  // node 0 is at its start, as this node is
 		fixture.now += duration;
 		fixture.receive_record(0, before_first_step);
-		return fixture.make_asks();
+		return fixture.prepare_asks();
 	};
 	CHECK(names_asked_of(advance(0), 0) == names);
 	for (const ValueName &name : names)
@@ -237,7 +237,7 @@ TEST(kept_asks_are_repeated_together_once_per_refresh_interval)
 	datagram.node_record.is_loaded = true;
 	fixture.membership.record_datagram(datagram, at(fixture.now));
 	fixture.now += fixture.retry_interval;
-	outgoing = fixture.make_asks();
+	outgoing = fixture.prepare_asks();
 	CHECK(names_asked_of(outgoing, 0) == names && outgoing.refreshes.empty());
 }
 
@@ -251,16 +251,16 @@ TEST(kept_asks_a_value_produced_before_one_that_arrived_is_asked_for_as_lost)
 		const ValueName first = stage_output_name(fixture.request, 0, 0),
 				next = stage_output_name(fixture.request, 0, 1);
 		fixture.receive_record(0, before_first_step);
-		fixture.make_asks();
+		fixture.prepare_asks();
 		for (const ValueName &name : { first, next })
 			fixture.receive_answer(0, name, false, true);
 		fixture.now += fixture.retry_interval;
-		CHECK(fixture.make_asks().all.empty());
+		CHECK(fixture.prepare_asks().all.empty());
 		fixture.receive_piece(0, next, 4 * piece_bytes, 0, parity);
-		CHECK(fixture.make_asks().all.empty());
+		CHECK(fixture.prepare_asks().all.empty());
 		fixture.now += fixture.env.config.link.max_jitter.ns();
 		bool is_asked_as_lost = false;
-		const OutgoingAsks outgoing = fixture.make_asks();
+		const OutgoingAsks outgoing = fixture.prepare_asks();
 		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
 			is_asked_as_lost |= outgoing_ask.ask && outgoing_ask.node == 0 &&
 				outgoing_ask.ask->name == first && outgoing_ask.ask->is_for_lost_bytes;
@@ -280,7 +280,7 @@ TEST(kept_asks_a_value_produced_together_with_one_that_is_here_is_late)
 		fixture.now += duration;
 		for (int32_t node : { 0, 1 })
 			fixture.receive_record(node, before_first_step);
-		return fixture.make_asks();
+		return fixture.prepare_asks();
 	};
 	const OutgoingAsks outgoing = advance(0);
 	for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
@@ -314,7 +314,7 @@ TEST(kept_asks_other_holders_are_looked_for_while_a_step_waits)
 			fixture.now += duration;
 			fixture.receive_record(0, before_first_step);
 			fixture.receive_record(ahead_node, ahead_step);
-			return fixture.make_asks();
+			return fixture.prepare_asks();
 		};
 		const auto nodes_searched = [&](const OutgoingAsks &outgoing) {
 			std::set<int32_t> nodes;
@@ -371,7 +371,7 @@ TEST(kept_asks_a_value_that_needs_a_slot_is_asked_of_one_node_at_a_time)
 			// nothing.
 			fixture.receive_record(15, 2, 2);
 			std::map<ValueName, int> ask_counts;
-			for (const OutgoingAsks::OutgoingAsk &outgoing_ask : fixture.make_asks().all)
+			for (const OutgoingAsks::OutgoingAsk &outgoing_ask : fixture.prepare_asks().all)
 				if (outgoing_ask.ask && outgoing_ask.ask->priority != Priority::step) {
 					ask_counts[outgoing_ask.ask->name]++;
 					nodes_by_name[outgoing_ask.ask->name].insert(outgoing_ask.node);
@@ -400,7 +400,7 @@ TEST(kept_asks_an_ask_moved_to_another_node_is_not_kept_by_the_first)
 		if (is_first_heard)
 			fixture.receive_record(0, before_first_step);
 		fixture.receive_record(2, 0, 0);  // its log should have the value, but when asked it says it does not
-		return fixture.make_asks();
+		return fixture.prepare_asks();
 	};
 	advance();
 	for (const ValueName &name : { first, next })
@@ -429,19 +429,19 @@ TEST(kept_asks_a_refresh_covers_only_kept_asks_with_nothing_new)
 		const ValueName first = stage_output_name(fixture.request, 0, 0),
 				next = stage_output_name(fixture.request, 0, 1);
 		fixture.receive_record(0, before_first_step);
-		fixture.make_asks();
+		fixture.prepare_asks();
 		for (const ValueName &name : { first, next })
 			fixture.receive_answer(0, name, false, true);
 		const uint64_t refresh_at = (at(fixture.now) + fixture.timing.refresh_interval).ns();
 		fixture.now += fixture.retry_interval;
-		CHECK(names_asked_of(fixture.make_asks(), 0).empty());
+		CHECK(names_asked_of(fixture.prepare_asks(), 0).empty());
 		fixture.now = (at(refresh_at) - fixture.env.config.link.max_jitter).ns();
 		fixture.receive_record(0, before_first_step);
-		CHECK(names_asked_of(fixture.make_asks(), 0).empty());
+		CHECK(names_asked_of(fixture.prepare_asks(), 0).empty());
 		// `next` is produced after `first`: when a piece of it comes, what is missing of `first` was lost.
 		fixture.receive_piece(0, is_lost ? next : first, 4 * piece_bytes);
 		fixture.now = refresh_at;
-		const OutgoingAsks outgoing = fixture.make_asks();
+		const OutgoingAsks outgoing = fixture.prepare_asks();
 		bool has_lost_ask = false;
 		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
 			has_lost_ask |=
@@ -462,7 +462,7 @@ TEST(kept_asks_a_piece_of_another_priority_does_not_prove_a_loss)
 	const ValueName first = stage_output_name(fixture.request, 0, 0),
 			next = stage_output_name(fixture.request, 0, 1);
 	fixture.receive_record(0, before_first_step);
-	fixture.make_asks();
+	fixture.prepare_asks();
 	fixture.receive_answer(0, first, false, true);
 	const auto find_lost = [&](Priority priority) {
 		std::vector<ValueName> names;
@@ -484,7 +484,7 @@ TEST(kept_asks_a_new_request_starts_with_nothing_computed)
 	fixture.start_run();
 	fixture.receive_record(0, before_first_step);
 	fixture.receive_record(2, 2);
-	fixture.make_asks();
+	fixture.prepare_asks();
 	const RequestId next_request{ 6, 1 };
 	fixture.switch_request(next_request);
 	const ValueName awaited = stage_output_name(next_request, 0, 0);
@@ -492,7 +492,7 @@ TEST(kept_asks_a_new_request_starts_with_nothing_computed)
 	const auto advance = [&] {
 		for (int32_t node : { 0, 2 })
 			fixture.receive_record(node, before_first_step);
-		return nodes_asked_for(fixture.make_asks(), awaited);
+		return nodes_asked_for(fixture.prepare_asks(), awaited);
 	};
 	CHECK(advance() == std::vector<int32_t>{ 0 });
 	for (const ValueName &name : { awaited, stage_output_name(next_request, 0, 1) })

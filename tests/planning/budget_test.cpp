@@ -60,17 +60,17 @@ Budget budget_with(const ModelData &data, uint64_t memory, const common::Indexed
 bool is_same_plan(const Budget &plan, const Budget &other)
 {
 	bool is_same = plan.first == other.first && plan.table_stages == other.table_stages &&
-		plan.node.size() == other.node.size() &&
+		plan.node_by_stage.size() == other.node_by_stage.size() &&
 		plan.kinds[0].udp.receive_bytes == other.kinds[0].udp.receive_bytes &&
 		plan.kinds[0].udp.send_bytes == other.kinds[0].udp.send_bytes;
-	for (int stage = 0; is_same && stage < plan.node.size(); stage++)
-		is_same = plan.node[stage].first == other.node[stage].first &&
-			plan.node[stage].last == other.node[stage].last &&
-			plan.node[stage].running() == other.node[stage].running() &&
-			plan.node[stage].loading() == other.node[stage].loading() &&
-			plan.node[stage].values_kept == other.node[stage].values_kept &&
-			plan.node[stage].values_in_flight == other.node[stage].values_in_flight &&
-			plan.node[stage].for_peers == other.node[stage].for_peers;
+	for (int stage = 0; is_same && stage < plan.node_by_stage.size(); stage++)
+		is_same = plan.node_by_stage[stage].first == other.node_by_stage[stage].first &&
+			plan.node_by_stage[stage].last == other.node_by_stage[stage].last &&
+			plan.node_by_stage[stage].running() == other.node_by_stage[stage].running() &&
+			plan.node_by_stage[stage].loading() == other.node_by_stage[stage].loading() &&
+			plan.node_by_stage[stage].values_kept == other.node_by_stage[stage].values_kept &&
+			plan.node_by_stage[stage].values_in_flight == other.node_by_stage[stage].values_in_flight &&
+			plan.node_by_stage[stage].for_peers == other.node_by_stage[stage].for_peers;
 	return is_same;
 }
 
@@ -85,9 +85,9 @@ TEST(budget_refuses_a_plan_that_exceeds_the_memory_or_the_socket_limits)
 	const Budget unlimited = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	CHECK(unlimited.fits());
 	CHECK(unlimited.first.size() == 3 && unlimited.first.front() == 0 && unlimited.first.back() == 4 &&
-		unlimited.node.size() == 2);
-	CHECK(unlimited.node[0].first == 0 && unlimited.node[0].last == unlimited.first[1] - 1 &&
-		unlimited.node[1].last == 3);
+		unlimited.node_by_stage.size() == 2);
+	CHECK(unlimited.node_by_stage[0].first == 0 && unlimited.node_by_stage[0].last == unlimited.first[1] - 1 &&
+		unlimited.node_by_stage[1].last == 3);
 	// Layer 0 and the PLE layer 1 read tables.
 	CHECK(unlimited.table_stages == std::vector<int>{ 0 } || unlimited.table_stages == (std::vector<int>{ 0, 1 }));
 	// With just enough memory the plan is the same. With a byte less it is refused: no item shrinks to fit.
@@ -154,7 +154,8 @@ TEST(budget_takes_no_division_that_does_not_fit_with_its_own_protocol_memory)
 	const Budget of_fastest = budget_with(data, 0, fastest), of_lightest = budget_with(data, 0, lightest);
 	const uint64_t enough = of_fastest.heaviest().peak(), least = of_lightest.heaviest().peak();
 	// The range: it fits there with the other's protocol memory.
-	const uint64_t range_begin = enough - (of_fastest.node[0].bookkeeping - of_lightest.node[0].bookkeeping);
+	const uint64_t range_begin =
+		enough - (of_fastest.node_by_stage[0].bookkeeping - of_lightest.node_by_stage[0].bookkeeping);
 	CHECK(least < range_begin && range_begin + 10000 < enough, std::format("{} {} {}", least, range_begin, enough));
 	for (uint64_t memory = least; memory < enough + 2000; memory += 499) {
 		const Budget budget = budget_with(data, memory);
@@ -185,7 +186,8 @@ TEST(budget_takes_the_fastest_division_that_fits_with_its_own_protocol_memory)
 		     of_fastest = budget_with(data, 0, fastest);
 	// What a node takes under the division if the protocol takes what it does under the other one.
 	const auto peak_with = [](const Budget &budget, const Budget &other) {
-		return budget.heaviest().peak() + other.node[0].bookkeeping - budget.node[0].bookkeeping;
+		return budget.heaviest().peak() + other.node_by_stage[0].bookkeeping -
+			budget.node_by_stage[0].bookkeeping;
 	};
 	// Enough for the slowest with any of them.
 	const uint64_t memory = peak_with(of_slowest, of_fastest) + 2000;
@@ -266,10 +268,10 @@ TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 	device::DeviceSpec device;  // no storage given: nothing is refused for it
 	const Budget budget = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	const NodeStored &stored = budget.kinds[0].stored;
-	const uint64_t block0 = 2 * budget.node[0].stage.weights + budget.node[0].stage.tables,
-		       block1 = 2 * budget.node[1].stage.weights + budget.node[1].stage.tables;
+	const uint64_t block0 = 2 * budget.node_by_stage[0].stage.weights + budget.node_by_stage[0].stage.tables,
+		       block1 = 2 * budget.node_by_stage[1].stage.weights + budget.node_by_stage[1].stage.tables;
 	CHECK(budget.fits() && budget.kinds[0].storage == 0 && stored.shards == 2 && stored.logs > 0 &&
-		budget.node[0].stage.tables > 0);
+		budget.node_by_stage[0].stage.tables > 0);
 	CHECK(stored.logs == static_cast<uint64_t>(settings.n_ctx) * stored.logs_token);
 	// Nodes 0 and 2 are the first of the two blocks.
 	CHECK(stored.weights + stored.tables == std::max(block0, block1) && stored.node == (block0 >= block1 ? 0 : 2));
@@ -279,8 +281,9 @@ TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 			.kinds[0]
 			.stored;
 	CHECK(every_shard.shards == 4 &&
-		every_shard.weights == 2 * (budget.node[0].stage.weights + budget.node[1].stage.weights) &&
-		every_shard.tables == budget.node[0].stage.tables + budget.node[1].stage.tables &&
+		every_shard.weights ==
+			2 * (budget.node_by_stage[0].stage.weights + budget.node_by_stage[1].stage.weights) &&
+		every_shard.tables == budget.node_by_stage[0].stage.tables + budget.node_by_stage[1].stage.tables &&
 		every_shard.logs == stored.logs);
 	// a storage just larger fits, one just smaller refuses the plan
 	device.storage.size_gb = static_cast<double>(stored.all()) * 1.001 / 1e9;
@@ -390,7 +393,7 @@ TEST(budget_prints_for_programs_its_bytes_its_figures_and_its_refusal)
 	device::DeviceSpec device;
 	const Budget budget = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	const std::string text = printed(budget);
-	for (const NodeBudget &node : budget.node) {
+	for (const NodeBudget &node : budget.node_by_stage) {
 		CHECK(text.contains(std::format("\nstage_bytes: stage {} first {} last {} weights {} ",
 			      node.stage_index, node.first, node.last, node.stage.weights)),
 			text);
@@ -402,9 +405,9 @@ TEST(budget_prints_for_programs_its_bytes_its_figures_and_its_refusal)
 			text.contains(std::format(" logs_token_bytes {}\n", budget.kinds[0].stored.logs_token)),
 		text);
 	CHECK(text.contains(std::format("\nrecovery: detect_s {:.3f} pull_s {:.3f} max_pulls {} load_s ",
-		      budget.recovery.detect_s, budget.recovery.pull_s, budget.recovery.max_pulls)),
+		      budget.recovery.detect_s, budget.recovery.pull_and_write_s, budget.recovery.max_pulls)),
 		text);
-	CHECK(budget.recovery.detect_s > 0 && budget.recovery.pull_s > 0 && budget.recovery.token_s > 0 &&
+	CHECK(budget.recovery.detect_s > 0 && budget.recovery.pull_and_write_s > 0 && budget.recovery.token_s > 0 &&
 			budget.recovery.chunk_s > budget.recovery.token_s && budget.recovery.stages == layout.G,
 		text);
 	CHECK(!text.contains("refused: "), text);
@@ -465,17 +468,18 @@ TEST(budget_of_a_group_that_takes_snapshots_has_them_in_memory_and_in_the_storag
 	const Budget with = layout_budget(data, deployment_of(layout, settings, device::Devices(device)));
 	CHECK(without.kinds[0].stored.snapshots == 0 && without.kinds[0].stored.snapshots_text().empty());
 	uint64_t largest_snapshot = 0;
-	for (const NodeBudget &node : with.node)
+	for (const NodeBudget &node : with.node_by_stage)
 		largest_snapshot = std::max(largest_snapshot, snapshot_bytes(node.stage).at(settings.n_ctx));
-	for (int stage = 0; stage < with.node.size(); stage++) {
-		const NodeBudget &node = with.node[stage];
+	for (int stage = 0; stage < with.node_by_stage.size(); stage++) {
+		const NodeBudget &node = with.node_by_stage[stage];
 		const uint64_t snapshot = snapshot_bytes(node.stage).at(settings.n_ctx);
-		CHECK(without.node[stage].snapshot_install == 0 && node.snapshot_install == snapshot);
+		CHECK(without.node_by_stage[stage].snapshot_install == 0 && node.snapshot_install == snapshot);
 		CHECK(snapshot > node.stage.kv_cache);
-		CHECK(node.to_storage > without.node[stage].to_storage + largest_snapshot);
-		if (node.first == without.node[stage].first && node.last == without.node[stage].last) {
-			CHECK(node.running() > without.node[stage].running() + largest_snapshot + snapshot);
-			CHECK(node.loading() > without.node[stage].loading() + largest_snapshot);
+		CHECK(node.to_storage > without.node_by_stage[stage].to_storage + largest_snapshot);
+		if (node.first == without.node_by_stage[stage].first &&
+			node.last == without.node_by_stage[stage].last) {
+			CHECK(node.running() > without.node_by_stage[stage].running() + largest_snapshot + snapshot);
+			CHECK(node.loading() > without.node_by_stage[stage].loading() + largest_snapshot);
 		}
 	}
 	const NodeStored &stored = with.kinds[0].stored;
@@ -490,7 +494,7 @@ TEST(budget_of_a_group_that_takes_snapshots_has_them_in_memory_and_in_the_storag
 		stored.snapshots);
 	CHECK(stored.snapshots_fixed > 0 && stored.snapshots_fixed + stored.snapshots_token < stored.snapshots / 2);
 	CHECK(stored.snapshots_text().starts_with(", snapshots "));
-	for (const NodeBudget &node : with.node)
+	for (const NodeBudget &node : with.node_by_stage)
 		CHECK(printed(with).contains(
 			std::format(" to_storage {} snapshot_install {} ", node.to_storage, node.snapshot_install)));
 	// what programs read of it: a group that takes none says nothing of those in the storage
