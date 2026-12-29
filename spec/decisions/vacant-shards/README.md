@@ -23,6 +23,8 @@ What `m` makes of them:
 
 `m` hears `n` itself (`HearDirectly`), or hears of it from others (`HearOf`): the second brings where `n` is and that it is running, and no word of `n`'s own; it needs no path between the two, only a third node that hears both. Taken for granted: every node is heard by every other in the end (`Listed`, `../../exchange/roster/`), and one that was killed is taken as failed in the end (`IsFailed`, `../../evidence/node-liveness/`). A node that is running is taken as failed by mistake at most `MaxMisjudgements` times, and while nothing of it comes. A cut heals: between two nodes that are running, what is said again and again gets through in the end.
 
+The program looks for its pair once a gossip interval, not at every datagram: finding it takes a pass over all the nodes. So a pair that ends and begins again for the same shard between two looks is one pair to it, and a word heard in the first part still counts. The model sees every end and is the stricter of the two. What the program adds is a word older by one interval at most; a shard left on it is left as on the word of a node that is killed just after it spoke, which the model allows.
+
 ## Properties
 
 | property | kind | what it says |

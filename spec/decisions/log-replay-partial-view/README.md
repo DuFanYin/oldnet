@@ -122,6 +122,7 @@ Tried and not caught: no violation of what the world checks (the configurations 
 - Records heard late: a node's record is its current one. An older one only makes an ask bring nothing, which is no step here; it would matter to a rule that defers to what is said, which none does.
 - How a fetcher switches from a node that provides nothing (`Fetch`), and the roster's datagrams (`Roster`): here a node learns an entry of its node directly, as `Listed` says it comes to.
 - Weights in the roster (`../shard-storage/`): a node pulls its shard's weights of any node within reach that stores them.
+- As in `LogReplay`, a step has one all-reduce and an entry of the log is a step whole; the worlds with a handoff (two stages of two shards) have no decoded step.
 
 ## Running
 

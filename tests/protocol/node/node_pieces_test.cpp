@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <format>
 #include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -420,4 +421,44 @@ TEST(node_counts_the_optimization_words_about_asks_others_keep)
 	fixture.receive_piece(2, make_parity(stage_output, bytes, 0, 4));
 	fixture.advance(ms_to_ns(5));
 	CHECK(check_word_counts(fixture).lost_marks > 0);
+}
+
+// Bytes changed on the way that still pass the link's checksum make a datagram that no node wrote. Whatever it has, the
+// node drops it, or takes it as a word or a piece of the node it comes from, and goes on: it does not end, and it reads
+// nothing past the bytes.
+TEST(node_goes_on_whatever_bytes_a_datagram_has)
+{
+	MissingStageOutput fixture;
+	const uint32_t group_id = fixture.node.env.group_id;
+	const std::vector<std::vector<char>> written = {
+		encode(fixture.make_datagram({ .node = 0,
+			       .shard = 0,
+			       .computed_request = fixture.request_a,
+			       .record = record_past_step(0),
+			       .request_reports = { { fixture.request_a, 1 } },
+			       .asks = { Ask{ token_name(fixture.request_a, 0), 0, 0 } },
+			       .wants_answer = true }),
+			group_id),
+		encode_piece(fixture.piece(1), 0, group_id),
+		encode_piece(fixture.parity(0, 2), 0, group_id),
+	};
+	std::mt19937 random(1229);
+	const uint64_t taken_before = fixture.node.counts().datagrams_in;
+	for (int round = 0; round < 30000; round++) {
+		std::vector<char> bytes = written[(size_t)round % written.size()];
+		// The group's identifier comes first. Most rounds leave it as it is: with another one the datagram is
+		// dropped before anything else of it is read.
+		const size_t from = round % 16 ? 4 : 0;
+		for (int changes = 1 + (int)(random() % 4); changes > 0; changes--)
+			bytes[from + random() % (bytes.size() - from)] = (char)random();
+		if (round % 7 == 0)
+			bytes.resize(random() % (bytes.size() + 1));
+		else if (round % 11 == 0)
+			bytes.insert(bytes.end(), random() % 32, (char)random());
+		fixture.node.input(fixture.now += ms_to_ns(1), DatagramInput{ 0, std::move(bytes) });
+	}
+	fixture.advance(fixture.node.env.timing.failure_timeout);
+	// Enough of them are taken as a datagram for the node's handling of what they say to be tried too.
+	const uint64_t taken = fixture.node.counts().datagrams_in - taken_before;
+	CHECK(taken > 3000, std::format("{} of 30000 taken", taken));
 }

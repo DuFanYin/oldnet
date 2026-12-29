@@ -56,7 +56,7 @@ So what must not happen is a KV cache ahead of the node's own log, and no more: 
 
 The rules a broken variant swaps out are operators of their own: `LogWithStep`, `HandoffPartialSumsWithStep`, `AwaitedFrom`, `MayBackfillLog`, `MayReplay`, `MayDropLog`, `HasLowerId`, `ReadyToLeave`, `MayDropRequest`, `EndReaches`.
 
-Not modelled: messages (who holds a value provides it at once: `Fetched`, `../../exchange/fetch/`), the roster that says who is where (a node knows at once who is on its shard), more requests than one, a storage too full for the log of the stage a node is on (what a node does then is start no step; that it fits is the plan's), and time.
+Not modelled: messages (who holds a value provides it at once: `Fetched`, `../../exchange/fetch/`), the roster that says who is where (a node knows at once who is on its shard), more requests than one, a storage too full for the log of the stage a node is on (what a node does then is start no step; that it fits is the plan's), and time. A step here has one all-reduce, and an entry of the log is a step whole: a step's several all-reduces, each value written as it comes, are not here, nor is the head's all-reduce at the last stage (`../../exchange/on-demand-values/`). The worlds with a handoff (two stages of two shards) have no decoded step: both their steps are the prompt's.
 
 ## Properties
 

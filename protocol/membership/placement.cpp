@@ -462,9 +462,6 @@ bool Placement::update_node(int32_t node, int32_t shard, const std::vector<int32
 // Returns whether the node was elsewhere before.
 bool Placement::move_to(int32_t node, int32_t shard)
 {
-	// A shard the layout does not have counts as the node's home.
-	if (shard != no_shard && !layout.is_shard(shard))
-		shard = layout.home_shard(node);
 	const int32_t before = current_shard_[(size_t)node];
 	if (shard == before)
 		return false;

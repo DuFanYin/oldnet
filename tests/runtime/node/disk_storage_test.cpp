@@ -37,21 +37,26 @@ using namespace runtime;
 
 namespace {
 
-StorageThread host_speed;  // it takes only what the host takes
+// A test's directory, and the thread its storages work on: it takes only what the host takes, and ends with the test.
+struct Run : RunDir {
+	mutable StorageThread host_speed;
+};
 
 constexpr std::chrono::minutes give_up{ 1 };  // only a test that fails waits for so long
 
 // Node 0's storage in the run's directory. The layout has it store shard 1 and the tables of stage 0.
-DiskStorage open_storage(const RunDir &run, StorageThread &storage_thread = host_speed)
+DiskStorage open_storage(const Run &run, StorageThread &storage_thread)
 {
 	return DiskStorage(run.path, 0, { 1 }, { 0 }, storage_thread);
 }
+
+DiskStorage open_storage(const Run &run) { return open_storage(run, run.host_speed); }
 
 // Has the storage from when it is made until it lets go: nothing else that is asked of the storage is done meanwhile.
 // Made after the DiskStorage whose requests are to wait.
 class HeldStorage {
 public:
-	explicit HeldStorage(StorageThread &storage_thread = host_speed)
+	explicit HeldStorage(StorageThread &storage_thread)
 	{
 		storage_thread.add_job(StorageTier::step, device_ns(), [state = state_] {
 			state->has_storage.release();
@@ -98,7 +103,7 @@ bool is_gone(const std::string &path)
 // The incarnation that the node was told of is written before the storage ends. The next start takes the one after it.
 TEST(disk_storage_goes_on_from_an_incarnation_it_was_told)
 {
-	const RunDir run;
+	const Run run;
 	{
 		DiskStorage storage = open_storage(run);
 		CHECK(storage.incarnation() == 1);
@@ -178,7 +183,7 @@ std::shared_ptr<const std::vector<char>> shared(std::vector<char> &&bytes)
 // is not written again.
 TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 {
-	const RunDir run;
+	const Run run;
 	ToldAnswers told;
 	DiskStorage storage = open_storage(run);
 	storage.start(told.hooks());
@@ -187,7 +192,7 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 	const ValueName a = stage_output_name(request, 0, 0), b = slice_name(sum_name(request, 1, 3, 0), 2),
 			c = partial_sum_name(request, 4, handoff_allreduce, 1);
 	const std::vector<char> va = bytes(5000, 'a'), vb = bytes(10, 'b'), vc = bytes(70000, 'c');
-	HeldStorage held;
+	HeldStorage held(run.host_speed);
 	storage.append_log(log, a, shared(std::vector<char>(va)));
 	storage.append_log(log, b, shared(std::vector<char>(vb)));
 	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);  // from memory
@@ -209,7 +214,7 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 // same. A value that is not written yet is read from memory, without the storage.
 TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 {
-	const RunDir run;
+	const Run run;
 	StorageThread slow(StorageSpec{ 10, 100 });  // 10 MB/s and 100 ms: 2 MB in 0.3 s
 	ToldAnswers told;
 	DiskStorage storage = open_storage(run, slow);
@@ -234,7 +239,7 @@ TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 // stays as it was. The device takes more than 100 s for the turn here.
 TEST(disk_storage_that_ends_waits_for_no_read)
 {
-	const RunDir run;
+	const Run run;
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 3);
@@ -268,7 +273,7 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 // written before, is deleted in its turn.
 TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 {
-	const RunDir run;
+	const Run run;
 	ToldAnswers told;
 	DiskStorage storage = open_storage(run);
 	storage.start(told.hooks());
@@ -277,7 +282,7 @@ TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 	storage.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')));
 	told.wait_for_written(1);
 	CHECK(!is_gone(run.path + "/n0/logs/9_2_0"));
-	HeldStorage held;
+	HeldStorage held(run.host_speed);
 	storage.append_log(other, stage_output_name(other.request, 0, 0), shared(bytes(100, 'o')));
 	storage.append_log(log, stage_output_name(request, 0, 1), shared(bytes(100, 'b')));
 	storage.drop_log(log);
@@ -299,7 +304,7 @@ TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 // restarts once, however often it is asked to.
 TEST(disk_storage_is_wiped_as_the_process_restarts)
 {
-	const RunDir run;
+	const Run run;
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 };
 	int restarts = 0;
@@ -349,7 +354,7 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 		{ "incarnation", [&](DiskStorage &storage) { storage.raise_incarnation(7); } },
 	};
 	for (const auto &[file, write] : writes) {
-		const RunDir run;
+		const Run run;
 		const std::string path = run.path + "/n0/" + file, aside = path + ".aside";
 		ToldAnswers told;
 		std::atomic<int> restarts{ 0 };
@@ -396,7 +401,7 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 // can read them. If a kill cut a value short, that value goes.
 TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 {
-	const RunDir run;
+	const Run run;
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 }, other{ request, 0 };
 	const ValueName a = stage_output_name(request, 0, 3), b = sum_name(request, 1, 0, 3),
@@ -405,7 +410,7 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 		ToldAnswers told;
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
-		const HeldStorage held;
+		const HeldStorage held(run.host_speed);
 		storage.append_log(log, a, shared(bytes(3000, 'a')));
 		storage.append_log(log, b, shared(bytes(4000, 'b')));
 		storage.append_log(other, c, shared(bytes(10, 'c')));
@@ -447,7 +452,7 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 // after the delete.
 TEST(disk_storage_begins_a_dropped_log_anew)
 {
-	const RunDir run;
+	const Run run;
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 3), b = sum_name(request, 1, 0, 3);
@@ -458,7 +463,7 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 		storage.append_log(log, a, shared(bytes(30, 'a')));
 		storage.append_log(log, b, shared(bytes(40, 'b')));
 		told.wait_for_written(2);
-		HeldStorage held;
+		HeldStorage held(run.host_speed);
 		storage.drop_log(log);
 		storage.append_log(log, a, shared(bytes(50, 'x')));
 		CHECK(told.read(storage, log, a) == bytes(50, 'x'));  // from memory: the file is still there
@@ -476,7 +481,7 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 // again with their last marks alone. A wiped storage has no mark.
 TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 {
-	const RunDir run;
+	const Run run;
 	const RequestId request{ 9, 2 }, q{ 10, 1 };
 	const RequestMark m1{ request, 2, 7 }, m2{ q, 0, 0 }, m3{ { 9, 3 }, 0, 0 }, last{ { 9, 65 }, 0, 0 },
 		m4{ { 11, 1 }, 0, 0 };
@@ -498,7 +503,7 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 			tell(std::move(answer));
 		};
 		storage.start(std::move(hooks));
-		HeldStorage held;
+		HeldStorage held(run.host_speed);
 		storage.append_log(header_log_id(request), request_name(request), shared(bytes(30, 'r')));
 		storage.write_mark(m1);
 		storage.append_log(header_log_id(request), token_name(request, 4), shared(bytes(4, 't')));
@@ -547,7 +552,7 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 // says their name. If they could not be read, it says so and has no bytes.
 TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 {
-	const RunDir run;
+	const Run run;
 	const StorageSpec spec{ 1, 200 };
 	StorageThread slow(spec);
 	std::mutex mutex;
@@ -601,7 +606,7 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 // told that all its ranges are stored, across restarts too. It gives no range of what it does not hold.
 TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 {
-	const RunDir run;
+	const Run run;
 	const StorageSpec spec{ 1, 200 };
 	StorageThread slow(spec);
 	std::mutex mutex;

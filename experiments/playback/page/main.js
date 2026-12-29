@@ -95,12 +95,15 @@
       names: [[`k=${k}`, at(k) === 100 ? 'end' : '', `${k} ${k === 1 ? 'node' : 'nodes'} a shard`]]})), at(of(chosen).nodes));
   }
 
-  // the share of them destroyed, of all of them. Past the most the request can go on after (max), which goes with the
-  // number of nodes, the bar does not go
+  // the share of them destroyed, of all of them. Past the most the request can go on after (max) the bar does not go:
+  // a node left for each shard, which the layout and the number of nodes give, whether or not a run here destroys so
+  // many (its point is then one with no run)
   function destroyedBar(values) {
-    const now = of(chosen), most = runs.find(r => of(r).nodes === now.nodes && r.scene?.max)?.scene.destroyed;
-    const points = values.map(v => ({v, at: v === Infinity ? most : v, run: same('destroyed', v)[0]}))
-      .filter(x => x.at !== undefined && (x.v === Infinity || most === undefined || x.at < most));
+    const now = of(chosen), shards = chosen.stages * chosen.shards_per_stage;
+    const most = Math.round(100 * (chosen.nodes - shards) / chosen.nodes);
+    const atMost = runs.find(r => of(r).nodes === now.nodes && r.scene?.max)?.scene.destroyed ?? most;
+    const points = [...new Set([...values, Infinity])].map(v => ({v, at: v === Infinity ? atMost : v, run: same('destroyed', v)[0]}))
+      .filter(x => x.v === Infinity || x.at < most);
     const MOST = 'the most the request can go on after: a node left for each shard';
     for (const x of points) {
       // its percent under it, aside from one that is too near for both; max has its name over it as well
@@ -181,8 +184,10 @@
     // what this run did not say is said so, where it would be: its nodes' steps, what their storages hold
     $('#k-stage span').textContent = p.recorded.steps ? 'computing' : 'computing: ' + UNSAID;
     const at = Number(new URLSearchParams(location.hash.slice(1)).get('t'));
-    t = at > 0 ? Math.min(at, p.duration) : 0;
-    playing = !(at > 0);
+    // a run opens standing still, where the address says or else as its first request is made (its nodes are up by
+    // then): PLAY plays it from there
+    t = at > 0 ? Math.min(at, p.duration) : p.events.find(e => e.e === 'request')?.t ?? 0;
+    playing = false;
     showPlaying();
   }
 

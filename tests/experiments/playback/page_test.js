@@ -198,7 +198,7 @@ function ofARun(file) {
 }
 
 // index.html's three scripts run as in a browser, the timeline packed in the page, with a document and a canvas that
-// take anything and hold nothing: how many frames were drawn until the run was played to its end
+// take anything and hold nothing: how many frames were drawn, from PLAY pressed, until the run was played to its end
 function frames(text) {
   const anything = () => new Proxy(function () {}, {
     get: (it, k) => k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? function* () {}
@@ -216,6 +216,9 @@ function frames(text) {
   for (const f of ['timeline.js', 'figure.js', 'main.js']) {
     vm.runInContext(fs.readFileSync(path.join(PAGE, f), 'utf8'), page, {filename: path.join(PAGE, f)});
   }
+  // the page opens standing still: PLAY is pressed, and it plays until it stands again, at the run's end
+  assert.equal(elements.get('#play span').textContent, 'PLAY', 'the page opens standing still');
+  elements.get('#play').onclick();
   let n = 0;
   for (let now = 0; n < 100000 && elements.get('#play span').textContent !== 'PLAY'; n++) frame(now += 100);
   assert.ok(n > 10 && n < 100000, `the page played the run to its end, in ${n} frames`);
