@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "model/hparams.h"
@@ -87,7 +88,8 @@ TEST(stage_plan_orders_the_subgraphs_of_every_range_and_split)
 								(subgraph.kind == Kind::last
 										? layer_graphs * hp.n_layer
 										: layer_graphs * subgraph.il +
-											(int)subgraph.kind));
+											std::to_underlying(
+												subgraph.kind)));
 							CHECK(i == 0 || subgraph.place > plan.subgraphs[i - 1].place);
 							CHECK(subgraph.opens ==
 								(subgraph.kind != Kind::last &&
@@ -204,9 +206,9 @@ TEST(sum_format_says_where_the_floats_of_a_sum_lie)
 	for (int rank = 0; rank < 2; rank++)
 		for (int token = 0; token < 3; token++)
 			for (int place = 0; place < 2; place++)
-				value.push_back((float)(100 * rank + 10 * token + place));
+				value.push_back(static_cast<float>(100 * rank + 10 * token + place));
 	for (int i = 0; i < 9; i++)
-		value.push_back((float)(-1 - i));
+		value.push_back(static_cast<float>(-1 - i));
 	format.put_token_by_token(value, shares);
 	const std::vector<float> by_token = { 0, 1, 100, 101, 10, 11, 110, 111, 20, 21, 120, 121, -1, -2, -3, -4, -5,
 		-6, -7, -8, -9 };

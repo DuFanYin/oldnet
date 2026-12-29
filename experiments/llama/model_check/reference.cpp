@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <print>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -28,12 +31,12 @@ ReferenceStep::ReferenceStep(std::string dir)
 	const std::string path = dir_ + "/index.txt";
 	std::ifstream index = open_file(path);
 	for (std::string line; std::getline(index, line);) {
-		int64_t float_count = 1;
+		size_t float_count = 1;
 		for (int i = 0; i < 4; i++) {
 			const size_t space = line.rfind(' ');
 			if (space == std::string::npos)
 				throw std::runtime_error(std::format("bad line in {}: {}", path, line));
-			float_count *= std::stoll(line.substr(space + 1));
+			float_count *= std::stoull(line.substr(space + 1));
 			line.resize(space);
 		}
 		float_counts_[line] = float_count;
@@ -48,7 +51,9 @@ std::optional<std::vector<float>> ReferenceStep::find(const std::string &name) c
 	const std::string path = std::format("{}/{}.f32", dir_, name);
 	std::ifstream file = open_file(path);
 	std::vector<float> values(it->second);
-	if (!file.read((char *)values.data(), (std::streamsize)(values.size() * sizeof(float))))
+	const std::span<std::byte> stored = std::as_writable_bytes(std::span(values));
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a stream reads chars
+	if (!file.read(reinterpret_cast<char *>(stored.data()), std::ssize(stored)))
 		throw std::runtime_error(std::format("{} is shorter than its index says", path));
 	return values;
 }
@@ -63,7 +68,7 @@ Reference::Reference(const std::string &reference_dir)
 		std::istringstream words(line);
 		int32_t token = 0;
 		if (line.starts_with("prompt")) {
-			words.ignore((std::streamsize)std::string("prompt").size());
+			words.ignore(std::ssize(std::string("prompt")));
 			while (words >> token)
 				prompt.push_back(token);
 			continue;
@@ -80,7 +85,7 @@ Reference::Reference(const std::string &reference_dir)
 		throw std::runtime_error(std::format("{}/tokens.txt has no prompt", dir));
 }
 
-std::optional<ReferenceStep> Reference::find_step(size_t step) const
+std::optional<ReferenceStep> Reference::find_step(int step) const
 {
 	const std::string step_dir = std::format("{}/step{}", dir, step);
 	if (!std::filesystem::exists(step_dir + "/index.txt"))
@@ -92,9 +97,9 @@ double relative_error(const std::vector<float> &values, const std::vector<float>
 {
 	double difference = 0, length = 0;
 	for (size_t i = 0; i < reference.size(); i++) {
-		const double d = (double)values[i] - reference[i];
+		const double wanted = static_cast<double>(reference[i]), d = static_cast<double>(values[i]) - wanted;
 		difference += d * d;
-		length += (double)reference[i] * reference[i];
+		length += wanted * wanted;
 	}
 	return std::sqrt(difference / std::fmax(length, 1e-30));
 }
@@ -108,8 +113,8 @@ double compare(const ReferenceStep &reference, const std::vector<model::WatchedT
 		const std::optional<std::vector<float>> wanted = reference.find(tensor.name);
 		if (!wanted)
 			continue;
-		const double error =
-			wanted->size() == tensor.data.size() ? relative_error(tensor.data, *wanted) : INFINITY;
+		const double error = wanted->size() == tensor.data.size() ? relative_error(tensor.data, *wanted)
+									  : std::numeric_limits<double>::infinity();
 		if (is_verbose)
 			std::println("  {:<24} rel {:.2e}", tensor.name, error);
 		if (!(error <= worst)) {  // an error that is no number counts as the worst

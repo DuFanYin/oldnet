@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "model/hparams.h"
@@ -29,14 +30,17 @@ enum class SubgraphKind : uint8_t {
 };
 // A layer's kinds of subgraphs: a subgraph's graphs are kept at place layer_graphs * il + its kind (graph_cache.h), the
 // last subgraph's at layer_graphs * n_layer
-constexpr int layer_graphs = (int)SubgraphKind::last;
+constexpr int layer_graphs = std::to_underlying(SubgraphKind::last);
+
+// The bytes of so many floats.
+constexpr size_t float_bytes(int64_t count) { return static_cast<size_t>(count) * sizeof(float); }
 
 // An all-reduce of split layers, floats a token. A node's partial sum is its own share of the value, then what is
 // added; the value is the P shares in rank order, then the sum of what is added (protocol/base/reduce.h).
 struct AllreduceSpec {
 	int64_t own = 0, added = 0;
 	int64_t partial_sum() const { return own + added; }
-	int64_t sum(int P) const { return (int64_t)P * own + added; }
+	int64_t sum(int P) const { return P * own + added; }
 };
 
 // How the floats of an all-reduce of a step of token_count tokens over P nodes lie. A partial sum: the node's own share
@@ -45,12 +49,12 @@ struct AllreduceSpec {
 struct SumFormat {
 	AllreduceSpec per_token;
 	int P = 1, token_count = 1;
-	size_t own_floats() const { return (size_t)per_token.own * token_count; }
-	size_t added_floats() const { return (size_t)per_token.added * token_count; }
-	size_t partial_sum_floats() const { return own_floats() + added_floats(); }
-	size_t value_floats() const { return (size_t)P * own_floats() + added_floats(); }
-	size_t added_begin() const { return (size_t)P * own_floats(); }          // in the value
-	int64_t shares_per_token() const { return (int64_t)P * per_token.own; }  // the P shares of one token
+	int64_t own_floats() const { return per_token.own * token_count; }
+	int64_t added_floats() const { return per_token.added * token_count; }
+	int64_t partial_sum_floats() const { return own_floats() + added_floats(); }
+	int64_t value_floats() const { return per_token.sum(P) * token_count; }
+	int64_t added_begin() const { return shares_per_token() * token_count; }  // in the value
+	int64_t shares_per_token() const { return P * per_token.own; }            // the P shares of one token
 	// A node's own share becomes its partial sum: what is added goes after it.
 	static void append_added(std::vector<float> &own_share, const std::vector<float> &added)
 	{
@@ -103,7 +107,7 @@ struct StagePlan {
 struct StageOutputFormat {
 	int64_t streams = 0, inject = 0;
 	int64_t floats() const { return streams + inject; }
-	size_t inject_begin(int token_count) const { return (size_t)streams * token_count; }
+	int64_t inject_begin(int token_count) const { return streams * token_count; }
 	static void append_inject(std::vector<float> &streams, const std::vector<float> &inject)
 	{
 		streams.insert(streams.end(), inject.begin(), inject.end());
@@ -111,7 +115,7 @@ struct StageOutputFormat {
 };
 inline StageOutputFormat stage_output_format(const UnsplitHparams &hp, int P)
 {
-	return { (int64_t)hp.n_embd * hp.hc, P > 1 ? hp.hc : 0 };
+	return { int64_t{ hp.n_embd } * hp.hc, P > 1 ? hp.hc : 0 };
 }
 inline int64_t stage_output_floats(const UnsplitHparams &hp, int P) { return stage_output_format(hp, P).floats(); }
 // layers [first, last] split over P nodes as sp says; handoff: its ends go by the handoff (with P > 1, a stage after

@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "device/spec.h"
 
 namespace device {
@@ -32,8 +33,8 @@ struct DeviceSlowdown {
 };
 
 struct Devices {
-	std::vector<DeviceKind> kinds;  // the first is the nominal device
-	std::vector<int> kind_by_node;  // which of `kinds`; a node past the end is of the nominal device
+	common::IndexedVector<DeviceKind> kinds;  // the first is the nominal device
+	common::IndexedVector<int> kind_by_node;  // which of `kinds`; a node past the end is of the nominal device
 
 	explicit Devices(const DeviceSpec &nominal = {})
 		: kinds{ { "nominal", nominal } }
@@ -44,16 +45,13 @@ struct Devices {
 	{
 		kinds.push_back({ std::move(name), spec });
 		for (const int node : nodes) {
-			if ((size_t)node >= kind_by_node.size())
-				kind_by_node.resize((size_t)node + 1, 0);
-			kind_by_node[(size_t)node] = (int)kinds.size() - 1;
+			if (!kind_by_node.has(node))
+				kind_by_node.resize(node + 1, 0);
+			kind_by_node[node] = kinds.size() - 1;
 		}
 	}
-	int kind_or_nominal(int node) const
-	{
-		return (size_t)node < kind_by_node.size() ? kind_by_node[(size_t)node] : 0;
-	}
-	const DeviceSpec &at(int node) const { return kinds[(size_t)kind_or_nominal(node)].spec; }
+	int kind_or_nominal(int node) const { return kind_by_node.has(node) ? kind_by_node[node] : 0; }
+	const DeviceSpec &at(int node) const { return kinds[kind_or_nominal(node)].spec; }
 	// Of the nodes 0 to N - 1. A kind that none is of is not there.
 	std::map<int, std::vector<int>> nodes_by_kind(int N) const
 	{
@@ -65,7 +63,7 @@ struct Devices {
 	// A kind whose bandwidth is not said has the nominal device's.
 	DeviceSlowdown slowdown_of(int kind) const
 	{
-		const DeviceSpec &nominal = kinds[0].spec, &own = kinds[(size_t)kind].spec;
+		const DeviceSpec &nominal = kinds[0].spec, &own = kinds[kind].spec;
 		return { nominal.memory_gbs > 0 && own.memory_gbs > 0 ? nominal.memory_gbs / own.memory_gbs : 1,
 			(1 + own.extra_ns_per_op_ns) / (1 + nominal.extra_ns_per_op_ns) };
 	}

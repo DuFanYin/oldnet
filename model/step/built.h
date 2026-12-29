@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "model/step/graph.h"
@@ -37,7 +38,8 @@ struct BuiltGraph {
 	bool ran = false;                     // run before: its QSA inputs hold an earlier step's values
 	ggml_tensor *in[in_n] = {};
 	ggml_tensor *carried[c_n] = {};  // a kept graph's values for the next graphs, in its buffer
-	std::vector<ggml_tensor *> outs, stores;
+	common::IndexedVector<ggml_tensor *> outs;
+	std::vector<ggml_tensor *> stores;
 	std::vector<std::pair<std::string, ggml_tensor *>> named;  // watched (ModelOps::watch)
 	QsaInputs qi;
 	bool has_qi = false;
@@ -79,13 +81,12 @@ struct GraphBuilder {
 	}
 
 	// an output to read back; a view gets a copy (the allocator does not keep a view's source)
-	ggml_tensor *out(ggml_tensor *t)
+	void out(ggml_tensor *t)
 	{
 		if (t->view_src)
 			t = ggml_cont(b.ctx, t);
 		ggml_set_output(t);
 		b.outs.push_back(t);
-		return t;
 	}
 
 	// t into dst (a carried value) when the graph has computed everything else

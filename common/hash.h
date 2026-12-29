@@ -15,12 +15,12 @@ struct Fnv1a {
 	constexpr void add_bytes(std::span<const char> bytes)
 	{
 		for (const char byte : bytes)
-			add((uint8_t)byte);
+			add(static_cast<uint8_t>(byte));
 	}
 	constexpr void add_number(uint64_t number)  // its eight bytes, the lowest first
 	{
 		for (int k = 0; k < 8; k++)
-			add((uint8_t)(number >> (8 * k)));
+			add(static_cast<uint8_t>(number >> (8 * k)));
 	}
 };
 

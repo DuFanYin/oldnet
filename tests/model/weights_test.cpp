@@ -15,6 +15,7 @@
 #include "ggml.h"
 #include "gguf.h"
 #include "model/gguf_model.h"
+#include "model/tensor_data.h"
 #include "tests/check.h"
 
 using namespace model;
@@ -37,7 +38,7 @@ struct ExpertsFile {
 		ggml_context *context = ggml_init({ 32 << 20, nullptr, false });
 		ggml_tensor *tensor = ggml_new_tensor_3d(context, GGML_TYPE_Q4_0, rows, rows, experts);
 		for (size_t i = 0; i < ggml_nbytes(tensor); i++)
-			((uint8_t *)tensor->data)[i] = (uint8_t)(i * 31 + 7);
+			data_at<uint8_t>(tensor)[i] = static_cast<uint8_t>(i * 31 + 7);
 		ggml_set_name(tensor, "experts");
 		gguf_context *gguf = gguf_init_empty();
 		gguf_set_val_str(gguf, "general.architecture", "test");
@@ -59,7 +60,7 @@ struct MatricesFile {
 	std::vector<float> values;  // of each of the three matrices of floats
 
 	MatricesFile()
-		: values((size_t)(columns * rows))
+		: values(static_cast<size_t>(columns * rows))
 	{
 		char name[] = "/tmp/matrices-XXXXXX";
 		const int file = mkstemp(name);
@@ -67,7 +68,7 @@ struct MatricesFile {
 		close(file);
 		path = name;
 		for (size_t i = 0; i < values.size(); i++)
-			values[i] = (float)(i % 8191) - 0.25f * (float)(i % 7);
+			values[i] = static_cast<float>(i % 8191) - 0.25f * static_cast<float>(i % 7);
 		ggml_context *context = ggml_init({ 64 << 20, nullptr, false });
 		gguf_context *gguf = gguf_init_empty();
 		gguf_set_val_str(gguf, "general.architecture", "test");
@@ -79,7 +80,7 @@ struct MatricesFile {
 		}
 		ggml_tensor *repacked = ggml_new_tensor_2d(context, GGML_TYPE_Q4_0, 2048, 2048);
 		for (size_t i = 0; i < ggml_nbytes(repacked); i++)
-			((uint8_t *)repacked->data)[i] = (uint8_t)(i * 31 + 7);
+			data_at<uint8_t>(repacked)[i] = static_cast<uint8_t>(i * 31 + 7);
 		ggml_set_name(repacked, "repacked");
 		gguf_add_tensor(gguf, repacked);
 		const bool is_written = gguf_write_to_file(gguf, path.c_str(), false);
@@ -230,5 +231,5 @@ TEST(weights_load_fills_a_part_in_each_way_with_the_files_bytes)
 	CHECK(weights.buffers.read == largest.read && weights.buffers.gather == largest.gather);
 	// A window and the aligned block around it; the two segments of the inputs of the 1024 rows that a window
 	// holds.
-	CHECK(weights.buffers.read == load_window + 4096 && weights.buffers.gather == 1024 * 192 * sizeof(float));
+	CHECK(weights.buffers.read == load_window + 4096 && weights.buffers.gather == sizeof(float) * 1024 * 192);
 }

@@ -23,7 +23,7 @@ struct DilatedClock {
 	const uint64_t origin_ns;
 };
 
-constexpr uint64_t ms = 1000000;
+constexpr int64_t ms = 1000000;
 
 }  // namespace
 
@@ -35,14 +35,15 @@ TEST(clock_of_a_run_at_half_speed_takes_two_of_the_hosts_ns_for_one)
 	CHECK(device_at(origin) == origin && host_at(origin) == origin);
 	CHECK(host_at(origin + ms) == origin + 2 * ms && device_at(origin + 2 * ms) == origin + ms);
 	CHECK(host_at(origin - ms) == origin - 2 * ms && device_at(origin - 2 * ms) == origin - ms);
-	CHECK(host_duration(10 * ms) == 20 * ms && host_duration(-10 * (int64_t)ms) == -20 * (int64_t)ms);
+	CHECK(host_duration(10 * ms) == 20 * ms && host_duration(-10 * ms) == -20 * ms);
 }
 
 // Also for a time that a double does not hold to the ns.
 TEST(clock_of_a_run_at_full_speed_is_the_hosts)
 {
-	const uint64_t time = (1ull << 60) + 1;
-	CHECK(device_at(time) == time && host_at(time) == time && host_duration((int64_t)time) == (int64_t)time);
+	constexpr int64_t duration = (int64_t{ 1 } << 60) + 1;
+	constexpr uint64_t time = duration;
+	CHECK(device_at(time) == time && host_at(time) == time && host_duration(duration) == duration);
 }
 
 TEST(clock_makes_a_sleep_and_a_loops_wait_as_long_as_the_device_would)

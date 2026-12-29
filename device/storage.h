@@ -32,7 +32,7 @@ public:
 
 	// Adds a job that may start at `ready_at`, which may be later than now. Returns the job's id. How long it takes
 	// is said when it first has the storage (begin).
-	uint64_t push(int priority, bool takes_turns, uint64_t ready_at)
+	[[nodiscard]] uint64_t push(int priority, bool takes_turns, uint64_t ready_at)
 	{
 		jobs_[++last_id_] = Job{ priority, takes_turns, ready_at, next_queue_order_++ };
 		return last_id_;
@@ -79,7 +79,7 @@ public:
 		bool is_last = false;  // the job is done, and is no longer in the queue
 	};
 	// The job has begun (begin).
-	Turn take_turn(uint64_t id, uint64_t starts_at)
+	[[nodiscard]] Turn take_turn(uint64_t id, uint64_t starts_at)
 	{
 		Job &job = jobs_.at(id);
 		const uint64_t turn_ns = max_turn_ns_ ? std::min(job.left_ns, max_turn_ns_) : job.left_ns;

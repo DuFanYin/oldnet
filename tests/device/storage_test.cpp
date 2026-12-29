@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "protocol/io/storage.h"
@@ -15,7 +16,7 @@ namespace {
 
 uint64_t push(StorageQueue &queue, StorageTier tier, uint64_t ready_at)
 {
-	return queue.push((int)tier, protocol::takes_turns(tier), ready_at);
+	return queue.push(std::to_underlying(tier), protocol::takes_turns(tier), ready_at);
 }
 
 // Which job goes next at `now`, the storage free since then.
@@ -32,7 +33,7 @@ uint64_t next_at(const StorageQueue &queue, uint64_t now)
 TEST(storage_queue_chooses_the_most_urgent_job_again_after_each_turn)
 {
 	StorageQueue queue(10);
-	push(queue, StorageTier::write, 0);
+	const uint64_t write = push(queue, StorageTier::write, 0);
 	const uint64_t for_other = push(queue, StorageTier::others, 0);
 	const std::optional<StorageQueue::NextTurn> next = queue.find_next_turn(0, 0);
 	CHECK(next && next->id == for_other && next->starts_at == 0 && !next->has_begun);
@@ -49,6 +50,7 @@ TEST(storage_queue_chooses_the_most_urgent_job_again_after_each_turn)
 	CHECK(next_at(queue, 14) == for_other && queue.find_next_turn(14, 14)->has_begun);
 	turn = queue.take_turn(for_other, 14);
 	CHECK(turn.ends_at == 19 && turn.is_last);
+	CHECK(next_at(queue, 19) == write);
 }
 
 // What has begun goes on before another of its tier begins: what was added after it is written after it.
@@ -57,11 +59,11 @@ TEST(storage_queue_does_jobs_of_one_tier_in_the_order_they_were_added)
 	StorageQueue queue(10);
 	const uint64_t range = push(queue, StorageTier::write, 0), next_range = push(queue, StorageTier::write, 0);
 	queue.begin(range, 40);
-	queue.take_turn(range, 0);
+	CHECK(queue.take_turn(range, 0).ends_at == 10);
 	const uint64_t value = push(queue, StorageTier::log, 1), next_value = push(queue, StorageTier::log, 1),
 		       for_other = push(queue, StorageTier::others, 1);
 	queue.begin(value, 15);
-	queue.take_turn(value, 10);
+	CHECK(queue.take_turn(value, 10).ends_at == 20);
 	for (const uint64_t id : { value, next_value, for_other, range, next_range }) {
 		CHECK(next_at(queue, 10) == id);
 		queue.cancel(id);
@@ -110,10 +112,10 @@ TEST(storage_queue_starts_no_job_before_it_may_start)
 TEST(storage_queue_chooses_among_all_that_may_start_when_the_storage_is_free)
 {
 	StorageQueue queue(10);
-	push(queue, StorageTier::write, 0);
+	const uint64_t write = push(queue, StorageTier::write, 0);
 	const uint64_t of_step = push(queue, StorageTier::step, 10);
 	const std::optional<StorageQueue::NextTurn> next = queue.find_next_turn(5, 20);
-	CHECK(next && next->id == of_step && next->starts_at == 20);
+	CHECK(next && next->id == of_step && next->starts_at == 20 && queue.is_pending(write));
 }
 
 TEST(storage_queue_does_nothing_more_of_a_cancelled_job)
@@ -136,11 +138,11 @@ TEST(storage_queue_counts_how_long_jobs_waited_for_one_another)
 	StorageQueue queue(10);
 	const uint64_t write = push(queue, StorageTier::write, 0), for_other = push(queue, StorageTier::others, 0);
 	queue.begin(for_other, 15);
-	queue.take_turn(for_other, 0);
+	CHECK(queue.take_turn(for_other, 0).ends_at == 10);
 	const uint64_t of_step = push(queue, StorageTier::step, 5);
 	queue.begin(of_step, 4);
-	queue.take_turn(of_step, 10);
-	queue.take_turn(for_other, 14);
+	CHECK(queue.take_turn(of_step, 10).ends_at == 14);
+	CHECK(queue.take_turn(for_other, 14).ends_at == 19);
 	queue.begin(write, 0);
 	const StorageQueue::Turn turn = queue.take_turn(write, 19);
 	CHECK(turn.ends_at == 19 && turn.is_last && !queue.find_next_turn(19, 19));

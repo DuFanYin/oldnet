@@ -44,6 +44,7 @@ struct GgufModel {
 	int64_t key_i(const std::string &key, int64_t dflt = -1) const;
 	float key_f(const std::string &key, float dflt = 0) const;
 	std::vector<int64_t> key_arr_i(const std::string &key) const;
+	std::vector<uint64_t> key_arr_u(const std::string &key) const;  // of numbers that are none below 0
 	bool has_key(const std::string &key) const;
 	void print_keys(FILE *f) const;
 

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "ggml.h"
 #include "model/gguf_model.h"
 #include "model/hparams.h"
@@ -30,7 +31,7 @@ struct Model {
 	TableInfo tables[tab_n];
 	ggml_tensor *out_norm = nullptr, *out_down = nullptr, *out_up = nullptr;  // the head's mix
 	ggml_tensor *output = nullptr;                                            // its rows
-	std::vector<LayerWeights> L;
+	common::IndexedVector<LayerWeights> L;                                    // by layer
 
 	// A load is two steps. First the files' facts: the hyper-parameters, where the tensors are, and what a node of
 	// `spec` holds of them. The files' keys are freed when this returns: a process short of memory gives its heap
@@ -38,9 +39,9 @@ struct Model {
 	void open(const std::string &path, const ShardSpec &spec);
 	// Then the weights. stop, if set, is asked before each read. False: it said to stop, and the Model is of no
 	// use.
-	bool load_weights(const std::function<bool()> &stop = {});
+	[[nodiscard]] bool load_weights(const std::function<bool()> &stop = {});
 	// Both, one after the other.
-	bool load(const std::string &path, const ShardSpec &spec, const std::function<bool()> &stop = {});
+	[[nodiscard]] bool load(const std::string &path, const ShardSpec &spec, const std::function<bool()> &stop = {});
 	// The shard (spec) of model src (opened) as load() would hold it, its weights with no data (Weights::describe):
 	// a Runner on it builds graphs to size them, computing none (model/costs/graph_sizes.h). It keeps no index.
 	void describe(const GgufModel &src, const ShardSpec &spec);

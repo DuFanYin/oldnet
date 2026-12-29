@@ -1,0 +1,32 @@
+# The static checks of this project's C++ (clang-tidy reads this file for every source file under it):
+#   run-clang-tidy-21 -p build -quiet '/(common|device|model|...)/.*\.cpp$'
+# Nothing runs it yet: it joins the checks (tests/check.sh) when every part is clean under it.
+# Two groups are taken whole, bugprone-* and performance-*, and five single checks of conversions, destructors and
+# sizes: counted once over the whole code, what they reported was mostly a real defect. Taken out of the two groups:
+#   bugprone-easily-swappable-parameters   asks for a style: a node's and a shard's number are both ints here
+#   bugprone-narrowing-conversions         the compiler's -Wconversion says it already
+#   bugprone-unchecked-optional-access     cannot see a check that is made through a helper
+#   bugprone-exception-escape              main ending by an exception is how a process ends here
+#   bugprone-assignment-in-if-condition    asks for a style: `if ((x = next()))` is written on purpose
+#   performance-inefficient-vector-operation   asks for a reserve before every loop that appends, hot or not
+#   performance-enum-size                  asks for a smaller type under every enum
+# Not taken at all, because they ask for a style and not for a correction: const on every local, [[nodiscard]] on
+# every getter, the special member functions. bugprone-unused-return-value counts a dropped std::expected by its
+# own list. A report that is meant stands with `// NOLINT(the-check): why` on its line.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-unchecked-optional-access,
+  -bugprone-exception-escape,
+  -bugprone-assignment-in-if-condition,
+  performance-*,
+  -performance-inefficient-vector-operation,
+  -performance-enum-size,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-virtual-class-destructor,
+  cppcoreguidelines-pro-type-const-cast,
+  cppcoreguidelines-pro-type-reinterpret-cast,
+  readability-container-size-empty
+HeaderFilterRegex: '/(common|device|model|protocol|planning|simulator|runtime|experiments|formulas|tests)/'

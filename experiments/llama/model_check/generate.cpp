@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "experiments/llama/model_check/local_nodes.h"
 #include "ggml-cpp.h"
 #include "ggml-cpu.h"
@@ -55,7 +57,7 @@ struct Yield final : Communicator {
 // its own.
 struct Mid final : CpuTurn {
 	int every;
-	uint64_t n = 0;
+	int64_t n = 0;  // ops
 	std::unique_lock<std::mutex> *held = nullptr;
 	std::atomic<uint64_t> &taken, &gave, &others;
 	ggml_backend_ptr own_backend;
@@ -90,7 +92,7 @@ struct Mid final : CpuTurn {
 // so the requests' steps interleave at every all-reduce, and with o.yield mid-graph too.
 bool gen_split(const CheckOptions &o)
 {
-	const int P = o.split, C = (int)o.prompts.size();
+	const int P = o.split, C = o.prompts.size();
 	const int n_ctx = 2048;  // a node's (runtime/run_plan.h)
 	LocalNodes nodes(o.model,
 		{ .P = P,
@@ -98,27 +100,28 @@ bool gen_split(const CheckOptions &o)
 			.division = {},
 			.threads = o.threads,
 			.n_ctx = 0,
-			.graph_cap = o.graph_cap_mib >= 0 ? (size_t)(o.graph_cap_mib * 1048576) : default_graph_cap,
+			.graph_cap = o.graph_cap_mib >= 0 ? static_cast<size_t>(o.graph_cap_mib * 1048576)
+							  : default_graph_cap,
 			.notes_steps = false });
 	for (const auto &pr : o.prompts)
-		if ((int)pr.size() + o.n_gen > n_ctx)
+		if (common::narrow<int>(pr.size()) + o.n_gen > n_ctx)
 			throw std::invalid_argument(std::format(
 				"a prompt of {} tokens and {} generated exceed the context", pr.size(), o.n_gen));
 	const int V = nodes.hparams().n_vocab;
 	if (o.yield > 0 && nodes.threads_per_node() != 1)
 		throw std::invalid_argument(std::format("--yield: a node's threads 1 (-t {} for --split {})", P, P));
-	std::vector<std::mutex> cpu(P);                // a node's Runner: one step at a time
-	std::vector<std::atomic<uint64_t>> taken(P);   // times a node's Runner was taken
-	std::atomic<uint64_t> gave{ 0 }, others{ 0 };  // let go mid-graph; and another step had it meanwhile
-	std::vector<std::vector<int32_t>> gen(C);
+	common::IndexedVector<std::mutex> cpu(P);               // a node's Runner: one step at a time
+	common::IndexedVector<std::atomic<uint64_t>> taken(P);  // times a node's Runner was taken
+	std::atomic<uint64_t> gave{ 0 }, others{ 0 };           // let go mid-graph; and another step had it meanwhile
+	common::IndexedVector<std::vector<int32_t>> gen(C);
 	std::vector<std::thread> th;
 	for (int c = 0; c < C; c++)
 		th.emplace_back([&, c] {
 			const std::vector<int32_t> &prompt = o.prompts[c];
 			LocalAllreduce allreduce(P);
-			std::vector<std::unique_ptr<KvCache>> kv;
-			std::vector<std::unique_ptr<Yield>> ex;
-			std::vector<std::unique_ptr<Mid>> mid;
+			common::IndexedVector<std::unique_ptr<KvCache>> kv;
+			common::IndexedVector<std::unique_ptr<Yield>> ex;
+			common::IndexedVector<std::unique_ptr<Mid>> mid;
 			for (int k = 0; k < P; k++) {
 				{
 					std::lock_guard<std::mutex> g(cpu[k]);
@@ -128,10 +131,10 @@ bool gen_split(const CheckOptions &o)
 				ex.push_back(std::make_unique<Yield>(allreduce, k, taken[k]));
 				mid.push_back(std::make_unique<Mid>(o.yield, taken[k], gave, others));
 			}
-			std::vector<float> logits(V);
+			std::vector<float> logits(static_cast<size_t>(V));
 			auto step = [&](const int32_t *tokens, int T, bool final, bool again,
 					    const int32_t *next = nullptr, int next_T = 0) {
-				std::vector<StepOutput> out(P);
+				common::IndexedVector<StepOutput> out(P);
 				std::vector<std::thread> rk;
 				for (int k = 0; k < P; k++)
 					rk.emplace_back([&, k] {
@@ -157,7 +160,7 @@ bool gen_split(const CheckOptions &o)
 			};
 			// the steps, and whether each is followed by one of as many tokens, as a node is told
 			// (StepJob::next_has_same_size)
-			const RequestSteps steps((int)prompt.size(), o.chunk_len, o.n_gen);
+			const RequestSteps steps(common::narrow<int>(prompt.size()), o.chunk_len, o.n_gen);
 			const int last = steps.prompt_step_count() + o.n_gen - 2;
 			for (int i = 0; i < steps.prompt_step_count(); i++)
 				step(prompt.data() + steps.first_position(i), steps.token_count(i),
@@ -188,7 +191,7 @@ bool gen_split(const CheckOptions &o)
 	}
 	const GraphStats g0 = nodes.node(0, 0).runner->graph_stats();
 	std::println("node 0's graphs: {} built, {} kept ones run again, {} evicted, at most {:.1f} MiB kept", g0.built,
-		g0.again, g0.evicted, g0.most / 1048576.0);
+		g0.again, g0.evicted, common::ratio(g0.most, 1 << 20));
 	if (o.yield > 0)
 		std::println(
 			"the nodes let go mid-graph {} times, another request's step had the node meanwhile {} times",
@@ -207,8 +210,9 @@ bool gen_split(const CheckOptions &o)
 		fclose(f);
 		std::println("{}: {} prompt tokens in {} steps (chunks of at most {}), {} generated", path,
 			o.prompts[c].size(),
-			RequestSteps((int)o.prompts[c].size(), o.chunk_len, o.n_gen).prompt_step_count(), o.chunk_len,
-			o.n_gen);
+			RequestSteps(common::narrow<int>(o.prompts[c].size()), o.chunk_len, o.n_gen)
+				.prompt_step_count(),
+			o.chunk_len, o.n_gen);
 	}
 	return true;
 }

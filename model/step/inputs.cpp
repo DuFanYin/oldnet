@@ -5,7 +5,11 @@
 #include <cstdint>
 #include <format>
 #include <stdexcept>
+#include <utility>
 #include <vector>
+
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 
 namespace model {
 
@@ -21,7 +25,7 @@ QsaInputs::InputShape QsaInputs::shape(const UnsplitHparams &hp, int n_past, int
 
 void QsaInputs::build(ggml_context *ctx, const UnsplitHparams &hp, int n_past, int T, int n_kv)
 {
-	const int kp = hp.kpool;
+	const int64_t kp = hp.kpool;
 	const InputShape s = shape(hp, n_past, T);
 	n_pool = s.n_pool;
 	n_top = s.n_top;
@@ -35,7 +39,7 @@ void QsaInputs::build(ggml_context *ctx, const UnsplitHparams &hp, int n_past, i
 	if (n_new > 0) {
 		new_cells = input(GGML_TYPE_I32, kp * n_new);
 		new_rows = input(GGML_TYPE_I64, n_new);
-		new_pos = input(GGML_TYPE_I32, 4 * n_new);
+		new_pos = input(GGML_TYPE_I32, int64_t{ 4 } * n_new);
 	}
 	pool_ids = input(GGML_TYPE_I32, n_pool);
 	pool_idxs = input(GGML_TYPE_I32, kp, n_pool);
@@ -61,14 +65,14 @@ void QsaInputs::fill(const UnsplitHparams &hp, int n_past, int T, int n_kv)
 	for (int i = 0; i < T; i++)
 		k_idxs_v.push_back(n_past + i);
 	if (n_new > 0) {
-		new_pos_v.assign(4 * n_new, 0);
+		new_pos_v.assign(4, n_new);
 		for (int j = 0; j < n_new; j++) {
 			const int b = b_lo + j;
 			for (int k = 0; k < kp; k++)
 				new_cells_v.push_back(kp * b + k);
 			new_rows_v.push_back(b);
 			for (int sct = 0; sct < 4; sct++)
-				new_pos_v[sct * n_new + j] = kp * b;
+				new_pos_v[sct, j] = kp * b;
 		}
 	}
 	for (int b = 0; b < n_pool; b++) {
@@ -95,7 +99,7 @@ void QsaInputs::set() const
 	put(k_idxs, k_idxs_v.data(), k_idxs_v.size() * sizeof(int64_t));
 	put(new_cells, new_cells_v.data(), new_cells_v.size() * sizeof(int32_t));
 	put(new_rows, new_rows_v.data(), new_rows_v.size() * sizeof(int64_t));
-	put(new_pos, new_pos_v.data(), new_pos_v.size() * sizeof(int32_t));
+	put(new_pos, new_pos_v.entries().data(), new_pos_v.entries().size() * sizeof(int32_t));
 	put(pool_ids, pool_ids_v.data(), pool_ids_v.size() * sizeof(int32_t));
 	put(pool_idxs, pool_idxs_v.data(), pool_idxs_v.size() * sizeof(int32_t));
 	put(pool_mask, pool_mask_v.data(), pool_mask_v.size() * sizeof(ggml_fp16_t));
@@ -104,26 +108,25 @@ void QsaInputs::set() const
 
 void ple_rows(const UnsplitHparams &hp, const std::vector<int32_t> &toks, int T, std::vector<int32_t> &rows)
 {
-	const int n = hp.ple_ngram, n0 = (int)toks.size() - T;
-	rows.assign((size_t)hp.ple_heads * T, 0);
-	for (int i = 0; i < T; i++) {
+	const int n = hp.ple_ngram;
+	rows.clear();
+	for (int64_t p = std::ssize(toks) - T; p < std::ssize(toks); p++) {
 		int64_t c[UnsplitHparams::max_ngram];  // n <= max_ngram, checked at load
-		const int p = n0 + i;
-		c[0] = toks[p];
+		c[0] = toks[static_cast<size_t>(p)];
 		bool cut = false;
 		for (int s = 1; s < n; s++) {
-			int64_t t = (cut || p - s < 0) ? -1 : toks[p - s];
+			int64_t t = (cut || p - s < 0) ? -1 : toks[static_cast<size_t>(p - s)];
 			cut = cut || t < 0 || t == hp.ple_eos;
 			c[s] = cut ? hp.ple_eos : t;
 		}
 		for (int g = 2; g <= n; g++) {
-			uint64_t mixed = (uint64_t)c[0] * (uint64_t)hp.ple_mult[0];
-			for (int j = 1; j < g; j++)
-				mixed ^= (uint64_t)c[j] * (uint64_t)hp.ple_mult[j];
+			uint64_t mixed = 0;
+			for (int j = 0; j < g; j++)
+				mixed ^= static_cast<uint64_t>(c[j]) * hp.ple_mult[j];
 			for (int h0 = 0; h0 < hp.ple_per_gram; h0++) {
 				const int h = (g - 2) * hp.ple_per_gram + h0;
-				rows[(size_t)i * hp.ple_heads + h] =
-					(int32_t)(mixed % (uint64_t)hp.ple_vocab[h] + hp.ple_off[h]);
+				// (a head's rows fit: Hparams::load)
+				rows.push_back(common::narrow<int32_t>(mixed % hp.ple_vocab[h] + hp.ple_off[h]));
 			}
 		}
 	}
@@ -134,24 +137,20 @@ int kv_cells(const KvCache &kv, int n_end)
 	return std::min(kv.n_ctx, std::max(kv_cache_cell_multiple, kv_cache_cells(n_end)));
 }
 
-std::vector<int32_t> rope_positions(int n_past, int T)
+void rope_positions(int n_past, int T, common::Grid<int32_t> &positions)
 {
-	std::vector<int32_t> pos(4 * T);
-	for (int i = 0; i < T; i++) {
-		pos[0 * T + i] = pos[1 * T + i] = pos[2 * T + i] = n_past + i;
-		pos[3 * T + i] = 0;
-	}
-	return pos;
+	positions.assign(4, T);
+	for (int i = 0; i < T; i++)
+		positions[0, i] = positions[1, i] = positions[2, i] = n_past + i;
 }
 
-std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv)
+void causal_mask(int n_past, int T, int n_kv, common::Grid<ggml_fp16_t> &mask)
 {
-	std::vector<ggml_fp16_t> mask((size_t)n_kv * T);
+	mask.assign(T, n_kv);
 	const ggml_fp16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
 	for (int i = 0; i < T; i++)
 		for (int j = 0; j < n_kv; j++)
-			mask[(size_t)i * n_kv + j] = j <= n_past + i ? zero : ninf;
-	return mask;
+			mask[i, j] = j <= n_past + i ? zero : ninf;
 }
 
 void step_rows(
@@ -167,44 +166,44 @@ void step_rows(
 
 size_t step_rows_bytes(const UnsplitHparams &hp, const TableInfo tables[tab_n], int T)
 {
-	return (size_t)T *
+	return static_cast<size_t>(T) *
 		((tables[tab_embd].there ? tables[tab_embd].row_bytes : 0) +
-			(tables[tab_ple].there ? (size_t)hp.ple_heads * tables[tab_ple].row_bytes : 0));
+			(tables[tab_ple].there ? static_cast<size_t>(hp.ple_heads) * tables[tab_ple].row_bytes : 0));
 }
 
-int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> &sel, const std::vector<float> &wts,
-	std::vector<int32_t> &lid, std::vector<float> &lw)
+int local_experts(const ModelShard &h, const common::Grid<int32_t> &sel, const common::Grid<float> &wts,
+	common::Grid<int32_t> &lid, common::Grid<float> &lw)
 {
+	const int T = sel.rows(), U = sel.columns();
 	auto local = [&](int32_t e) { return e >= h.e_lo && e < h.e_lo + h.n_exp; };
-	std::vector<char> used(h.n_exp, 0);  // by any of the step's tokens
+	common::IndexedVector<bool> used(h.n_exp, false);  // by any of the step's tokens
 	int mx = 0;
 	for (int t = 0; t < T; t++) {
 		int n = 0;
 		for (int k = 0; k < U; k++)
-			if (local(sel[t * U + k])) {
-				used[sel[t * U + k] - h.e_lo] = 1;
+			if (local(sel[t, k])) {
+				used[sel[t, k] - h.e_lo] = true;
 				n++;
 			}
 		mx = std::max(mx, n);
 	}
-	lid.assign((size_t)mx * T, 0);
-	lw.assign((size_t)mx * T, 0.0f);
+	lid.assign(T, mx);
+	lw.assign(T, mx);
 	for (int t = 0; t < T; t++) {
-		int32_t *ids = lid.data() + (size_t)t * mx;
 		int j = 0;
 		for (int k = 0; k < U; k++)
-			if (local(sel[t * U + k])) {
-				ids[j] = sel[t * U + k] - (int32_t)h.e_lo;
-				lw[(size_t)t * mx + j] = wts[t * U + k];
+			if (local(sel[t, k])) {
+				lid[t, j] = sel[t, k] - h.e_lo;
+				lw[t, j] = wts[t, k];
 				j++;
 			}
-		const int own = j;
+		const auto ids = lid.row(t).begin(), own_end = ids + j;
 		for (int32_t e = 0; j < mx; e++) {
 			if (e == h.n_exp)
 				throw std::logic_error(std::format(
 					"local_experts: no expert of the step left to pad token {} with", t));
-			if (used[e] && std::find(ids, ids + own, e) == ids + own)
-				ids[j++] = e;
+			if (used[e] && std::find(ids, own_end, e) == own_end)
+				lid[t, j++] = e;
 		}
 	}
 	return mx;

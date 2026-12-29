@@ -28,7 +28,7 @@ struct FillPiece {
 	size_t file_offset = 0, read_bytes = 0;
 	size_t set_offset = 0, set_bytes = 0;  // in the part
 	// Above 0: the bytes are whole experts of a repacked stack, set through a view of those experts.
-	int64_t first_expert = 0, expert_count = 0;
+	size_t first_expert = 0, expert_count = 0;
 	// Above 0: the read is of so many blocks above the part's dimension, and what is set is their segments,
 	// gathered.
 	size_t block_count = 0;
@@ -38,7 +38,7 @@ struct FillPiece {
 bool by_experts(const TensorPart &part) { return part.ne[2] > 1 && part.ne[3] == 1 && part.ne[1] % 8 == 0; }
 
 // the experts a window holds: at least one
-int64_t experts_a_window(size_t per) { return std::max<int64_t>(1, (int64_t)(load_window / per)); }
+size_t experts_a_window(size_t per) { return std::max<size_t>(1, load_window / per); }
 
 // the blocks above a part's dimension the window holds when they are gathered (a block no larger than the window)
 size_t blocks_a_window(const TensorPart &part) { return std::min(part.outer, load_window / part.stride); }
@@ -52,18 +52,19 @@ size_t blocks_a_window(const TensorPart &part) { return std::min(part.outer, loa
 //   several ranges               as many blocks above the part's dimension as the window holds, their segments
 //                                gathered; a block larger than the window segment by segment
 // meta, tensor_offset: of the whole tensor in the file.
-bool for_each_fill_piece(const ggml_tensor *meta, size_t tensor_offset, const TensorPart &part, bool repacked,
-	const std::function<bool(const FillPiece &)> &piece)
+[[nodiscard]] bool for_each_fill_piece(const ggml_tensor *meta, size_t tensor_offset, const TensorPart &part,
+	bool repacked, const std::function<bool(const FillPiece &)> &piece)
 {
 	if (repacked && by_experts(part)) {
-		const size_t per = part.nbytes / (size_t)part.ne[2];  // one expert's bytes
-		const int64_t window = experts_a_window(per);
-		for (int64_t e = 0; e < part.ne[2]; e += window) {
-			const int64_t n = std::min(window, part.ne[2] - e);
-			if (!piece({ .file_offset = part.offset + (size_t)e * per,
-				    .read_bytes = (size_t)n * per,
-				    .set_offset = (size_t)e * per,
-				    .set_bytes = (size_t)n * per,
+		const size_t experts = static_cast<size_t>(part.ne[2]);
+		const size_t per = part.nbytes / experts;  // one expert's bytes
+		const size_t window = experts_a_window(per);
+		for (size_t e = 0; e < experts; e += window) {
+			const size_t n = std::min(window, experts - e);
+			if (!piece({ .file_offset = part.offset + e * per,
+				    .read_bytes = n * per,
+				    .set_offset = e * per,
+				    .set_bytes = n * per,
 				    .first_expert = e,
 				    .expert_count = n }))
 				return false;
@@ -116,7 +117,8 @@ LoadBuffers fill_buffers(const TensorInfo &ti, const TensorPart &part, bool repa
 {
 	uint64_t max_read_bytes = 0;  // the most of the file it reads at once
 	LoadBuffers b;
-	for_each_fill_piece(ti.meta, ti.offset, part, repacked, [&](const FillPiece &piece) {
+	// (it goes through every piece: this one stops it nowhere)
+	(void)for_each_fill_piece(ti.meta, ti.offset, part, repacked, [&](const FillPiece &piece) {
 		max_read_bytes = std::max<uint64_t>(max_read_bytes, piece.read_bytes);
 		if (piece.block_count)
 			b.gather = std::max<uint64_t>(b.gather, piece.set_bytes);
@@ -155,8 +157,8 @@ void set_piece(ggml_tensor *t, const std::string &name, const PlannedTensor &pla
 		// (named as the tensor: ggml tells of its repack once, RepeatedLogFilter)
 		const ggml_init_params vp = { ggml_tensor_overhead(), nullptr, true };
 		const ggml_context_ptr view_context(ggml_init(vp));
-		ggml_tensor *v = ggml_view_3d(view_context.get(), t, t->ne[0], t->ne[1], piece.expert_count, t->nb[1],
-			t->nb[2], (size_t)piece.first_expert * t->nb[2]);
+		ggml_tensor *v = ggml_view_3d(view_context.get(), t, t->ne[0], t->ne[1],
+			static_cast<int64_t>(piece.expert_count), t->nb[1], t->nb[2], piece.first_expert * t->nb[2]);
 		ggml_set_name(v, name.c_str());
 		if (ggml_backend_view_init(v) != GGML_STATUS_SUCCESS || ggml_nbytes(v) != piece.set_bytes)
 			throw std::runtime_error(std::format("{}: cannot set experts {}-{} through a view", name,

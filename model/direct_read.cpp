@@ -9,17 +9,21 @@
 #include <stdexcept>
 #include <system_error>
 
+#include "common/numbers.h"
+
 namespace model {
 
 DirectFiles::DirectFiles(const std::vector<std::string> &paths, size_t buffer_bytes)
 	: paths_(paths),
 	  buffer_bytes_(buffer_bytes),
-	  fds_(paths.size(), -1),
-	  is_direct_(paths.size(), false)
+	  fds_(paths_.size(), -1),
+	  is_direct_(paths_.size(), false)
 {
-	if (int e = buffer_bytes ? posix_memalign((void **)&buffer_, alignment, buffer_bytes) : 0)
+	void *buffer = nullptr;
+	if (int e = buffer_bytes ? posix_memalign(&buffer, alignment, buffer_bytes) : 0)
 		throw std::system_error(e, std::generic_category(),
 			std::format("cannot allocate {} bytes to read weights into", buffer_bytes));
+	buffer_ = static_cast<char *>(buffer);
 }
 
 DirectFiles::~DirectFiles()
@@ -45,7 +49,7 @@ const char *DirectFiles::read(int file, size_t offset, size_t n)
 		throw std::logic_error(std::format("a read of {} bytes into a buffer of {}", hi - lo, buffer_bytes_));
 	char *p = buffer_;
 	for (size_t done = 0; lo + done < offset + n;) {
-		const ssize_t r = pread(fd, p + done, hi - lo - done, lo + done);
+		const ssize_t r = pread(fd, p + done, hi - lo - done, common::narrow<off_t>(lo + done));
 		if (r < 0 && errno == EINVAL && is_direct_[file]) {  // not on this file system after all
 			close(fd);
 			if ((fd = open(paths_[file].c_str(), O_RDONLY)) < 0)
@@ -59,10 +63,10 @@ const char *DirectFiles::read(int file, size_t offset, size_t n)
 				errno, std::generic_category(), std::format("cannot read {}", paths_[file]));
 		if (r == 0)  // the file ends before the tensor's bytes
 			throw std::runtime_error(std::format("cannot read {}", paths_[file]));
-		done += r;
+		done += static_cast<size_t>(r);
 	}
 	if (!is_direct_[file])
-		posix_fadvise(fd, offset, n, POSIX_FADV_DONTNEED);
+		posix_fadvise(fd, common::narrow<off_t>(offset), common::narrow<off_t>(n), POSIX_FADV_DONTNEED);
 	return p + (offset - lo);
 }
 

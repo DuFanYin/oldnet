@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <system_error>
 
+#include "common/numbers.h"
 #include "model/gguf_model.h"
 
 namespace model {
@@ -29,9 +30,9 @@ TableInfo table_info(const TensorIndex &index, TableId t, bool there)
 			std::format("{}: no conversion of {} to floats", table_names[t], ggml_type_name(x.meta->type)));
 	ti.there = true;
 	ti.type = x.meta->type;
-	ti.row_len = x.meta->ne[0];
 	ti.n_rows = x.meta->ne[1];
-	ti.row_bytes = ggml_row_size(ti.type, ti.row_len);
+	ti.row_len = static_cast<size_t>(x.meta->ne[0]);
+	ti.row_bytes = ggml_row_size(ti.type, x.meta->ne[0]);
 	ti.file = x.file;
 	ti.offset = x.offset;
 	if (ti.bytes() != x.nbytes)
@@ -45,12 +46,12 @@ void row_to_float(const TableInfo &t, const void *row, float *dst)
 	if (t.type == GGML_TYPE_F32)
 		memcpy(dst, row, t.row_bytes);
 	else
-		ggml_get_type_traits(t.type)->to_float(row, dst, t.row_len);
+		ggml_get_type_traits(t.type)->to_float(row, dst, static_cast<int64_t>(t.row_len));
 }
 
 FileRows::FileRows(const std::vector<std::string> &paths_, const TableInfo tables[tab_n])
 	: paths(paths_),
-	  fds(paths_.size(), -1)
+	  fds(paths.size(), -1)
 {
 	for (int t = 0; t < tab_n; t++)
 		tab[t] = tables[t];
@@ -74,16 +75,16 @@ void FileRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 	for (size_t i = 0; i < n; i++) {
 		if (ids[i] < 0 || ids[i] >= ti.n_rows)
 			throw std::runtime_error(std::format("{}: row {} of {}", table_names[t], ids[i], ti.n_rows));
-		const uint64_t at = ti.offset + (uint64_t)ids[i] * ti.row_bytes;
+		const uint64_t at = ti.offset + static_cast<uint64_t>(ids[i]) * ti.row_bytes;
 		char *row = dst + i * ti.row_bytes;
 		for (size_t done = 0; done < ti.row_bytes;) {
-			const ssize_t r = pread(fd, row + done, ti.row_bytes - done, (off_t)(at + done));
+			const ssize_t r = pread(fd, row + done, ti.row_bytes - done, common::narrow<off_t>(at + done));
 			if (r < 0)
 				throw std::system_error(
 					errno, std::generic_category(), std::format("cannot read {}", paths[ti.file]));
 			if (r == 0)  // the file ends before the row
 				throw std::runtime_error(std::format("cannot read {}", paths[ti.file]));
-			done += (size_t)r;
+			done += static_cast<size_t>(r);
 		}
 	}
 }
@@ -101,7 +102,7 @@ StoredRows read_step_rows(FileRows &files, const TableInfo tables[tab_n], const 
 	char *at = stored.bytes.data();
 	for (int t = 0; t < tab_n; t++)
 		if (tables[t].there) {
-			files.read((TableId)t, rows.ids[t].data(), rows.ids[t].size(), at);
+			files.read(static_cast<TableId>(t), rows.ids[t].data(), rows.ids[t].size(), at);
 			at += rows.ids[t].size() * tables[t].row_bytes;
 		}
 	return stored;

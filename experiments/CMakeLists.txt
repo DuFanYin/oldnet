@@ -12,3 +12,7 @@ add_executable(calibrate run/calibrate.cpp)
 target_link_libraries(calibrate PRIVATE emulated)
 add_executable(pad-bench bench/pad_bench.cpp)
 target_link_libraries(pad-bench PRIVATE emulated)
+
+# PART_WARNINGS: not yet the files that include headers of the protocol, the planning or the runtime.
+set_source_files_properties(llama/dump_ref.cpp llama/model_check/reference.cpp
+                            PROPERTIES COMPILE_OPTIONS "${PART_WARNINGS}")

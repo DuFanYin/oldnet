@@ -4,7 +4,9 @@
 #include <cstring>
 #include <format>
 #include <print>
+#include <span>
 #include <stdexcept>
+#include <utility>
 
 #include "ggml.h"
 #include "gguf.h"
@@ -62,34 +64,62 @@ int64_t GgufModel::find_key(const std::string &key) const
 
 bool GgufModel::has_key(const std::string &key) const { return find_key(key) >= 0; }
 
+// Gives `take` the whole numbers of a key as a std::span of the type they are stored as: an array's entries, or the one
+// number of a key that is no array. Throws if what the key holds are no whole numbers.
+template <class Take>
+static void take_stored_numbers(const gguf_context *g, int64_t k, const std::string &key, Take &&take)
+{
+	const bool is_array = gguf_get_kv_type(g, k) == GGUF_TYPE_ARRAY;
+	const size_t count = is_array ? gguf_get_arr_n(g, k) : 1;
+	if (count == 0)
+		return;
+	const gguf_type type = is_array ? gguf_get_arr_type(g, k) : gguf_get_kv_type(g, k);
+	// (ggml gives no pointer to strings)
+	const void *stored = type == GGUF_TYPE_STRING ? nullptr
+		: is_array                            ? gguf_get_arr_data(g, k)
+						      : gguf_get_val_data(g, k);
+	const auto numbers = [&](const auto *first) { take(std::span(first, count)); };
+	if (type == GGUF_TYPE_UINT8)
+		return numbers(static_cast<const uint8_t *>(stored));
+	if (type == GGUF_TYPE_INT8 || type == GGUF_TYPE_BOOL)
+		return numbers(static_cast<const int8_t *>(stored));
+	if (type == GGUF_TYPE_UINT16)
+		return numbers(static_cast<const uint16_t *>(stored));
+	if (type == GGUF_TYPE_INT16)
+		return numbers(static_cast<const int16_t *>(stored));
+	if (type == GGUF_TYPE_UINT32)
+		return numbers(static_cast<const uint32_t *>(stored));
+	if (type == GGUF_TYPE_INT32)
+		return numbers(static_cast<const int32_t *>(stored));
+	if (type == GGUF_TYPE_UINT64)
+		return numbers(static_cast<const uint64_t *>(stored));
+	if (type == GGUF_TYPE_INT64)
+		return numbers(static_cast<const int64_t *>(stored));
+	throw std::runtime_error(std::format("{}: not whole numbers", key));
+}
+
+// A key's whole numbers as To. One that To cannot hold is a file this engine cannot use.
+template <class To> static std::vector<To> numbers_of(const gguf_context *g, int64_t k, const std::string &key)
+{
+	std::vector<To> numbers;
+	take_stored_numbers(g, k, key, [&](auto stored) {
+		for (const auto number : stored) {
+			if (!std::in_range<To>(number))
+				throw std::runtime_error(std::format("{}: {} does not fit", key, number));
+			numbers.push_back(static_cast<To>(number));
+		}
+	});
+	return numbers;
+}
+
 int64_t GgufModel::key_i(const std::string &key, int64_t dflt) const
 {
-	int64_t k = find_key(key);
+	const int64_t k = find_key(key);
 	if (k < 0)
 		return dflt;
-	gguf_context *g = keys_.get();
-	switch (gguf_get_kv_type(g, k)) {
-	case GGUF_TYPE_UINT8:
-		return gguf_get_val_u8(g, k);
-	case GGUF_TYPE_INT8:
-		return gguf_get_val_i8(g, k);
-	case GGUF_TYPE_UINT16:
-		return gguf_get_val_u16(g, k);
-	case GGUF_TYPE_INT16:
-		return gguf_get_val_i16(g, k);
-	case GGUF_TYPE_UINT32:
-		return gguf_get_val_u32(g, k);
-	case GGUF_TYPE_INT32:
-		return gguf_get_val_i32(g, k);
-	case GGUF_TYPE_UINT64:
-		return (int64_t)gguf_get_val_u64(g, k);
-	case GGUF_TYPE_INT64:
-		return gguf_get_val_i64(g, k);
-	case GGUF_TYPE_BOOL:
-		return gguf_get_val_bool(g, k);
-	default:
-		throw std::runtime_error(std::format("{}: not an integer", key));
-	}
+	if (gguf_get_kv_type(keys_.get(), k) == GGUF_TYPE_ARRAY)
+		throw std::runtime_error(std::format("{}: an array, not one number", key));
+	return numbers_of<int64_t>(keys_.get(), k, key).front();
 }
 
 float GgufModel::key_f(const std::string &key, float dflt) const
@@ -101,54 +131,20 @@ float GgufModel::key_f(const std::string &key, float dflt) const
 	if (gguf_get_kv_type(g, k) == GGUF_TYPE_FLOAT32)
 		return gguf_get_val_f32(g, k);
 	if (gguf_get_kv_type(g, k) == GGUF_TYPE_FLOAT64)
-		return (float)gguf_get_val_f64(g, k);
-	return (float)key_i(key);
+		return static_cast<float>(gguf_get_val_f64(g, k));
+	return static_cast<float>(key_i(key));
 }
 
 std::vector<int64_t> GgufModel::key_arr_i(const std::string &key) const
 {
-	std::vector<int64_t> out;
-	int64_t k = find_key(key);
-	if (k < 0)
-		return out;
-	gguf_context *g = keys_.get();
-	if (gguf_get_kv_type(g, k) != GGUF_TYPE_ARRAY)
-		return { key_i(key) };
-	size_t n = gguf_get_arr_n(g, k);
-	const void *d = gguf_get_arr_data(g, k);
-	enum gguf_type et = gguf_get_arr_type(g, k);
-	for (size_t i = 0; i < n; i++) {
-		switch (et) {
-		case GGUF_TYPE_UINT8:
-			out.push_back(((const uint8_t *)d)[i]);
-			break;
-		case GGUF_TYPE_INT8:
-		case GGUF_TYPE_BOOL:
-			out.push_back(((const int8_t *)d)[i]);
-			break;
-		case GGUF_TYPE_UINT16:
-			out.push_back(((const uint16_t *)d)[i]);
-			break;
-		case GGUF_TYPE_INT16:
-			out.push_back(((const int16_t *)d)[i]);
-			break;
-		case GGUF_TYPE_UINT32:
-			out.push_back(((const uint32_t *)d)[i]);
-			break;
-		case GGUF_TYPE_INT32:
-			out.push_back(((const int32_t *)d)[i]);
-			break;
-		case GGUF_TYPE_UINT64:
-			out.push_back((int64_t)((const uint64_t *)d)[i]);
-			break;
-		case GGUF_TYPE_INT64:
-			out.push_back(((const int64_t *)d)[i]);
-			break;
-		default:
-			throw std::runtime_error(std::format("{}: not an integer array", key));
-		}
-	}
-	return out;
+	const int64_t k = find_key(key);
+	return k < 0 ? std::vector<int64_t>() : numbers_of<int64_t>(keys_.get(), k, key);
+}
+
+std::vector<uint64_t> GgufModel::key_arr_u(const std::string &key) const
+{
+	const int64_t k = find_key(key);
+	return k < 0 ? std::vector<uint64_t>() : numbers_of<uint64_t>(keys_.get(), k, key);
 }
 
 void GgufModel::print_keys(FILE *f) const
@@ -160,35 +156,35 @@ void GgufModel::print_keys(FILE *f) const
 		const char *key = gguf_get_key(g, k);
 		if (strncmp(key, "tokenizer.", 10) == 0)
 			continue;
-		enum gguf_type t = gguf_get_kv_type(g, k);
-		if (t == GGUF_TYPE_STRING)
+		const gguf_type t = gguf_get_kv_type(g, k);
+		const bool is_array = t == GGUF_TYPE_ARRAY;
+		const gguf_type of = is_array ? gguf_get_arr_type(g, k) : t;  // an array's entries, or the value
+		const bool is_floating = of == GGUF_TYPE_FLOAT32 || of == GGUF_TYPE_FLOAT64;
+		if (of == GGUF_TYPE_STRING && is_array)
+			std::println(f, "{} = <{} strings>", key, gguf_get_arr_n(g, k));
+		else if (of == GGUF_TYPE_STRING)
 			std::println(f, "{} = {}", key, gguf_get_val_str(g, k));
-		else if (t == GGUF_TYPE_ARRAY) {
-			std::vector<int64_t> v;
-			enum gguf_type et = gguf_get_arr_type(g, k);
-			if (et == GGUF_TYPE_STRING) {
-				std::println(f, "{} = <{} strings>", key, gguf_get_arr_n(g, k));
-				continue;
-			}
-			if (et == GGUF_TYPE_FLOAT32 || et == GGUF_TYPE_FLOAT64) {
-				std::print(f, "{} = [", key);
-				const void *d = gguf_get_arr_data(g, k);
-				for (size_t i = 0; i < gguf_get_arr_n(g, k); i++)
-					std::print(f, "{}{:g}", i ? ", " : "",
-						et == GGUF_TYPE_FLOAT32 ? ((const float *)d)[i]
-									: ((const double *)d)[i]);
-				std::println(f, "]");
-				continue;
-			}
-			v = key_arr_i(key);
+		else if (is_floating && is_array) {
 			std::print(f, "{} = [", key);
-			for (size_t i = 0; i < v.size(); i++)
-				std::print(f, "{}{}", i ? ", " : "", v[i]);
+			const void *d = gguf_get_arr_data(g, k);
+			for (size_t i = 0; i < gguf_get_arr_n(g, k); i++)
+				std::print(f, "{}{:g}", i ? ", " : "",
+					of == GGUF_TYPE_FLOAT32 ? static_cast<double>(static_cast<const float *>(d)[i])
+								: static_cast<const double *>(d)[i]);
 			std::println(f, "]");
-		} else if (t == GGUF_TYPE_FLOAT32 || t == GGUF_TYPE_FLOAT64)
+		} else if (is_floating)
 			std::println(f, "{} = {:g}", key, key_f(key));
-		else
-			std::println(f, "{} = {}", key, key_i(key));
+		else {  // whole numbers, each as it is stored
+			std::string numbers;
+			take_stored_numbers(g, k, key, [&](auto stored) {
+				for (const auto number : stored)
+					numbers += std::format("{}{}", numbers.empty() ? "" : ", ", number);
+			});
+			if (is_array)
+				std::println(f, "{} = [{}]", key, numbers);
+			else
+				std::println(f, "{} = {}", key, numbers);
+		}
 	}
 }
 

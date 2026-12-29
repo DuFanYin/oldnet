@@ -27,7 +27,7 @@ struct CoreCosts {
 class CoreTimeline {
 public:
 	// Charges high work that comes at `ready_at`. Returns when it ends.
-	uint64_t add_high_work(uint64_t ready_at, uint64_t work_ns)
+	[[nodiscard]] uint64_t add_high_work(uint64_t ready_at, uint64_t work_ns)
 	{
 		forget_until(std::min(low_work_starts_at_, ready_at));
 		const uint64_t start = std::max(ready_at, free_at_);

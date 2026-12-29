@@ -21,7 +21,7 @@ ggml_tensor *mixer(GraphBuilder &bd, const SubgraphStep &s, const LayerWeights &
 {
 	if (s.hp.is_recurrent(il))
 		return bd.g.deltanet(l, s.kv, il, x, bd.b.stores);
-	ggml_tensor *p = bd.in(in_pos, GGML_TYPE_I32, 4 * s.T);
+	ggml_tensor *p = bd.in(in_pos, GGML_TYPE_I32, int64_t{ 4 } * s.T);
 	ggml_tensor *msk = s.masked ? bd.in(in_mask, GGML_TYPE_F16, s.n_kv, s.T) : nullptr;
 	ggml_tensor *kvi = bd.in(in_kv_idx, GGML_TYPE_I64, s.T);
 	return bd.g.attention(
@@ -39,7 +39,7 @@ ggml_tensor *embed(GraphBuilder &bd, const SubgraphStep &s)
 // the PLE layer's n-gram rows of the step's tokens
 ggml_tensor *ple_rows_in(GraphBuilder &bd, const SubgraphStep &s)
 {
-	return bd.in(in_ple, GGML_TYPE_F32, s.hp.ple_dim * s.hp.ple_heads, s.T);
+	return bd.in(in_ple, GGML_TYPE_F32, int64_t{ s.hp.ple_dim } * s.hp.ple_heads, s.T);
 }
 
 ggml_tensor *ple(GraphBuilder &bd, const SubgraphStep &s, const LayerWeights &l, ggml_tensor *res)
@@ -68,11 +68,12 @@ ggml_tensor *opening(GraphBuilder &bd, const SubgraphStep &s, int il)
 	if (!s.plan.incoming_handoff)
 		return bd.in(in_hidden, GGML_TYPE_F32, s.E, s.HC, s.T);
 	ggml_context *ctx = bd.b.ctx;
-	const size_t f = sizeof(float);
 	const StageOutputFormat format = stage_output_format(s.hp, s.plan.P);
 	ggml_tensor *in = bd.in(in_hidden, GGML_TYPE_F32, format.floats() * s.T);
-	ggml_tensor *res = ggml_view_3d(ctx, in, s.E, s.HC, s.T, (size_t)s.E * f, (size_t)s.E * s.HC * f, 0);
-	ggml_tensor *finj = ggml_view_2d(ctx, in, s.HC, s.T, (size_t)s.HC * f, format.inject_begin(s.T) * f);
+	ggml_tensor *res = ggml_view_3d(
+		ctx, in, s.E, s.HC, s.T, ggml_row_size(in->type, s.E), ggml_row_size(in->type, format.streams), 0);
+	ggml_tensor *finj =
+		ggml_view_2d(ctx, in, s.HC, s.T, ggml_row_size(in->type, s.HC), float_bytes(format.inject_begin(s.T)));
 	return combined(bd, s, il - 1, ggml_cont(ctx, res), ggml_cont(ctx, finj));
 }
 
@@ -116,10 +117,10 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		}
 		const SumFormat format{ s.plan.allreduces.at(p.allreduce_number - 1), s.plan.P, T };
 		const int64_t shares = format.shares_per_token(), added = format.per_token.added;  // n_embd, 2 hc
-		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, (int64_t)format.value_floats());
+		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, format.value_floats());
 		ggml_tensor *value = ggml_view_2d(bd.b.ctx, in, shares, T, ggml_row_size(in->type, shares), 0);
 		ggml_tensor *sums = ggml_view_2d(
-			bd.b.ctx, in, added, T, ggml_row_size(in->type, added), format.added_begin() * sizeof(float));
+			bd.b.ctx, in, added, T, ggml_row_size(in->type, added), float_bytes(format.added_begin()));
 		return g.ple_rest(l, s.kv, value, g.ple_score(sums), bd.carried(c_res), bd.b.stores);
 	};
 	switch (p.kind) {
@@ -157,7 +158,8 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 	case SubgraphKind::ffn_mix: {
 		ggml_tensor *rb =
 			g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
-		ggml_tensor *li = bd.out(g.hc_down(g.hc_norm(rb, l.hc_ffn_norm, p.il), l.hc_ffn_down_inject, mix_lo));
+		ggml_tensor *li = g.hc_down(g.hc_norm(rb, l.hc_ffn_norm, p.il), l.hc_ffn_down_inject, mix_lo);
+		bd.out(li);
 		bd.carry(c_res, rb);
 		if (p.gives_stage_output) {
 			// the inject is the part of li that hc_up would take
@@ -193,10 +195,10 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		const SumFormat format = s.plan.splits.mixes
 			? SumFormat{ s.plan.allreduces.at(p.allreduce_number - 1), s.plan.P, T }
 			: SumFormat{ { E, n_expert }, 1, T };
-		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, (int64_t)format.value_floats());
+		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, format.value_floats());
 		ModelOps::MoeRoute rt =
 			g.route_logits(ggml_view_2d(bd.b.ctx, in, n_expert, T, ggml_row_size(in->type, n_expert),
-					       format.added_begin() * sizeof(float)),
+					       float_bytes(format.added_begin())),
 				p.il);
 		bd.out(rt.sel);
 		bd.out(rt.wts);

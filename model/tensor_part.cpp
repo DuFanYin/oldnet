@@ -8,7 +8,7 @@ namespace model {
 
 size_t span(const ggml_tensor *t, int dim, int64_t n)
 {
-	return dim == 0 ? ggml_row_size(t->type, n) : (size_t)n * t->nb[dim];
+	return dim == 0 ? ggml_row_size(t->type, n) : static_cast<size_t>(n) * t->nb[dim];
 }
 
 TensorPart part_of(const std::string &name, const TensorInfo &ti, const TensorRanges &ranges)
@@ -40,10 +40,10 @@ TensorPart part_of(const std::string &name, const TensorInfo &ti, const TensorRa
 		return part;
 	part.whole = false;
 	part.ne[c.dim] = n;
+	int64_t outer = 1;  // along a row: every row, and every matrix of a stack, gives its segments
 	for (int d = c.dim + 1; d < 4; d++)
-		part.outer *= t->ne[d];
-	if (c.dim == 0)  // along a row: every row (and every matrix of a stack) gives its segments
-		part.outer = t->ne[1] * t->ne[2] * t->ne[3];
+		outer *= t->ne[d];
+	part.outer = static_cast<size_t>(outer);
 	part.stride = c.dim == 0 ? t->nb[1] : (c.dim == 3 ? ti.nbytes : t->nb[c.dim + 1]);
 	part.nbytes = part.outer * span(t, c.dim, n);
 	part.contiguous = c.segs.size() == 1 && part.outer == 1;
@@ -63,7 +63,7 @@ void gather(const ggml_tensor *t, const TensorPart &part, const char *src, char 
 
 uint64_t tensor_buffer_bytes(const std::string &name, const TensorInfo &ti, const TensorRanges &c)
 {
-	return GGML_PAD(part_of(name, ti, c).nbytes, 32);  // TENSOR_ALIGNMENT: the CPU buffers' (and CPU_REPACK's)
+	return GGML_PAD(part_of(name, ti, c).nbytes, cpu_buffer_alignment);
 }
 
 bool may_repack(const TensorPart &part) { return part.whole || part.ranges.dim == 2; }

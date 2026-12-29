@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "experiments/llama/model_check/local_nodes.h"
 #include "ggml-backend.h"
 #include "ggml.h"
@@ -71,18 +73,19 @@ StepInput step_input(const std::vector<int32_t> &prompt, const int32_t &last_tok
 // The steps, twice: `named` hashes every named tensor, `kept` keeps the graphs.
 StepHashes run_steps(const CheckOptions &options, const std::vector<int> &division)
 {
-	const std::vector<int32_t> &prompt = options.prompts.at(0);
+	const std::vector<int32_t> &prompt = options.prompts.front();
 	LocalNodes nodes(options.model,
 		{ .P = options.split, .splits = options.splits, .division = division, .threads = options.threads });
-	const RequestSteps steps((int)prompt.size(), options.chunk_len, options.n_gen);
-	if (!request_fits((int)prompt.size(), options.chunk_len, options.n_gen, 2048))
+	const int prompt_length = common::narrow<int>(prompt.size());
+	const RequestSteps steps(prompt_length, options.chunk_len, options.n_gen);
+	if (!request_fits(prompt_length, options.chunk_len, options.n_gen, 2048))
 		throw std::invalid_argument(std::format(
-			"a prompt of {} tokens and {} generated do not fit the context", prompt.size(), options.n_gen));
+			"a prompt of {} tokens and {} generated do not fit the context", prompt_length, options.n_gen));
 	StepHashes hashes;
 	for (const char *pass : { "named", "kept" }) {
 		nodes.restart(std::string(pass) == "named");
 		int32_t last_token = 0;
-		std::vector<StepOutput> outputs;
+		common::IndexedVector<StepOutput> outputs;
 		for (int step = 0; step < steps.step_count(); step++) {
 			const std::string step_key = std::format("{} step {}", pass, step);
 			nodes.run_step(step_input(prompt, last_token, steps, step), outputs);
@@ -100,8 +103,8 @@ StepHashes run_steps(const CheckOptions &options, const std::vector<int> &divisi
 								std::format("{} {}", step_key, name), hex(hash));
 					}
 					for (const auto &[layer, experts] : watch.experts) {
-						const std::string hash = hex(
-							hash_bytes(experts.data(), experts.size() * sizeof(int32_t)));
+						const std::string hash = hex(hash_bytes(
+							experts.entries().data(), experts.entries().size_bytes()));
 						hashes.add_line(std::format("{} experts {}", node, layer), hash);
 						hashes.add_fact(std::format("{} experts {}", step_key, layer), hash);
 					}
@@ -111,7 +114,7 @@ StepHashes run_steps(const CheckOptions &options, const std::vector<int> &divisi
 				}
 			if (!steps.yields_token(step))
 				continue;
-			last_token = greedy(logits.data(), (int)logits.size());
+			last_token = greedy(logits.data(), common::narrow<int>(logits.size()));
 			for (const auto &[what, value] :
 				{ std::pair{ "logits", hex(hash_bytes(logits.data(), logits.size() * sizeof(float))) },
 					std::pair{ "token", std::to_string(last_token) } }) {
@@ -176,8 +179,9 @@ bool hash_weights(const CheckOptions &options)
 	for (int stage = 0; stage < stages.G(); stage++)
 		for (int rank = 0; rank < P; rank++) {
 			Model model;
-			model.load(options.model, shard_spec(stages, P, stage, rank, hparams.n_vocab));
 			const std::string node = std::format("node {}.{}", stage, rank);
+			if (!model.load(options.model, shard_spec(stages, P, stage, rank, hparams.n_vocab)))
+				throw std::runtime_error(std::format("{}'s shard not loaded", node));
 			std::println("{} load {} bytes, {} repacked, {} private, read buffer {}, gather buffer {}",
 				node, model.w.bytes, model.w.repacked, model.w.priv, model.w.buffers.read,
 				model.w.buffers.gather);
@@ -203,7 +207,7 @@ bool hash_steps(const CheckOptions &options)
 		"steps: {} nodes a stage, splits {}, division {}, {} threads a node, prompt {} tokens in chunks of {}, "
 		"{} generated",
 		options.split, splits_name(options.splits), division_text(options.division),
-		std::max(1, options.threads / options.split), options.prompts.at(0).size(), options.chunk_len,
+		std::max(1, options.threads / options.split), options.prompts.front().size(), options.chunk_len,
 		options.n_gen);
 	const StepHashes hashes = run_steps(options, options.division);
 	for (const std::string &line : hashes.lines)
@@ -227,7 +231,7 @@ bool check_handoff(const CheckOptions &options)
 		"handoff: {} nodes a stage, splits {}, one stage against division {}, {} threads a node, prompt {} "
 		"tokens in chunks of {}, {} generated",
 		options.split, splits_name(options.splits), division_text(division),
-		std::max(1, options.threads / options.split), options.prompts.at(0).size(), options.chunk_len,
+		std::max(1, options.threads / options.split), options.prompts.front().size(), options.chunk_len,
 		options.n_gen);
 	const StepHashes on_one_stage = run_steps(options, {});
 	const StepHashes on_stages = run_steps(options, division);

@@ -9,6 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include "common/grid.h"
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "model/kv_cache.h"
 #include "model/model.h"
 #include "model/run/cpu_backend.h"
@@ -22,8 +25,8 @@ uint64_t hash_bytes(const void *bytes, size_t byte_count);
 
 // What a stage gives the next one, by rank.
 struct StageHandoff {
-	std::vector<std::vector<float>> stage_outputs;
-	std::vector<std::vector<char>> partial_sums;  // of the handoff
+	common::IndexedVector<std::vector<float>> stage_outputs;
+	common::IndexedVector<std::vector<char>> partial_sums;  // of the handoff
 };
 
 // The all-reduces of one stage's step.
@@ -38,7 +41,7 @@ public:
 	void sum(int rank, std::vector<float> &values, size_t own_floats);
 
 private:
-	std::vector<std::vector<char>> partial_sums_;
+	common::IndexedVector<std::vector<char>> partial_sums_;  // by rank
 	std::barrier<> all_;
 };
 
@@ -69,13 +72,13 @@ private:
 struct NodeWatch final : model::StepWatch {
 	bool wants_tensor_hashes = false;
 	std::vector<std::pair<std::string, uint64_t>> tensor_hashes;  // of each named tensor, in the step's order
-	std::vector<std::pair<int, std::vector<int32_t>>> experts;  // each layer's: the router's choice for each token
+	std::vector<std::pair<int, common::Grid<int32_t>>> experts;  // each layer's: the router's choice, a row a token
 	uint64_t output_hash = 0;
 
 	void begin_step();
 	bool wants_tensors() const override { return wants_tensor_hashes; }
 	void on_tensor(model::WatchedTensor &&tensor) override;
-	void on_routed(int layer, const std::vector<int32_t> &experts) override;
+	void on_routed(int layer, const common::Grid<int32_t> &experts) override;
 	void on_ended(const std::vector<float> &hidden_state) override;
 };
 
@@ -106,17 +109,17 @@ class LocalNodes {
 public:
 	LocalNodes(const std::string &model_path, const LocalLayout &layout);
 
-	int G() const { return (int)layout_.division.size() + 1; }
+	int G() const { return common::narrow<int>(layout_.division.size()) + 1; }
 	int P() const { return layout_.P; }
 	int threads_per_node() const { return threads_per_node_; }
-	LocalNode &node(int stage, int rank) { return *nodes_[(size_t)stage * layout_.P + rank]; }
+	LocalNode &node(int stage, int rank) { return *nodes_[stage, rank]; }
 	const model::Hparams &hparams() { return node(0, 0).model.hp; }
 
 	// A step on every node's KV cache, stage by stage: each stage's ranks at once, then the next stage on what they
 	// gave. outputs: the last stage's, by rank.
-	void run_step(const model::StepInput &input, std::vector<model::StepOutput> &outputs);
+	void run_step(const model::StepInput &input, common::IndexedVector<model::StepOutput> &outputs);
 	// The logits of every row of the head, of the last position: each node computes its rows on the head's input.
-	std::vector<float> compute_head(const std::vector<model::StepOutput> &outputs);
+	std::vector<float> compute_head(const common::IndexedVector<model::StepOutput> &outputs);
 	// One node's rows, into their place among the logits.
 	void compute_head_rows(int stage, int rank, const model::StepOutput &output, std::vector<float> &logits);
 	// Whether the ranks of the last stage ended the last step with the same bits.
@@ -130,7 +133,7 @@ public:
 private:
 	const LocalLayout layout_;
 	const int threads_per_node_;
-	std::vector<std::unique_ptr<LocalNode>> nodes_;  // stage by stage
+	common::Grid<std::unique_ptr<LocalNode>> nodes_;  // a row a stage, a column a rank
 	LocalAllreduce allreduce_;
 };
 

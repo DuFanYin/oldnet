@@ -22,6 +22,7 @@
 #include "model/step/graph.h"
 #include "model/step/inputs.h"
 #include "model/step/subgraph.h"
+#include "model/tensor_data.h"
 
 using namespace device;
 
@@ -73,10 +74,21 @@ size_t metadata_bytes(size_t node_count)
 	return ggml_tensor_overhead() * node_count + ggml_graph_overhead_custom(node_count, false);
 }
 
+// A graph's output into what a step keeps of it. Null: the step computes nothing, and nothing is read.
 template <class V> void read_tensor(ggml_tensor *tensor, V &values)
 {
+	if (!tensor)
+		return;
 	values.resize(ggml_nbytes(tensor) / sizeof(values[0]));
 	ggml_backend_tensor_get(tensor, values.data(), 0, ggml_nbytes(tensor));
+}
+// Into entries whose number is settled already: the tensor has as many.
+template <class T> void read_tensor(ggml_tensor *tensor, std::span<T> values)
+{
+	if (!tensor)
+		return;
+	common::expect(ggml_nbytes(tensor) == values.size_bytes());
+	ggml_backend_tensor_get(tensor, values.data(), 0, values.size_bytes());
 }
 
 constexpr size_t max_graph_nodes = 4096;  // of a step's
@@ -146,7 +158,7 @@ struct Runner::StepTimer {
 		times.late_ns += wait.late_ns;
 	}
 	// Waits without the CPU, once the device has done the work so far. Returns what wait returns.
-	bool settle_and_wait(const std::function<bool()> &wait)
+	[[nodiscard]] bool settle_and_wait(const std::function<bool()> &wait)
 	{
 		settle();
 		bool came = false;
@@ -169,7 +181,7 @@ struct Runner::StepTimer {
 		set_inputs();
 		device.compute(backend, graph, graph_token_count);
 		read_outputs();
-		device.wait_until_done();
+		(void)device.wait_until_done();  // how long it took is in no step's times
 	}
 
 private:
@@ -290,6 +302,7 @@ static std::pair<size_t, size_t> size_to_keep(const BuiltGraph &graph, size_t bu
 	std::unordered_set<const ggml_tensor *> nodes, leafs;
 	for (int i = 0; i < ggml_graph_n_nodes(graph.gf); i++)
 		nodes.insert(ggml_graph_node(graph.gf, i));
+	// NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order): what is found goes into a set
 	for (const ggml_tensor *node : nodes)
 		for (int j = 0; j < GGML_MAX_SRC && node->src[j]; j++)
 			if (!nodes.count(node->src[j]))
@@ -326,11 +339,11 @@ static size_t move_out(BuiltGraph &graph, const std::vector<ggml_tensor *> &plac
 		}
 	std::vector<std::pair<ggml_tensor *, size_t>> offsets;
 	const size_t alignment = ggml_backend_buft_get_alignment(buffer_type);
-	const char *base = from ? (const char *)ggml_backend_buffer_get_base(from) : nullptr;
+	const char *base = from ? static_cast<const char *>(ggml_backend_buffer_get_base(from)) : nullptr;
 	size_t end = 0;
 	for (ggml_tensor *t : placed)
 		if (from && t->buffer == from) {
-			const size_t offset = (size_t)((const char *)t->data - base);
+			const size_t offset = static_cast<size_t>(data_at<const char>(t) - base);
 			offsets.emplace_back(t, offset);
 			if (!t->view_src)
 				end = std::max(end,
@@ -343,7 +356,7 @@ static size_t move_out(BuiltGraph &graph, const std::vector<ggml_tensor *> &plac
 	graph.buf = ggml_backend_buft_alloc_buffer(buffer_type, end);
 	if (!graph.buf)
 		throw std::runtime_error(std::format("cannot allocate a graph's buffer of {} bytes", end));
-	char *to = (char *)ggml_backend_buffer_get_base(graph.buf);
+	char *to = static_cast<char *>(ggml_backend_buffer_get_base(graph.buf));
 	for (const auto &[t, offset] : offsets) {
 		t->data = to + offset;
 		t->buffer = graph.buf;
@@ -385,10 +398,12 @@ void Runner::StepVectors::clear()
 		v.clear();
 	cells.clear();
 	mask.clear();
-	for (std::vector<float> *v : { &partial_sum, &added, &shares, &expert_weights, &own_expert_weights })
+	for (std::vector<float> *v : { &partial_sum, &added, &shares })
 		v->clear();
-	experts.clear();
-	own_experts.clear();
+	for (common::Grid<int32_t> *v : { &experts, &own_experts })
+		v->clear();
+	for (common::Grid<float> *v : { &expert_weights, &own_expert_weights })
+		v->clear();
 }
 
 // A step under way: what its graphs are built from (SubgraphStep), and what goes from one to the next. Its vectors and
@@ -445,7 +460,7 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 	{
 		if (input.tokens)
 			kv.tokens.insert(kv.tokens.end(), input.tokens, input.tokens + T);
-		if (m.tables[tab_ple].there && (int)kv.tokens.size() < n_end)
+		if (m.tables[tab_ple].there && std::ssize(kv.tokens) < n_end)
 			throw std::logic_error("the PLE layer needs the token ids");
 		StepRows wanted;
 		step_rows(hp, m.tables, kv.tokens, T, wanted);
@@ -459,8 +474,8 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 		graph_inputs.data[in_embd] = rows[tab_embd].empty() ? nullptr : rows[tab_embd].data();
 		graph_inputs.data[in_hidden] = input.hidden_state;
 		graph_inputs.data[in_ple] = rows[tab_ple].empty() ? nullptr : rows[tab_ple].data();
-		graph_inputs.data[in_pos] = positions.data();
-		graph_inputs.data[in_mask] = mask.empty() ? nullptr : mask.data();
+		graph_inputs.data[in_pos] = positions.entries().data();
+		graph_inputs.data[in_mask] = mask.entries().empty() ? nullptr : mask.entries().data();
 		graph_inputs.data[in_kv_idx] = cells.data();
 		return true;
 	}
@@ -511,8 +526,7 @@ struct Runner::StepExecutor {
 		const std::function<void(GraphBuilder &)> &build, std::unique_ptr<BuiltGraph> &once) = 0;
 	// is_refused: the graph was built to be kept, and is not.
 	virtual void run_graph(StepRun &step, BuiltGraph &graph, uint64_t build_began_at, bool is_refused) = 0;
-	virtual void read_output(BuiltGraph &graph, int index, std::vector<float> &values) = 0;
-	virtual void read_output(BuiltGraph &graph, int index, std::vector<int32_t> &values) = 0;
+	virtual ggml_tensor *output(BuiltGraph &graph, int index) = 0;  // null: there is nothing to read
 	// As the Communicator's, on the step's partial_sum. False: the step is left.
 	virtual bool exchange_sum(StepRun &step, const Subgraph &subgraph) = 0;
 	virtual void give_stage_output(StepRun &step) = 0;
@@ -523,12 +537,12 @@ struct Runner::StepExecutor {
 
 bool Runner::StepRun::prepare(StepExecutor &executor)
 {
-	positions = rope_positions(n_past, T);
-	cells.resize(T);
+	rope_positions(n_past, T, positions);
+	cells.clear();
 	for (int i = 0; i < T; i++)
-		cells[i] = n_past + i;
+		cells.push_back(n_past + i);
 	if (masked)
-		mask = causal_mask(n_past, T, n_kv);
+		causal_mask(n_past, T, n_kv, mask);
 	graph_inputs.T = T;
 	graph_inputs.n_past = n_past;
 	graph_inputs.n_kv = n_kv;
@@ -631,9 +645,10 @@ struct Runner::ComputingExecutor final : Runner::StepExecutor {
 	void run_graph(StepRun &step, BuiltGraph &graph, uint64_t build_began_at, bool is_refused) override
 	{
 		step.graph_inputs.data[in_cur] = step.partial_sum.data();
-		step.graph_inputs.data[in_lid] = step.own_experts.empty() ? nullptr : step.own_experts.data();
-		step.graph_inputs.data[in_lw] =
-			step.own_expert_weights.empty() ? nullptr : step.own_expert_weights.data();
+		const std::span<const int32_t> own_experts = step.own_experts.entries();
+		const std::span<const float> own_expert_weights = step.own_expert_weights.entries();
+		step.graph_inputs.data[in_lid] = own_experts.empty() ? nullptr : own_experts.data();
+		step.graph_inputs.data[in_lw] = own_expert_weights.empty() ? nullptr : own_expert_weights.data();
 		runner.run_graph(step, graph, build_began_at);
 		for (int c = 0; c < c_n; c++)
 			if (graph.carried[c])
@@ -642,14 +657,7 @@ struct Runner::ComputingExecutor final : Runner::StepExecutor {
 			stop_keeping(step);
 	}
 
-	void read_output(BuiltGraph &graph, int index, std::vector<float> &values) override
-	{
-		read_tensor(graph.outs[index], values);
-	}
-	void read_output(BuiltGraph &graph, int index, std::vector<int32_t> &values) override
-	{
-		read_tensor(graph.outs[index], values);
-	}
+	ggml_tensor *output(BuiltGraph &graph, int index) override { return graph.outs[index]; }
 
 	// With one node a stage the partial sum is the value.
 	bool exchange_sum(StepRun &step, const Subgraph &subgraph) override
@@ -659,7 +667,7 @@ struct Runner::ComputingExecutor final : Runner::StepExecutor {
 		const SumFormat format{ *subgraph.allreduce, step.plan.P, step.T };
 		if (!runner.step_timer_->settle_and_wait([&] {
 			return step.communicator->exchange_sum(
-				subgraph.allreduce_number, step.partial_sum, format.own_floats());
+				subgraph.allreduce_number, step.partial_sum, static_cast<size_t>(format.own_floats()));
 		}) || !step.communicator->finish_sum(step.partial_sum))
 			return false;
 		format.put_token_by_token(step.partial_sum, step.shares);
@@ -685,8 +693,8 @@ struct Runner::ComputingExecutor final : Runner::StepExecutor {
 
 	int choose_own_experts(StepRun &step) override
 	{
-		return local_experts(runner.model_.shard(), runner.model_.hp.n_used, step.T, step.experts,
-			step.expert_weights, step.own_experts, step.own_expert_weights);
+		return local_experts(runner.model_.shard(), step.experts, step.expert_weights, step.own_experts,
+			step.own_expert_weights);
 	}
 };
 
@@ -729,8 +737,7 @@ struct Runner::SizingExecutor final : Runner::StepExecutor {
 	}
 
 	void run_graph(StepRun &, BuiltGraph &, uint64_t, bool) override {}
-	void read_output(BuiltGraph &, int, std::vector<float> &) override {}
-	void read_output(BuiltGraph &, int, std::vector<int32_t> &) override {}
+	ggml_tensor *output(BuiltGraph &, int) override { return nullptr; }
 	bool exchange_sum(StepRun &, const Subgraph &) override { return true; }
 	void give_stage_output(StepRun &) override {}
 	void give_handoff(StepRun &) override {}
@@ -746,11 +753,10 @@ void Runner::give_scratch_back(StepRun &step)
 	step.taken_scratch.reset();
 }
 
-Runner::Scratch &Runner::own_scratch()
+void Runner::ensure_scratch()
 {
 	if (!scratch_)
 		scratch_ = std::make_unique<Scratch>(backend_);
-	return *scratch_;
 }
 
 // The step's graph before this one is done with.
@@ -758,7 +764,7 @@ BuiltGraph &Runner::take_graph(StepExecutor &executor, StepRun &step, const Grap
 	const std::function<void(GraphBuilder &)> &build, std::unique_ptr<BuiltGraph> &once)
 {
 	give_scratch_back(step);
-	own_scratch();
+	ensure_scratch();
 	return executor.take_graph(step, key, build, once);
 }
 
@@ -799,7 +805,7 @@ void Runner::give_watched_tensors(const BuiltGraph &graph)
 		if (tensor->type != GGML_TYPE_F32 || !ggml_is_contiguous(tensor))
 			throw std::runtime_error(std::format("probe {} is not contiguous f32", name));
 		WatchedTensor watched_tensor{ name, { tensor->ne[0], tensor->ne[1], tensor->ne[2], tensor->ne[3] },
-			std::vector<float>(ggml_nelements(tensor)) };
+			std::vector<float>(static_cast<size_t>(ggml_nelements(tensor))) };
 		ggml_backend_tensor_get(tensor, watched_tensor.data.data(), 0, ggml_nbytes(tensor));
 		watch_->on_tensor(std::move(watched_tensor));
 	}
@@ -883,26 +889,33 @@ void Runner::read_outputs(StepRun &step, StepExecutor &executor, const Subgraph 
 	switch (subgraph.kind) {
 	case SubgraphKind::ple:     // this node's share of the value, then what is added: the key's sums
 	case SubgraphKind::ffn_in:  // this node's share of the input, then what is added: the router's logits
-		executor.read_output(graph, 0, step.partial_sum);
-		executor.read_output(graph, 1, step.added);
+		read_tensor(executor.output(graph, 0), step.partial_sum);
+		read_tensor(executor.output(graph, 1), step.added);
 		SumFormat::append_added(step.partial_sum, step.added);
 		break;
 	case SubgraphKind::router:
-		executor.read_output(graph, 0, step.experts);
-		executor.read_output(graph, 1, step.expert_weights);
+		step.experts.assign(step.T, step.hp.n_used);
+		step.expert_weights.assign(step.T, step.hp.n_used);
+		read_tensor(executor.output(graph, 0), step.experts.entries());
+		read_tensor(executor.output(graph, 1), step.expert_weights.entries());
 		break;
 	case SubgraphKind::last:
-		executor.read_output(graph, 0, step.output.hidden_state);
+		read_tensor(executor.output(graph, 0), step.output.hidden_state);
 		if (step.head)
-			executor.read_output(graph, 1, step.output.head_input);
+			read_tensor(executor.output(graph, 1), step.output.head_input);
 		break;
-	default:
-		executor.read_output(graph, 0, step.partial_sum);
+	case SubgraphKind::attn_mix:
+	case SubgraphKind::attn_in:
+	case SubgraphKind::mixer:
+	case SubgraphKind::ffn_mix:
+	case SubgraphKind::experts:
+		read_tensor(executor.output(graph, 0), step.partial_sum);
+		break;
 	}
 	if (subgraph.gives_stage_output) {
-		const int stage_output = (int)graph.outs.size() - 2;
-		executor.read_output(graph, stage_output, step.output.hidden_state);
-		executor.read_output(graph, stage_output + 1, step.added);
+		const int stage_output = graph.outs.size() - 2;
+		read_tensor(executor.output(graph, stage_output), step.output.hidden_state);
+		read_tensor(executor.output(graph, stage_output + 1), step.added);
 		StageOutputFormat::append_inject(step.output.hidden_state, step.added);
 		executor.give_stage_output(step);
 	}
@@ -918,8 +931,8 @@ bool Runner::walk_subgraphs(StepRun &step, StepExecutor &executor, uint64_t bega
 			step.carried[k] = step.carry_buffer->values[k];
 	step_timer_->count_setup(began_at);
 	if (step.plan.incoming_handoff) {
-		step.partial_sum.assign(
-			SumFormat{ *step.plan.incoming_handoff, step.plan.P, step.T }.value_floats(), 0.0f);
+		const SumFormat handoff{ *step.plan.incoming_handoff, step.plan.P, step.T };
+		step.partial_sum.assign(static_cast<size_t>(handoff.value_floats()), 0.0f);
 		if (!executor.wait_for_handoff(step))
 			return false;
 	}
@@ -927,7 +940,7 @@ bool Runner::walk_subgraphs(StepRun &step, StepExecutor &executor, uint64_t bega
 	for (const Subgraph &subgraph : step.plan.subgraphs) {
 		if (subgraph.kind == SubgraphKind::experts && own_expert_count == 0 &&
 			!model_.L[subgraph.il].up_sh)  // this node adds nothing
-			step.partial_sum.assign((size_t)step.E * step.T, 0.0f);
+			step.partial_sum.assign(static_cast<size_t>(int64_t{ step.E } * step.T), 0.0f);
 		else {
 			std::unique_ptr<BuiltGraph> once;  // a graph that is not kept
 			const uint64_t build_began_at = device_ns();
@@ -1007,7 +1020,8 @@ void Runner::size_head(int token_count, Sizing &sizing)
 {
 	const std::unique_ptr<BuiltGraph> graph = make_head_graph(token_count);
 	size_t buffer_bytes = 0;
-	ggml_gallocr_reserve_n_size(own_scratch().allocator, graph->gf, nullptr, nullptr, &buffer_bytes);
+	ensure_scratch();
+	ggml_gallocr_reserve_n_size(scratch_->allocator, graph->gf, nullptr, nullptr, &buffer_bytes);
 	sizing.graphs.push_back({ GraphShape{ .token_count = token_count, .place = head_rows_place }, true,
 		graph->mem.size(), buffer_bytes });
 }

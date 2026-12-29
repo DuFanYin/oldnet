@@ -22,6 +22,7 @@
 // node left. Any node left can take any shard: it loads the shard from its storage or fetches it from a node that
 // stores it.
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -38,6 +39,8 @@
 #include <utility>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "protocol/base/layout.h"
 
 using protocol::Layout;
@@ -47,12 +50,12 @@ namespace {
 
 // ---------------------------------------------------------------- the exact odds
 
-using Polynomial = std::vector<double>;  // the coefficients of x^0, x^1, ..
+using Polynomial = common::IndexedVector<double>;  // the coefficients of x^0, x^1, ..
 
 // How many nodes have each shard as their home.
-std::vector<int> count_nodes_by_home(int N, int S)
+common::IndexedVector<int> count_nodes_by_home(int N, int S)
 {
-	std::vector<int> node_counts(S);
+	common::IndexedVector<int> node_counts(S);
 	for (int home = 0; home < S; home++)
 		node_counts[home] = N / S + (home < N % S ? 1 : 0);
 	return node_counts;
@@ -93,17 +96,17 @@ double odds_all_stored(int N, int shards_per_node, int killed_count, int S, bool
 		return 1.0;
 	if (killed_count >= N)
 		return 0.0;
-	const std::vector<int> node_counts = count_nodes_by_home(N, S);
+	const common::IndexedVector<int> node_counts = count_nodes_by_home(N, S);
 	const std::vector<int> starts = blocks_of_homes(S, shards_per_node, forgets_even_blocks);
-	const double p = (double)killed_count / N;
+	const double p = common::ratio(killed_count, N);
 	const int term_count = killed_count + 1;  // no coefficient above x^killed_count matters
 	std::map<int, Polynomial> factors;        // by a block's number of nodes
 	const auto factor_of = [&](int block_nodes) -> const Polynomial & {
 		const auto [it, is_new] = factors.try_emplace(block_nodes);
 		if (is_new) {
 			Polynomial &factor = it->second;
-			factor.assign((size_t)std::min(block_nodes, term_count), 0.0);
-			for (int killed = 0; killed < (int)factor.size(); killed++)
+			factor.assign(std::min(block_nodes, term_count), 0.0);
+			for (int killed = 0; killed < factor.size(); killed++)
 				factor[killed] = std::exp(log_probability(block_nodes, killed, p));
 		}
 		return it->second;
@@ -118,7 +121,7 @@ double odds_all_stored(int N, int shards_per_node, int killed_count, int S, bool
 		Polynomial next_product(term_count);
 		for (int i = 0; i < term_count; i++)
 			if (product[i] != 0)
-				for (int j = 0; j < (int)factor.size() && i + j < term_count; j++)
+				for (int j = 0; j < factor.size() && i + j < term_count; j++)
 					next_product[i + j] += product[i] * factor[j];
 		product = std::move(next_product);
 	}
@@ -148,12 +151,12 @@ int max_killed(int N, int shards_per_node, double odds, int S)
 // ---------------------------------------------------------------- what a kill set leaves
 
 // The shards that no node left stores.
-std::vector<int> find_unstored_shards(const Layout &layout, const std::vector<bool> &is_killed)
+std::vector<int> find_unstored_shards(const Layout &layout, const common::IndexedVector<bool> &is_killed)
 {
-	std::vector<bool> is_stored(layout.S);
+	common::IndexedVector<bool> is_stored(layout.S);
 	for (int node = 0; node < layout.N; node++)
 		if (!is_killed[node])
-			for (int shard : layout.assigned_shards_by_node[node])
+			for (int shard : layout.assigned_shards(node))
 				is_stored[shard] = true;
 	std::vector<int> unstored;
 	for (int shard = 0; shard < layout.S; shard++)
@@ -164,15 +167,15 @@ std::vector<int> find_unstored_shards(const Layout &layout, const std::vector<bo
 
 // How many shards can be served at once by nodes left that store them, a node one shard: a largest matching, by Kuhn's
 // augmenting paths.
-int count_matched_shards(const Layout &layout, const std::vector<bool> &is_killed)
+int count_matched_shards(const Layout &layout, const common::IndexedVector<bool> &is_killed)
 {
-	std::vector<std::vector<int>> nodes_by_shard(layout.S);
+	common::IndexedVector<std::vector<int>> nodes_by_shard(layout.S);
 	for (int node = 0; node < layout.N; node++)
 		if (!is_killed[node])
-			for (int shard : layout.assigned_shards_by_node[node])
+			for (int shard : layout.assigned_shards(node))
 				nodes_by_shard[shard].push_back(node);
-	std::vector<int> shard_of_node(layout.N, -1);
-	std::vector<bool> is_tried;
+	common::IndexedVector<int> shard_of_node(layout.N, -1);
+	common::IndexedVector<bool> is_tried;
 	std::function<bool(int)> match = [&](int shard) {
 		for (int node : nodes_by_shard[shard]) {
 			if (is_tried[node])
@@ -223,19 +226,19 @@ uint64_t draw_below(std::mt19937_64 &rng, uint64_t count)
 // killed_count of the nodes 0 to N - 1, drawn without replacement, sorted.
 std::vector<int> draw_killed(std::mt19937_64 &rng, int N, int killed_count)
 {
-	std::vector<int> pool(N);
+	common::IndexedVector<int> pool(N);
 	for (int node = 0; node < N; node++)
 		pool[node] = node;
 	for (int i = 0; i < killed_count; i++)
-		std::swap(pool[i], pool[i + draw_below(rng, N - i)]);
+		std::swap(pool[i], pool[i + common::narrow<int>(draw_below(rng, static_cast<uint64_t>(N - i)))]);
 	std::vector<int> killed(pool.begin(), pool.begin() + killed_count);
 	std::sort(killed.begin(), killed.end());
 	return killed;
 }
 
-std::vector<bool> mark_killed(int N, const std::vector<int> &killed)
+common::IndexedVector<bool> mark_killed(int N, const std::vector<int> &killed)
 {
-	std::vector<bool> is_killed(N);
+	common::IndexedVector<bool> is_killed(N);
 	for (int node : killed)
 		is_killed[node] = true;
 	return is_killed;
@@ -247,7 +250,7 @@ std::vector<bool> mark_killed(int N, const std::vector<int> &killed)
 // (null if the requests cannot be completed).
 void print_kill_set(const Layout &layout, uint64_t seed, const std::vector<int> &killed, bool is_feasible)
 {
-	const std::vector<bool> is_killed = mark_killed(layout.N, killed);
+	const common::IndexedVector<bool> is_killed = mark_killed(layout.N, killed);
 	int homes_lost = 0, first_nodes_lost = 0;
 	for (int home = 0; home < layout.S; home++) {
 		bool all_killed = true;
@@ -266,8 +269,8 @@ void print_kill_set(const Layout &layout, uint64_t seed, const std::vector<int> 
 		     "\"feasible\": {}, \"unstored\": [{}], \"homes_lost\": {}, \"first_nodes_lost\": {}, "
 		     "\"fetches_at_least\": {}}}",
 		layout.N, layout.shards_per_node, killed.size(), layout.S, seed, node_ranges_text(killed),
-		layout.N - (int)killed.size(), is_feasible ? "true" : "false", unstored, homes_lost, first_nodes_lost,
-		fetches);
+		layout.N - common::narrow<int>(killed.size()), is_feasible ? "true" : "false", unstored, homes_lost,
+		first_nodes_lost, fetches);
 }
 
 // --draw: prints the first kill set that is as wanted, of those of first_seed and the seeds after it. wanted:
@@ -308,14 +311,14 @@ void print_tables(int S)
 			const int N = S * nodes_per_shard;
 			std::string cells;
 			for (double fraction : killed_fractions) {
-				const int killed_count = (int)std::nearbyint(fraction * N);
+				const int killed_count = static_cast<int>(std::nearbyint(fraction * N));
 				cells += std::format("{}{:>8.4f}%", cells.empty() ? "" : " ",
 					100 * odds_completed(N, shards_per_node, killed_count, S));
 			}
-			const double for_99 = (double)max_killed(N, shards_per_node, 0.99, S) / N,
-				     for_90 = (double)max_killed(N, shards_per_node, 0.9, S) / N;
+			const double for_99 = common::ratio(max_killed(N, shards_per_node, 0.99, S), N),
+				     for_90 = common::ratio(max_killed(N, shards_per_node, 0.9, S), N);
 			std::println("{:>2} {:>5}  {}   {:>6.1f}%  {:>6.1f}%  {:>9.1f}%", shards_per_node, N, cells,
-				for_99 * 100, for_90 * 100, (1 - (double)S / N) * 100);
+				for_99 * 100, for_90 * 100, (1 - common::ratio(S, N)) * 100);
 		}
 		std::println("");
 	}
@@ -335,12 +338,12 @@ bool check_every_kill_set(bool forgets_even_blocks)
 			for (int shards_per_node = 1; shards_per_node <= 3; shards_per_node++) {
 				const Layout layout = make_block_layout(1, S, N, shards_per_node);
 				// by how many nodes are killed: the kill sets, and those that leave every shard stored
-				std::vector<double> set_counts(N + 1), stored_counts(N + 1);
+				common::IndexedVector<int> set_counts(N + 1), stored_counts(N + 1);
 				for (uint32_t kill_set = 0; kill_set < (1u << N); kill_set++) {
-					std::vector<bool> is_killed(N);
+					common::IndexedVector<bool> is_killed(N);
 					for (int node = 0; node < N; node++)
 						is_killed[node] = kill_set >> node & 1;
-					const int killed_count = __builtin_popcount(kill_set);
+					const int killed_count = std::popcount(kill_set);
 					set_counts[killed_count]++;
 					stored_counts[killed_count] += find_unstored_shards(layout, is_killed).empty();
 				}
@@ -349,7 +352,8 @@ bool check_every_kill_set(bool forgets_even_blocks)
 						N, shards_per_node, killed_count, S, forgets_even_blocks);
 					max_difference = std::max(max_difference,
 						std::abs(computed -
-							stored_counts[killed_count] / set_counts[killed_count]));
+							common::ratio(stored_counts[killed_count],
+								set_counts[killed_count])));
 				}
 			}
 	std::println("check, every kill set of S = 4, 5 (N up to 3S) and 7 (up to 2S), c 1-3, every k: largest "
@@ -372,13 +376,13 @@ bool check_random_kill_sets(int G, int P, bool forgets_even_blocks)
 	std::mt19937_64 rng(1);
 	for (const auto &[N, shards_per_node, killed_fraction] : large_layouts) {
 		const Layout layout = make_block_layout(G, P, N, shards_per_node);
-		const int killed_count = (int)std::nearbyint(killed_fraction * N);
+		const int killed_count = static_cast<int>(std::nearbyint(killed_fraction * N));
 		int stored_count = 0;
 		for (int i = 0; i < draw_count; i++) {
 			const std::vector<int> killed = draw_killed(rng, N, killed_count);
 			stored_count += find_unstored_shards(layout, mark_killed(N, killed)).empty();
 		}
-		const double drawn = (double)stored_count / draw_count;
+		const double drawn = common::ratio(stored_count, draw_count);
 		const double computed =
 			odds_all_stored(N, shards_per_node, killed_count, layout.S, forgets_even_blocks);
 		const double sigma = std::sqrt(std::max(computed * (1 - computed), 1e-4) / draw_count);
@@ -468,10 +472,11 @@ try {
 	if (mode == "--draw") {
 		if (values.size() != 2)
 			throw usage("--draw N C K SEED");
-		const int killed_count = number_of<int>(values[0]), seed = number_of<int>(values[1]);
-		if (killed_count < 0 || killed_count > N || seed < 0)
-			throw usage("K from 0 to N, SEED at least 0");
-		draw_kill_set(make_block_layout(G, P, N, shards_per_node), killed_count, seed, wanted);
+		const int killed_count = number_of<int>(values[0]);
+		if (killed_count < 0 || killed_count > N)
+			throw usage("K from 0 to N");
+		draw_kill_set(make_block_layout(G, P, N, shards_per_node), killed_count, number_of<uint64_t>(values[1]),
+			wanted);
 		return 0;
 	}
 	if (values.empty())

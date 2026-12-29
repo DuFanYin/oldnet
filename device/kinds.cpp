@@ -13,7 +13,8 @@ namespace device {
 namespace {
 
 constexpr DeviceOption device_options[] = {
-	{ "mem-mb", false, [](DeviceSpec &spec, double value) { spec.memory_bytes = (uint64_t)(value * 1048576); } },
+	{ "mem-mb", false,
+		[](DeviceSpec &spec, double value) { spec.memory_bytes = static_cast<uint64_t>(value * 1048576); } },
 	{ "mem-gbs", false, [](DeviceSpec &spec, double value) { spec.memory_gbs = value; } },
 	{ "storage-mbs", true, [](DeviceSpec &spec, double value) { spec.storage.rate_mbs = value; } },
 	{ "storage-ms", true, [](DeviceSpec &spec, double value) { spec.storage.latency_ms = value; } },

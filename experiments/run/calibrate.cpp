@@ -22,6 +22,7 @@
 #include <tuple>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "experiments/stand_ins.h"
 #include "model/gguf_model.h"
@@ -57,7 +58,7 @@ public:
 		if (!cycles_ || !ns_)
 			throw std::runtime_error(
 				"the host counts no cycles of this thread (kernel.perf_event_paranoid above 2): the clock the costs are measured at is not known");
-		return (double)cycles_ / (double)ns_;
+		return common::ratio(cycles_, ns_);
 	}
 
 private:
@@ -65,7 +66,7 @@ private:
 	{
 		rusage usage;
 		getrusage(RUSAGE_THREAD, &usage);
-		return (uint64_t)usage.ru_utime.tv_sec * 1000000000ull + (uint64_t)usage.ru_utime.tv_usec * 1000;
+		return static_cast<uint64_t>(usage.ru_utime.tv_sec * 1000000000 + usage.ru_utime.tv_usec * 1000);
 	}
 	uint64_t cycles_ = 0, ns_ = 0;
 };
@@ -110,13 +111,13 @@ WeightsToMeasure choose_weights(const TensorIndex &index, const Shards &shards)
 		std::string name;
 		size_t matrix_bytes = 0;
 	};
-	using Kind = std::tuple<int, std::string, int64_t, bool>;  // type, buffer type, row length, of experts
+	using Kind = std::tuple<ggml_type, std::string, int64_t, bool>;  // type, buffer type, row length, of experts
 	std::map<Kind, Largest> kinds;
 	for (int shard = 0; shard < shards.count(); shard++)
 		for (const PlacedTensor &w :
 			Weights::placed(index, shards.tensors_of(shard, index), shards.hparams.n_used)) {
-			Largest &largest = kinds[{ (int)w.type, w.buft, w.ne[0], w.ne[2] > 1 }];
-			const size_t bytes = ggml_row_size(w.type, w.ne[0]) * w.ne[1];
+			Largest &largest = kinds[{ w.type, w.buft, w.ne[0], w.ne[2] > 1 }];
+			const size_t bytes = ggml_row_size(w.type, w.ne[0] * w.ne[1]);
 			if (largest.shard < 0 || bytes > largest.matrix_bytes ||
 				(bytes == largest.matrix_bytes && w.name < largest.name))
 				largest = { shard, w.name, bytes };
@@ -141,7 +142,8 @@ MatmulCosts measure_products(
 		HeldTensors chosen_tensors = shards.tensors_of(shard, index);
 		std::erase_if(chosen_tensors, [&names](const auto &tensor) { return !names.contains(tensor.first); });
 		loaded.push_back(std::make_unique<Weights>());
-		loaded.back()->load(index, chosen_tensors, shards.hparams.n_used);
+		if (!loaded.back()->load(index, chosen_tensors, shards.hparams.n_used))
+			throw std::runtime_error(std::format("shard {}'s weights not loaded", shard));
 		for (const auto &[name, tensor] : loaded.back()->index)
 			tensors.push_back(tensor);
 		bytes += loaded.back()->bytes;
@@ -160,8 +162,9 @@ MatmulCosts measure_products(
 	std::println(stderr,
 		"products of the {} shards of {} x {}: {} kinds, {:.1f} MiB of weights read in {:.2f} s, measured in "
 		"{:.2f} s on {}: {}",
-		shards.count(), shards.stages.G(), shards.P, costs.kinds.size(), bytes / 1048576.0,
-		(loaded_at - began_at) / 1e9, (device_ns() - loaded_at) / 1e9, where, costs.summary());
+		shards.count(), shards.stages.G(), shards.P, costs.kinds.size(), common::ratio(bytes, 1 << 20),
+		common::ns_to_s(loaded_at - began_at), common::ns_to_s(device_ns() - loaded_at), where,
+		costs.summary());
 	return costs;
 }
 
@@ -175,13 +178,13 @@ void sample_ops(Model &model, ggml_backend_t backend, int max_token_count, std::
 {
 	std::vector<int> step_token_counts;
 	int token_count = 0;
-	while ((int)step_token_counts.size() < max_token_count || token_count < 2 * model.hp.kpool) {
-		step_token_counts.push_back((int)step_token_counts.size() % max_token_count + 1);
+	for (int step = 0; step < max_token_count || token_count < 2 * model.hp.kpool; step++) {
+		step_token_counts.push_back(step % max_token_count + 1);
 		token_count += step_token_counts.back();
 	}
-	const std::vector<int32_t> tokens = stand_in_tokens((size_t)token_count, model.hp.n_vocab);
+	const std::vector<int32_t> tokens = stand_in_tokens(token_count, model.hp.n_vocab);
 	const std::vector<float> hidden_state = stand_in_hidden_state(
-		(size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P) * (size_t)max_token_count);
+		stage_output_floats(model.shard().shard_hparams, model.shard().P) * max_token_count);
 	KvCache kv_cache;
 	kv_cache.init(model, backend, token_count);
 	OpSampler sampler(model.w);
@@ -229,7 +232,7 @@ OpCosts measure_ops(const std::string &model_path, const Shards &shards, int max
 	const std::string where = sibling.summary();
 	const OpCosts costs = OpSamples::make_min_costs(runs, max_token_count, single_op_ns);
 	std::println(stderr, "ops of a shard of each of the {} stages: {} kinds, measured in {:.2f} s on {}: {}",
-		shards.stages.G(), costs.kinds.size(), (device_ns() - began_at) / 1e9, where, costs.summary());
+		shards.stages.G(), costs.kinds.size(), common::ns_to_s(device_ns() - began_at), where, costs.summary());
 	return costs;
 }
 

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <format>
+#include <numeric>
 #include <optional>
 #include <print>
 #include <stdexcept>
@@ -11,6 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include "common/grid.h"
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "experiments/llama/model_check/local_nodes.h"
 #include "experiments/llama/model_check/reference.h"
 #include "model/kv_cache.h"
@@ -26,9 +30,9 @@ namespace {
 
 // StepInput::next_has_same_size of a prompt's ubatch of T tokens that ends at `end` of n, the prompt cut into ubatches
 // of ubatch: the next ubatch is of as many tokens, or a ubatch of one token is followed by a decode step
-bool again_after(size_t n, size_t end, int T, bool decodes)
+bool again_after(int n, int end, int T, bool decodes)
 {
-	return end < n ? std::min<size_t>(ubatch, n - end) == (size_t)T : T == 1 && decodes;
+	return end < n ? std::min(ubatch, n - end) == T : T == 1 && decodes;
 }
 
 // The named intermediate tensors of a step, and of the head's rows after it, if they are wanted.
@@ -53,8 +57,8 @@ std::vector<float> layer_output(const ReferenceStep &reference, int il)
 	return std::move(*output);
 }
 
-// The experts that a node's last step chose in a layer, U for each token.
-const std::vector<int32_t> &experts_of(const NodeWatch &watch, int il)
+// The experts that a node's last step chose in a layer, a row of U for each token.
+const common::Grid<int32_t> &experts_of(const NodeWatch &watch, int il)
 {
 	for (const auto &[layer, experts] : watch.experts)
 		if (layer == il)
@@ -62,20 +66,18 @@ const std::vector<int32_t> &experts_of(const NodeWatch &watch, int il)
 	throw std::logic_error(std::format("layer {} chose no experts", il));
 }
 
-// The tokens of T whose experts are not llama.cpp's (its router's top U by probs, n_expert for each token): a near tie
-// that the rounding of the split turned the other way.
-int count_rerouted(const std::vector<float> &probs, const std::vector<int32_t> &experts, int T, int U, int n_expert)
+// The tokens, a row each, whose experts are not llama.cpp's (its router's top ones by probs, a column an expert): a
+// near tie that the rounding of the split turned the other way.
+int count_rerouted(const common::Grid<float> &probs, const common::Grid<int32_t> &experts)
 {
 	int rerouted = 0;
-	for (int t = 0; t < T; t++) {
-		std::vector<int> idx(n_expert);
-		for (int e = 0; e < n_expert; e++)
-			idx[e] = e;
-		std::partial_sort(idx.begin(), idx.begin() + U, idx.end(), [&](int a, int b) {
-			return probs[(size_t)t * n_expert + a] > probs[(size_t)t * n_expert + b];
-		});
-		std::vector<int> want_e(idx.begin(), idx.begin() + U),
-			got(experts.begin() + t * U, experts.begin() + (t + 1) * U);
+	for (int t = 0; t < experts.rows(); t++) {
+		std::vector<int> idx(probs.row(t).size());
+		std::iota(idx.begin(), idx.end(), 0);
+		const auto top_end = idx.begin() + experts.columns();
+		std::partial_sort(
+			idx.begin(), top_end, idx.end(), [&](int a, int b) { return probs[t, a] > probs[t, b]; });
+		std::vector<int> want_e(idx.begin(), top_end), got(experts.row(t).begin(), experts.row(t).end());
 		std::sort(want_e.begin(), want_e.end());
 		std::sort(got.begin(), got.end());
 		rerouted += want_e != got;
@@ -88,25 +90,25 @@ class MeanStepTimes {
 public:
 	void add(const model::StepTimes &times)
 	{
-		build_ms_ += times.build_ns / 1e6;
-		compute_ms_ += times.compute_ns / 1e6;
-		wait_ms_ += times.wait_ns / 1e6;
-		graphs_ += times.graphs;
+		build_ms_ += common::ns_to_ms(times.build_ns);
+		compute_ms_ += common::ns_to_ms(times.compute_ns);
+		wait_ms_ += common::ns_to_ms(times.wait_ns);
+		graph_count_ += times.graphs;
 		step_count_++;
 	}
 
 	// One line, after `whose`.
 	void print(const std::string &whose) const
 	{
-		const double n = (double)step_count_;
+		const double n = static_cast<double>(step_count_);
 		std::println(
 			"{}, per step: {:.0f} graphs, build {:.2f} ms, compute {:.2f} ms, waiting for the others {:.2f} ms",
-			whose, graphs_ / n, build_ms_ / n, compute_ms_ / n, wait_ms_ / n);
+			whose, common::ratio(graph_count_, step_count_), build_ms_ / n, compute_ms_ / n, wait_ms_ / n);
 	}
 
 private:
-	double graphs_ = 0, build_ms_ = 0, compute_ms_ = 0, wait_ms_ = 0;
-	size_t step_count_ = 0;
+	double build_ms_ = 0, compute_ms_ = 0, wait_ms_ = 0;
+	uint64_t graph_count_ = 0, step_count_ = 0;
 };
 
 }  // namespace
@@ -114,20 +116,23 @@ private:
 bool check_ref(const CheckOptions &o)
 {
 	const Reference reference(o.dir);
-	const std::vector<int32_t> &prompt = reference.prompt, &gen = reference.generated;
+	const std::vector<int32_t> &prompt = reference.prompt;
+	const common::IndexedVector<int32_t> &gen = reference.generated;
+	const int prompt_length = common::narrow<int>(prompt.size());
 	Model m;
-	m.load(o.model, ShardSpec::whole());
+	if (!m.load(o.model, ShardSpec::whole()))
+		throw std::runtime_error(std::format("{} not loaded", o.model));
 	const CpuBackend cpu(o.threads);
 	KvCache kv;
-	kv.init(m, cpu.backend, std::max<int>(2048, prompt.size() + gen.size()));
+	kv.init(m, cpu.backend, std::max(2048, prompt_length + gen.size()));
 	NotedTensors noted;
 	Runner r(m, cpu.backend, { .watch = &noted });
 	const int V = m.hp.n_vocab;
 	std::println(
 		"weights: {:.2f} GiB, {:.2f} repacked, {:.2f} private; tables {:.2f} GiB read by rows; prompt {} tokens, {} "
 		"reference tokens",
-		m.w.bytes / 1073741824.0, m.w.repacked / 1073741824.0, m.w.priv / 1073741824.0,
-		m.table_bytes() / 1073741824.0, prompt.size(), gen.size());
+		common::ratio(m.w.bytes, 1 << 30), common::ratio(m.w.repacked, 1 << 30),
+		common::ratio(m.w.priv, 1 << 30), common::ratio(m.table_bytes(), 1 << 30), prompt_length, gen.size());
 
 	double worst = 0;
 	StepOutput out;
@@ -136,14 +141,15 @@ bool check_ref(const CheckOptions &o)
 	// no prefill tensors (dump-ref --from-step 1), only those of the decode steps
 	const std::optional<ReferenceStep> step0 = reference.find_step(0);
 	int last = 0;
-	for (size_t b0 = 0; b0 < prompt.size(); b0 += ubatch) {
-		last = (int)std::min<size_t>(ubatch, prompt.size() - b0);
-		noted.before_step(step0 && b0 + last == prompt.size());
+	for (int b0 = 0; b0 < prompt_length; b0 += ubatch) {
+		last = std::min(ubatch, prompt_length - b0);
+		const int end = b0 + last;
+		noted.before_step(step0 && end == prompt_length);
 		StepInput in{ prompt.data() + b0, nullptr, last, true };
-		in.next_has_same_size = again_after(prompt.size(), b0 + last, last, gen.size() > 1);
-		if (b0 + last < prompt.size()) {  // the next ubatch's rows read ahead, as a node of stage 0 reads them
-			in.next_tokens = prompt.data() + b0 + last;
-			in.next_token_count = (int)std::min<size_t>(ubatch, prompt.size() - b0 - last);
+		in.next_has_same_size = again_after(prompt_length, end, last, gen.size() > 1);
+		if (end < prompt_length) {  // the next ubatch's rows read ahead, as a node of stage 0 reads them
+			in.next_tokens = prompt.data() + end;
+			in.next_token_count = std::min(ubatch, prompt_length - end);
 		}
 		r.run_step(kv, in, out);
 		r.compute_head(out.head_input.data(), last, logits);  // the head's rows on its input (all of them here)
@@ -153,8 +159,8 @@ bool check_ref(const CheckOptions &o)
 		worst = fmax(worst, compare(*step0, noted.tensors, false));
 	}
 	int match = 0, first_miss = -1;
-	int tok = greedy(logits.data() + (size_t)V * (last - 1), V);
-	for (size_t k = 0; k < gen.size(); k++) {
+	int tok = greedy(logits.data() + int64_t{ V } * (last - 1), V);
+	for (int k = 0; k < gen.size(); k++) {
 		if (tok == gen[k])
 			match++;
 		else if (first_miss < 0)
@@ -176,11 +182,11 @@ bool check_ref(const CheckOptions &o)
 	}
 	const GraphStats gs = r.graph_stats();
 	std::println("graphs: {} built, {} kept ones run again, {} evicted, at most {:.1f} MiB kept", gs.built,
-		gs.again, gs.evicted, gs.most / 1048576.0);
+		gs.again, gs.evicted, common::ratio(gs.most, 1 << 20));
 	std::print("greedy tokens: {} of {} match the reference", match, gen.size());
 	if (first_miss >= 0)
 		std::print(", first difference at {}", first_miss);
-	bool ok = worst == 0 && match == (int)gen.size();
+	bool ok = worst == 0 && match == gen.size();
 	std::println("\n{}", ok ? "PASS: bit for bit" : "FAIL");
 	return ok;
 }
@@ -190,12 +196,13 @@ bool check_layerwise(const CheckOptions &o)
 	const Reference reference(o.dir);
 	const std::vector<int32_t> &prompt = reference.prompt;
 	Model m;
-	m.load(o.model, ShardSpec::whole());
+	if (!m.load(o.model, ShardSpec::whole()))
+		throw std::runtime_error(std::format("{} not loaded", o.model));
 	const CpuBackend cpu(o.threads);
 	KvCache kv;
 	kv.init(m, cpu.backend, m.hp.qsa_budget);
 	const ReferenceStep ref(o.dir + "/step0");
-	const int T = prompt.size(), L = m.hp.n_layer;
+	const int T = common::narrow<int>(prompt.size()), L = m.hp.n_layer;
 	std::vector<float> in;
 	StepOutput out;
 	double worst = 0;
@@ -223,26 +230,28 @@ bool check_layerwise(const CheckOptions &o)
 bool check_split(const CheckOptions &o)
 {
 	const Reference reference(o.dir);
-	const std::vector<int32_t> &prompt = reference.prompt, &gen = reference.generated;
-	const std::vector<std::vector<std::pair<int, float>>> &top = reference.top_logits;
+	const std::vector<int32_t> &prompt = reference.prompt;
+	const common::IndexedVector<int32_t> &gen = reference.generated;
+	const int prompt_length = common::narrow<int>(prompt.size());
+	const common::IndexedVector<std::vector<std::pair<int, float>>> &top = reference.top_logits;
 	const int P = o.split;
 	LocalNodes nodes(o.model,
 		{ .P = P,
 			.splits = o.splits,
 			.division = {},
 			.threads = o.threads,
-			.n_ctx = std::max<int>(2048, prompt.size() + gen.size()) });
+			.n_ctx = std::max(2048, prompt_length + gen.size()) });
 	const int V = nodes.hparams().n_vocab;
 	double gib = 0;
 	for (int k = 0; k < P; k++)
-		gib = std::max(gib, nodes.node(0, k).model.w.bytes / 1073741824.0);
+		gib = std::max(gib, common::ratio(nodes.node(0, k).model.w.bytes, 1 << 30));
 	std::println(
 		"split over {} nodes, {} thread(s) each, up to {:.2f} GiB of weights per node; prompt {} tokens, {} reference "
 		"tokens",
-		P, nodes.threads_per_node(), gib, prompt.size(), gen.size());
+		P, nodes.threads_per_node(), gib, prompt_length, gen.size());
 
-	std::vector<StepOutput> out(P);
-	std::vector<float> logits(V);
+	common::IndexedVector<StepOutput> out;
+	std::vector<float> logits;
 	bool same_state = true;
 	// next: the next prompt chunk's tokens, its rows read ahead as a node of stage 0 reads them
 	// (StepJob::next_tokens)
@@ -258,31 +267,31 @@ bool check_split(const CheckOptions &o)
 		if (final)
 			logits = nodes.compute_head(out);
 	};
-	for (size_t b0 = 0; b0 < prompt.size(); b0 += ubatch) {
-		const int n = (int)std::min<size_t>(ubatch, prompt.size() - b0);
-		const bool more = b0 + n < prompt.size();
-		run(prompt.data() + b0, n, !more, again_after(prompt.size(), b0 + n, n, gen.size() > 1),
-			more ? prompt.data() + b0 + n : nullptr,
-			more ? (int)std::min<size_t>(ubatch, prompt.size() - b0 - n) : 0);
+	for (int b0 = 0; b0 < prompt_length; b0 += ubatch) {
+		const int n = std::min(ubatch, prompt_length - b0), end = b0 + n;
+		const bool more = end < prompt_length;
+		run(prompt.data() + b0, n, !more, again_after(prompt_length, end, n, gen.size() > 1),
+			more ? prompt.data() + end : nullptr, more ? std::min(ubatch, prompt_length - end) : 0);
 	}
 
 	// the prefill's last position against llama.cpp's
 	if (const std::optional<ReferenceStep> step0 = reference.find_step(0))
 		if (const std::optional<std::vector<float>> want = step0->find("result_output");
 			want && want->size() >= logits.size()) {
-			const std::vector<float> lastcol(want->end() - logits.size(), want->end());
+			const std::vector<float> lastcol(want->end() - std::ssize(logits), want->end());
 			std::println(
 				"prefill, last position: logits rel error {:.2e}", relative_error(logits, lastcol));
 		}
 	int match = 0;
 	double worst_full = 0, worst_top = 0;
 	MeanStepTimes times;
-	std::vector<std::pair<size_t, float>> misses;  // step, llama.cpp's gap between its top two
-	for (size_t k = 0; k < gen.size(); k++) {
+	std::vector<std::pair<int, float>> misses;  // step, llama.cpp's gap between its top two
+	for (int k = 0; k < gen.size(); k++) {
 		const int tok = greedy(logits.data(), V);
 		if (k < top.size())
 			for (auto [id, lg] : top[k])  // the reference keeps 4 decimals
-				worst_top = std::max(worst_top, (double)fabsf(logits[id] - lg));
+				worst_top = std::max(
+					worst_top, static_cast<double>(fabsf(logits[static_cast<size_t>(id)] - lg)));
 		if (tok == gen[k])
 			match++;
 		else {
@@ -313,7 +322,7 @@ bool check_split(const CheckOptions &o)
 		std::print("; step {} (llama.cpp's top two {:.4f} apart)", k, gap);
 	// with P > 1 the sums are added in another order, whose rounding the layers amplify: the logits are only
 	// reported, and what must hold is that the nodes agree (and each layer alone: check_split_layerwise)
-	const bool exact = worst_full == 0 && match == (int)gen.size();
+	const bool exact = worst_full == 0 && match == gen.size();
 	const bool ok = same_state && (P > 1 || exact);
 	std::println("\n{}",
 		!ok             ? "FAIL"
@@ -330,9 +339,9 @@ bool check_split_layerwise(const CheckOptions &o)
 	LocalNodes nodes(o.model, { .P = P, .splits = o.splits, .division = {}, .threads = o.threads });
 	const ReferenceStep ref(o.dir + "/step0");
 	const Hparams &hp = nodes.hparams();
-	const int T = prompt.size(), L = hp.n_layer;
+	const int T = common::narrow<int>(prompt.size()), L = hp.n_layer;
 	std::vector<float> in;
-	std::vector<StepOutput> out;
+	common::IndexedVector<StepOutput> out;
 	double worst = 0;
 	std::vector<double> rel_dn, rel_qsa;
 	bool all_same = true;
@@ -346,10 +355,10 @@ bool check_split_layerwise(const CheckOptions &o)
 		const bool same = nodes.outputs_agree();
 		const double rel = relative_error(out[0].hidden_state, layer_output(ref, il));
 		int rerouted = -1;
-		if (const std::optional<std::vector<float>> probs = ref.find(std::format("ffn_moe_probs-{}", il));
-			probs && (int)probs->size() == hp.n_expert * T)
-			rerouted = count_rerouted(
-				*probs, experts_of(nodes.node(0, 0).watch, il), T, hp.n_used, hp.n_expert);
+		if (std::optional<std::vector<float>> probs = ref.find(std::format("ffn_moe_probs-{}", il));
+			probs && std::ssize(*probs) == int64_t{ hp.n_expert } * T)
+			rerouted = count_rerouted(common::Grid<float>(std::move(*probs), hp.n_expert),
+				experts_of(nodes.node(0, 0).watch, il));
 		worst = std::max(worst, rel);
 		(hp.is_recurrent(il) ? rel_dn : rel_qsa).push_back(rel);
 		std::println("  layer {:2} ({}): rel {:.2e}{}{}", il, hp.is_recurrent(il) ? "deltanet" : "qsa", rel,

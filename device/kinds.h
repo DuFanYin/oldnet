@@ -35,6 +35,6 @@ struct KindOption {
 // The kinds that these --kind options give a run of N nodes. Each has a name of its own, and no node is of two.
 // may_be_slow: the option "slow" is allowed. Throws a std::invalid_argument that says what is wrong, after the --kind
 // as it was given.
-std::vector<KindOption> parse_kinds(const std::vector<std::string> &given, int N, bool may_be_slow);
+[[nodiscard]] std::vector<KindOption> parse_kinds(const std::vector<std::string> &given, int N, bool may_be_slow);
 
 }  // namespace device

@@ -82,10 +82,10 @@ TEST(tensor_table_rows_divide_a_tensor_among_the_ranks)
 					CHECK(lo >= end && hi > lo);
 					end = hi;
 					size += hi - lo;
-					if ((int64_t)times_held.size() < hi)
-						times_held.resize((size_t)hi, 0);
-					for (int64_t i = lo; i < hi; i++)
-						times_held[(size_t)i]++;
+					if (std::ssize(times_held) < hi)
+						times_held.resize(static_cast<size_t>(hi), 0);
+					for (int64_t at = lo; at < hi; at++)
+						times_held[static_cast<size_t>(at)]++;
 				}
 				CHECK(share < 0 || size == share);
 				share = size;

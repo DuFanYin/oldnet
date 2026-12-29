@@ -22,8 +22,13 @@ TEST(shard_splits_the_tensors_by_shares_of_the_embedding)
 	const Splits all{ .mixes = true, .ple = true };
 	for (int P : { 1, 2, 4, 8 }) {
 		int64_t next = 0;
-		std::vector<int> rows((size_t)hp.hc * hp.n_embd, 0), inputs((size_t)hp.hc * hp.n_embd, 0),
-			columns(hp.n_embd, 0);
+		// how many ranks hold each: a row and an input of the streams, a column of n_embd
+		const size_t stream_count = static_cast<size_t>(hp.hc), column_count = static_cast<size_t>(hp.n_embd);
+		std::vector<int> rows(stream_count * column_count, 0), inputs(rows), columns(column_count, 0);
+		const auto count = [](std::vector<int> &held, int64_t begin, int64_t end) {
+			for (int64_t at = begin; at < end; at++)
+				held[static_cast<size_t>(at)]++;
+		};
 		for (int rank = 0; rank < P; rank++) {
 			const auto [first, end] = embd_share(hp, P, rank);
 			CHECK(first == next && end - first == hp.n_embd / P);
@@ -53,7 +58,7 @@ TEST(shard_splits_the_tensors_by_shares_of_the_embedding)
 					ple_value.dim == -1);
 				continue;
 			}
-			CHECK(ffn_up.dim == 1 && (int)ffn_up.segs.size() == hp.hc && router_input.dim == 0 &&
+			CHECK(ffn_up.dim == 1 && std::ssize(ffn_up.segs) == hp.hc && router_input.dim == 0 &&
 				router_input.segs.size() == 1);
 			CHECK(ffn_down.dim == 0 && ffn_down.segs == ffn_up.segs && attention_down.dim == 0 &&
 				attention_down.segs == ffn_up.segs);
@@ -61,24 +66,19 @@ TEST(shard_splits_the_tensors_by_shares_of_the_embedding)
 			CHECK(ple_key.dim == 1 && ple_key.segs == ffn_up.segs && ple_value.dim == 1 &&
 				ple_value.segs == router_input.segs);
 			for (const auto &[a, b] : ffn_down.segs)
-				for (int64_t i = a; i < b; i++)
-					inputs[i]++;
-			for (int64_t i = router_input.segs[0].first; i < router_input.segs[0].second; i++)
-				columns[i]++;
+				count(inputs, a, b);
 			CHECK(router_input.segs[0].first == first && router_input.segs[0].second == end);
-			for (int stream = 0; stream < hp.hc; stream++) {
-				CHECK(ffn_up.segs[stream].first == stream * hp.n_embd + first &&
-					ffn_up.segs[stream].second == stream * hp.n_embd + end);
-				for (int64_t i = ffn_up.segs[stream].first; i < ffn_up.segs[stream].second; i++)
-					rows[i]++;
+			count(columns, first, end);
+			int64_t stream_begin = 0;
+			for (const auto &[a, b] : ffn_up.segs) {
+				CHECK(a == stream_begin + first && b == stream_begin + end);
+				count(rows, a, b);
+				stream_begin += hp.n_embd;
 			}
 		}
 		CHECK(next == hp.n_embd);
-		for (int count : P > 1 ? rows : std::vector<int>{})
-			CHECK(count == 1);
-		for (int count : P > 1 ? inputs : std::vector<int>{})
-			CHECK(count == 1);
-		for (int count : P > 1 ? columns : std::vector<int>{})
-			CHECK(count == 1);
+		for (const std::vector<int> &held : { rows, inputs, columns })
+			for (const int ranks : held)
+				CHECK(ranks == (P > 1 ? 1 : 0));
 	}
 }

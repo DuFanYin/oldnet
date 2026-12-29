@@ -15,6 +15,7 @@ void ComputeDevice::compute(
 		ggml_backend_cpu_set_abort_callback(backend, [](void *callback) {
 			(*static_cast<const std::function<void()> *>(callback))();
 			return false;
+			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): ggml's callback data is a void *
 		}, const_cast<std::function<void()> *>(&between_ops));
 	const ggml_status status = ggml_backend_graph_compute(backend, graph);
 	if (between_ops)

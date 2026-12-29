@@ -9,6 +9,6 @@ namespace model {
 
 // ggml's custom ops (ggml_custom_op_t): thread ith of nth computes its part of dst from dst's sources.
 void hc_post_rows(ggml_tensor *dst, int ith, int nth, void *userdata);
-void ple_conv_rows(ggml_tensor *dst, int ith, int nth, void *userdata);  // userdata: the dilation
+void ple_conv_rows(ggml_tensor *dst, int ith, int nth, void *userdata);
 
 }  // namespace model

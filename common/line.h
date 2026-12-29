@@ -54,7 +54,8 @@ public:
 	template <std::integral T> Line &put(std::string_view name, T number)
 	{
 		begin(name);
-		text_ += std::format("{}", (std::conditional_t<std::signed_integral<T>, int64_t, uint64_t>)number);
+		text_ += std::format(
+			"{}", static_cast<std::conditional_t<std::signed_integral<T>, int64_t, uint64_t>>(number));
 		return *this;
 	}
 	Line &put(std::string_view name, double number)  // to the third decimal, a time to the ms
@@ -72,7 +73,7 @@ public:
 		text_ += '[';
 		bool is_first = true;
 		for (const auto number : list) {
-			text_ += std::format("{}{}", is_first ? "" : ",", (int64_t)number);
+			text_ += std::format("{}{}", is_first ? "" : ",", static_cast<int64_t>(number));
 			is_first = false;
 		}
 		text_ += ']';

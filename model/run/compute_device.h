@@ -51,7 +51,7 @@ public:
 		uint64_t late_ns = 0;  // how long after the work was done it returned
 	};
 	// Until the device has done the work so far. Called before anything that it produced leaves this thread.
-	virtual Wait wait_until_done() { return {}; }
+	[[nodiscard]] virtual Wait wait_until_done() { return {}; }
 };
 
 // Makes the device that a loaded model is computed on.

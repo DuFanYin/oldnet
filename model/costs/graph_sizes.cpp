@@ -8,6 +8,7 @@
 #include <string>
 #include <tuple>
 
+#include "common/indexed_vector.h"
 #include "ggml-cpu.h"
 #include "model/kv_cache.h"
 #include "model/model.h"
@@ -79,7 +80,7 @@ struct GraphSizer {
 	{
 		Sizing z;
 		z.keeps_graphs = keep;
-		const int max_experts = std::min(m.hp.n_used, (int)m.shard().n_exp);
+		const int max_experts = std::min(m.hp.n_used, m.shard().n_exp);
 		for (z.expert_count = 0; z.expert_count <= max_experts; z.expert_count++) {
 			size_step_at(r, kv, z, n_past, T, true);
 			if (heads)
@@ -142,7 +143,7 @@ GraphTable split_table(
 		for (size_t si = 0; si < shapes.size(); si++)
 			for (int n_past : shapes[si]) {
 				StepGraphs sg;
-				sg.layer.resize(L);
+				common::IndexedVector<LayerGraphs> layer(L);
 				// each graph's bytes kept and the scratch's buffer for it, by place, experts and flags:
 				// the scratch's allocator places it either way (Runner::take_graph), so the larger of
 				// the two
@@ -161,12 +162,13 @@ GraphTable split_table(
 					if (p.kind == SubgraphKind::last)
 						sg.last[flags & 1].graph(v.first, v.second);
 					else if (!p.opens)
-						sg.layer[p.il].rest.graph(v.first, v.second);
+						layer[p.il].rest.graph(v.first, v.second);
 					else if (p.il == 0)
-						sg.layer[0].open_first.graph(v.first, v.second);
+						layer[0].open_first.graph(v.first, v.second);
 					else
-						sg.layer[p.il].open_inner.graph(v.first, v.second);
+						layer[p.il].open_inner.graph(v.first, v.second);
 				}
+				sg.layer = layer.entries();
 				t.split[k][si].push_back(std::move(sg));
 			}
 		// each layer but the first as a stage's first: its opening graph, its input the stage before's
@@ -185,7 +187,8 @@ GraphTable split_table(
 									kept = x.metadata_bytes + x.buffer_bytes;
 								scratch = std::max(scratch, x.buffer_bytes);
 							}
-					t.split[k][si][vi].layer[il].open_first.graph(kept, scratch);
+					LayerGraphs &layer = t.split[k][si][vi].layer[static_cast<size_t>(il)];
+					layer.open_first.graph(kept, scratch);
 				}
 		}
 		// a recurrent layer's graphs, and the last graph, are of no cells or blocks: the same in every shape
@@ -194,8 +197,10 @@ GraphTable split_table(
 			for (const StepGraphs &sg : shape) {
 				const StepGraphs &first = t.split[k][0][0];
 				bool same = sg.last[0] == first.last[0] && sg.last[1] == first.last[1];
-				for (int il = 0; il < L; il++)
-					same = same && (!hp.is_recurrent(il) || sg.layer[il] == first.layer[il]);
+				for (int il = 0; il < L; il++) {
+					const size_t at = static_cast<size_t>(il);
+					same = same && (!hp.is_recurrent(il) || sg.layer[at] == first.layer[at]);
+				}
 				if (!same)
 					throw std::runtime_error(
 						"graph sizes: a recurrent layer's graphs, or the last, differ with the cells attention reads");

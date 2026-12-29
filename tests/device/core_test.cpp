@@ -18,7 +18,7 @@ TEST(core_timeline_charges_no_time_for_work_of_none)
 {
 	CoreTimeline core;
 	core.begin_low_work(0);
-	core.add_high_work(200, 5);
+	CHECK(core.add_high_work(200, 5) == 205);
 	CHECK(core.add_high_work(150, 0) == 205 && core.add_high_work(300, 0) == 300);
 	CHECK(core.free_at() == 205 && core.idle_ns(90, 210) == 115);
 }
@@ -28,9 +28,8 @@ TEST(core_timeline_does_low_work_where_no_high_work_runs)
 {
 	CoreTimeline core;
 	core.begin_low_work(0);
-	core.add_high_work(100, 10);
-	core.add_high_work(105, 10);
-	core.add_high_work(200, 5);
+	CHECK(core.add_high_work(100, 10) == 110 && core.add_high_work(105, 10) == 120 &&
+		core.add_high_work(200, 5) == 205);
 	CHECK(core.low_work_ends_at(90, 5) == 95 && core.low_work_ends_at(130, 10) == 140);
 	CHECK(core.low_work_ends_at(90, 50) == 160 && core.low_work_ends_at(110, 5) == 125);
 	CHECK(core.low_work_ends_at(90, 100) == 215);
@@ -43,8 +42,7 @@ TEST(core_timeline_keeps_high_work_only_from_where_low_work_runs)
 {
 	CoreTimeline core;
 	core.begin_low_work(0);
-	core.add_high_work(100, 20);
-	core.add_high_work(200, 5);
+	CHECK(core.add_high_work(100, 20) == 120 && core.add_high_work(200, 5) == 205);
 	core.begin_low_work(150);
 	CHECK(core.add_high_work(300, 1) == 301);
 	CHECK(core.idle_ns(100, 120) == 20 && core.idle_ns(200, 205) == 0);

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "common/grid.h"
 #include "ggml-backend.h"
 #include "model/kv_cache.h"
 #include "model/model.h"
@@ -104,7 +105,7 @@ size_t graph_meta_bytes();
 struct StepWatch {
 	virtual bool wants_tensors() const { return false; }
 	virtual void on_tensor(WatchedTensor && /*tensor*/) {}
-	virtual void on_routed(int /*il*/, const std::vector<int32_t> & /*experts*/) {}
+	virtual void on_routed(int /*il*/, const common::Grid<int32_t> & /*experts*/) {}  // a row a token
 	virtual void on_ended(const std::vector<float> & /*hidden_state*/) {}
 
 protected:
@@ -187,15 +188,16 @@ private:
 	struct StepTimer;
 	// A step's vectors. They go from one step to the next, so that they grow only once.
 	struct StepVectors {
-		std::vector<int32_t> positions;
+		common::Grid<int32_t> positions;
 		std::vector<float> rows[tab_n];  // of the tables that the step reads
 		std::vector<int64_t> cells;      // of the KV cache, where this step's keys and values go
-		std::vector<ggml_fp16_t> mask;   // causal: for attention without an indexer
+		common::Grid<ggml_fp16_t> mask;  // causal: for attention without an indexer
 		// partial_sum: an all-reduce's, then its value (SumFormat). added: what a partial sum has after this
-		// node's own share. shares: the value's shares while they are put in order. Then the experts that the
-		// router chose, and those of them on this node.
-		std::vector<float> partial_sum, added, shares, expert_weights, own_expert_weights;
-		std::vector<int32_t> experts, own_experts;
+		// node's own share. shares: the value's shares while they are put in order.
+		std::vector<float> partial_sum, added, shares;
+		// The experts that the router chose, and those of them on this node (local_experts): a row a token.
+		common::Grid<int32_t> experts, own_experts;
+		common::Grid<float> expert_weights, own_expert_weights;
 		void clear();
 	};
 	struct StepRun;       // a step under way
@@ -215,7 +217,7 @@ private:
 	void build_graph(BuiltGraph &graph, void *metadata, size_t metadata_bytes, size_t node_count, int token_count,
 		const ShardHparams &hparams, const std::function<void(GraphBuilder &)> &build);
 	std::unique_ptr<BuiltGraph> make_head_graph(int token_count);  // its tensors have no buffer yet
-	Scratch &own_scratch();                                        // made again if a step took it along
+	void ensure_scratch();                                         // made again if a step took it along
 	void set_inputs(const StepRun &step, BuiltGraph &graph);
 	void run_graph(StepRun &step, BuiltGraph &graph, uint64_t build_began_at);
 	bool wants_tensors() const { return watch_ && watch_->wants_tensors(); }

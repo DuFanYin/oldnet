@@ -23,6 +23,8 @@
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it; and each import along the Python's packages
 #             (tests/layers.py)
+#   macros    each macro of the C++ listed with its reason, one of three, and none besides (tests/macros.py,
+#             tests/macros.tsv); in the quick check too
 #   scale     each use of the number of nodes in the protocol, and each walk of a table with an entry a node, listed
 #             with when it runs, none in a message's, a question's or a tick's work but those listed as owed
 #             (tests/scale_bounds.py, tests/scale_bounds.tsv, tests/scale_tables.tsv)
@@ -239,6 +241,14 @@ if [ $rc -eq 0 ]; then
 	say layers PASS "$(tail -1 "$O/layers.out" | sed 's/^layers: //')"
 else
 	say layers FAIL "exit $rc ($O/layers.out)"
+fi
+
+uv run -m tests.macros > "$O/macros.out" 2>&1
+rc=$?
+if [ $rc -eq 0 ]; then
+	say macros PASS "$(tail -1 "$O/macros.out" | sed 's/^macros: //')"
+else
+	say macros FAIL "exit $rc ($O/macros.out)"
 fi
 
 uv run python tests/scale_bounds.py > "$O/scale.out" 2>&1

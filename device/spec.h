@@ -11,17 +11,21 @@
 
 namespace device {
 
-// The device's storage: a read or a write takes the latency, then its bytes at the rate.
+// The device's storage: a read or a write takes the latency, then its bytes at the rate. Neither is below 0: whoever
+// reads a spec refuses one that is.
 struct StorageSpec {
 	double rate_mbs = 0;    // MB/s (0: no limit)
 	double latency_ms = 0;  // of one read or write
 	double size_gb = 0;     // 10^9 bytes (0: not said)
 	bool has_duration() const { return rate_mbs > 0 || latency_ms > 0; }
-	uint64_t size_bytes() const { return (uint64_t)(size_gb * 1e9); }
-	// Of so many reads or writes, of so many bytes in all.
+	uint64_t size_bytes() const { return static_cast<uint64_t>(size_gb * 1e9); }
+	// Of so many reads or writes, of so many bytes in all. One expression on purpose: where the compiler joins the
+	// product and the sum into one rounding depends on how this is written, and a duration then differs by a
+	// nanosecond.
 	uint64_t duration_ns(uint64_t accesses, uint64_t bytes) const
 	{
-		return (uint64_t)(accesses * latency_ms * 1e6 + (rate_mbs > 0 ? bytes / (rate_mbs * 1e6) * 1e9 : 0));
+		return static_cast<uint64_t>(static_cast<double>(accesses) * latency_ms * 1e6 +
+			(rate_mbs > 0 ? static_cast<double>(bytes) / (rate_mbs * 1e6) * 1e9 : 0));
 	}
 };
 
@@ -66,7 +70,7 @@ struct DeviceFacts {
 	bool is_cpu_emulated() const { return ops_ghz > 0 && other_ghz > 0; }
 	constexpr std::optional<uint64_t> graph_cap_bytes() const
 	{
-		return graph_cap_mib ? std::optional((uint64_t)(*graph_cap_mib * 1048576)) : std::nullopt;
+		return graph_cap_mib ? std::optional(static_cast<uint64_t>(*graph_cap_mib * 1048576)) : std::nullopt;
 	}
 };
 
@@ -103,9 +107,9 @@ inline CoreCosts make_core_costs(const DeviceFacts &facts)
 	if (!facts.is_cpu_emulated())
 		return {};
 	const double device_ns_per_host_us = measured_core.host_ghz / facts.other_ghz * 1e3;
-	return { (uint64_t)std::llround(measured_core.kernel_in_us * device_ns_per_host_us),
-		(uint64_t)std::llround(measured_core.kernel_out_us * device_ns_per_host_us),
-		(uint64_t)std::llround(measured_core.protocol_cpi / facts.other_ghz * 1e3), 0 };
+	return { static_cast<uint64_t>(std::llround(measured_core.kernel_in_us * device_ns_per_host_us)),
+		static_cast<uint64_t>(std::llround(measured_core.kernel_out_us * device_ns_per_host_us)),
+		static_cast<uint64_t>(std::llround(measured_core.protocol_cpi / facts.other_ghz * 1e3)), 0 };
 }
 
 // The compute node as the simulation and the tests take it. Its memory, its sockets' limits and its CPU's speed against

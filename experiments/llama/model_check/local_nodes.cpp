@@ -20,7 +20,7 @@ namespace experiments {
 uint64_t hash_bytes(const void *bytes, size_t byte_count)
 {
 	uint64_t hash = 0x9E3779B97F4A7C15ull ^ byte_count;
-	const char *from = (const char *)bytes;
+	const char *from = static_cast<const char *>(bytes);
 	for (size_t at = 0; at < byte_count; at += sizeof(uint64_t)) {
 		uint64_t word = 0;
 		memcpy(&word, from + at, std::min(sizeof(word), byte_count - at));
@@ -37,15 +37,16 @@ uint64_t hash_bytes(const void *bytes, size_t byte_count)
 
 static std::vector<char> bytes_of(const std::vector<float> &values)
 {
-	const char *bytes = (const char *)values.data();
-	return { bytes, bytes + values.size() * sizeof(float) };
+	std::vector<char> bytes(values.size() * sizeof(float));
+	memcpy(bytes.data(), values.data(), bytes.size());
+	return bytes;
 }
 
-static void sum_into(
-	std::vector<float> &values, const std::vector<std::vector<char>> &partial_sums, size_t added_float_count)
+static void sum_into(std::vector<float> &values, const common::IndexedVector<std::vector<char>> &partial_sums,
+	size_t added_float_count)
 {
 	const std::expected<std::vector<char>, std::string> sum =
-		sum_partial_sums(partial_sums, added_float_count * sizeof(float));
+		sum_partial_sums(partial_sums.entries(), added_float_count * sizeof(float));
 	if (!sum || sum->empty())
 		throw std::logic_error(std::format("an all-reduce: {}", sum.error_or("no partial sums")));
 	values.resize(sum->size() / sizeof(float));
@@ -103,7 +104,7 @@ void NodeWatch::on_tensor(WatchedTensor &&tensor)
 	tensor_hashes.emplace_back(tensor.name, hash_bytes(tensor.data.data(), tensor.data.size() * sizeof(float)));
 }
 
-void NodeWatch::on_routed(int layer, const std::vector<int32_t> &experts)
+void NodeWatch::on_routed(int layer, const common::Grid<int32_t> &experts)
 {
 	this->experts.emplace_back(layer, experts);
 }
@@ -133,10 +134,12 @@ LocalNodes::LocalNodes(const std::string &model_path, const LocalLayout &layout)
 	Hparams hparams;
 	hparams.load(gguf);
 	const Stages stages = make_stages(hparams.n_layer, layout.division, layout.splits);
+	nodes_ = common::Grid<std::unique_ptr<LocalNode>>(G(), layout.P);
 	for (int stage = 0; stage < G(); stage++)
 		for (int rank = 0; rank < layout.P; rank++) {
-			LocalNode &node = *nodes_.emplace_back(std::make_unique<LocalNode>());
-			node.model.load(model_path, shard_spec(stages, layout.P, stage, rank, hparams.n_vocab));
+			LocalNode &node = *(nodes_[stage, rank] = std::make_unique<LocalNode>());
+			if (!node.model.load(model_path, shard_spec(stages, layout.P, stage, rank, hparams.n_vocab)))
+				throw std::runtime_error(std::format("node {}.{}'s shard not loaded", stage, rank));
 			node.cpu = std::make_unique<CpuBackend>(threads_per_node_);
 			if (layout.n_ctx > 0)
 				node.kv_cache.init(node.model, node.cpu->backend, layout.n_ctx);
@@ -146,13 +149,14 @@ LocalNodes::LocalNodes(const std::string &model_path, const LocalLayout &layout)
 		}
 }
 
-void LocalNodes::run_step(const StepInput &input, std::vector<StepOutput> &outputs)
+void LocalNodes::run_step(const StepInput &input, common::IndexedVector<StepOutput> &outputs)
 {
 	const int P = layout_.P;
 	StageHandoff incoming;
 	for (int stage = 0; stage < G(); stage++) {
 		const bool is_last_stage = stage == G() - 1;
-		StageHandoff outgoing{ std::vector<std::vector<float>>(P), std::vector<std::vector<char>>(P) };
+		StageHandoff outgoing{ common::IndexedVector<std::vector<float>>(P),
+			common::IndexedVector<std::vector<char>>(P) };
 		outputs.assign(P, {});
 		std::vector<std::jthread> threads;
 		for (int rank = 0; rank < P; rank++)
@@ -174,9 +178,9 @@ void LocalNodes::run_step(const StepInput &input, std::vector<StepOutput> &outpu
 	}
 }
 
-std::vector<float> LocalNodes::compute_head(const std::vector<StepOutput> &outputs)
+std::vector<float> LocalNodes::compute_head(const common::IndexedVector<StepOutput> &outputs)
 {
-	std::vector<float> logits(hparams().n_vocab);
+	std::vector<float> logits(static_cast<size_t>(hparams().n_vocab));
 	for (int stage = 0; stage < G(); stage++)
 		for (int rank = 0; rank < layout_.P; rank++)
 			compute_head_rows(stage, rank, outputs[rank], logits);
@@ -201,7 +205,7 @@ bool LocalNodes::outputs_agree()
 
 void LocalNodes::restart(bool wants_tensor_hashes)
 {
-	for (const std::unique_ptr<LocalNode> &node : nodes_) {
+	for (const std::unique_ptr<LocalNode> &node : nodes_.entries()) {
 		node->kv_cache.clear();
 		node->watch.begin_step();
 		node->watch.wants_tensor_hashes = wants_tensor_hashes;
@@ -210,7 +214,7 @@ void LocalNodes::restart(bool wants_tensor_hashes)
 
 void LocalNodes::narrow_to_layers(int first, int last)
 {
-	for (const std::unique_ptr<LocalNode> &node : nodes_) {
+	for (const std::unique_ptr<LocalNode> &node : nodes_.entries()) {
 		node->runner.reset();  // first: a KV cache keeps to one Runner at a time
 		node->runner = std::make_unique<Runner>(node->model, node->cpu->backend,
 			RunnerOptions{ .graph_cap = layout_.graph_cap,

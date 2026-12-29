@@ -10,8 +10,9 @@ namespace model {
 static ggml_backend_buffer_type_t cpu_repack_buft(ggml_backend_dev_t dev)
 {
 	ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
-	auto fn = (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(
-		reg, "ggml_backend_dev_get_extra_bufts");
+	// (a backend's function is found by its name, as a pointer to no type)
+	auto fn = reinterpret_cast<ggml_backend_dev_get_extra_bufts_t>(
+		ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts"));
 	if (!fn)
 		return nullptr;
 	for (ggml_backend_buffer_type_t *p = fn(dev); p && *p; p++)

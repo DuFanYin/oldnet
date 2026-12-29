@@ -2,6 +2,7 @@
 # Its one program in C++ is survival-odds: the odds that the requests can still be completed when nodes are killed at once.
 add_executable(survival-odds survival_odds.cpp)
 target_link_libraries(survival-odds PRIVATE protocol)
+target_compile_options(survival-odds PRIVATE ${PART_WARNINGS})
 # The exact odds are checked against every kill set of small layouts and against draws on large ones. The same check must
 # fail for odds that forget that a layout makes its blocks as even as it can.
 add_test(NAME survival-odds-check COMMAND survival-odds --check)

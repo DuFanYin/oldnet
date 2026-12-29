@@ -10,6 +10,9 @@
 
 namespace model {
 
+// How ggml's CPU backend aligns a tensor's data in a buffer (its TENSOR_ALIGNMENT), CPU_REPACK's too.
+constexpr size_t cpu_buffer_alignment = 32;
+
 // One contiguous range of the file (offset, nbytes), or segments to be gathered from the whole tensor (gather()).
 struct TensorPart {
 	int64_t ne[4];

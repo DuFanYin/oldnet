@@ -5,7 +5,9 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
+#include "common/indexed_vector.h"
 #include "ggml.h"
 #include "model/costs/graph_sizes.h"
 #include "model/costs/splits.h"
@@ -41,54 +43,56 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	// the all-reduces' values a token: of a layer's kinds (the PLE layer's own apart, with its products split), as
 	// the plan of all the layers has them, and what a chunk step of each layer waits at them
 	const StagePlan plan = stage_plan(hp, P, sp, 0, hp.n_layer - 1, true);
-	bool seen[(int)SubgraphKind::last] = {};
+	bool seen[std::to_underlying(SubgraphKind::last)] = {};
 	for (const Subgraph &p : plan.subgraphs) {
-		if (!p.allreduce || seen[(int)p.kind])
+		if (!p.allreduce || seen[std::to_underlying(p.kind)])
 			continue;
-		seen[(int)p.kind] = true;
-		const uint64_t b = (uint64_t)p.allreduce->sum(P) * sizeof(float);
+		seen[std::to_underlying(p.kind)] = true;
+		const uint64_t b = float_bytes(p.allreduce->sum(P));
 		c.max_sum_bytes_per_token = std::max(c.max_sum_bytes_per_token, b);
 		(p.kind == SubgraphKind::ple ? c.ple_sum_bytes_per_token : c.sums_bytes_per_token) += b;
 		c.allreduces_layer += p.kind != SubgraphKind::ple;
-		c.max_partial_sum_bytes_per_token = std::max(
-			c.max_partial_sum_bytes_per_token, (uint64_t)p.allreduce->partial_sum() * sizeof(float));
+		c.max_partial_sum_bytes_per_token =
+			std::max(c.max_partial_sum_bytes_per_token, float_bytes(p.allreduce->partial_sum()));
 		if (p.kind == SubgraphKind::mixer)
 			c.partial_sum_bytes_per_token = b;
 	}
-	c.stage_output_bytes_per_token = (uint64_t)stage_output_floats(hp, P) * sizeof(float);
-	c.handoff_bytes_per_token = P > 1 ? (uint64_t)hp.n_embd * sizeof(float) : 0;
-	c.embd_bytes_per_token = (uint64_t)hp.n_embd * sizeof(float);
+	c.stage_output_bytes_per_token = float_bytes(stage_output_floats(hp, P));
+	c.handoff_bytes_per_token = P > 1 ? float_bytes(hp.n_embd) : 0;
+	c.embd_bytes_per_token = float_bytes(hp.n_embd);
 	c.graph_meta = graph_meta_bytes();
-	c.layer.assign(hp.n_layer, {});
+	common::IndexedVector<ModelData::Item> layers(hp.n_layer);
 	c.ple_layers = hp.ple_layers;
 	if (S < P || S % P)
 		throw std::runtime_error(std::format("{} shards of {} a stage", S, P));
 	{
 		const TableInfo e = table_info(g.index, tab_embd, true), p = table_info(g.index, tab_ple, true);
-		c.rows_embd = (uint64_t)e.row_len * sizeof(float);
+		const uint64_t ple_heads = static_cast<uint64_t>(hp.ple_heads);
+		c.rows_embd = e.row_len * sizeof(float);
 		c.rows_raw_embd = e.row_bytes;
-		c.rows_ple = (uint64_t)hp.ple_heads * p.row_len * sizeof(float);
-		c.rows_raw_ple = (uint64_t)hp.ple_heads * p.row_bytes;
+		c.rows_ple = ple_heads * p.row_len * sizeof(float);
+		c.rows_raw_ple = ple_heads * p.row_bytes;
 		c.rows_ids_embd = sizeof(int32_t);
-		c.rows_ids_ple = (uint64_t)hp.ple_heads * sizeof(int32_t);
+		c.rows_ids_ple = ple_heads * sizeof(int32_t);
 	}
+	const uint64_t n_used = static_cast<uint64_t>(hp.n_used), n_expert = static_cast<uint64_t>(hp.n_expert);
 	for (int k = 0; k < P; k++) {
-		std::vector<ModelData::Item> on(hp.n_layer);
+		common::IndexedVector<ModelData::Item> on(hp.n_layer);
 		ModelData::Item mix;
 		for (const auto &[name, ti] : g.index.tensors) {
 			const std::optional<TensorRow> row = find_tensor(name);
-			ModelData::Item *p = !row                     ? nullptr
-				: row->scope == TensorScope::layer    ? &on.at(row->layer)
-				: row->scope == TensorScope::head_mix ? &mix
-								      : nullptr;
-			if (!p)
+			const bool is_of_layer = row && row->scope == TensorScope::layer;
+			if (!is_of_layer && !(row && row->scope == TensorScope::head_mix))
 				continue;
+			if (is_of_layer && !on.has(row->layer))
+				throw std::out_of_range(std::format("{}: a model of {} layers", name, hp.n_layer));
+			ModelData::Item *p = is_of_layer ? &on[row->layer] : &mix;
 			const TensorRanges ranges = node_ranges(hp, name, P, sp, k, 0, 0);
 			const uint64_t b = tensor_buffer_bytes(name, ti, ranges);
 			const bool routed = row->is_routed();
 			p->weights += b;
 			p->experts += routed ? b : 0;
-			p->read += routed ? b * hp.n_used / hp.n_expert : b;
+			p->read += routed ? b * n_used / n_expert : b;
 			update_max_load_buffers(*p,
 				load_buffers(name, ti, ranges, row->is_repackable() && may_repack(name, ti, ranges)));
 		}
@@ -100,7 +104,7 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 			to.load_gather = std::max(to.load_gather, x.load_gather);
 		};
 		for (int il = 0; il < hp.n_layer; il++)
-			update_max(c.layer[il], on[il]);
+			update_max(layers[il], on[il]);
 		update_max(c.head_mix, mix);
 	}
 	int64_t max_rows = 0;                                      // of the S shards' rows of the head
@@ -121,16 +125,17 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 		ggml_context *ctx = ggml_init(ip);
 		const LayerCache s = layer_cache(ctx, hl, il, kv_cache_cells(n_ctx));
 		for (const ggml_tensor *t : { s.conv, s.ssm, s.k, s.v, s.idx_raw, s.idx_pool, s.ple_hist })
-			c.layer[il].kv_cache += t ? GGML_PAD(ggml_nbytes(t), 32) : 0;
-		c.layer[il].attention = !hp.is_recurrent(il);
+			layers[il].kv_cache += t ? GGML_PAD(ggml_nbytes(t), cpu_buffer_alignment) : 0;
+		layers[il].attention = !hp.is_recurrent(il);
 		ggml_free(ctx);
 	}
 	for (const Subgraph &p : plan.subgraphs)  // a step waits at none with one node a layer
 		if (P > 1 && p.allreduce)
-			c.layer[p.il].allreduces.push_back(bytes_per_token(*p.allreduce));
+			layers[p.il].allreduces.push_back(bytes_per_token(*p.allreduce));
+	c.layer = layers.entries();
 	auto table = [&](TableId t) {
 		const TensorInfo *info = g.index.find(table_names[t]);
-		return info ? (uint64_t)info->nbytes : 0;
+		return info ? info->nbytes : 0;
 	};
 	c.embd_table = table(tab_embd);
 	c.ple_table = table(tab_ple);

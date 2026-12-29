@@ -16,7 +16,7 @@ namespace {
 std::string refusal(const std::vector<std::string> &given, bool may_be_slow = false)
 {
 	try {
-		parse_kinds(given, 8, may_be_slow);
+		(void)parse_kinds(given, 8, may_be_slow);
 	} catch (const std::invalid_argument &error) {
 		return error.what();
 	}

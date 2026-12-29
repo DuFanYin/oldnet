@@ -34,7 +34,7 @@ struct Event {
 TEST(line_writes_a_value_by_its_type)
 {
 	CHECK(Line("ready").put("shard", 5).str() == "ready shard=5");
-	CHECK(Line("assigned").put("shard", (int32_t)3).put("was", -1).str() == "assigned shard=3 was=-1");
+	CHECK(Line("assigned").put("shard", int32_t{ 3 }).put("was", -1).str() == "assigned shard=3 was=-1");
 	CHECK(Line("on").put("node", 3u).put("wiped", true).str() == "on node=3 wiped=1");
 	CHECK(Line("loaded").put("shard", 5).put("s", 2.1254).str() == "loaded shard=5 s=2.125");
 	CHECK(Line("n").put("most", UINT64_MAX).put("least", INT64_MIN).str() ==
@@ -51,7 +51,7 @@ TEST(line_writes_a_value_by_its_type)
 
 TEST(line_of_counts_has_each_count_of_a_struct)
 {
-	CHECK(Line("counts net").add(Counts{}, "x_").put("y", (uint64_t)3).str() == "counts net x_in=1 x_lost=9 y=3");
+	CHECK(Line("counts net").add(Counts{}, "x_").put("y", uint64_t{ 3 }).str() == "counts net x_in=1 x_lost=9 y=3");
 	CHECK(Line("counts net").add(Counts{}).str() == "counts net in=1 lost=9");
 }
 

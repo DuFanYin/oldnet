@@ -5,9 +5,11 @@
 #include <cstdint>
 #include <cstring>
 
+#include "common/numbers.h"
 #include "ggml-cpu.h"
 #include "ggml.h"
 #include "model/hparams.h"
+#include "model/tensor_data.h"
 #include "tests/check.h"
 
 using namespace model;
@@ -24,12 +26,13 @@ TEST(model_ops_ple_conv_gives_the_bits_of_llama_cpps)
 	uint64_t seed = 12345;
 	auto random = [&] {  // in [0, 1)
 		seed = seed * 6364136223846793005ull + 1442695040888963407ull;
-		return (double)(seed >> 11) / (double)(1ull << 53);
+		return common::ratio(seed >> 11, 1ull << 53);
 	};
 	for (const int token_count : { 1, 8, 16, 300, 4200 })
 		for (const int channels : { 1, 7, 1003 })
 			for (const int threads : { 1, 4 }) {
-				if ((int64_t)token_count * channels > 400000)
+				const int64_t output_count = int64_t{ channels } * token_count;
+				if (output_count > 400000)
 					continue;
 				const int padded_count = token_count + dilation * (kernel_size - 1);
 				ggml_init_params params = { 64 << 20, nullptr, false };
@@ -38,12 +41,12 @@ TEST(model_ops_ple_conv_gives_the_bits_of_llama_cpps)
 					ggml_new_tensor_3d(context, GGML_TYPE_F32, padded_count, channels, 1);
 				ggml_tensor *weights =
 					ggml_new_tensor_2d(context, GGML_TYPE_BF16, kernel_size, channels);
-				float *padded_values = (float *)padded->data;
+				float *padded_values = data_at<float>(padded);
 				for (int i = 0; i < padded_count * channels; i++) {
 					const double size = random();
-					float value = (float)((random() - 0.5) * pow(10.0, 8 * size - 4));
+					float value = static_cast<float>((random() - 0.5) * pow(10.0, 8 * size - 4));
 					if (i % 97 == 5)
-						value = 1e-40f * (float)(random() - 0.5);  // subnormal
+						value = 1e-40f * static_cast<float>(random() - 0.5);  // subnormal
 					else if (i % 89 == 7) {
 						// Halfway between two BF16 values near it, so that no product
 						// overflows.
@@ -54,9 +57,9 @@ TEST(model_ops_ple_conv_gives_the_bits_of_llama_cpps)
 					}
 					padded_values[i] = value;
 				}
-				ggml_bf16_t *weight_values = (ggml_bf16_t *)weights->data;
+				ggml_bf16_t *weight_values = data_at<ggml_bf16_t>(weights);
 				for (int i = 0; i < kernel_size * channels; i++)
-					weight_values[i] = ggml_fp32_to_bf16((float)((random() - 0.5) * 4));
+					weight_values[i] = ggml_fp32_to_bf16(static_cast<float>((random() - 0.5) * 4));
 				// As llama.cpp makes it.
 				ggml_tensor *input = ggml_reshape_3d(context, padded, padded_count, 1, channels);
 				ggml_tensor *kernel_shape = ggml_new_tensor_2d(context, GGML_TYPE_F32, kernel_size, 1);
@@ -73,23 +76,26 @@ TEST(model_ops_ple_conv_gives_the_bits_of_llama_cpps)
 				ggml_build_forward_expand(graph, expected);
 				ggml_build_forward_expand(graph, convolved);
 				CHECK(ggml_graph_compute_with_ctx(context, graph, threads) == GGML_STATUS_SUCCESS);
-				CHECK(ggml_nelements(expected) == (int64_t)channels * token_count &&
-					ggml_nelements(convolved) == (int64_t)channels * token_count);
+				CHECK(ggml_nelements(expected) == output_count &&
+					ggml_nelements(convolved) == output_count);
 				CHECK(memcmp(expected->data, convolved->data, ggml_nbytes(convolved)) == 0);
 				// And it is the convolution, near enough.
+				const float *convolved_values = data_at<const float>(convolved);
 				for (int c = 0; c < channels; c += 101)
 					for (int t = 0; t < token_count; t++) {
 						double sum = 0, magnitude = 0;
 						for (int k = 0; k < kernel_size; k++) {
 							const double term =
-								(double)ggml_bf16_to_fp32(
-									weight_values[c * kernel_size + k]) *
-								padded_values[c * padded_count + t + k * dilation];
+								static_cast<double>(ggml_bf16_to_fp32(
+									weight_values[c * kernel_size + k])) *
+								static_cast<double>(padded_values[c * padded_count + t +
+									k * dilation]);
 							sum += term;
 							magnitude += fabs(term);
 						}
-						CHECK(fabs(((float *)convolved->data)[t * channels + c] - sum) <=
-							0.01 * magnitude + 1e-30);
+						const double convolved_value =
+							static_cast<double>(convolved_values[t * channels + c]);
+						CHECK(fabs(convolved_value - sum) <= 0.01 * magnitude + 1e-30);
 					}
 				ggml_free(context);
 			}

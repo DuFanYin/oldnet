@@ -3,9 +3,11 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <span>
 #include <utility>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "model/run/runner.h"
 
@@ -32,11 +34,13 @@ public:
 			return true;
 		// The copy is kept for the next, so that it takes no more of the heap than the largest.
 		partial_sum_.assign(values.begin(), values.end());
-		values.resize((size_t)P_ * own_floats + (partial_sum_.size() - own_floats));
+		const std::span<const float> own = std::span(partial_sum_).first(own_floats),
+					     added = std::span(partial_sum_).subspan(own_floats);
+		values.resize(static_cast<size_t>(P_) * own.size() + added.size());
 		auto to = values.begin();
 		for (int rank = 0; rank < P_; rank++)
-			to = std::copy_n(partial_sum_.begin(), own_floats, to);
-		std::copy(partial_sum_.begin() + (long)own_floats, partial_sum_.end(), to);
+			to = std::ranges::copy(own, to).out;
+		std::ranges::copy(added, to);
 		return true;
 	}
 	void give_stage_output(const std::vector<float> &) override { stage_output_at = device::device_ns(); }
@@ -59,21 +63,24 @@ private:
 	std::vector<float> partial_sum_;
 };
 
-inline std::vector<int32_t> stand_in_tokens(size_t count, int64_t vocab)
+inline std::vector<int32_t> stand_in_tokens(int count, int vocab)
 {
-	std::vector<int32_t> tokens(count);
-	for (size_t i = 0; i < count; i++)
-		tokens[i] = (int32_t)((i * 7919 + 13) % (uint64_t)vocab);
+	std::vector<int32_t> tokens(static_cast<size_t>(count));
+	int64_t number = 13;
+	for (int32_t &token : tokens) {
+		token = common::narrow<int32_t>(number % vocab);
+		number += 7919;
+	}
 	return tokens;
 }
 
-inline std::vector<float> stand_in_hidden_state(size_t floats)
+inline std::vector<float> stand_in_hidden_state(int64_t floats)
 {
-	std::vector<float> values(floats);
+	std::vector<float> values(static_cast<size_t>(floats));
 	uint32_t x = 12345;
 	for (float &value : values) {
 		x = x * 1664525u + 1013904223u;
-		value = ((x >> 8) / 16777216.0f - 0.5f) * 0.2f;
+		value = (static_cast<float>(x >> 8) / 16777216.0f - 0.5f) * 0.2f;
 	}
 	return values;
 }

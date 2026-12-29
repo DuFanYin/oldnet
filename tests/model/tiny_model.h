@@ -2,23 +2,28 @@
 #pragma once
 #include <unistd.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
 
+#include "common/numbers.h"
 #include "ggml.h"
 #include "gguf.h"
+#include "model/tensor_data.h"
 #include "tests/check.h"
 
 // a model file of three layers, all Gated DeltaNets, its weights small and pseudo-random: gone with this
 struct TinyModel {
 	std::string path;
-	static constexpr int E = 64, hc = 2, lr = 16, S = 32, Hk = 2, Hv = 4, experts = 4, vocab = 64;
+	static constexpr int64_t E = 64, hc = 2, lr = 16, S = 32, Hk = 2, Hv = 4, experts = 4, vocab = 64;
 
-	// one_more: a tensor besides the model's, if a name is given
-	explicit TinyModel(const std::string &one_more = "")
+	// one_more: a tensor besides the model's, if a name is given. more_keys: puts keys of its own in the file, or
+	// other values under the model's.
+	explicit TinyModel(const std::string &one_more = "", const std::function<void(gguf_context *)> &more_keys = {})
 	{
 		char name[] = "/tmp/tiny-model-XXXXXX";
 		const int fd = mkstemp(name);
@@ -27,7 +32,7 @@ struct TinyModel {
 		path = name;
 		gguf_context *g = gguf_init_empty();
 		gguf_set_val_str(g, "general.architecture", "qwen4exp");
-		const std::map<std::string, int> ints = { { "block_count", 3 }, { "embedding_length", E },
+		const std::map<std::string, uint32_t> ints = { { "block_count", 3 }, { "embedding_length", E },
 			{ "hyper_connection.count", hc }, { "hyper_connection.low_rank", lr },
 			{ "attention.head_count", 2 }, { "attention.head_count_kv", 1 }, { "attention.key_length", 32 },
 			{ "rope.dimension_count", 16 }, { "expert_count", experts }, { "expert_used_count", 2 },
@@ -38,7 +43,7 @@ struct TinyModel {
 			{ "attention.indexer.top_k", 4 }, { "attention.indexer.head_count", 1 },
 			{ "attention.indexer.key_length", 32 } };
 		for (const auto &[k, v] : ints)
-			gguf_set_val_u32(g, ("qwen4exp." + k).c_str(), (uint32_t)v);
+			gguf_set_val_u32(g, ("qwen4exp." + k).c_str(), v);
 		gguf_set_val_f32(g, "qwen4exp.rope.freq_base", 10000);
 		gguf_set_val_f32(g, "qwen4exp.attention.layer_norm_rms_epsilon", 1e-6f);
 		const std::map<std::string, std::vector<int32_t>> arrays = {
@@ -48,13 +53,15 @@ struct TinyModel {
 		};
 		for (const auto &[k, v] : arrays)
 			gguf_set_arr_data(g, ("qwen4exp." + k).c_str(), GGUF_TYPE_INT32, v.data(), v.size());
+		if (more_keys)
+			more_keys(g);
 		ggml_context *ctx = ggml_init({ 16 << 20, nullptr, false });
 		uint32_t x = 12345;
 		auto add = [&](const std::string &n, std::vector<int64_t> ne) {
-			ggml_tensor *t = ggml_new_tensor(ctx, GGML_TYPE_F32, (int)ne.size(), ne.data());
+			ggml_tensor *t = ggml_new_tensor(ctx, GGML_TYPE_F32, common::narrow<int>(ne.size()), ne.data());
 			for (int64_t i = 0; i < ggml_nelements(t); i++) {
 				x = x * 1664525u + 1013904223u;
-				((float *)t->data)[i] = ((float)(x >> 8) / 16777216.0f - 0.4f) * 0.2f;
+				model::data_at<float>(t)[i] = (static_cast<float>(x >> 8) / 16777216.0f - 0.4f) * 0.2f;
 			}
 			ggml_set_name(t, n.c_str());
 			gguf_add_tensor(g, t);

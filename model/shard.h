@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/numbers.h"
 #include "model/gguf_model.h"
 #include "model/hparams.h"
 #include "model/tensor_table.h"
@@ -90,9 +91,9 @@ struct ShardSpec {
 struct Stages {
 	std::vector<int> first;  // G + 1: each stage's first layer, then the number of layers
 	Splits splits;
-	int G() const { return (int)first.size() - 1; }
-	int begin(int g) const { return first[g]; }
-	int end(int g) const { return first[g + 1]; }
+	int G() const { return common::narrow<int>(first.size()) - 1; }
+	int begin(int g) const { return first[static_cast<size_t>(g)]; }
+	int end(int g) const { return first[static_cast<size_t>(g) + 1]; }
 	static Stages whole(int n_layer) { return Stages{ { 0, n_layer }, {} }; }
 };
 
@@ -116,7 +117,7 @@ struct ModelShard {
 	bool has_head_mix = false;         // the head's mix (with the last layer): it makes the head's input
 	int P = 1, rank = 0;               // split layers: nodes a layer, its place among them
 	Splits splits;                     // ... what of them is split (none with P = 1)
-	int64_t e_lo = 0, n_exp = 0;       // its routed experts: [e_lo, e_lo + n_exp)
+	int e_lo = 0, n_exp = 0;           // its routed experts: [e_lo, e_lo + n_exp)
 	int64_t embd_lo = 0;               // its share of n_embd: [embd_lo, embd_lo + n_embd / P) (embd_share)
 	ShardHparams shard_hparams;        // the hyper-parameters with its share of the heads (Hparams::share): the
 					   // layers' graphs and the KV cache are made by them

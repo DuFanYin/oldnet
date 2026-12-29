@@ -1,0 +1,21 @@
+# The macros of the C++: file that defines it, name, its reason (text, conditional or system: tests/macros.py says
+# what each is), what it is, tab-separated. A macro is written only where nothing else of the language does it.
+model/run/graph_cache.h	GRAPH_STATS	text	the graph cache's counts: fields, and the names they are written under
+model/run/graph_cache.h	X	text	what GRAPH_STATS is expanded with
+model/run/runner.h	STEP_TIMES	text	a step's times and counts: fields, and the names they are written under
+model/run/runner.h	STEP_TIMES_COUNTED	text	those of them that a node sums over its steps
+model/run/runner.h	X	text	what STEP_TIMES is expanded with
+protocol/base/expect.h	PROTOCOL_EXPECT	text	a precondition: it prints the condition
+protocol/node/node.h	NODE_COUNTS	text	a node's counts: fields, their sum, and the names they are written under
+protocol/node/node.h	X	text	what NODE_COUNTS is expanded with
+runtime/emulated/core.h	NODE_CORE_COUNTS	text	an emulated core's counts: fields, and the names they are written under
+runtime/emulated/core.h	X	text	what NODE_CORE_COUNTS is expanded with
+runtime/node/compute.cpp	X	text	what STEP_TIMES_COUNTED is expanded with, to sum a step's times
+runtime/node/compute.h	STEP_COUNTS	text	the compute thread's counts: fields, and the names they are written under
+runtime/node/compute.h	X	text	what STEP_COUNTS is expanded with
+runtime/udp_network.h	UDP_NETWORK_COUNTS	text	the UDP network's counts: fields, and the names they are written under
+runtime/udp_network.h	X	text	what UDP_NETWORK_COUNTS is expanded with
+tests/check.h	CHECK	text	a check: it prints the condition and where it stands
+tests/check.h	CHECK_EQ	text	a check that two values are equal: it prints both expressions
+tests/check.h	CHECK_THROWS	text	a check that an expression throws a type: it prints both
+tests/check.h	TEST	text	a test: its name is the function's and the word it is listed under

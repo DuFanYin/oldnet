@@ -51,3 +51,21 @@ add_executable(simulator-tests main.cpp simulator/model/fake_values_test.cpp sim
                simulator/oracle/recovery_pace_test.cpp simulator/oracle/oracle_test.cpp simulator/run/options_test.cpp simulator/run/build_test.cpp simulator/run/events_test.cpp simulator/scenarios/random_test.cpp simulator/scenarios/batch_settings_test.cpp)
 target_link_libraries(simulator-tests PRIVATE simulator)
 add_test(NAME simulator-tests COMMAND simulator-tests)
+
+# common-tests: what every part shares that is no line of a process's output: the vector and the grid found by ints, a
+# number as another type of number, the preconditions
+add_executable(common-tests main.cpp common/indexed_vector_test.cpp common/grid_test.cpp common/numbers_test.cpp common/expect_test.cpp)
+add_test(NAME common-tests COMMAND common-tests)
+
+# What a part holds to besides (PART_WARNINGS, the top CMakeLists.txt) holds for its tests too. Not yet for the tests
+# that include a header of a part which does not hold to it: device/clock_test.cpp, device/storage_test.cpp,
+# model/costs/costs_test.cpp.
+set_source_files_properties(common/indexed_vector_test.cpp common/grid_test.cpp common/numbers_test.cpp
+                            common/expect_test.cpp common/line_test.cpp
+                            device/core_test.cpp device/kinds_test.cpp device/device_lines_test.cpp
+                            model/run/graph_cache_test.cpp model/step/inputs_test.cpp model/step/stage_plan_test.cpp
+                            model/shard_test.cpp model/tensor_table_test.cpp model/weights_test.cpp
+                            model/run/runner_test.cpp model/step/graph_test.cpp
+                            PROPERTIES COMPILE_OPTIONS "${PART_WARNINGS}")
+target_sources(model-tests PRIVATE model/gguf_model_test.cpp)
+set_source_files_properties(model/gguf_model_test.cpp PROPERTIES COMPILE_OPTIONS "${PART_WARNINGS}")

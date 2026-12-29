@@ -63,7 +63,7 @@ struct GraphStats {
 };
 
 // The compute node's (device/spec.h): a prompt's chunk graphs, and a few requests' decode graphs beside them.
-constexpr size_t default_graph_cap = (size_t)*device::compute_node.graph_cap_bytes();
+constexpr size_t default_graph_cap = *device::compute_node.graph_cap_bytes();
 
 // Which graphs are kept, within the cap:
 // - A step keeps its graphs if the request's next step is of as many tokens, and if they fit beside the others'. Room

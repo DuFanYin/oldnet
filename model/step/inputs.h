@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "common/grid.h"
 #include "ggml.h"
 #include "model/kv_cache.h"
 #include "model/tables.h"
@@ -25,7 +26,8 @@ struct QsaInputs {
 		nullptr;  // I32 [kpool - 1, T]: the token's incomplete block back from it, n_kv for none
 	int n_pool = 0, n_new = 0, n_top = 0;
 	std::vector<int64_t> k_idxs_v, new_rows_v;
-	std::vector<int32_t> new_cells_v, new_pos_v, pool_ids_v, pool_idxs_v, tail_idxs_v;
+	std::vector<int32_t> new_cells_v, pool_ids_v, pool_idxs_v, tail_idxs_v;
+	common::Grid<int32_t> new_pos_v;  // a row a section
 	std::vector<ggml_fp16_t> pool_mask_v;
 
 	struct InputShape {
@@ -51,11 +53,12 @@ void ple_rows(const UnsplitHparams &hp, const std::vector<int32_t> &toks, int T,
 // (kv_cache_cell_multiple)
 int kv_cells(const KvCache &kv, int n_end);
 
-// RoPE positions of T tokens from n_past, in the 4 sections (the last one 0, as llama.cpp's text)
-std::vector<int32_t> rope_positions(int n_past, int T);
+// RoPE positions of T tokens from n_past, a row each of the 4 sections (the last one 0, as llama.cpp's text). Into a
+// grid that is there, as the mask below: a step fills the ones of the step before.
+void rope_positions(int n_past, int T, common::Grid<int32_t> &positions);
 
-// the causal mask [n_kv, T]: an attention layer without an indexer reads it
-std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv);
+// the causal mask [n_kv, T], a row a token: an attention layer without an indexer reads it
+void causal_mask(int n_past, int T, int n_kv, common::Grid<ggml_fp16_t> &mask);
 
 // The rows each table is read at in a step of T tokens (StepRows, model/tables.h), the tokens just appended to toks:
 // the tokens for the embeddings, their n-grams for the PLE table (ple_rows)
@@ -65,12 +68,12 @@ void step_rows(const UnsplitHparams &hp, const TableInfo tables[tab_n], const st
 // embeddings, ple_heads of the PLE table
 size_t step_rows_bytes(const UnsplitHparams &hp, const TableInfo tables[tab_n], int T);
 
-// This node's experts (h's) of every token, of the router's choice (sel, wts: U a token), in the token's order: ids
+// This node's experts (h's) of every token, of the router's choice (sel, wts: a row a token), in the token's order: ids
 // among the node's [mx, T] and weights [1, mx, T], the experts' graph's inputs (in_lid, in_lw), mx the most any token
 // has. The rest are padding, with weight 0, which adds nothing: experts the token does not use (a token's ids must
 // differ) that other tokens of the step do, so that the products read no expert for the padding alone. There are
 // enough: the token with mx uses mx of them. Returns mx.
-int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> &sel, const std::vector<float> &wts,
-	std::vector<int32_t> &lid, std::vector<float> &lw);
+[[nodiscard]] int local_experts(const ModelShard &h, const common::Grid<int32_t> &sel, const common::Grid<float> &wts,
+	common::Grid<int32_t> &lid, common::Grid<float> &lw);
 
 }  // namespace model

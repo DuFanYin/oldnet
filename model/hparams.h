@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "model/gguf_model.h"
 #include "model/tensor_table.h"
 
@@ -17,12 +18,13 @@ struct UnsplitHparams {
 	float rope_base, eps, w_scale;
 	int n_expert, n_used, shexp_ff;  // all the experts: the router sees them all (a node's: ModelShard::n_exp)
 	int ssm_state, ssm_inner, conv_k;
-	std::vector<int64_t> recurrent, ple_layers;
+	common::IndexedVector<int64_t> recurrent;  // per layer: whether it is a Gated DeltaNet
+	std::vector<int64_t> ple_layers;           // which layers have the PLE
 	int ple_ngram, ple_per_gram, ple_heads, ple_dim, ple_conv_k, ple_eos;
-	std::vector<int64_t> ple_mult, ple_off, ple_vocab;
+	common::IndexedVector<uint64_t> ple_mult, ple_off, ple_vocab;  // a multiplier a token of an n-gram; a head each
 	int qsa_budget;  // tokens a QSA layer attends to beyond its last incomplete block (indexer top_k)
-	int idx_heads, idx_dim, kpool;  // QSA indexer: query heads, head size, cells per pooled block
-	std::vector<int64_t> compress;  // per layer: QSA block size, 0 for no indexer
+	int idx_heads, idx_dim, kpool;            // QSA indexer: query heads, head size, cells per pooled block
+	common::IndexedVector<int64_t> compress;  // per layer: QSA block size, 0 for no indexer
 
 	static constexpr int max_ngram = 8;
 

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "ggml.h"
 
 namespace model {
@@ -20,11 +21,11 @@ extern const char *const table_names[tab_n];  // their tensors in the model's fi
 struct TableInfo {
 	bool there = false;  // this node reads it
 	ggml_type type = GGML_TYPE_F32;
-	int64_t row_len = 0, n_rows = 0;  // floats a row, rows
-	size_t row_bytes = 0;
-	int file = 0;         // of the model's files
-	uint64_t offset = 0;  // the first row's
-	uint64_t bytes() const { return (uint64_t)row_bytes * n_rows; }
+	int64_t n_rows = 0;
+	size_t row_len = 0, row_bytes = 0;  // a row's floats, and its bytes as it is stored
+	int file = 0;                       // of the model's files
+	uint64_t offset = 0;                // the first row's
+	uint64_t bytes() const { return row_bytes * static_cast<uint64_t>(n_rows); }
 };
 
 // table t of the model, if this node reads it (there false otherwise)
@@ -44,8 +45,8 @@ struct FileRows {
 	void read(TableId t, const int32_t *ids, size_t n, char *dst);
 
 private:
-	std::vector<std::string> paths;
-	std::vector<int> fds;
+	common::IndexedVector<std::string> paths;
+	common::IndexedVector<int> fds;
 	TableInfo tab[tab_n];
 };
 

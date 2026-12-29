@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
 #include "model/shard.h"
 #include "protocol/base/settings.h"
 
@@ -17,7 +18,7 @@ struct CheckOptions {
 	// gen_split: where the tokens go, the requests' prompts, their chunks' length (the
 	// protocol's default), the tokens to generate
 	std::string gen;
-	std::vector<std::vector<int32_t>> prompts;
+	common::IndexedVector<std::vector<int32_t>> prompts;
 	int chunk_len = protocol::Settings().chunk_len, n_gen = 32;
 	double graph_cap_mib = -1;  // gen_split: the nodes' Runners' cap on the graphs they keep (runner.h);
 				    // below 0 its default

@@ -58,7 +58,8 @@ struct Weights {
 	Weights &operator=(const Weights &) = delete;
 	// The held tensors, from the model's files. n_used: the experts a token (placing.h). stop, if set, is asked
 	// before each read. False: it said to stop, and what was read is of no use.
-	bool load(const TensorIndex &file, const HeldTensors &held, int n_used, const std::function<bool()> &stop = {});
+	[[nodiscard]] bool load(
+		const TensorIndex &file, const HeldTensors &held, int n_used, const std::function<bool()> &stop = {});
 	// load()'s tensors as it places them (their types and shapes there), with no data: in no_data_buffer(), none of
 	// them read (graphs built on them are sized, not computed: model/costs/graph_sizes.h)
 	void describe(const TensorIndex &file, const HeldTensors &held, int n_used);

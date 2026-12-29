@@ -26,6 +26,8 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
+#include "common/numbers.h"
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "llama.h"
@@ -83,7 +85,7 @@ static bool wanted(const Dump &d, const char *name)
 
 static bool on_tensor(ggml_tensor *t, bool ask, void *ud)
 {
-	Dump &d = *(Dump *)ud;
+	Dump &d = *static_cast<Dump *>(ud);
 	if (d.dir.empty() || !wanted(d, t->name))
 		return false;
 	if (ask)
@@ -92,23 +94,25 @@ static bool on_tensor(ggml_tensor *t, bool ask, void *ud)
 		std::println(stderr, "dump-ref: {} is not contiguous, skipped", t->name);
 		return true;
 	}
-	int64_t n = ggml_nelements(t);
-	std::vector<uint8_t> raw(ggml_nbytes(t));
-	ggml_backend_tensor_get(t, raw.data(), 0, raw.size());
-	std::vector<float> f(n);
+	const int64_t n = ggml_nelements(t);
+	std::vector<float> f(static_cast<size_t>(n));
 	if (t->type == GGML_TYPE_F32)
-		memcpy(f.data(), raw.data(), n * sizeof(float));
-	else if (t->type == GGML_TYPE_F16)
-		ggml_fp16_to_fp32_row((const ggml_fp16_t *)raw.data(), f.data(), n);
-	else if (t->type == GGML_TYPE_BF16)
-		ggml_bf16_to_fp32_row((const ggml_bf16_t *)raw.data(), f.data(), n);
-	else {
+		ggml_backend_tensor_get(t, f.data(), 0, ggml_nbytes(t));
+	else if (t->type == GGML_TYPE_F16) {
+		std::vector<ggml_fp16_t> stored(f.size());
+		ggml_backend_tensor_get(t, stored.data(), 0, ggml_nbytes(t));
+		ggml_fp16_to_fp32_row(stored.data(), f.data(), n);
+	} else if (t->type == GGML_TYPE_BF16) {
+		std::vector<ggml_bf16_t> stored(f.size());
+		ggml_backend_tensor_get(t, stored.data(), 0, ggml_nbytes(t));
+		ggml_bf16_to_fp32_row(stored.data(), f.data(), n);
+	} else {
 		std::println(stderr, "dump-ref: {} has type {}, skipped", t->name, ggml_type_name(t->type));
 		return true;
 	}
 	std::string path = d.dir + "/" + t->name + ".f32";
 	FILE *fp = open_or_die(path, "wb");
-	if (fwrite(f.data(), sizeof(float), n, fp) != (size_t)n) {
+	if (fwrite(f.data(), sizeof(float), f.size(), fp) != f.size()) {
 		std::println(stderr, "dump-ref: cannot write {}", path);
 		exit(1);
 	}
@@ -132,7 +136,7 @@ static void start_step(Dump &d, const std::string &root, int k, int steps, int f
 
 static void top5(FILE *f, const float *logits, int n_vocab, llama_token *best)
 {
-	std::vector<int> idx(n_vocab);
+	common::IndexedVector<int> idx(n_vocab);
 	for (int i = 0; i < n_vocab; i++)
 		idx[i] = i;
 	std::partial_sort(idx.begin(), idx.begin() + 5, idx.end(), [&](int a, int b) { return logits[a] > logits[b]; });
@@ -218,18 +222,20 @@ int main(int argc, char **argv)
 	}
 	const llama_vocab *vocab = llama_model_get_vocab(model);
 	int n_vocab = llama_vocab_n_tokens(vocab);
-	int n_prompt = -llama_tokenize(vocab, prompt.c_str(), prompt.size(), nullptr, 0, true, true);
+	const int prompt_bytes = common::narrow<int>(prompt.size());
+	int n_prompt = -llama_tokenize(vocab, prompt.c_str(), prompt_bytes, nullptr, 0, true, true);
 	if (n_prompt + n_gen > n_ctx) {
 		std::println(stderr, "dump-ref: {} prompt tokens and {} to generate do not fit -c {}", n_prompt, n_gen,
 			n_ctx);
 		return 1;
 	}
-	std::vector<llama_token> toks(n_prompt);
-	llama_tokenize(vocab, prompt.c_str(), prompt.size(), toks.data(), n_prompt, true, true);
+	std::vector<llama_token> toks(static_cast<size_t>(n_prompt));
+	llama_tokenize(vocab, prompt.c_str(), prompt_bytes, toks.data(), n_prompt, true, true);
 
 	llama_context_params cp = llama_context_default_params();
-	cp.n_ctx = n_ctx;
-	cp.n_batch = cp.n_ubatch = 512;
+	cp.n_ctx = common::narrow<uint32_t>(n_ctx);
+	constexpr int batch_tokens = 512;
+	cp.n_batch = cp.n_ubatch = batch_tokens;
 	cp.n_threads = cp.n_threads_batch = threads;
 	cp.cb_eval = on_tensor;
 	cp.cb_eval_user_data = &d;
@@ -250,10 +256,10 @@ int main(int argc, char **argv)
 	// otherwise, which changes its computation)
 	llama_batch_ext *batch = llama_batch_ext_init(ctx);
 	start_step(d, out, 0, steps, from_step);
-	for (int b0 = 0; b0 < n_prompt; b0 += (int)cp.n_ubatch) {
+	for (int b0 = 0; b0 < n_prompt; b0 += batch_tokens) {
 		llama_batch_ext_clear(batch);
-		for (int i = b0; i < n_prompt && i < b0 + (int)cp.n_ubatch; i++) {
-			int idx = llama_batch_ext_add_token(batch, 0, toks[i]);
+		for (int i = b0; i < n_prompt && i < b0 + batch_tokens; i++) {
+			int idx = llama_batch_ext_add_token(batch, 0, toks[static_cast<size_t>(i)]);
 			llama_pos pos = i;
 			llama_batch_ext_set_pos(batch, idx, &pos);
 			llama_batch_ext_set_output_logits(batch, idx, true);

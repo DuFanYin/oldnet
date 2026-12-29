@@ -10,7 +10,7 @@ namespace model {
 
 protocol::AllreduceBytes bytes_per_token(const AllreduceSpec &allreduce)
 {
-	return { (size_t)allreduce.own * sizeof(float), (size_t)allreduce.added * sizeof(float) };
+	return { float_bytes(allreduce.own), float_bytes(allreduce.added) };
 }
 
 planning::SplitEffect split_effect(const GgufModel &gguf, int P, const Splits &splits)

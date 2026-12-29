@@ -12,6 +12,7 @@
 #include <ctime>
 
 #include "common/file_descriptor.h"
+#include "common/numbers.h"
 
 namespace device {
 
@@ -20,7 +21,7 @@ inline uint64_t thread_cpu_ns()
 {
 	timespec time;
 	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
-	return (uint64_t)time.tv_sec * 1000000000ull + time.tv_nsec;
+	return static_cast<uint64_t>(time.tv_sec * 1000000000 + time.tv_nsec);
 }
 
 // The instructions and the cycles that the calling thread has retired in user mode, from the host's counters
@@ -47,13 +48,15 @@ private:
 		attributes.config = config;
 		attributes.exclude_kernel = 1;
 		attributes.exclude_hv = 1;
-		return common::FileDescriptor((int)syscall(SYS_perf_event_open, &attributes, 0, -1, -1, 0));
+		return common::FileDescriptor(
+			common::narrow<int>(syscall(SYS_perf_event_open, &attributes, 0, -1, -1, 0)));
 	}
 	// By a system call: a read in user mode (rdpmc) counts some instructions more when the host is busy.
 	static uint64_t count_of(const common::FileDescriptor &counter)
 	{
 		uint64_t count = 0;
-		if (!counter.is_open() || ::read(counter.number(), &count, sizeof(count)) != (ssize_t)sizeof(count))
+		if (!counter.is_open() ||
+			::read(counter.number(), &count, sizeof(count)) != static_cast<ssize_t>(sizeof(count)))
 			return 0;
 		return count;
 	}
@@ -76,7 +79,7 @@ inline uint64_t host_ns()
 {
 	timespec time;
 	clock_gettime(CLOCK_MONOTONIC, &time);
-	return (uint64_t)time.tv_sec * 1000000000ull + time.tv_nsec;
+	return static_cast<uint64_t>(time.tv_sec * 1000000000 + time.tv_nsec);
 }
 
 // The device's time goes `dilation` times slower than the host's from origin_ns on (the plan's log_t0, the same in
@@ -93,21 +96,24 @@ inline void dilate(uint64_t origin_ns, double dilation) { run_clock = { origin_n
 inline int64_t host_duration(int64_t device_duration_ns)
 {
 	return run_clock.dilation == 1 ? device_duration_ns
-				       : std::llround((double)device_duration_ns * run_clock.dilation);
+				       : std::llround(static_cast<double>(device_duration_ns) * run_clock.dilation);
 }
 inline int64_t device_duration(int64_t host_duration_ns)
 {
-	return run_clock.dilation == 1 ? host_duration_ns : std::llround((double)host_duration_ns / run_clock.dilation);
+	return run_clock.dilation == 1 ? host_duration_ns
+				       : std::llround(static_cast<double>(host_duration_ns) / run_clock.dilation);
 }
 
 // A time of one clock, as the other clock reads it.
 inline uint64_t host_at(uint64_t device_time_ns)
 {
-	return run_clock.origin_ns + (uint64_t)host_duration((int64_t)(device_time_ns - run_clock.origin_ns));
+	return run_clock.origin_ns +
+		static_cast<uint64_t>(host_duration(static_cast<int64_t>(device_time_ns - run_clock.origin_ns)));
 }
 inline uint64_t device_at(uint64_t host_time_ns)
 {
-	return run_clock.origin_ns + (uint64_t)device_duration((int64_t)(host_time_ns - run_clock.origin_ns));
+	return run_clock.origin_ns +
+		static_cast<uint64_t>(device_duration(static_cast<int64_t>(host_time_ns - run_clock.origin_ns)));
 }
 
 // ns, the same in every process of the run.
@@ -116,8 +122,8 @@ inline uint64_t device_ns() { return device_at(host_ns()); }
 // Waits ns of the device's time. A signal does not end the wait.
 inline void sleep_ns(uint64_t ns)
 {
-	const int64_t host_wait_ns = host_duration((int64_t)ns);
-	timespec left = { (time_t)(host_wait_ns / 1000000000), (long)(host_wait_ns % 1000000000) };
+	const int64_t host_wait_ns = host_duration(static_cast<int64_t>(ns));
+	timespec left = { host_wait_ns / 1000000000, host_wait_ns % 1000000000 };
 	while (clock_nanosleep(CLOCK_MONOTONIC, 0, &left, &left) == EINTR) {
 	}
 }

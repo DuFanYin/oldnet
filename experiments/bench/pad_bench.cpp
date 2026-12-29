@@ -36,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/numbers.h"
 #include "device/clock.h"
 #include "experiments/stand_ins.h"
 #include "ggml-cpu.h"
@@ -104,12 +105,14 @@ Options parse_options(int argc, char **argv)
 			options.device.extra_ns_per_other_ns = atof(next());
 			options.device.memory_gbs = atof(next());
 		} else if (name == "--cache-kib")
-			options.device.cache_bytes = (size_t)(atof(next()) * 1024);
+			options.device.cache_bytes = static_cast<size_t>(atof(next()) * 1024);
 		else if (name == "--costs")
 			options.costs_path = next();
 		else if (name == "--storage") {
 			options.device.storage.rate_mbs = atof(next());
 			options.device.storage.latency_ms = atof(next());
+			if (options.device.storage.rate_mbs < 0 || options.device.storage.latency_ms < 0)
+				throw std::invalid_argument("--storage MB/s MS: none below 0");
 		} else if (name == "--settle-spin")
 			options.spins = true;
 		else if (name == "--start-at")
@@ -118,7 +121,7 @@ Options parse_options(int argc, char **argv)
 			options.allreduce_ns = strtoull(next(), nullptr, 10) * 1000;
 		else if (name == "--graph-cap") {
 			if (const double mib = atof(next()); mib >= 0)
-				options.graph_cap = (uint64_t)(mib * 1048576);
+				options.graph_cap = static_cast<uint64_t>(mib * 1048576);
 		} else if (name == "--n-ctx")
 			options.n_ctx = atoi(next());
 		else if (name == "--layers") {
@@ -210,7 +213,7 @@ std::function<uint64_t()> make_meter(const std::string &path)
 		char text[32] = {};
 		if (pread(fd, text, sizeof(text) - 1, 0) <= 0)
 			throw std::runtime_error("cannot read the meter");
-		return (uint64_t)strtoull(text, nullptr, 10);
+		return strtoull(text, nullptr, 10);
 	};
 }
 
@@ -228,9 +231,9 @@ public:
 		for (size_t i = 0; i < trace_.size(); i++) {
 			const OpTrace &op = trace_[i];
 			std::println(file_, "{}\t{}\t{}\t{}\t{:d}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", step, i,
-				ggml_op_name((ggml_op)op.op), op.name, op.is_product, op.bytes, op.cold_bytes,
-				op.cpu_ns, op.wall_ns, op.single_op_ns, op.compute_ns, op.device_ns, op.moved_bytes,
-				op.instructions);
+				ggml_op_name(static_cast<ggml_op>(op.op)), op.name, op.is_product, op.bytes,
+				op.cold_bytes, op.cpu_ns, op.wall_ns, op.single_op_ns, op.compute_ns, op.device_ns,
+				op.moved_bytes, op.instructions);
 		}
 		trace_.clear();
 	}
@@ -297,7 +300,7 @@ std::map<GraphShape, SizedGraph> GraphTable::size_kept(Model &model, ggml_backen
 	KvCache kv_cache;
 	kv_cache.init(model, nullptr, n_ctx);
 	Runner runner(model, backend);
-	const int max_experts = std::min(model.hp.n_used, (int)model.shard().n_exp);
+	const int max_experts = std::min(model.hp.n_used, model.shard().n_exp);
 	for (const Line &line : kept_) {
 		if (sized.contains(line.key.shape))
 			continue;
@@ -358,8 +361,8 @@ uint64_t process_cpu_ns()
 {
 	rusage usage;
 	getrusage(RUSAGE_SELF, &usage);
-	return (uint64_t)(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000000ull +
-		(uint64_t)(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1000ull;
+	return static_cast<uint64_t>((usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000000 +
+		(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1000);
 }
 
 constexpr uint64_t fnv_start = 1469598103934665603ull;
@@ -455,13 +458,12 @@ public:
 		  has_others_(model.shard().P > 1),
 		  has_stage_before_(!model.shard().has_embd),
 		  prompt_tokens_(options.prompt_tokens),
-		  tokens_(stand_in_tokens(
-			  (size_t)options.prompt_tokens + (size_t)options.decode_steps, model.hp.n_vocab)),
+		  tokens_(stand_in_tokens(options.prompt_tokens + options.decode_steps, model.hp.n_vocab)),
 		  hidden_state_(stand_in_hidden_state(
-			  (size_t)stage_output_floats(model.shard().shard_hparams, model.shard().P) * chunk_len))
+			  stage_output_floats(model.shard().shard_hparams, model.shard().P) * chunk_len))
 	{
 	}
-	bool is_done() const { return position_ == (int)tokens_.size(); }
+	bool is_done() const { return position_ == std::ssize(tokens_); }
 	int position() const { return position_; }
 	int token_count() const { return token_count_at(position_); }  // the next step's
 	const StepOutput &output() const { return output_; }
@@ -506,7 +508,7 @@ private:
 		input.tokens = tokens_.data() + position_;
 		input.hidden_state = has_stage_before_ ? hidden_state_.data() : nullptr;
 		input.token_count = token_count;
-		input.next_has_same_size = next < (int)tokens_.size() && token_count_at(next) == token_count;
+		input.next_has_same_size = next < std::ssize(tokens_) && token_count_at(next) == token_count;
 		if (next < prompt_tokens_) {
 			input.next_tokens = tokens_.data() + next;
 			input.next_token_count = token_count_at(next);
@@ -533,7 +535,7 @@ void sleep_until(uint64_t start_at)
 	if (start_at > now)
 		sleep_ns(start_at - now);
 	else
-		std::println(stderr, "started {:.3f} s late", (now - start_at) / 1e9);
+		std::println(stderr, "started {:.3f} s late", common::ns_to_s(now - start_at));
 }
 
 void run(const Options &options)
@@ -542,7 +544,8 @@ void run(const Options &options)
 	malloc_trim(0);
 	const uint64_t load_began = device_ns();
 	Model model;
-	model.load(options.model, spec);
+	if (!model.load(options.model, spec))
+		throw std::runtime_error(std::format("shard {} not loaded", options.shard));
 	malloc_trim(0);
 
 	const CpuBackend backend(1);
@@ -572,8 +575,8 @@ void run(const Options &options)
 		"shard {} (layers {}-{}, rank {} of {}, head rows {}-{}): {:.3f} GiB, and {:.3f} GiB of tables read by rows, "
 		"loaded in {:.1f} s",
 		options.shard, model.shard().first, model.shard().last, model.shard().rank, model.shard().P,
-		model.shard().head_lo, model.shard().head_hi, model.w.bytes / 1073741824.0,
-		model.table_bytes() / 1073741824.0, (device_ns() - load_began) / 1e9);
+		model.shard().head_lo, model.shard().head_hi, common::ratio(model.w.bytes, 1 << 30),
+		common::ratio(model.table_bytes(), 1 << 30), common::ns_to_s(device_ns() - load_began));
 
 	Bench bench(options, model, runner, device, kv_cache);
 	if (options.start_at)

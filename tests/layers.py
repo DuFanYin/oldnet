@@ -91,6 +91,10 @@ MAY = {
     "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME + ("runtime/emulated",),
     "emulator": (),
 }
+# what common/ has for any code, whatever it is about: a vector and a grid found by ints, a number as another type, the
+# preconditions
+for part in ("device", "model", "model/step", "model/run", "model/costs", "experiments", "formulas"):
+    MAY[part] += ("common/indexed_vector", "common/grid", "common/numbers", "common/expect")
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {

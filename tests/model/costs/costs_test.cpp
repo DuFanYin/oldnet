@@ -34,7 +34,7 @@ TEST(model_costs_are_of_a_nodes_share_of_each_layer)
 		CHECK(half.layer[il].kv_cache > 0 && half.layer[il].kv_cache <= whole.layer[il].kv_cache);
 		CHECK(!whole.layer[il].attention);  // every layer of the tiny model is recurrent
 	}
-	const size_t streams = (size_t)TinyModel::E * TinyModel::hc * sizeof(float);
+	constexpr size_t streams = sizeof(float) * TinyModel::E * TinyModel::hc;
 	CHECK(whole.stage_output_bytes_per_token == streams && whole.handoff_bytes_per_token == 0);
 	CHECK(half.stage_output_bytes_per_token == streams + TinyModel::hc * sizeof(float) &&
 		half.handoff_bytes_per_token > 0);

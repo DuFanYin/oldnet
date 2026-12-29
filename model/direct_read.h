@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "common/indexed_vector.h"
+
 namespace model {
 
 // Each file is opened at its first read, and closed with this. A read goes past the page cache (O_DIRECT, whole aligned
@@ -25,11 +27,11 @@ public:
 
 private:
 	static constexpr size_t alignment = 4096;
-	const std::vector<std::string> &paths_;
+	const common::IndexedVector<std::string> paths_;
 	char *buffer_ = nullptr;
 	size_t buffer_bytes_ = 0;
-	std::vector<int> fds_;
-	std::vector<bool> is_direct_;
+	common::IndexedVector<int> fds_;
+	common::IndexedVector<bool> is_direct_;
 };
 
 }  // namespace model
