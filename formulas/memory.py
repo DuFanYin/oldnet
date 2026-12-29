@@ -2,7 +2,7 @@
 
 The items are the planning's (planning/budget.h; the protocol's own by max_memory_bytes, each by who holds it): the
 weights, the KV cache, the requests' values (whole, of the steps protocol/serving/lane.h, max_steps_in_memory, names:
-the one computed and the next, one its storage has not written, those the log is filled with; the request and its
+those asked ahead, those its storage has not written, those the log is filled with; the request and its
 tokens), what of a step comes in pieces, the graphs, the network, what a node produces and reads for others and what
 waits for its uplink, its tables that grow with the nodes, the ranges it pulls into its storage, the scratch, the rest
 of the process, the page tables. Here, the plan's numbers of the profile's layout: a node of the

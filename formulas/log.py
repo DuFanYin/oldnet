@@ -2,8 +2,9 @@
 
 inputs     the output of the stage before, its handoff's sum, the sums of the stage's own all-reduces: a step needs
            no more of others, so they are what a node takes of its stage to fill its log, and reads of it to replay
-produced   the stage output (the same on all its nodes), and the node's own partial sum of that handoff. Not
-           its partial sums of the other all-reduces: their sums are there
+produced   the stage output (the same on all its nodes), and the node's own partial sum of that handoff; of the last
+           stage, at a step that yields a token, the head's sum and the stage's output, which is the head's input.
+           Not its partial sums of the other all-reduces: their sums are there
 written    n e + b / R beside the compute (e an access of the storage, R its rate)
 """
 
@@ -21,9 +22,12 @@ def inputs(stage):
     return ([p["handed_bytes"], p["partial_bytes"]] if stage else []) + allreduces(stage)
 
 
+HEAD_SUM_BYTES = 8  # a shard's best token and its score
+
+
 def produced(stage):
     p, last = facts.profile(), stage == facts.layout()[0] - 1
-    return [] if last else [p["handed_bytes"], p["partial_bytes"]]
+    return [HEAD_SUM_BYTES, int(p["head_in_bytes"])] if last else [p["handed_bytes"], p["partial_bytes"]]
 
 
 def on_storage_s(values):

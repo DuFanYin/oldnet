@@ -43,8 +43,8 @@ from . import facts, link, slices
 NAMES = ("kept_asks", "allreduce_slices", "parity")
 # A decode token measured on the target layout's simulation, 320 nodes, no loss: every optimization on, every one off.
 # The one place they are: every section that reckons with a token's time takes it of here
-MEASURED_DEFAULT_S = 6.51
-MEASURED_CORE_S = 11.77
+MEASURED_DEFAULT_S = 6.53
+MEASURED_CORE_S = 12.38
 
 
 def decode_s():
