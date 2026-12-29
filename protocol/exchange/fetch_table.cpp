@@ -14,7 +14,7 @@ FetchState::LostPieces FetchState::take_lost_pieces(uint64_t now)
 	return std::exchange(lost_pieces_, {});
 }
 
-void FetchState::start_attempt(int32_t counterpart, bool is_counterpart_silent, uint64_t now)
+void FetchState::start_attempt(int32_t counterpart, bool is_paired_first, bool is_counterpart_silent, uint64_t now)
 {
 	if (missing_since_ == 0)
 		missing_since_ = now;
@@ -25,6 +25,7 @@ void FetchState::start_attempt(int32_t counterpart, bool is_counterpart_silent, 
 	is_counterpart_unresponsive_ =
 		(is_counterpart_unresponsive_ || is_counterpart_silent) && counterpart == counterpart_;
 	counterpart_ = counterpart;
+	is_paired_first_ = is_paired_first;
 }
 
 void FetchState::start_new_round()
@@ -397,7 +398,8 @@ std::vector<Ask> FetchTable::make_asks(FetchState &fetch, uint32_t window, const
 			.length = (uint32_t)range.size,
 			.only_if_held = needs_slot(missing),
 			.priority = missing.priority,
-			.is_for_lost_bytes = is_for_lost_bytes });
+			.is_for_lost_bytes = is_for_lost_bytes,
+			.is_after_paired = fetch.is_after_paired(fetch.asked_node_) });
 	return asks;
 }
 

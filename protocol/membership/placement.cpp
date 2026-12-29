@@ -444,6 +444,17 @@ int32_t Placement::counterpart(const ValueName &name, int32_t shard, int32_t ask
 	return producers[index];
 }
 
+bool Placement::is_paired_first(const ValueName &name, int32_t shard, int32_t asker) const
+{
+	const int32_t producer_shard = graph.producer_shard_for(name, shard);
+	if (producer_shard == no_shard || producer_shard == shard)
+		return false;
+	const std::vector<int32_t> &producers = alive_nodes_[(size_t)producer_shard];
+	const size_t asker_index = index_among_present(producers, producer_shard, asker);
+	const bool lists_asker = asker_index < producers.size() && producers[asker_index] == asker;
+	return index_among_present(alive_nodes_[(size_t)shard], shard, asker) < producers.size() - lists_asker;
+}
+
 // ---- what a node says
 
 bool Placement::update_node(int32_t node, int32_t shard, const std::vector<int32_t> &former_shards,

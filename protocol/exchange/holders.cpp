@@ -204,6 +204,12 @@ int32_t Holders::counterpart(const MissingValue &missing_value) const
 	return placement_.counterpart(missing_value.name, hosted_shard_.current_shard(), env_.id);
 }
 
+bool Holders::is_paired_first(const MissingValue &missing_value) const
+{
+	return counterpart(missing_value) != no_node &&
+		placement_.is_paired_first(missing_value.name, hosted_shard_.current_shard(), env_.id);
+}
+
 // ---- which nodes may be asked
 
 Candidates Holders::candidates_of(const MissingValue &missing_value) const

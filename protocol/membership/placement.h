@@ -66,6 +66,12 @@ public:
 	// none (a stored value, a whole sum, a value the asker's own shard produces, or no producer present).
 	int32_t counterpart(
 		const ValueName &name, int32_t shard, int32_t asker, Present present = Present::alive) const;
+	// Whether the pairing gives the asker its counterpart for itself: its index among its shard's present nodes is
+	// below the producers' number, so it is the first of its shard paired with that producer, and with as many
+	// nodes on every shard as on the fullest the only one. The askers beyond that number share the producers of
+	// those. Each producer then has one such asker a shard, whatever nodes are lost: these, a node a shard, ask
+	// only one another. False where there is no counterpart.
+	bool is_paired_first(const ValueName &name, int32_t shard, int32_t asker) const;
 
 	// ---- the order a value's candidates (Graph::candidates) are tried in
 	// The candidates are on a few lists, tried one after another. The shards that produce the value come first,

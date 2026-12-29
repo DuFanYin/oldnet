@@ -2,7 +2,7 @@
 numbers the write-up cites, a line each: "key value  # what it is". From the repository's root, in the container, the
 build made (build/):
 
-  python3 -m formulas.<section>          survival, token_time, after_loss, memory, link, absence, log, replay,
+  python3 -m formulas.<section>          survival, token_time, memory, link, absence, log, replay,
                                          shard_lost, recovery, resumed, traffic, ideal_time, chosen, churn, token_only,
                                          snapshot, stored_shards, rotation, example; other_spec, the same sections of
                                          another model, on other devices (facts.using)

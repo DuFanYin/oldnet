@@ -330,21 +330,21 @@ TEST(fetch_table_starts_an_attempt_by_skipping_a_stalled_node)
 	ask_node(table, fetch, 3, 50);
 	for (uint64_t time : { 10, 20 })
 		table.record_answer(Answer{ name, true, 5 }, 3, Stamp{ Incarnation{ 1, 3 }, time }, { 1, 1, 1 });
-	fetch.start_attempt(5, false, 100);
+	fetch.start_attempt(5, true, false, 100);
 	CHECK(fetch.take_lost_pieces(100).sender == no_node && fetch.missing_since() == 100 && fetch.is_skipped(3) &&
 		fetch.counterpart() == 5 && !fetch.is_counterpart_unresponsive());
-	fetch.start_attempt(5, true, 200);
+	fetch.start_attempt(5, true, true, 200);
 	CHECK(fetch.missing_since() == 100 && fetch.is_counterpart_unresponsive());
-	fetch.start_attempt(5, false, 300);
+	fetch.start_attempt(5, true, false, 300);
 	CHECK(fetch.is_counterpart_unresponsive());
-	fetch.start_attempt(6, true, 400);  // the counterpart before it did not answer
+	fetch.start_attempt(6, true, true, 400);  // the counterpart before it did not answer
 	CHECK(!fetch.is_counterpart_unresponsive() && fetch.counterpart() == 6);
-	fetch.start_attempt(6, true, 500);
+	fetch.start_attempt(6, true, true, 500);
 	fetch.set_cursor(Placement::CandidateCursor{ true, false, 2, 4 });
 	CHECK(fetch.is_counterpart_unresponsive() && fetch.cursor().is_started);
 	fetch.start_new_round();
 	CHECK(skipped_nodes(fetch).empty() && !fetch.cursor().is_started && !fetch.is_counterpart_unresponsive());
-	fetch.start_attempt(6, false, 600);
+	fetch.start_attempt(6, true, false, 600);
 	CHECK(skipped_nodes(fetch).empty());  // it was skipped once for those answers
 }
 
@@ -441,6 +441,28 @@ TEST(fetch_table_records_the_role_of_the_node_asked)
 	ask_node(table, fetch, 3, 690);
 	answers_held(1002);
 	CHECK(!skips_known_holder(fetch));
+}
+
+// An ask says whether the node asked is the one the pairing gives this node for itself: only then are its pieces among
+// the first that node sends.
+TEST(fetch_table_ask_says_whether_the_node_asked_is_paired_with_the_asker)
+{
+	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
+	FetchTable table;
+	table.replace_all({ MissingValue{ name } });
+	FetchState &fetch = *table.find(name);
+	const auto is_after_paired = [&](int32_t node) {
+		table.set_asked_node(fetch, node, TargetRole::holder, 100);
+		return table.make_asks(fetch, piece_bytes, {}).front().is_after_paired;
+	};
+	// no counterpart: nothing to come after
+	CHECK(!is_after_paired(3));
+	// its own counterpart; another node, which only holds the value
+	fetch.start_attempt(5, true, false, 100);
+	CHECK(!is_after_paired(5) && is_after_paired(3) && !fetch.is_after_paired(5) && fetch.is_after_paired(3));
+	// a counterpart it shares: its index wrapped onto it
+	fetch.start_attempt(5, false, false, 200);
+	CHECK(is_after_paired(5) && is_after_paired(3));
 }
 
 // A loss is returned once. A deadline for a value that is not being fetched has no effect. take_ended returns each

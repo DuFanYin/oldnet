@@ -29,6 +29,7 @@ struct KeptAsk {
 	std::vector<Range> ranges;
 	uint64_t last_asked_at = 0;
 	Priority priority = Priority::step;
+	bool is_after_paired = false;  // Ask::is_after_paired
 };
 
 // The kept asks of one local place (LocalPlace). Their number is bounded, however many nodes ask.

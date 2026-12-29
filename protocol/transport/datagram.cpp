@@ -345,16 +345,17 @@ LivenessAgesPart Reader::liveness_ages()
 }
 
 // The top bits of an ask's length carry its other fields.
-constexpr int ask_lost_bit = 28, ask_priority_bit = 29, ask_only_if_held_bit = 31;
+constexpr int ask_after_paired_bit = 27, ask_lost_bit = 28, ask_priority_bit = 29, ask_only_if_held_bit = 31;
 
 void Writer::put_asks(const std::vector<Ask> &asks)
 {
 	put((uint8_t)asks.size());
 	for (const Ask &ask : asks) {
-		PROTOCOL_EXPECT(ask.length < 1u << ask_lost_bit);
+		PROTOCOL_EXPECT(ask.length < 1u << ask_after_paired_bit);
 		put_name(ask.name);
 		put(ask.offset);
-		put(ask.length | (uint32_t)ask.is_for_lost_bytes << ask_lost_bit |
+		put(ask.length | (uint32_t)ask.is_after_paired << ask_after_paired_bit |
+			(uint32_t)ask.is_for_lost_bytes << ask_lost_bit |
 			(uint32_t)ask.priority << ask_priority_bit |
 			(uint32_t)ask.only_if_held << ask_only_if_held_bit);
 	}
@@ -368,7 +369,8 @@ std::vector<Ask> Reader::asks()
 		ask.name = name();
 		ask.offset = get<uint32_t>();
 		const uint32_t length = get<uint32_t>();
-		ask.length = length & ((1u << ask_lost_bit) - 1);
+		ask.length = length & ((1u << ask_after_paired_bit) - 1);
+		ask.is_after_paired = length >> ask_after_paired_bit & 1;
 		ask.is_for_lost_bytes = length >> ask_lost_bit & 1;
 		ask.priority = (Priority)(length >> ask_priority_bit & 3);
 		ask.only_if_held = length >> ask_only_if_held_bit;

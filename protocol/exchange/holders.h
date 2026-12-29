@@ -96,6 +96,8 @@ public:
 	// none comes first, as for the log backfill. is_stand_in: with failed nodes counted in, the counterpart would
 	// be another node.
 	int32_t counterpart(const MissingValue &missing_value) const;
+	// Whether that counterpart is this node's for itself (Placement::is_paired_first). False if there is none.
+	bool is_paired_first(const MissingValue &missing_value) const;
 	bool is_stand_in(const MissingValue &missing_value, int32_t counterpart) const
 	{
 		return placement_.counterpart(missing_value.name, hosted_shard_.current_shard(), env_.id,

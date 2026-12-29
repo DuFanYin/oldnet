@@ -327,6 +327,33 @@ TEST(uplink_drops_pieces_no_longer_asked_for)
 	}
 }
 
+// Of one priority, what the nodes paired with this one asked for leaves first, however late they asked: a node that
+// shares another's counterpart, or asks this node only as a holder, waits behind them.
+TEST(uplink_sends_to_the_nodes_paired_with_it_first)
+{
+	const Timing timing;
+	const ValueName output = stage_output_name(r1, 0, 3), slice = slice_name(partial_sum_name(r1, 0, 0, 3), 0);
+	const SharedBytes big = value(40 * piece_bytes), small = value(2 * piece_bytes);
+	Uplink uplink(timing, nominal, 0, assumed_bytes);
+	const auto ask = [&](int32_t asker, const ValueName &name, const SharedBytes &bytes, bool is_after_paired) {
+		return uplink.enqueue_pieces(
+			asker, Ask{ .name = name, .is_after_paired = is_after_paired }, bytes, 0, nominal);
+	};
+	// Nodes 6 and 7 ask for the whole output as of a holder, before the nodes paired with this one ask.
+	CHECK(ask(6, output, big, true) == 0 && ask(7, output, big, true) == 40 * piece_bytes);
+	CHECK(ask(3, output, big, false) == 0 && ask(4, slice, small, false) == 40 * piece_bytes);
+	CHECK(uplink.bytes_ahead_of(6, output) == 42 * piece_bytes && uplink.bytes_ahead_of(7, output) == 82 * piece_bytes);
+	CHECK(uplink.queued_bytes(Priority::step) == 42 * piece_bytes &&
+		uplink.queued_bytes(Priority::step, true) == 122 * piece_bytes);
+	// A node that turns out to be paired with this one moves ahead of the others, behind the paired before it.
+	CHECK(ask(7, output, big, false) == 42 * piece_bytes && uplink.bytes_ahead_of(6, output) == 82 * piece_bytes);
+	std::string order;  // whose pieces left, without repeats
+	for (const SentPiece &sent_piece : send_all(uplink, 0))
+		if (!order.ends_with(std::format("{} ", sent_piece.asker)))
+			order += std::format("{} ", sent_piece.asker);
+	CHECK(order == "3 4 7 6 ", order);
+}
+
 // Asked for with its first priority again, the value goes to the end of that queue.
 TEST(uplink_moves_a_value_asked_for_at_another_priority)
 {

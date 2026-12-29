@@ -97,7 +97,7 @@ Answer Provider::answer_later(LocalPlace local_place, const Ask &ask, int32_t as
 	if (!promised_asks_[(size_t)local_place].add(ask, asker, now)) {
 		// At least 1, though nothing may be queued. Once the ask is kept and next to leave the answer is 0,
 		// which the asker must see as progress (FetchState::update_stalled).
-		const uint32_t bytes_ahead = std::max(uplink_.queued_bytes(ask.priority), 1u);
+		const uint32_t bytes_ahead = std::max(uplink_.queued_bytes(ask.priority, ask.is_after_paired), 1u);
 		return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = bytes_ahead };
 	}
 	// An ask is kept in one table only.
@@ -174,7 +174,8 @@ std::set<int32_t> Provider::answer_kept_asks(
 			const Ask ask_for_range{ .name = ended_ask.name,
 				.offset = range.offset,
 				.length = range.length,
-				.priority = ask.priority };
+				.priority = ask.priority,
+				.is_after_paired = ask.is_after_paired };
 			uplink_.enqueue_pieces(
 				ended_ask.asker, ask_for_range, bytes, ask.last_asked_at, env_.config.link);
 		}

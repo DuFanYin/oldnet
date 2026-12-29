@@ -17,21 +17,20 @@ step again of its log.
   its last one that computes gone, another there still replaying: as vacated, with the time a node replays for off,
                          less those vacated; T(p) / 2
   back                   T(p) = (R + p t_r) / (1 - t_r / t): a node back catches up with a request that goes on
-  a token                more than with nobody gone: shards with unlike numbers of nodes (after_loss: its bound, by the
-                         share of the stages with a shard short), and a value late
-                         as a node goes and as a node is in again (GO_S, READY_S)
+  a token                more than with nobody gone: a value late as a node goes and as a node is in again (GO_S,
+                         READY_S). Shards with unlike numbers of nodes are not in it: a node gives first to those
+                         paired with it, so the nodes a token goes by are served as with nobody gone
 
 Beside the closed form the same rules drawn one leaving after another (churn_drawn), for what it takes apart: the pulls,
 nodes back before their shard is filled by another, too few nodes for a while.
 """
 
 import math
-import random
 import statistics as st
 import sys
 from multiprocessing import Pool
 
-from . import after_loss, facts, link, recovery, replay, shard_lost, token_time
+from . import facts, link, replay, shard_lost, token_time
 from .churn_drawn import HOUR, TOKENS, drawn, snapshot_s
 
 MINUTE = 60
@@ -55,21 +54,10 @@ def binom_least(n, p, m):
     )
 
 
-@facts.cached
-def more_s(k, there):
-    """what a token takes more, `there` of the S k nodes there and every shard filled"""
-    cluster, rng, got = recovery.Cluster(k), random.Random(3), []
-    for _ in range(20):
-        r = recovery.draw(cluster, 1 - there / cluster.N, rng)
-        if r["feasible"] and min(r["on"]):
-            got.append(after_loss.share(r["on"], k) * sum(after_loss.more_s(r["on"])))
-    return st.mean(got) if got else 0.0
-
-
 def among(k, X, A, B, token_s):
     """a token with nodes that come and go, but for the request's stops"""
-    M, u = facts.layout()[2] * k - X, B / (A + B)
-    return (token_s + more_s(k, round(M * (1 - u)))) / (1 - min(0.9, (GO_S + READY_S) * M / (A + B)))
+    M = facts.layout()[2] * k - X
+    return token_s / (1 - min(0.9, (GO_S + READY_S) * M / (A + B)))
 
 
 def pace_of(k, X, A, B, token_s, n, redone_s, back_s):

@@ -105,6 +105,12 @@ public:
 	// ask was left with it, and at the next attempt nothing fresh was known of it. The round passes over it from
 	// then on (Holders::next_candidate).
 	int32_t counterpart() const { return counterpart_; }
+	// What an ask for the value says to `node` (Ask::is_after_paired): the value has a counterpart, and the node is
+	// not it, or it is and the pairing does not give it to this node for itself.
+	bool is_after_paired(int32_t node) const
+	{
+		return counterpart_ != no_node && (node != counterpart_ || !is_paired_first_);
+	}
 	bool is_counterpart_unresponsive() const { return is_counterpart_unresponsive_; }
 	bool is_ask_left_with_counterpart() const { return is_ask_left_with_producer() && asked_node_ == counterpart_; }
 
@@ -112,8 +118,8 @@ public:
 	// The pieces that count as lost, once their deadline has passed. Each loss is returned once.
 	LostPieces take_lost_pieces(uint64_t now);
 	// Starts an attempt: the value counts as missing from now if it did not already, and a stalled node is skipped.
-	// is_counterpart_silent: Holders::is_counterpart_silent.
-	void start_attempt(int32_t counterpart, bool is_counterpart_silent, uint64_t now);
+	// is_paired_first: Holders::is_paired_first. is_counterpart_silent: Holders::is_counterpart_silent.
+	void start_attempt(int32_t counterpart, bool is_paired_first, bool is_counterpart_silent, uint64_t now);
 	// Begins a new round: no node is skipped, the cursor starts over, and the counterpart does not count as
 	// unresponsive.
 	void start_new_round();
@@ -169,6 +175,7 @@ private:
 	bool is_stalled_ = false;
 	bool waits_for_slot_ = false;
 	int32_t counterpart_ = no_node;
+	bool is_paired_first_ = false;  // with counterpart_
 	bool is_counterpart_unresponsive_ = false;
 
 	// ---- what switching to another node may cost (FetchTable::DuplicateCounts)

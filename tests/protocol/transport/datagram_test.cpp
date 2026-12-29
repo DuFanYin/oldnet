@@ -51,7 +51,8 @@ Datagram full_datagram()
 	datagram.asks = { Ask{ partial_sum_name(r1, 300, 41, 12), 896, 65536 },
 		Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 }, Ask{ token_name(r1, 8), 1792, 0 },
 		Ask{ stage_output_name(r1, 2, 12), 0, 262144, true, Priority::background },
-		Ask{ weights_name(3, 7), 0, (1u << 28) - 1, false, Priority::extra_copy, true } };
+		Ask{ weights_name(3, 7), 0, (1u << 27) - 1, false, Priority::extra_copy, true },
+		Ask{ stage_output_name(r1, 3, 12), 0, 0, true, Priority::step, false, true } };
 	return datagram;
 }
 

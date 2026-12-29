@@ -24,7 +24,7 @@ namespace protocol {
 // (Timing::window_bytes).
 struct Ask {
 	ValueName name;
-	// length is below 2^28: on the wire its top bits carry the three fields below.
+	// length is below 2^27: on the wire its top bits carry the four fields below.
 	uint32_t offset = 0, length = 0;
 	// The receiver serves the ask only if it holds the value, in memory or in storage. It neither keeps the ask nor
 	// produces the value for it. So a node can look for a finished copy while its other ask stays with the
@@ -33,6 +33,12 @@ struct Ask {
 	Priority priority = Priority::step;
 	// The asker takes these bytes as lost on the way. They are sent again, however recently they left.
 	bool is_for_lost_bytes = false;
+	// The receiver is not the node that the pairing gives this asker for itself (Placement::is_paired_first): the
+	// asker's index wrapped onto a producer that another node of its shard has, or it asks a node only because that
+	// node holds the value. Of one priority the receiver sends such an ask's pieces after all the others'
+	// (Uplink), so what it owes the nodes paired with it, which a whole stage may wait for, is not behind what it
+	// gives besides.
+	bool is_after_paired = false;
 	bool operator==(const Ask &) const = default;
 };
 

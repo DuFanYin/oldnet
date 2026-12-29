@@ -46,7 +46,8 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 		FetchState fetch;
 		const auto choose = [&] {
 			fixture.make_asks();
-			fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value), false, fixture.now);
+			fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value),
+				fixture.fetcher.holders().is_paired_first(missing_value), false, fixture.now);
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
 				LocalPlace::run, missing_value, fetch, fixture.now);
 			return std::pair{ choice.node, choice.is_soon };
@@ -103,7 +104,7 @@ TEST(kept_asks_what_a_node_provides_for_its_own_request_alone_is_not_left_with_o
 			// table rows have no counterpart: node 0 comes first among the nodes that store the tables
 			CHECK(fixture.fetcher.holders().counterpart(missing_value) ==
 				(kind == ValueKind::table_rows ? no_node : 0));
-			fetch.start_attempt(0, false, fixture.now);  // the value counts as missing since this moment
+			fetch.start_attempt(0, true, false, fixture.now);  // the value counts as missing since this moment
 			fixture.now += ms_to_ns(1);
 			if (record != Record::before)
 				receive_from_0(record == Record::since ? other_request : RequestId{});

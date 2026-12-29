@@ -297,7 +297,8 @@ std::vector<Ask> KeptAskFetcher::take_asks_to_repeat(LocalPlace local_place, con
 		repeated_asks.push_back(Ask{ .name = name,
 			.offset = other->window_offset(),
 			.length = other->window_length(),
-			.priority = other->priority() });
+			.priority = other->priority(),
+			.is_after_paired = other->is_after_paired(node) });
 		// The refresh interval starts again, as if the node had answered now.
 		kept_ask.kept_answer.echo = now;
 	}
@@ -488,7 +489,8 @@ ProvideHook::RefreshResult KeptAskProvider::check_refresh(const KeptAskRefresh &
 			result.repeated_asks.push_back(Ask{ .name = name,
 				.offset = range.offset,
 				.length = range.length,
-				.priority = kept_ask.priority });
+				.priority = kept_ask.priority,
+				.is_after_paired = kept_ask.is_after_paired });
 	}
 	return result;
 }

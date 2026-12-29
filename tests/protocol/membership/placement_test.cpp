@@ -229,11 +229,16 @@ TEST(placement_pairs_only_the_nodes_present)
 			placement.set_failed(node, failed.count(node) > 0);
 	};
 	const auto counterpart_of = [&](int32_t asker) { return placement.counterpart(output, 3, asker); };
+	const auto is_first = [&](int32_t asker) { return placement.is_paired_first(output, 3, asker); };
 	CHECK(counterpart_of(3) == 0 && counterpart_of(12) == 9 && counterpart_of(21) == 18);
+	CHECK(is_first(3) && is_first(12) && is_first(21));
 	set_failed({ 9 });
 	CHECK(counterpart_of(3) == 0);
 	CHECK(counterpart_of(12) == 18);
 	CHECK(counterpart_of(21) == 0);
+	// Two producers are left for three askers: the third shares the first's, and is not paired first.
+	CHECK(is_first(3) && is_first(12) && !is_first(21));
+	CHECK(!placement.is_paired_first(weights_name(1, 0), 1, 6) && !placement.is_paired_first(output, 0, 0));
 	CHECK(placement.counterpart(output, 3, 12, Placement::Present::alive_and_failed) == 9);
 	set_failed({ 9, 12 });
 	CHECK(counterpart_of(3) == 0 && counterpart_of(21) == 18);

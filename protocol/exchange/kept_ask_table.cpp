@@ -39,6 +39,7 @@ bool KeptAskTable::add(const Ask &ask, int32_t asker, uint64_t at)
 	kept_ask.ranges.push_back({ .offset = ask.offset, .length = ask.length });
 	kept_ask.last_asked_at = at;
 	kept_ask.priority = ask.priority;
+	kept_ask.is_after_paired = ask.is_after_paired;
 	earliest_asked_at_.add(at);
 	return true;
 }

@@ -198,7 +198,8 @@ void Fetcher::ask_value(const Attempt &attempt)
 	const MissingValue &missing_value = attempt.missing_value;
 	const uint64_t now = attempt.now;
 	const FetchState::LostPieces lost = fetch.take_lost_pieces(now);
-	fetch.start_attempt(holders_.counterpart(missing_value), holders_.is_counterpart_silent(fetch, now), now);
+	fetch.start_attempt(holders_.counterpart(missing_value), holders_.is_paired_first(missing_value),
+		holders_.is_counterpart_silent(fetch, now), now);
 	const FetchTarget target = take_target(attempt);
 
 	const bool waits_for_partial_sums = missing_value.can_be_summed_here && target.role != TargetRole::holder &&
@@ -319,16 +320,19 @@ void Fetcher::ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, ui
 	// A value that needs a slot is asked from one node at a time.
 	if (!hook_ || fetch.is_from_holder() || needs_slot(missing_value))
 		return;
-	const Ask extra_ask{ .name = missing_value.name,
-		.offset = window_offset,
-		.length = window_length,
-		.only_if_held = true,
-		.priority = missing_value.priority };
+	const auto extra_ask_to = [&](int32_t node) {
+		return Ask{ .name = missing_value.name,
+			.offset = window_offset,
+			.length = window_length,
+			.only_if_held = true,
+			.priority = missing_value.priority,
+			.is_after_paired = fetch.is_after_paired(node) };
+	};
 	const FetchHook::ExtraSearch search =
 		hook_->choose_extra_search(attempt.local_place, missing_value, fetch, now);
 	if (search.likely_nodes)
 		for (int32_t node : holders_.likely_other_holders(missing_value, fetch, now))
-			attempt.out.add(node, extra_ask);
+			attempt.out.add(node, extra_ask_to(node));
 	if (!search.next_candidate)
 		return;
 	// One try may only end the round, and one may find the counterpart, which is not asked here.
@@ -337,7 +341,7 @@ void Fetcher::ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, ui
 		const Holders::NextCandidate next = holders_.next_extra_candidate(missing_value, fetch, now);
 		fetch.set_cursor(next.round_done ? Placement::CandidateCursor{} : next.cursor);
 		if (next.node != no_node && next.node != fetch.counterpart()) {
-			attempt.out.add(next.node, extra_ask);
+			attempt.out.add(next.node, extra_ask_to(next.node));
 			return;
 		}
 	}
