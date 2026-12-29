@@ -1,10 +1,13 @@
-// Tests of HostedShard: what a node pulls into its storage, and in which order.
+// Tests of HostedShard: what a node pulls into its storage, and in which order, and when it has its compute side load
+// a shard.
+#include <cstdint>
 #include <set>
 #include <vector>
 
 #include "protocol/serving/hosted_shard.h"
 #include "tests/check.h"
 #include "tests/protocol/null_storage.h"
+#include "tests/protocol/serving/lane_fixture.h"
 
 using namespace protocol;
 
@@ -132,4 +135,27 @@ TEST(hosted_shard_asks_for_no_new_range_while_two_wait_to_be_written)
 	CHECK(missing() == (std::vector<int32_t>{ 2, 4 }));
 	hosted_shard.record_range_written(range(0), storage);  // one is written: a new one is asked
 	CHECK(missing() == (std::vector<int32_t>{ 2, 4, 5 }));
+}
+
+// A node sent to another shard while its compute side reads the weights of the one it was on does not wait for that
+// read: the answer of the load that was replaced changes nothing.
+TEST(hosted_shard_a_load_of_a_shard_it_has_left_is_replaced)
+{
+	const Layout layout = make_block_layout(3, 2, 6, 3);  // node 2 stores shards 0 to 2
+	const GroupConfig group_config = make_group_config(layout);
+	const Env env{ 2, layout, group_config, Timing{}, 0 };
+	HostedShard hosted_shard(env);
+	hosted_shard.restore(layout.assigned_shards(2), {});
+	lane_fixture::Compute compute;
+	hosted_shard.move_to_shard(2);
+	CHECK(hosted_shard.should_load());
+	hosted_shard.start_load(compute);
+	const uint32_t replaced_epoch = hosted_shard.load_epoch();
+	CHECK(!hosted_shard.should_load(), "its shard is being loaded");
+	hosted_shard.move_to_shard(1);
+	CHECK(hosted_shard.should_load(), "the load under way is of the shard that it left");
+	hosted_shard.start_load(compute);
+	CHECK(!hosted_shard.should_load());
+	CHECK(!hosted_shard.finish_load(replaced_epoch) && !hosted_shard.is_loaded());
+	CHECK(hosted_shard.finish_load(hosted_shard.load_epoch()) && hosted_shard.loaded_shard() == 1);
 }

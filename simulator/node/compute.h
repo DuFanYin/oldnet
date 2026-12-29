@@ -55,7 +55,7 @@ struct FakeComputeState {
 	std::map<uint32_t, FakeStep> heads;  // the head jobs
 	bool is_hung = false;                // the `hang` fault: nothing more is computed
 	bool is_busy = false, is_loading = false;
-	uint64_t loading_since = 0;  // when the load under way was asked for
+	uint64_t load_storage_job = 0;  // of the last load asked for
 	bool is_loaded = false;
 	// Whether its storage held its stage's tables when the load began. If so, it reads the rows of its steps
 	// itself. If not, the rows come with each step, even if its storage has obtained the tables since.

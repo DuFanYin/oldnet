@@ -57,8 +57,9 @@ public:
 	uint32_t load_epoch() const { return load_epoch_; }
 	// Whether the compute side has the current shard's weights. False during any load.
 	bool is_loaded() const { return current_shard_ != no_shard && loaded_shard_ == current_shard_; }
-	// Whether to load the current shard's weights now: the storage holds them, the compute side does not have them,
-	// and no load is under way.
+	// Whether to load the current shard's weights now: the storage holds them, and the compute side neither has them
+	// nor is loading them. A load of another shard that is under way is replaced: the node has left that shard, and
+	// would wait for a read that nobody needs.
 	bool should_load() const;
 	// Loads the current shard's weights, in a new load epoch. The caller checks should_load() first, and drops the
 	// run's KV cache, which the compute side loses with a load.

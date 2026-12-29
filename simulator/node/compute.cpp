@@ -197,8 +197,8 @@ void FakeCompute::end_run(uint32_t run_number)
 	heads.erase(run_number);
 }
 
-// A shard that the storage does not hold is not read, and the load fails. If a load is replaced by a later one, its
-// read still ends and is answered with its own load epoch, but it changes nothing (load_number).
+// A shard that the storage does not hold is not read, and the load fails. As on a real node, a load that a later one
+// replaces is given up and not answered.
 void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
@@ -208,11 +208,11 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	steps.clear();
 	heads.clear();
 	is_loading = true;
-	loading_since = env_.queue.now;
 	is_loaded = false;
 	shard = loaded_shard;
 	load_epoch = epoch;
 	load_number = ++serial_;
+	device_.cancel_storage_job(load_storage_job);
 	const int stage = env_.layout.stage(shard);
 	are_tables_loaded = storage_.tables.count(stage) > 0;
 	const bool is_stored = storage_.shards.count(shard) > 0;
@@ -222,19 +222,20 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	const uint64_t read_ns = is_stored && !is_warm ? device_.spec.storage.duration_ns(1, bytes) : 0;
 	auto done = [this, number = load_number, loaded_shard, epoch] { on_load_end(number, loaded_shard, epoch); };
 	if (read_ns)
-		device_.add_storage_job(StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
+		load_storage_job =
+			device_.add_storage_job(StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
 	else
 		device_.call_after(0, std::move(done));
 }
 
 void FakeCompute::on_load_end(uint64_t number, int loaded_shard, uint32_t epoch)
 {
+	if (load_number != number)
+		return;
 	const bool has_weights = storage_.shards.count(loaded_shard) > 0;
-	if (load_number == number) {
-		is_loading = false;
-		is_loaded = has_weights;
-		schedule();
-	}
+	is_loading = false;
+	is_loaded = has_weights;
+	schedule();
 	device_.give_compute_answer_later([this, epoch, has_weights](Node &node) {
 		node.input(device_.local_time(), ShardLoaded(epoch, has_weights));
 	});

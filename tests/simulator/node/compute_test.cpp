@@ -308,6 +308,27 @@ TEST(compute_produces_the_values_written_down)
 
 // ---- how long it takes
 
+// So a shard asked for while another is read is there after its own read, and at most a turn of the one before.
+TEST(compute_gives_up_a_load_for_a_later_one)
+{
+	DrivenCompute driven;
+	SimulatedNode &node = driven.node(0);
+	const uint64_t alone_ns =
+		node.device.spec.storage.duration_ns(1, driven.cluster->env.model.shape.stages[0].weights_bytes);
+	CHECK(alone_ns > ms_to_ns(1000));
+	node.compute.load_shard(0, 100);
+	driven.run_for_ms(200);
+	CHECK(node.compute.is_loading);
+	const uint64_t asked_at = driven.cluster->env.queue.now;
+	node.compute.load_shard(0, 101);
+	driven.run_until([&] { return !node.compute.is_loading; });
+	const uint64_t took_ns = driven.cluster->env.queue.now - asked_at;
+	CHECK(node.compute.is_loaded);
+	CHECK(took_ns >= alone_ns && took_ns < alone_ns + ms_to_ns(30),
+		std::format("{:.1f} ms, alone {:.1f}", took_ns / 1e6, alone_ns / 1e6));
+	CHECK(driven.cluster->env.record.failed_checks.empty());
+}
+
 // The last stage computes its head rows at the same time as the other shards do, not before them. So with head rows of
 // 200 ms a token takes 200 ms more than with none, not 400.
 TEST(compute_takes_the_time_the_profile_gives_a_step)

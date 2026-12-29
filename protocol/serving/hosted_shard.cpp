@@ -10,8 +10,7 @@ namespace protocol {
 
 bool HostedShard::should_load() const
 {
-	const bool is_loading = loading_shard_ != no_shard;
-	return !is_loading && current_shard_ != no_shard && loaded_shard_ != current_shard_ &&
+	return current_shard_ != no_shard && loaded_shard_ != current_shard_ && loading_shard_ != current_shard_ &&
 		stored_shards_.count(current_shard_) > 0;
 }
 
