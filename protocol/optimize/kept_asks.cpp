@@ -86,16 +86,18 @@ KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_for_silent_node(
 								   : ProducerPreference::soon;
 }
 
-// A node that answers is judged by its record. A record from before the value went missing (FetchState::missing_since)
-// says less than the node has done since. So the counterpart counts as `soon` until a later record says `later`.
+// A node that answers is judged by its record, which says how it was when it spoke. So nothing is held against the
+// counterpart by a record from before the value went missing (FetchState::missing_since), whatever it says: it may have
+// loaded its weights, taken up the request or advanced since. It counts as `soon` until a later record says otherwise.
 KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_to_leave_ask_with(
 	int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const
 {
 	const PeerRecord *peer = peer_records_.find_fresh_and_responsive(node, now);
 	if (!peer)
 		return preference_for_silent_node(node, missing_value, fetch, now);
-	const bool is_counterpart = node == fetch.counterpart();
 	const bool is_outdated = peer->echo < fetch.missing_since();
+	if (is_outdated && node == fetch.counterpart())
+		return ProducerPreference::soon;
 	// A node provides the head's partial sum and table rows only for the request it computes. An older record does
 	// not count against it: it may have taken up this request since.
 	const bool is_of_its_request_alone =
@@ -103,11 +105,7 @@ KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_to_leave_ask_with(
 	const bool computes_another = peer->lane.request && peer->lane.request != missing_value.name.request;
 	if (is_of_its_request_alone && computes_another && !is_outdated)
 		return ProducerPreference::not_producer;
-	const ProducerPreference preference = preference_by_record(node, missing_value.name, now);
-	const bool may_have_advanced = is_outdated && missing_value.name.request;
-	if (is_counterpart && may_have_advanced && preference == ProducerPreference::later)
-		return ProducerPreference::soon;
-	return preference;
+	return preference_by_record(node, missing_value.name, now);
 }
 
 // The node asked now or the counterpart, if it will produce the value soon. Else, for a value that every node of a

@@ -74,6 +74,38 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 	}
 }
 
+// As a request starts the nodes have just loaded their weights, and what was last heard of some of them is that they
+// had not. All the values of the prompt are asked for at once: were they left with whoever was heard later, the askers
+// of a shard would share one node. A counterpart that says since then that it is not loaded is passed over.
+TEST(kept_asks_what_the_counterpart_said_before_the_value_went_missing_is_not_held_against_it)
+{
+	OneFetcher fixture;
+	fixture.start_run();
+	const MissingValue missing_value{ stage_output_name(fixture.request, 0, 0) };
+	const auto receive_from = [&](int32_t node, bool is_loaded) {
+		Datagram datagram = fixture.make_datagram(node);
+		datagram.node_record.shard = 0;
+		datagram.node_record.is_loaded = is_loaded;
+		fixture.membership.record_datagram(datagram, fixture.now);
+	};
+	receive_from(0, false);
+	fixture.now += ms_to_ns(1);
+	receive_from(2, true);
+	fixture.now += ms_to_ns(1);
+	FetchState fetch;
+	fetch.start_attempt(0, true, false, fixture.now);  // the value counts as missing since this moment
+	const auto choose = [&] {
+		fixture.make_asks();
+		const FetchHook::ProducerChoice choice =
+			fixture.kept_ask_fetcher.choose_producer(LocalPlace::run, missing_value, fetch, fixture.now);
+		return std::pair{ choice.node, choice.is_soon };
+	};
+	CHECK(fixture.fetcher.holders().counterpart(missing_value) == 0 && choose() == std::pair(0, true));
+	fixture.now += ms_to_ns(1);
+	receive_from(0, false);
+	CHECK(choose() == std::pair(2, true));
+}
+
 // This is so for the head's partial sum and for table rows. Only what a node said since the value went missing counts:
 // it may have switched since an earlier record. A node that computes nothing may still take the request up. A stage's
 // output is different: whatever request the node computes, it will produce that when it comes to this one.
