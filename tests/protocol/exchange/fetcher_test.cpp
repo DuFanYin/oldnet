@@ -337,6 +337,29 @@ TEST(fetcher_asks_the_only_node_that_reported_a_value_again_a_retry_interval_aft
 	}
 }
 
+// What it asked for may have come, and wait behind the datagrams that it has yet to read.
+TEST(fetcher_asks_again_later_by_as_long_as_datagrams_wait_to_be_read)
+{
+	OneFetcher asker;
+	const ValueName name = request_name(asker.request);
+	const RequestReport report{ asker.request, 0 };
+	asker.headers.merge_reports(asker.request.requester, { &report, 1 }, 0, true, [](int32_t) { return true; });
+	asker.fetcher.record_report(asker.request.requester, report);
+	const auto is_asked = [&] {
+		asker.receive_record(asker.request.requester, before_first_step);
+		return !nodes_asked_for(asker.prepare_asks(), name).empty();
+	};
+	CHECK(is_asked());
+	asker.fetcher.record_datagram_wait(Duration::from_ns(asker.retry_interval));
+	asker.now += asker.retry_interval;
+	CHECK(!is_asked());
+	asker.now += asker.retry_interval;
+	CHECK(is_asked());
+	asker.fetcher.record_datagram_wait({});
+	asker.now += asker.retry_interval;
+	CHECK(is_asked(), "it has read all that came");
+}
+
 // It is told at the next asks, and of no other value.
 TEST(fetcher_tells_the_hook_which_fetches_ended)
 {
@@ -379,8 +402,9 @@ TEST(fetcher_begins_no_extra_copy_for_the_storage_while_weights_are_fetched)
 }
 
 // The log's backfill is asked for as what a step waits for while the request waits for this node: its stage has gone
-// on, and nobody on its shard is farther than it. It takes provider slots all the same. While another on the shard is
-// farther, or its own next step is the stage's last, it holds up nothing.
+// on, and everybody on its shard says that they are no farther than it. It takes provider slots all the same. While
+// another on the shard is farther, or has not said how far it is since the stage's logs last grew, or its own next step
+// is the stage's last, it holds up nothing. The one that has not said it is asked.
 TEST(fetcher_backfills_as_for_a_step_while_the_request_waits_for_this_node)
 {
 	const Layout layout = lane_fixture::two_by_two();
@@ -397,16 +421,56 @@ TEST(fetcher_backfills_as_for_a_step_while_the_request_waits_for_this_node)
 	};
 	OneFetcher asker(2, layout, OneLane::make_group_config(layout));  // node 6 is on its shard, node 3 on its stage
 	asker.start_run();
+	asker.receive_record(3, 3, 3);
+	const std::vector<OutgoingAsks::OutgoingAsk> sent = asker.prepare_asks().all;
+	CHECK(std::ranges::any_of(sent, [](const auto &outgoing) { return outgoing.node == 6; }));
+	CHECK(backfill_priorities(asker) == std::set<Priority>{ Priority::background });
+	asker.now += asker.retry_interval;
 	asker.receive_record(6, before_first_step);
 	asker.receive_record(3, 3, 3);
 	CHECK(backfill_priorities(asker) == std::set<Priority>{ Priority::step });
 	asker.now += asker.retry_interval;
 	asker.receive_record(6, 3, 3);
 	CHECK(backfill_priorities(asker) == std::set<Priority>{ Priority::background });
+	asker.now += asker.retry_interval;
+	asker.receive_record(6, before_first_step);
+	CHECK(backfill_priorities(asker) == std::set<Priority>{ Priority::step }, "the one farther was wiped");
+	asker.now += asker.retry_interval;
+	peers_fixture::receive_record(asker.membership, RequestId{ asker.request.requester, asker.request.number + 1 },
+		3, 6, layout.home_shard(6), 3, asker.now, asker.now, -1);
+	CHECK(backfill_priorities(asker) == std::set<Priority>{ Priority::step }, "its KV cache is of another request");
 	OneFetcher at_the_end(2, layout, OneLane::make_group_config(layout));
 	at_the_end.start_run();
 	at_the_end.receive_record(3, 0, 0);
 	CHECK(backfill_priorities(at_the_end).empty() && !at_the_end.fetcher.holders().is_holding_up());
+}
+
+// A node is asked for no more of the backfill at once than it keeps asks for. What is beyond waits for it, and is not
+// asked of nodes that are not known to hold it.
+TEST(fetcher_asks_a_holder_for_no_more_of_the_backfill_than_it_keeps_asks_for)
+{
+	const Layout layout = lane_fixture::two_by_two();
+	GroupConfig group_config = OneLane::make_group_config(layout);
+	group_config.link.up_mbit = 0.5;
+	group_config.link.down_mbit = 2.5;
+	OneFetcher asker(2, layout, group_config);
+	const size_t most = asker.env.timing.max_kept_asks(group_config.link)[Priority::step];
+	asker.start_run();
+	asker.receive_record(6, before_first_step);
+	asker.receive_record(3, 3, 3);
+	std::set<ValueName> of_the_holder, of_others;
+	for (int i = 0; i < 3; i++, asker.now += asker.retry_interval) {
+		const OutgoingAsks outgoing = asker.prepare_asks();
+		const FetchTable &table = *std::as_const(asker.fetcher).find_table(LocalPlace::run);
+		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
+			if (outgoing_ask.ask && table.missing_value(*table.find(outgoing_ask.ask->name)).is_for_log)
+				(outgoing_ask.node == 3 ? of_the_holder : of_others).insert(outgoing_ask.ask->name);
+	}
+	const auto backfill =
+		std::ranges::count_if(std::as_const(asker.fetcher).find_table(LocalPlace::run)->missing_values(),
+			[](const MissingValue &missing_value) { return missing_value.is_for_log; });
+	CHECK(of_the_holder.size() == most && backfill > static_cast<std::ptrdiff_t>(most) && of_others.empty(),
+		std::format("{} of {}, {} of others", of_the_holder.size(), backfill, of_others.size()));
 }
 
 // An extra copy of weights waits for a snapshot that a step waits for, also while nothing of that can be asked for

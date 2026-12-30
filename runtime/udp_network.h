@@ -37,10 +37,11 @@ public:
 	// not heard from, whose address it does not know, and one that the kernel does not take now.
 	void send(int to, std::vector<char> &&bytes) override;
 
-	// Reading begins. Each datagram is an input at the gate: deliver(the endpoint it came from, its bytes). A node
-	// is known by its address, which the plan says. A requester is whoever the datagram says sent it. Its address
-	// is learnt from each of its datagrams, so a node sends a requester nothing before it has heard from it.
-	void start(std::function<void(int, std::vector<char> &&)> deliver);
+	// Reading begins. Each datagram is an input at the gate: deliver(it, its sender the endpoint it came from). A
+	// node is known by its address, which the plan says. A requester is whoever the datagram says sent it. Its
+	// address is learnt from each of its datagrams, so a node sends a requester nothing before it has heard from
+	// it.
+	void start(std::function<void(protocol::DatagramInput &&)> deliver);
 
 	// Datagrams in and out, with their bytes. lost: those that did not go out. lost_at_buffer: those of them that
 	// found no room to go. in_unknown: those that came from no endpoint it knows.
@@ -72,7 +73,7 @@ private:
 	InputGate &gate_;
 	common::FileDescriptor socket_;
 	Counts counts_;
-	std::function<void(int, std::vector<char> &&)> deliver_;
+	std::function<void(protocol::DatagramInput &&)> deliver_;
 	// By node, from the plan. Nothing: what the plan says is no IPv4 address.
 	common::IndexedVector<std::optional<sockaddr_in>> node_addresses_;
 	std::map<uint64_t, int> node_by_address_;

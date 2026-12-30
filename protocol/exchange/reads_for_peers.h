@@ -87,8 +87,9 @@ public:
 	void fail_read(const ValueName &name);                                   // the storage could not read it
 	SharedBytes find_bytes(const ValueName &name, Priority priority) const;  // nullptr: not held for this priority
 	bool has_bytes(const ValueName &name) const;                             // for any priority
-	// Whether a read of this priority waits for values that were read before it to leave: the quota has no room,
-	// and nothing in it is still being read.
+	// Whether a read of this priority waits for this node's uplink: the quota has no room, and a piece of every
+	// value in it waits there. One that is still being read, or is only held for its lost pieces, makes room by
+	// itself.
 	bool is_waiting_for_room(Priority priority) const;
 	void record_provided(const ValueName &name, Priority priority, Time now);  // pieces of it were provided
 	// Drops the values no piece of which waits on the uplink: at once if nothing of them was provided, else

@@ -3,6 +3,7 @@
 #pragma once
 #include <vector>
 
+#include "common/time.h"
 #include "protocol/base/names.h"
 
 namespace protocol {
@@ -14,10 +15,11 @@ struct NodeNetwork {
 };
 
 // A datagram arrived: one of a node's inputs. sender: the endpoint that the network received it from, whatever the
-// bytes name.
+// bytes name. waited: from when it reached the device until this input, what came before it being taken first.
 struct DatagramInput {
 	int32_t sender = no_node;
 	std::vector<char> bytes;
+	Duration waited = {};
 };
 
 }  // namespace protocol

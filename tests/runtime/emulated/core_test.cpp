@@ -29,10 +29,10 @@ TEST(core_runs_an_input_once_what_was_charged_before_it_is_done)
 	std::vector<uint64_t> times;  // the core's, of each datagram's input
 	std::vector<int> order;
 	uint64_t event_ran = 0;
-	receiver.start([&](int, std::vector<char> &&bytes) {
+	receiver.start([&](protocol::DatagramInput &&datagram) {
 		times.push_back(core.time());
 		for (int k = 0; k < 4; k++)
-			if (intact(bytes, k, 10))
+			if (intact(datagram.bytes, k, 10))
 				order.push_back(k);
 		if (times.size() == 1)
 			loop.post([&] {
@@ -89,7 +89,7 @@ TEST(core_begins_with_a_datagram_when_it_came_to_the_endpoint)
 	UdpNetwork sender(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
 	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, core, test_buffers(plan));
 	uint64_t began = 0;
-	receiver.start([&](int, std::vector<char> &&) {
+	receiver.start([&](protocol::DatagramInput &&) {
 		began = core.time();
 		loop.stop();
 	});

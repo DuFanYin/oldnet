@@ -45,8 +45,7 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	const uint64_t asked_names = Fetcher::max_asked_names(layout, group_config, tokens, snapshot_names);
 	budget.bookkeeping += KeptAskFetcher::max_memory_bytes(layout, asked_names);
 	budget.bookkeeping += ProviderSlots::max_memory_bytes(group_config.link.max_providers(), asked_names);
-	const ByPriority<size_t> max_stored_counts =
-		KeptAskTable::max_counts_for_uplink(group_config.link, timing.retry_interval(group_config.link));
+	const ByPriority<size_t> max_stored_counts = timing.max_kept_asks(group_config.link);
 	const size_t max_stored =
 		std::accumulate(max_stored_counts.items.begin(), max_stored_counts.items.end(), size_t{ 0 });
 	budget.bookkeeping += all_local_places.size() * KeptAskTable::max_memory_bytes(max_stored);

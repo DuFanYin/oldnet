@@ -33,6 +33,7 @@ void Holders::switch_request(const RequestId *request)
 	request_holder_ = no_node;
 	has_read_all_ = false;
 	is_holding_up_ = false;
+	others_on_shard_ = {};
 }
 
 std::vector<int32_t> Holders::update_nodes(const std::vector<int32_t> &changed_nodes, Time now)
@@ -71,24 +72,53 @@ void Holders::update_progress_of(PeerLogProgress &log_progress, int32_t node, Ti
 	log_progress.set_progress(node, stage, stage != no_stage ? lane_record->log_progress.shared_through : no_step);
 }
 
-void Holders::update_is_holding_up(int32_t kv_cache_step, Time now)
+void Holders::update_is_holding_up(int32_t kv_cache_step, int32_t last_token_step, Time now)
 {
+	OthersOnShard &others = others_on_shard_;
+	const int32_t shard = hosted_shard_.current_shard(), log_step = max_stage_log_step();
+	if (shard != others.shard || log_step > others.log_step) {
+		others.shard = shard;
+		others.log_step = log_step;
+		others.since_stamp = peer_records_.last_stamp();
+	}
 	const int32_t made = std::max(kv_cache_step, before_first_step);  // no KV cache yet: no step made either
-	is_holding_up_ = max_stage_log_step() > made + 1 && !is_another_past(made, now);
+	others.silent.clear();
+	others.have_all_said = false;
+	if (shard != no_shard && std::max(log_step, last_token_step) > made + 1)
+		hear_others_on_shard(now);
+	is_holding_up_ = log_step > made + 1 && is_none_past(made);
 }
 
-bool Holders::is_another_past(int32_t kv_cache_step, Time now) const
+void Holders::hear_others_on_shard(Time now)
 {
-	const int32_t shard = hosted_shard_.current_shard();
-	if (shard == no_shard)
-		return false;
-	const std::vector<int32_t> nodes =
-		candidates_from_own_offset(MissingValue{ .name = snapshot_name(request_id_, shard, 0, 0) });
-	return std::ranges::any_of(nodes, [&](int32_t node) {
+	OthersOnShard &others = others_on_shard_;
+	others.farthest_kv_cache_step = no_step;
+	const Candidates candidates = env_.graph.snapshot_taker_candidates(others.shard);
+	std::optional<uint64_t> key = placement_.next_key_from(candidates, 0);
+	for (int looked_at = 0; key && looked_at < max_candidates_looked_at; looked_at++) {
+		const int32_t node = Placement::node_of_key(*key);
+		key = placement_.next_key_from(candidates, *key + 1);
+		if (!has_address(node) || placement_.is_failed(node))
+			continue;
 		const PeerRecord *peer = peer_records_.find_fresh_and_responsive(node, now);
-		const LaneRecord *lane_record = peer ? find_lane_record(*peer, request_id_, now) : nullptr;
-		return lane_record && peer->node_record.shard == shard && lane_record->kv_cache_step > kv_cache_step;
+		if (!peer || !peer_records_.find_answer_after(node, others.since_stamp))
+			others.silent.push_back(node);
+		else if (const LaneRecord *lane = find_lane_record(*peer, request_id_, now);
+			lane && peer->node_record.shard == others.shard)
+			others.farthest_kv_cache_step = std::max(others.farthest_kv_cache_step, lane->kv_cache_step);
+	}
+	others.have_all_said = !key && others.silent.empty();
+}
+
+std::vector<int32_t> Holders::nodes_to_ask_how_far(Time now) const
+{
+	std::vector<int32_t> nodes = others_on_shard_.silent;
+	std::erase_if(nodes, [&](int32_t node) {
+		const PeerRecord *peer = peer_records_.find_record(node);
+		const bool was_asked = peer && peer->last_ask_stamp > others_on_shard_.since_stamp;
+		return was_asked && !peer_records_.is_ask_due(node, now);
 	});
+	return nodes;
 }
 
 const PeerRecord *Holders::find_record_of_request(int32_t node) const
@@ -151,22 +181,43 @@ const LaneRecord *Holders::find_lane_record(const PeerRecord &peer, const Reques
 
 bool Holders::can_provide(int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
-	return !fetch.is_skipped(endpoint) && has_slot_for(endpoint, missing_value, now) &&
+	return !fetch.is_skipped(endpoint) && has_slot_for(endpoint, missing_value, fetch, now) &&
 		holds(endpoint, missing_value.name, now);
+}
+
+bool Holders::is_holder_full(const MissingValue &missing_value, const FetchState &fetch, Time now) const
+{
+	if (!missing_value.is_for_log)
+		return false;
+	return std::ranges::any_of(slots_.asked_counts(), [&](const auto &entry) {
+		const auto &[node, count] = entry;
+		return count >= max_backfill_asks(missing_value.priority) && !fetch.is_skipped(node) &&
+			holds(node, missing_value.name, now);
+	});
 }
 
 bool Holders::can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
 	const int32_t node = fetch.known_holder();
-	if (!has_address(node) || fetch.is_skipped(node) || !has_slot_for(node, missing_value, now))
+	if (!has_address(node) || fetch.is_skipped(node) || !has_slot_for(node, missing_value, fetch, now))
 		return false;
 	return peer_records_.find_fresh_and_responsive(node, now) &&
 		peer_records_.last_incarnation(node) == fetch.known_holder_incarnation();
 }
 
-bool Holders::has_slot_for(int32_t endpoint, const MissingValue &missing_value, Time now) const
+bool Holders::has_slot_for(int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
-	return !needs_slot(missing_value) || slots_.can_ask(endpoint, now);
+	if (!needs_slot(missing_value))
+		return true;
+	const bool is_asked_already = fetch.asked_node() == endpoint;
+	const bool has_place = !missing_value.is_for_log || is_asked_already ||
+		slots_.asked_count(endpoint) < max_backfill_asks(missing_value.priority);
+	return has_place && slots_.can_ask(endpoint, now);
+}
+
+int Holders::max_backfill_asks(Priority priority) const
+{
+	return common::narrow<int>(env_.timing.max_kept_asks(env_.config.link)[priority]);
 }
 
 // A failed node is asked for no value until it is heard to be alive again.
@@ -433,7 +484,7 @@ Holders::NextCandidate Holders::next_in_round(
 	const uint64_t begin = placement_.start_key_for(candidates, place_in_stage(), places_after(missing_value));
 	const auto take_or_wait = [&](int32_t node, const Placement::CandidateCursor &before,
 					  const Placement::CandidateCursor &past) {
-		if (has_slot_for(node, missing_value, now))
+		if (has_slot_for(node, missing_value, fetch, now))
 			return NextCandidate{ .node = node, .cursor = past };
 		return NextCandidate{ .cursor = before, .waits_for_slot = true };
 	};

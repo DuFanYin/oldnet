@@ -114,6 +114,28 @@ TEST(uplink_sends_a_parity_after_each_group)
 	}
 }
 
+// A parity that waits behind what is queued after it holds its own bytes alone: whoever provided the value may let it
+// go once its pieces have left.
+TEST(uplink_a_waiting_parity_does_not_hold_the_value)
+{
+	const Timing timing;
+	Uplink uplink(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
+	const ValueName first = stage_output_name(r1, 0, 0), next = stage_output_name(r1, 1, 0);
+	const SharedBytes provided = value(3 * piece_bytes + 100), long_value = value(60 * piece_bytes);
+	const Piece parity = make_parity(first, *provided, 0, 4);
+	uplink.enqueue_pieces(3, Ask{ first, 0, 0 }, provided, at(0), nominal);
+	uplink.enqueue_pieces(4, Ask{ next, 0, 0 }, long_value, at(0), nominal);
+	std::vector<SentPiece> sent;
+	for (uint64_t time = 0; sent.size() < 10; time = std::max(uplink.next_wakeup_at()->ns(), time))
+		for (SentPiece &sent_piece : send_ready(uplink, time))
+			sent.push_back(std::move(sent_piece));
+	CHECK(describe_sent(sent, first, 3) == "0 1 2 3 ", "its parity waits");
+	CHECK_EQ(provided.use_count(), 1);
+	for (SentPiece &sent_piece : send_all(uplink, common::s_to_ns(1)))
+		sent.push_back(std::move(sent_piece));
+	CHECK(std::ranges::any_of(sent, [&](const SentPiece &sent_piece) { return sent_piece.piece == parity; }));
+}
+
 // There is one parity for every 91 pieces (Timing::max_parity_group), and one for the rest.
 TEST(uplink_parity_group_goes_on_over_several_asks)
 {

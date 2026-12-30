@@ -106,7 +106,7 @@ class Layouts(unittest.TestCase):
     def test_known(self):
         """every node holds each layer's hyper-connection mixes and router whole (the network's spec splits only the PLE
         layer's products: planning/step_time.h), so a stage of three layers takes a little over 200 MiB: 14 x 16 needs
-        212.07 MiB, 24 x 8 217.65 and 13 x 16 258.42 (its stage of four layers), a memory given or none. The network
+        212.38 MiB, 24 x 8 217.80 and 13 x 16 258.72 (its stage of four layers), a memory given or none. The network
         item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in datagrams, what the link carries each way
         in two ticks of 25 ms (488 at 100 Mbit/s down, 97 at 20 up), one more, and the messages of that time
         (max_messages_at_once: 241 on 14 x 16 of a node a shard, whatever the nodes), the datagrams going out twice
@@ -119,9 +119,9 @@ class Layouts(unittest.TestCase):
         and ten partial sums of the handoff, of 8 tokens and 8192 bytes a token each. The compute side holds the
         snapshot that it makes a KV cache from: the stage's KV cache, a header of 40 bytes and a number a position"""
         max_peak_mib = {k: max(s["peak"] for s in self.layout[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
-        self.assertAlmostEqual(max_peak_mib[14, 16], 212.07, places=2)
-        self.assertAlmostEqual(max_peak_mib[24, 8], 217.65, places=2)
-        self.assertAlmostEqual(max_peak_mib[13, 16], 258.42, places=2)
+        self.assertAlmostEqual(max_peak_mib[14, 16], 212.38, places=2)
+        self.assertAlmostEqual(max_peak_mib[24, 8], 217.80, places=2)
+        self.assertAlmostEqual(max_peak_mib[13, 16], 258.72, places=2)
         self.assertEqual(self.layout[14, 16][0]["network"], ((488 + 1 + 241) + 2 * (97 + 1 + 241)) * DATAGRAM)
         a_range = 512 << 10
         max_ranges = max(-(-s[k] // a_range) for s in self.layout[14, 16] for k in ("weights", "tables"))  # 23004
@@ -140,18 +140,18 @@ class Layouts(unittest.TestCase):
             self.assertEqual(max(s["peak"] for s in fit[k]), max(s["peak"] for s in self.layout[k]))
 
     def test_fits_200(self):
-        """of at most 256 nodes one layout fits 200 MiB: 40 x 4 (a layer a stage), 2.81 MiB to spare. 32 x 8 and
-        31 x 8 take 8.18 and 8.22 MiB more than there is, and those of 16 nodes a stage whose stages are of three layers
-        at most, 16, 15 and 14 of them, 10.22, 10.32 and 10.43"""
+        """of at most 256 nodes one layout fits 200 MiB: 40 x 4 (a layer a stage), 1.17 MiB to spare. 32 x 8 and
+        31 x 8 take 9.94 and 9.97 MiB more than there is, and those of 16 nodes a stage whose stages are of three layers
+        at most, 16, 15 and 14 of them, 12.17, 12.26 and 12.38"""
         max_peak_mib = {k: max(s["peak"] for s in st) / MIB for k, st in budgets(memory_mib=200).items()}
         self.assertEqual(
             sorted(max_peak_mib, key=max_peak_mib.get)[:5], [(40, 4), (32, 8), (31, 8), (16, 16), (15, 16)]
         )
-        self.assertAlmostEqual(max_peak_mib[40, 4], 198.76, delta=0.006)
-        self.assertAlmostEqual(max_peak_mib[16, 16], 211.87, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[40, 4], 198.83, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[16, 16], 212.17, delta=0.006)
         self.assertEqual({k for k in max_peak_mib if max_peak_mib[k] < 200}, {(40, 4)})
-        self.assertAlmostEqual(max_peak_mib[14, 16], 212.07, delta=0.006)
-        self.assertAlmostEqual(max_peak_mib[32, 8], 209.78, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[14, 16], 212.38, delta=0.006)
+        self.assertAlmostEqual(max_peak_mib[32, 8], 209.94, delta=0.006)
 
     def test_division(self):
         """14 x 16 with 212 MiB: the fastest at a prompt that fits, 2, 3 x 12, 2 (stage 0's PLE layer waits at an
@@ -196,7 +196,7 @@ class Refused(unittest.TestCase):
         self.assertIsNone(refused)
         self.assertIn("splits: ple", budget)
         self.assertIn("graphs: what they need, at most the cap (16.00 MiB): the heaviest stage's 14.57 MiB", budget)
-        self.assertIn("heaviest stage 19: 172.66 MiB of 200.00: fits by 27.34 MiB", budget)
+        self.assertIn("heaviest stage 19: 172.97 MiB of 200.00: fits by 27.03 MiB", budget)
 
     def test_storage(self):
         """an emulated node's storage, of a group that takes no snapshots, holds twice what its logs come to, by the
@@ -245,7 +245,7 @@ class Refused(unittest.TestCase):
     def test_same_with_less(self):
         """20 x 16 storing five shards: what a node takes is the same whatever its memory, down to the least it fits;
         with less it is refused"""
-        for mem, says in ((203, "172.73 MiB of 203.00: fits by 30.27"), (173, "172.73 MiB of 173.00: fits by 0.27")):
+        for mem, says in ((203, "173.03 MiB of 203.00: fits by 29.97"), (174, "173.03 MiB of 174.00: fits by 0.97")):
             refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn(says, budget)
@@ -254,14 +254,14 @@ class Refused(unittest.TestCase):
                 [f"{2 * g}-{2 * g + 1}" for g in range(20)],
                 mem,
             )
-        refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", "172")
-        self.why(refused, budget, "the plan's heaviest node takes 172.73 MiB, more than its memory, 172.00 MiB")
+        refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", "173")
+        self.why(refused, budget, "the plan's heaviest node takes 173.03 MiB, more than its memory, 173.00 MiB")
 
     def test_refused(self):
-        """9 x 16, a stage of five layers, does not fit, by 117.59 MiB"""
+        """9 x 16, a stage of five layers, does not fit, by 117.89 MiB"""
         refused, budget = self.check(9, 16)
-        self.why(refused, budget, "the plan's heaviest node takes 317.59 MiB, more than its memory, 200.00 MiB")
-        self.assertIn("DOES NOT FIT by 117.59 MiB", budget)
+        self.why(refused, budget, "the plan's heaviest node takes 317.89 MiB, more than its memory, 200.00 MiB")
+        self.assertIn("DOES NOT FIT by 117.89 MiB", budget)
 
     def test_refused_for(self):
         """a reason of each sort, as the budget says it: a number chosen out of its range, a storage too small, on one

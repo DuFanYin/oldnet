@@ -113,7 +113,7 @@ TEST(lane_backfills_no_more_steps_when_the_backfill_goes_back)
 	constexpr int max_steps = 5;
 	const auto first_asked = [&] {
 		const std::vector<ValueName> names =
-			fixture.lane.run()->log_values_to_fetch(peers_logged_through, max_steps);
+			fixture.lane.run()->log_values_to_fetch(peers_logged_through, max_steps, false);
 		return names.empty() ? no_step : names.front().step;
 	};
 	const LogId id{ fixture.request, 1 };
@@ -127,8 +127,26 @@ TEST(lane_backfills_no_more_steps_when_the_backfill_goes_back)
 	fixture.stored_objects.start_pull(snapshot_name(fixture.request, 1, 8, 0), 10);
 	CHECK_EQ(first_asked(), no_step);
 	fixture.logs.find(id)->record_written(input(12));
-	const std::vector<ValueName> names = fixture.lane.run()->log_values_to_fetch(peers_logged_through, max_steps);
+	const std::vector<ValueName> names =
+		fixture.lane.run()->log_values_to_fetch(peers_logged_through, max_steps, false);
 	CHECK(!names.empty() && std::ranges::all_of(names, [](const ValueName &name) { return name.step == 0; }));
+}
+
+// The steps next to the KV cache are left to the run, which asks for their inputs ahead, but not while the request
+// waits for this node: then what the logs have of them is backfilled first.
+TEST(lane_backfills_the_steps_next_to_its_kv_cache_while_the_request_waits_for_it)
+{
+	OneLane fixture(1);
+	fixture.load_weights();
+	fixture.begin_request();
+	fixture.put_request();
+	CHECK(fixture.lane.run()->advance() && fixture.lane.run()->kv_cache().last_step == before_first_step);
+	const auto first_asked = [&](bool is_waited_for) {
+		const std::vector<ValueName> names = fixture.lane.run()->log_values_to_fetch(3, 5, is_waited_for);
+		return names.empty() ? no_step : names.front().step;
+	};
+	CHECK_EQ(first_asked(false), before_first_step + fetch_ahead_steps + 1);
+	CHECK_EQ(first_asked(true), 0);
 }
 
 TEST(lane_log_progress_counts_a_backfilled_step_without_its_table_rows)

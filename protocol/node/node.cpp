@@ -79,6 +79,7 @@ void Node::start(Time now, Incarnation incarnation, const std::set<int32_t> &sto
 void Node::input(Time now, DatagramInput &&datagram)
 {
 	now_ = std::max(now_, now);
+	fetcher_.record_datagram_wait(datagram.waited);
 	receive_datagram(datagram.sender, std::move(datagram.bytes));
 }
 
@@ -319,7 +320,7 @@ void Node::reconcile()
 	});
 	taken_changes.run_value_puts = ChangeList::take(changes_.run_value_puts);
 	send_asks(fetcher_.prepare_asks(taken_changes, shard_peers_,
-		snapshots_.values_to_fetch(logs_, shard_peers_, fetcher_.holders(), now_), now_));
+		snapshots_.values_to_fetch(logs_, shard_peers_, fetcher_.holders()), now_));
 	use_free_uplink();
 }
 

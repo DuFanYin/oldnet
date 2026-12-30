@@ -8,8 +8,7 @@ namespace protocol {
 static KeptAskTable make_table(
 	const Env &env, const Verifier &verify, const LocalValues &local_values, LocalPlace local_place)
 {
-	return KeptAskTable(env, verify, local_values, local_place,
-		KeptAskTable::max_counts_for_uplink(env.own_link, env.retry_interval()));
+	return KeptAskTable(env, verify, local_values, local_place, env.timing.max_kept_asks(env.own_link));
 }
 
 Provider::Provider(const Env &env, const Verifier &verify, Uplink &uplink, LocalValues &local_values)

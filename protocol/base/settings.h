@@ -3,6 +3,7 @@
 // Settings whole.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -256,6 +257,16 @@ struct Timing {
 	// How many bytes of a large value are asked of one holder at a time: what the uplink sends in two round trips,
 	// rounded up to 64 KiB. The next window is asked for when half of this one has arrived.
 	uint32_t window_bytes(const Link &link) const;
+	// How many asks for stored values to keep at each priority. Those of all together are as many as the pieces the
+	// uplink sends in one retry interval: so they keep the uplink busy, even at one piece each, until an ask that
+	// is not kept is repeated. Half of them are for background: a node that fills its log asks for the sums of many
+	// steps at once, and one turned away goes to another node, which reads the same values once more.
+	ByPriority<size_t> max_kept_asks(const Link &link) const
+	{
+		const double pieces = link.up_mbit * 1e6 / 8 * common::ns_to_s(retry_interval(link).ns()) / piece_bytes;
+		const auto share = [&](double part) { return static_cast<size_t>(std::ceil(pieces * part)); };
+		return { { share(1.0 / 6), share(1.0 / 6), share(1.0 / 2), share(1.0 / 6) } };
+	}
 	// The most pieces one parity covers: sqrt(2 t / (p^2 R)), where t is a piece's time on the link, p the loss and
 	// R the time a retry takes. With so many the parities cost as much time as the retries they leave, those of
 	// groups that lose two pieces.

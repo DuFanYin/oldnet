@@ -207,6 +207,8 @@ TEST(reads_for_peers_reads_what_it_is_to_give_while_what_it_only_holds_fills_its
 	started.update(reads_for_peers);
 	CHECK(started.names.empty() && reads_for_peers.is_waiting_for_room(Priority::unpaired_step) &&
 		!reads_for_peers.is_waiting_for_room(Priority::step));
+	on_uplink.pop_back();
+	CHECK(!reads_for_peers.is_waiting_for_room(Priority::unpaired_step), "one is only held for its lost pieces");
 	for (int32_t k : { 0, 7 })
 		reads_for_peers.queue_read(value_name(k), Priority::step, at(40));
 	started.update(reads_for_peers);

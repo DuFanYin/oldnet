@@ -84,10 +84,11 @@ int run_requester(int argc, char **argv)
 		requester.set_producer_forecast(will_produce_token);
 	// An event as each token comes: token (requester, request, n, value), its n-th of that request. With the last
 	// comes one more: done (requester, request, tokens).
-	network.start([&requester, id, n_gen](int sender, std::vector<char> &&bytes) {
+	network.start([&requester, id, n_gen](DatagramInput &&datagram) {
 		const common::IndexedVector<int32_t> &tokens = requester.tokens().tokens;
 		const int before = tokens.size();
-		requester.receive_datagram(common::Time::from_ns(device_ns()), sender, std::move(bytes));
+		requester.receive_datagram(
+			common::Time::from_ns(device_ns()), datagram.sender, std::move(datagram.bytes));
 		const int after = tokens.size();
 		for (int n = before + 1; n <= after; n++)
 			log_own(common::Line("token")

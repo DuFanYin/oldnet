@@ -130,7 +130,7 @@ OutgoingAsks Fetcher::prepare_asks(
 	ask_due_values(out, LocalPlace::stored_objects, changes.changed_nodes, now);
 
 	if (run_fetch_) {
-		update_run_missing(changes, weights.slot_count, now);
+		update_run_missing(out, changes, weights.slot_count, now);
 		ask_due_values(out, LocalPlace::run, changes.changed_nodes, now);
 	}
 
@@ -146,7 +146,7 @@ OutgoingAsks Fetcher::prepare_asks(
 
 // Runs at every reconcile while there is a run: each change is in the change list only once, and is applied here or
 // nowhere.
-void Fetcher::update_run_missing(const ChangeList &changes, int weights_slot_count, Time now)
+void Fetcher::update_run_missing(OutgoingAsks &out, const ChangeList &changes, int weights_slot_count, Time now)
 {
 	RunFetch &run_fetch = *run_fetch_;
 	const RequestRun &run = *lane_.run();
@@ -154,9 +154,12 @@ void Fetcher::update_run_missing(const ChangeList &changes, int weights_slot_cou
 	const std::vector<int32_t> changed_nodes = holders_.update_nodes(changes.changed_nodes, now);
 	if (hook_)
 		hook_->on_nodes_changed(changed_nodes);
-	const std::vector<ValueName> log_backfill =
-		find_log_backfill(env_, run, holders_.max_stage_log_step(), weights_slot_count);
-	holders_.update_is_holding_up(lane_.record().kv_cache_step, now);
+	holders_.update_is_holding_up(
+		lane_.record().kv_cache_step, request_headers_.last_token_step(lane_.request()), now);
+	for (int32_t node : holders_.nodes_to_ask_how_far(now))
+		out.add_probe(node);
+	const std::vector<ValueName> log_backfill = find_log_backfill(
+		env_, run, holders_.max_stage_log_step(), weights_slot_count, holders_.is_holding_up());
 	const Priority backfill_priority = holders_.is_holding_up() ? Priority::step : Priority::background;
 	const RunContext run_context{ .run = run,
 		.hosted_shard = hosted_shard_,
@@ -192,8 +195,8 @@ void Fetcher::ask_due_values(
 	if (hook_)
 		for (const ValueName &name : ended)
 			hook_->on_fetch_ended(local_place, name);
-	const std::vector<FetchState *> due = fetch_table.collect_due(changed_nodes, now, env_.retry_interval());
-	verify_.check([&] { return fetch_table.verify_due(due, now, env_.retry_interval()); },
+	const std::vector<FetchState *> due = fetch_table.collect_due(changed_nodes, now, retry_interval());
+	verify_.check([&] { return fetch_table.verify_due(due, now, retry_interval()); },
 		"the fetches taken as due differ from those found by walking the whole list");
 	for (FetchState *fetch : due)
 		ask_value(Attempt{ .out = out,
@@ -286,6 +289,8 @@ FetchTarget Fetcher::choose_target(const Attempt &attempt) const
 	const FetchTarget target = choose_provider(holders_, missing_value, fetch, is_due_soon, now);
 	if (target.node != no_node || missing_value.only_from_likely_holder)
 		return target;
+	if (holders_.is_holder_full(missing_value, fetch, now))
+		return FetchTarget{ .waits_for_slot = true };
 	// The sum is being added up here.
 	if (missing_value.can_be_summed_here && is_due_soon)
 		return FetchTarget();
@@ -309,7 +314,7 @@ FetchTarget Fetcher::take_target(const Attempt &attempt)
 	FetchTarget target = choose_target(attempt);
 	if (target.round_done) {
 		fetch.start_new_round();
-		const bool is_retry_due = attempt.now - fetch.last_asked_at() >= env_.retry_interval();
+		const bool is_retry_due = attempt.now - fetch.last_asked_at() >= retry_interval();
 		target = is_retry_due ? choose_target(attempt) : FetchTarget();
 	}
 	if (target.round_done)

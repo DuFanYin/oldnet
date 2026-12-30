@@ -140,11 +140,11 @@ void SimulatedDevice::give_compute_answer_later(std::function<void(Node &)> call
 
 void SimulatedDevice::give_input(ProtocolInput &&input)
 {
+	input.arrived_at = env.queue.now;
 	if (is_core_free()) {
 		handle_input(std::move(input));
 		return;
 	}
-	input.arrived_at = env.queue.now;
 	waiting_for_core_.push_back(std::move(input));
 	schedule_core_turn();
 }
@@ -196,7 +196,10 @@ void SimulatedDevice::handle_input(ProtocolInput &&input)
 		charge_instructions(work);
 		env.record.mix_datagram_into_hash(id, input.from, input.datagram.size());
 		WorkMeter::ProtocolSection section(meter, input.kind);
-		node->input(local_time(), DatagramInput{ .sender = input.from, .bytes = std::move(input.datagram) });
+		node->input(local_time(),
+			DatagramInput{ .sender = input.from,
+				.bytes = std::move(input.datagram),
+				.waited = env.queue.now - input.arrived_at });
 		break;
 	}
 	case WorkMeter::Input::tick: {

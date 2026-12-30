@@ -24,8 +24,7 @@ TEST(provider_keeps_a_bounded_number_of_asks_and_serves_every_asker)
 	OneProvider fixture(make_config(3 * piece_size, 10 * 3 * piece_size, 1));
 	fixture.stored_objects.restore({ 0 }, {});
 	const KeptAskTable &table = fixture.provider.promised_asks(LocalPlace::stored_objects);
-	const size_t max_count =
-		KeptAskTable::max_counts_for_uplink(fixture.env.own_link, fixture.env.retry_interval())[Priority::step];
+	const size_t max_count = fixture.env.timing.max_kept_asks(fixture.env.own_link)[Priority::step];
 	CHECK(max_count >= 2 && max_count <= 20, std::to_string(max_count));
 	std::vector<ValueName> names;
 	for (int32_t k = 0; k < 10; k++)
@@ -237,8 +236,7 @@ TEST(provider_gives_what_it_is_to_give_however_much_is_asked_of_what_it_only_hol
 	OneProvider fixture;
 	const auto name = [](int32_t i) { return stage_output_name(other_request, 0, i); };
 	const int32_t count = 2 *
-		static_cast<int32_t>(KeptAskTable::max_counts_for_uplink(
-			fixture.env.own_link, fixture.env.retry_interval())[Priority::unpaired_step]);
+		static_cast<int32_t>(fixture.env.timing.max_kept_asks(fixture.env.own_link)[Priority::unpaired_step]);
 	const size_t value_bytes = fixture.env.config.range_bytes;
 	for (int32_t i = 0; i <= count; i++)
 		fixture.put_in_log(LogId{ other_request, 0 }, name(i), std::vector<char>(value_bytes, 'x'));

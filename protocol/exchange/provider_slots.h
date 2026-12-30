@@ -54,6 +54,11 @@ public:
 		if (count == 0)
 			asked_counts_.erase(node);
 	}
+	int asked_count(int32_t node) const
+	{
+		const auto found = asked_counts_.find(node);
+		return found != asked_counts_.end() ? found->second : 0;
+	}
 	// only nodes with a count above 0
 	const std::map<int32_t, int> &asked_counts() const { return asked_counts_; }
 	// Memory budget: the slots and the counts. names: the most values asked for at once (Fetcher::max_asked_names).

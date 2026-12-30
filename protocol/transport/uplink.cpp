@@ -235,7 +235,7 @@ bool Uplink::is_still_asked(const QueuedPiece &piece, Time now) const
 Piece Uplink::cut_piece(const QueuedPiece &piece)
 {
 	if (piece.parity_count)
-		return make_parity(piece.name, *piece.bytes, piece.offset, piece.parity_count);
+		return Piece{ piece.name, piece.offset, piece.value_size, *piece.bytes, piece.parity_count };
 	return make_piece(piece.name, *piece.bytes, piece.offset);
 }
 
@@ -251,7 +251,9 @@ uint64_t Uplink::waiting_bytes() const
 	uint64_t bytes = 0;
 	for (const PieceQueue &queue : queues_.items)
 		for (const auto &[key, piece] : queue.entries)
-			bytes += piece_length(common::narrow<uint32_t>(piece.bytes->size()), piece.offset);
+			bytes += piece.parity_count
+				? piece.bytes->size()
+				: piece_length(common::narrow<uint32_t>(piece.bytes->size()), piece.offset);
 	return bytes;
 }
 
@@ -297,12 +299,14 @@ void Uplink::queue_parity(const QueuedPiece &piece, const ParityGroup &group, Pr
 	const auto &[queue_order, sequence] = is_behind_all ? queue.entries.rbegin()->first : key;
 	const QueueKey behind{ queue_order, ++queue.last_sequence };
 	queue.owed[behind].bytes = queued_size(*piece.bytes, group.offset);
+	Piece parity = make_parity(piece.name, *piece.bytes, group.offset, group.count);
 	queue.entries.emplace(behind,
 		QueuedPiece{ .asker = piece.asker,
 			.name = piece.name,
 			.offset = group.offset,
-			.bytes = piece.bytes,
-			.parity_count = group.count });
+			.bytes = share(std::move(parity.bytes)),
+			.parity_count = group.count,
+			.value_size = parity.total_bytes });
 }
 
 // ---- memory budget
@@ -312,8 +316,8 @@ uint64_t Uplink::max_queue_bytes_per_asker(const Timing &timing, const Link &lin
 	const uint64_t window = timing.window_bytes(link);
 	const uint64_t pieces = (window + piece_bytes - 1) / piece_bytes;
 	const uint64_t groups = asked_values + pieces / timing.max_parity_group(link);
-	return window + pieces * queued_piece_bytes() + groups * (queued_parity_bytes() + parity_group_bytes()) +
-		asked_values * place_bytes();
+	return window + pieces * queued_piece_bytes() +
+		groups * (piece_bytes + queued_parity_bytes() + parity_group_bytes()) + asked_values * place_bytes();
 }
 
 uint64_t Uplink::max_sent_record_bytes(const Timing &timing, const Link &link)

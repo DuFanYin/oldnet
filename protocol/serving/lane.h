@@ -178,8 +178,10 @@ public:
 	// The steps are at most `max_steps`, from the first that is not written whole (first_incomplete_step), less the
 	// steps that wait to be written, of other logs and of this one behind them. A step counts until it is written,
 	// so a slow storage stops the backfill, and max_steps_in_memory holds. The steps whose inputs the run asks for
-	// anyway are left out (list_run_inputs).
-	std::vector<ValueName> log_values_to_fetch(int32_t peers_logged_through, int max_steps) const;
+	// anyway are left out (list_run_inputs), but not if the request waits for this node (is_waited_for): then the
+	// steps next to its KV cache are the most urgent of the backfill.
+	std::vector<ValueName> log_values_to_fetch(
+		int32_t peers_logged_through, int max_steps, bool is_waited_for) const;
 	// Whether the backfill is not done, even if it asks for nothing until the storage has written more.
 	bool lacks_log_values(int32_t peers_logged_through, int max_steps) const;
 	// Notes how far the log is written, so that log_values_to_fetch does not look at those steps again. This
@@ -252,8 +254,10 @@ private:
 	bool should_backfill(int32_t peers_logged_through) const;
 	int32_t last_fetch_ahead_step() const;                         // before_first_step: it asks for none yet
 	int32_t last_logged_step(int32_t peers_logged_through) const;  // no later than the request's last
-	// What the logs lack of the steps before end_step, less what the run asks for anyway.
-	std::vector<ValueName> log_values_lacking(int32_t first_step, int32_t end_step) const;
+	// What the logs lack of the steps before end_step, less what the run asks for anyway: the inputs of the steps
+	// through asked_anyway_through.
+	std::vector<ValueName> log_values_lacking(
+		int32_t first_step, int32_t end_step, int32_t asked_anyway_through) const;
 
 	const Env &env_;
 	const Verifier &verify_;

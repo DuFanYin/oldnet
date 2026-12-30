@@ -589,8 +589,7 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 	const Env &env = fixture.env;
 	const int32_t max_run_asks =
 		static_cast<int32_t>(KeptAskProvider::max_counts(env.layout, env.config)[Priority::step]);
-	const int32_t max_stored_asks = static_cast<int32_t>(
-		KeptAskTable::max_counts_for_uplink(env.own_link, env.retry_interval())[Priority::step]);
+	const int32_t max_stored_asks = static_cast<int32_t>(env.timing.max_kept_asks(env.own_link)[Priority::step]);
 	CHECK(max_run_asks >= 3 && max_run_asks <= 12 && max_stored_asks >= 1 && max_stored_asks <= 15,
 		std::format("{} {}", max_run_asks, max_stored_asks));
 	const ValueName produced = stage_output_name(fixture.request, 0, 3),

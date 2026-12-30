@@ -111,6 +111,8 @@ public:
 	// fetching it. is_used: at least one of them took it. needs_reconcile: the node must reconcile, because the
 	// value is complete, more of it is due at once, or a loss deadline has passed.
 	PieceResult take_piece(const Piece &piece, int32_t sender, const Incarnation &incarnation, Time now);
+	// How long the datagram read last had waited at this node. What it asked for may be waiting there as long.
+	void record_datagram_wait(Duration waited) { datagram_wait_ = waited; }
 	// The endpoint, a node or a requester, said how much of a request it has. What the headers lack of it can be
 	// asked from there.
 	void record_report(int32_t endpoint, const RequestReport &report)
@@ -167,8 +169,11 @@ private:
 		CacheKey<MissingValuesKey> key;
 	};
 
+	// How long after an ask a value still missing is asked for again. A node whose core is behind has not read yet
+	// what came since: were that taken for lost, it would ask for it once more, and be further behind.
+	Duration retry_interval() const { return env_.retry_interval() + datagram_wait_; }
 	// Updates the run's FetchTable. weights_slot_count: WeightsToFetch::slot_count.
-	void update_run_missing(const ChangeList &changes, int weights_slot_count, Time now);
+	void update_run_missing(OutgoingAsks &out, const ChangeList &changes, int weights_slot_count, Time now);
 	// Shortens the suspension of the fetches that these stored values make due sooner (FetchHook::on_value_put).
 	void limit_suspensions_for(const std::vector<ValueName> &run_value_puts, Time now);
 
@@ -231,6 +236,7 @@ private:
 	const OnDemandValues *on_demand_values_ = nullptr;  // nullptr: there is no run
 	// nullptr: a value without a known holder is asked from one candidate after another.
 	FetchHook *hook_ = nullptr;
+	Duration datagram_wait_;  // of the datagram read last
 
 	// ---- its own state
 	// Shared by all local places. It outlives the run and a move to another shard: what was asked for before may

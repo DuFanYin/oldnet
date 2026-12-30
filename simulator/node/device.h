@@ -73,7 +73,7 @@ struct SimulatedDevice {
 		int from = protocol::no_node;  // of a datagram
 		std::vector<char> datagram = {};
 		std::function<void()> callback = {};
-		Time arrived_at = {};  // when it came, if it had to wait for the core
+		Time arrived_at = {};  // set by give_input
 	};
 	device::CoreTimeline core;
 	Time core_free_at() const { return Time::from_ns(core.free_at()); }

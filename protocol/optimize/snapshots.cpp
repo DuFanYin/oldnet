@@ -139,8 +139,7 @@ void Snapshots::update_pull(StoredObjects &stored_objects)
 		snapshot ? env_.graph.snapshot_bytes(*snapshot, lane_.loaded_request()->steps) : 0);
 }
 
-MoreForStorage Snapshots::values_to_fetch(
-	Logs &logs, const ShardPeers &shard_peers, const Holders &holders, Time now) const
+MoreForStorage Snapshots::values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const Holders &holders) const
 {
 	MoreForStorage out;
 	const StoredObjects::PullProgress *pull = pull_progress();
@@ -148,7 +147,7 @@ MoreForStorage Snapshots::values_to_fetch(
 		return out;
 	const ValueName &snapshot = pull->object;
 	const int32_t stage = env_.layout.stage(snapshot.shard());
-	out.priority = pull_priority(snapshot, shard_peers, holders, now);
+	out.priority = pull_priority(snapshot, shard_peers, holders);
 	// How far the log of the snapshot's stage has the shard's partial sums of the handoff without a gap.
 	Log *log = logs.find(LogId{ snapshot.request, stage });
 	const int32_t step_count = lane_.loaded_request()->steps.step_count();
@@ -176,15 +175,12 @@ MoreForStorage Snapshots::values_to_fetch(
 }
 
 Priority Snapshots::pull_priority(
-	const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders, Time now) const
+	const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders) const
 {
 	const bool is_first_on_shard = shard_peers.lowest_alive_below_self == no_node;
 	if (snapshot.shard() != hosted_shard_.current_shard() || !is_first_on_shard)
 		return Priority::extra_copy;
-	const std::vector<int32_t> nodes = holders.candidates_from_own_offset(MissingValue{ snapshot });
-	const bool is_another_past_it = std::any_of(
-		nodes.begin(), nodes.end(), [&](int32_t node) { return holders.holds(node, snapshot, now); });
-	return is_another_past_it ? Priority::extra_copy : Priority::step;
+	return holders.is_none_past(snapshot.step - 1) ? Priority::step : Priority::extra_copy;
 }
 
 // ---- memory budget

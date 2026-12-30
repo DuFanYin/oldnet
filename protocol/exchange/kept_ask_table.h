@@ -67,17 +67,6 @@ public:
 
 	// ---- memory budget (max_memory_bytes)
 
-	// How many asks for stored values to keep at each priority. Those of all together are as many as the pieces the
-	// uplink sends in one retry interval: so they keep the uplink busy, even at one piece each, until an ask that
-	// is not kept is repeated. Half of them are for background: a node that fills its log asks for the sums of many
-	// steps at once, and one turned away goes to another node, which reads the same values once more.
-	static ByPriority<size_t> max_counts_for_uplink(const Link &own_link, Duration retry_interval)
-	{
-		const double pieces =
-			own_link.up_mbit * 1e6 / 8 * static_cast<double>(retry_interval.ns()) / 1e9 / piece_bytes;
-		const auto share = [&](double part) { return static_cast<size_t>(std::ceil(pieces * part)); };
-		return { { share(1.0 / 6), share(1.0 / 6), share(1.0 / 2), share(1.0 / 6) } };
-	}
 	static uint64_t max_memory_bytes(size_t max_count) { return max_count * kept_ask_bytes(); }
 	// names_per_asker: the names one asker is sent pieces of at the same time. For each of its next
 	// fetch_ahead_steps steps these are an input, the sum of the handoff, and one all-reduce's partial sum and sum,

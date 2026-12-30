@@ -51,7 +51,7 @@ TEST(loop_runs_calls_then_posts_then_signals_then_sockets)
 	UdpNetwork sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
 	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
 	std::vector<std::string> ran;
-	receiver.start([&](int, std::vector<char> &&) { ran.push_back("socket"); });
+	receiver.start([&](protocol::DatagramInput &&) { ran.push_back("socket"); });
 	loop.on_signal([&](int signal) { ran.push_back(signal == SIGUSR1 ? "signal" : "another signal"); });
 	raise(SIGUSR1);
 	sender.send(1, numbered(1, 10));
@@ -135,8 +135,8 @@ TEST(loop_reads_the_rest_of_a_burst_in_the_next_passes)
 	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
 	int came = 0, in_this_pass = 0, most_in_a_pass = 0;
 	bool in_order = true;
-	receiver.start([&](int, std::vector<char> &&bytes) {
-		in_order = in_order && intact(bytes, came++, 10);
+	receiver.start([&](protocol::DatagramInput &&datagram) {
+		in_order = in_order && intact(datagram.bytes, came++, 10);
 		if (in_this_pass++ == 0)
 			loop.post([&] {  // it runs in the next pass, before the sockets are read
 				most_in_a_pass = std::max(most_in_a_pass, in_this_pass);
@@ -183,8 +183,8 @@ TEST(loop_reads_what_came_while_the_gate_was_closed_once_it_opens)
 	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
 	std::vector<uint64_t> came_at;
 	bool in_order = true;
-	receiver.start([&](int, std::vector<char> &&bytes) {
-		in_order = in_order && intact(bytes, common::narrow<int>(came_at.size()), 10);
+	receiver.start([&](protocol::DatagramInput &&datagram) {
+		in_order = in_order && intact(datagram.bytes, common::narrow<int>(came_at.size()), 10);
 		came_at.push_back(device_ns());
 		if (came_at.size() == 1)
 			gate.is_kept_closed = true;
@@ -222,7 +222,7 @@ TEST(loop_reads_a_socket_again_when_something_comes_after_it_was_empty)
 	UdpNetwork sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
 	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
 	int came = 0;
-	receiver.start([&](int, std::vector<char> &&) {
+	receiver.start([&](protocol::DatagramInput &&) {
 		if (++came == 3)
 			loop.stop();
 		else  // it runs in the next pass: in this one the socket is read until it is empty

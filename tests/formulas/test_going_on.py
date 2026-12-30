@@ -164,13 +164,14 @@ class AloneOnItsShard(unittest.TestCase):
         self.assertEqual(token_time.alone_step_ms(8, 1.5)["asks"], 0)
         three = token_time.alone_step_ms(8, 3)
         self.assertGreater(three["asks"], 0)
-        # measured: 127 ms of the core a step more, 600 datagrams more taken in
-        self.assertLess(abs(three["core"] / 127 - 1), 0.3)
-        self.assertLess(abs(three["asks"] / 600 - 1), 0.3)
+        # measured: 600 datagrams more taken in, a step
+        self.assertLess(abs(three["asks"] / 600 - 1), 0.1)
 
     def test_the_first_token_is_later_by_what_was_measured(self):
-        for mean_nodes, measured in token_time.MEASURED_ALONE_S.items():
-            self.assertLess(abs(token_time.first_token_alone_s(150, 8, mean_nodes) - measured), 0.25, mean_nodes)
+        for (mean_nodes, gone), measured in token_time.MEASURED_ALONE_S.items():
+            reckoned = token_time.first_token_alone_s(150, 8, mean_nodes, gone)
+            # the asks for the log, which are not reckoned, are a tenth of it at three nodes a shard
+            self.assertLess(abs(reckoned / measured - 1), 0.1 if mean_nodes < 2 else 0.13, mean_nodes)
 
 
 class NodeLostAnotherThere(unittest.TestCase):

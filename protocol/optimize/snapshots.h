@@ -95,8 +95,7 @@ public:
 	// that the stage's log lacks, then its ranges; at most max_fetched_names with those that wait to be written.
 	// So a node that holds a snapshot holds the partial sums that installing it needs. As what a step waits for
 	// only where the node's own shard does: it is the first there and no other is past that step. Else, as a copy.
-	MoreForStorage values_to_fetch(
-		Logs &logs, const ShardPeers &shard_peers, const Holders &holders, Time now) const;
+	MoreForStorage values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const Holders &holders) const;
 
 	// ---- memory budget
 	// The most values fetched at once for the snapshot being pulled: as many as ranges of weights.
@@ -110,8 +109,7 @@ public:
 	static uint64_t max_to_storage_bytes(const GroupConfig &group_config, uint64_t partial_sum_bytes);
 
 private:
-	Priority pull_priority(
-		const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders, Time now) const;
+	Priority pull_priority(const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders) const;
 	bool is_pull_of_ended_request() const
 	{
 		return pulled_snapshot_ && !request_headers_.is_unfinished(pulled_snapshot_->request);

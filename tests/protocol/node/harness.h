@@ -419,11 +419,13 @@ struct OneNode {
 	// ---- what other nodes say
 	void receive(const Datagram &datagram)
 	{
-		node.input(at(now), DatagramInput{ datagram.sender, encode(datagram, node.env.group_id) });
+		node.input(at(now),
+			DatagramInput{ .sender = datagram.sender, .bytes = encode(datagram, node.env.group_id) });
 	}
 	void receive_piece(int32_t sender, const Piece &piece)
 	{
-		node.input(at(now), DatagramInput{ sender, encode_piece(piece, sender, node.env.group_id) });
+		node.input(at(now),
+			DatagramInput{ .sender = sender, .bytes = encode_piece(piece, sender, node.env.group_id) });
 	}
 	// The datagram of a message, sent that long after now.
 	Datagram make_datagram(const NodeMessage &message, uint64_t after = common::ms_to_ns(1))

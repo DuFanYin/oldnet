@@ -35,8 +35,7 @@ struct SnapshotNode : SnapshotLane {
 	std::vector<ValueName> names_to_fetch()
 	{
 		std::vector<ValueName> names;
-		for (const MissingValue &missing_value :
-			snapshots.values_to_fetch(logs, {}, holders, at(0)).missing_values) {
+		for (const MissingValue &missing_value : snapshots.values_to_fetch(logs, {}, holders).missing_values) {
 			CHECK(missing_value.priority == Priority::extra_copy && needs_slot(missing_value));
 			CHECK_EQ(missing_value.is_for_log, missing_value.name.kind == ValueKind::partial_sum);
 			names.push_back(missing_value.name);
@@ -54,15 +53,18 @@ struct SnapshotPuller : OneFetcher {
 	{
 		stored_objects.restore(layout.assigned_shards(2), {});
 		start_run();
+		// its stage is ahead of it: from now on it asks the others on its shard how far they are
+		receive_record(3, 3, 3);
+		prepare_asks();
+		now += retry_interval;
 	}
 	// The priority it fetches the snapshot of this shard with, the nodes with it on its own shard being these.
 	Priority priority_of(int32_t shard, const ShardPeers &shard_peers = {})
 	{
 		const ValueName snapshot = snapshot_name(request, shard, 3, 0);
 		snapshots.set_pull(stored_objects, snapshot, snapshot_bytes);
-		prepare_asks(shard_peers, snapshots.values_to_fetch(logs, shard_peers, fetcher.holders(), at(now)));
-		const FetchTable &table = *std::as_const(fetcher).find_table(LocalPlace::stored_objects);
-		return table.missing_value(*table.find(snapshot)).priority;
+		prepare_asks();
+		return snapshots.values_to_fetch(logs, shard_peers, fetcher.holders()).priority;
 	}
 };
 
@@ -317,16 +319,17 @@ TEST(snapshots_one_is_pulled_by_the_partial_sums_up_to_it_and_then_its_ranges)
 }
 
 // It is fetched as what a step waits for only where the node is to go on from it and its shard waits for that: the
-// snapshot is of the node's own shard, no lower node is on the shard, and no node there has a KV cache at that step.
+// snapshot is of the node's own shard, no lower node is on the shard, and every node there says that it has no KV cache
+// at that step.
 // Anything else adds a copy.
 TEST(snapshots_one_is_pulled_as_what_a_step_waits_for_only_where_its_shard_waits_for_it)
 {
-	CHECK(SnapshotPuller().priority_of(2) == Priority::step);
-	CHECK(SnapshotPuller().priority_of(3) == Priority::extra_copy);
-	CHECK(SnapshotPuller().priority_of(2, ShardPeers{ .lowest_alive_below_self = 1 }) == Priority::extra_copy);
+	CHECK(SnapshotPuller().priority_of(2) == Priority::extra_copy, "node 6 is there and was not heard");
 	SnapshotPuller behind, past;
 	behind.receive_record(6, 2);
 	CHECK(behind.priority_of(2) == Priority::step);
+	CHECK(behind.priority_of(3) == Priority::extra_copy);
+	CHECK(behind.priority_of(2, ShardPeers{ .lowest_alive_below_self = 1 }) == Priority::extra_copy);
 	past.receive_record(6, 3);
 	CHECK(past.priority_of(2) == Priority::extra_copy);
 }

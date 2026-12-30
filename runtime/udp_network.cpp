@@ -2,11 +2,13 @@
 
 #include <arpa/inet.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <utility>
 
 #include "common/find_in.h"
 #include "common/line.h"
+#include "device/clock.h"
 #include "protocol/transport/datagram.h"
 
 using namespace protocol;
@@ -45,7 +47,7 @@ UdpNetwork::UdpNetwork(const RunPlan &plan, int id, const EndpointAddress &own_a
 
 UdpNetwork::~UdpNetwork() { loop_.unwatch(socket_.number()); }
 
-void UdpNetwork::start(std::function<void(int, std::vector<char> &&)> deliver)
+void UdpNetwork::start(std::function<void(DatagramInput &&)> deliver)
 {
 	deliver_ = std::move(deliver);
 	loop_.watch(socket_.number(), [this] { read_datagrams(); });
@@ -100,7 +102,13 @@ void UdpNetwork::receive(ReceivedDatagram &&datagram)
 	}
 	counts_.in_udp++;
 	counts_.in_bytes += datagram.bytes.size();
-	gate_.take_datagram(datagram.arrived_at, [&] { deliver_(*sender, std::move(datagram.bytes)); });
+	gate_.take_datagram(datagram.arrived_at, [&] {
+		const uint64_t now = device::device_ns(),
+			       arrived_at = datagram.arrived_at ? std::min(datagram.arrived_at, now) : now;
+		deliver_(DatagramInput{ .sender = *sender,
+			.bytes = std::move(datagram.bytes),
+			.waited = common::Duration::from_ns(now - arrived_at) });
+	});
 }
 
 void UdpNetwork::send(int to, std::vector<char> &&bytes)

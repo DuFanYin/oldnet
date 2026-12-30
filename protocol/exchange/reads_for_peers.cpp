@@ -90,7 +90,7 @@ bool ReadsForPeers::is_waiting_for_room(Priority priority) const
 {
 	return !has_room(priority) && std::ranges::all_of(started_, [&](const auto &entry) {
 		const auto &[key, read] = entry;
-		return key.first != priority || read.bytes;
+		return key.first != priority || (read.bytes && read.is_shared());
 	});
 }
 

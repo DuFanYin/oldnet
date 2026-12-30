@@ -51,9 +51,20 @@ public:
 	// The farthest log step in this node's own stage (no_step: no node reports one, or this node is on no shard).
 	int32_t max_stage_log_step() const { return log_progress_.max_step(own_stage()); }
 	// Whether the request waits for this node to catch up: its stage's logs are past the step after its KV cache,
-	// and no other node on its shard is farther than it. Called at every reconcile while there is a run.
-	void update_is_holding_up(int32_t kv_cache_step, Time now);
+	// and every other node on its shard has said, since those logs last grew, that it is no farther. What a node
+	// said before that tells nothing: the logs have a step only once some node on each shard of the stage computed
+	// the step before it, so then one of them was farther. If the request does wait, the logs grow no more, and
+	// each needs to say it once. Called at every reconcile while there is a run. last_token_step:
+	// RequestHeaders::last_token_step.
+	void update_is_holding_up(int32_t kv_cache_step, int32_t last_token_step, Time now);
 	bool is_holding_up() const { return is_holding_up_; }
+	// Whether every other node on its shard has said so of this KV cache step.
+	bool is_none_past(int32_t kv_cache_step) const
+	{
+		return others_on_shard_.have_all_said && others_on_shard_.farthest_kv_cache_step <= kv_cache_step;
+	}
+	// The nodes that have not said how far they are, and are to be asked now. Empty while this node is not behind.
+	std::vector<int32_t> nodes_to_ask_how_far(Time now) const;
 	// The node last heard to say it has the request (no_node: none).
 	int32_t request_holder() const { return request_holder_; }
 
@@ -78,11 +89,15 @@ public:
 	// It is responsive and says it holds the value: a node by its record (Graph::holds), a requester its request
 	// and the tokens it has received.
 	bool holds(int32_t endpoint, const ValueName &name, Time now) const;
-	// It holds the value, this round does not skip it (FetchState::is_skipped), and it has a slot or the value
-	// needs none.
+	// It holds the value, this round does not skip it (FetchState::is_skipped), and it may be asked for it as far
+	// as slots go (has_slot_for).
 	bool can_provide(int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The same for FetchState::known_holder, whatever its record says, until it restarts.
 	bool can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
+	// For the log backfill: a node that holds the value and is not skipped is asked for as many values as it keeps
+	// asks for (max_backfill_asks). The value waits until one of them is here: nodes that are not known to hold it
+	// would only say so, and one more ask would find no place at the holder.
+	bool is_holder_full(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The counterpart of the fetch computes the value's request and will produce the value soon
 	// (Graph::will_produce_soon), and this round has not passed over it. Waiting tells the counterpart nothing, so
 	// one that does not compute the request yet does not count. Nor does one that holds the value, which its log
@@ -163,12 +178,15 @@ private:
 	bool holds(int32_t endpoint, const PeerRecord &peer, const ValueName &name, Time now) const;
 	// The peer's lane record, if it is fresh and about this request (nullptr otherwise).
 	const LaneRecord *find_lane_record(const PeerRecord &peer, const RequestId &request, Time now) const;
-	// The value needs no slot, or the endpoint has one, or one is free.
-	bool has_slot_for(int32_t endpoint, const MissingValue &missing_value, Time now) const;
+	// The value needs no slot, or the endpoint has one, or one is free; and for the log backfill, it is not asked
+	// for more than max_backfill_asks values with this one.
+	bool has_slot_for(int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, Time now) const;
+	// How many values of the log backfill to ask one node for at once: as many as it has places for at that
+	// priority. They keep its uplink busy, and one beyond them would get no place there.
+	int max_backfill_asks(Priority priority) const;
 	bool can_be_tried(int32_t endpoint, Time now) const;
 	Candidates candidates_of(const MissingValue &missing_value) const;
-	// On this node's shard there is a node with a KV cache past this step.
-	bool is_another_past(int32_t kv_cache_step, Time now) const;
+	void hear_others_on_shard(Time now);
 	void add_if_new(std::vector<int32_t> &nodes, int32_t endpoint) const;  // if an ask can be sent to it
 	// first: nobody is asked for the value yet. extra: a node already is (next_extra_candidate).
 	enum class Search { first, extra };
@@ -192,6 +210,17 @@ private:
 	int32_t request_holder_ = no_node;
 	bool has_read_all_ = false;  // every node heard so far was read once
 	bool is_holding_up_ = false;
+	// What the other nodes on this node's shard said of their KV caches since the stage's logs last grew. At most
+	// max_candidates_looked_at are looked at: on a shard with more, not all have said it.
+	struct OthersOnShard {
+		int32_t shard = no_shard;
+		int32_t log_step = no_step;                // the farthest step of the stage's logs
+		Time since_stamp;                          // this node's last stamp when it first heard of that step
+		int32_t farthest_kv_cache_step = no_step;  // of those that have said it
+		std::vector<int32_t> silent;               // those that have not
+		bool have_all_said = false;
+	};
+	OthersOnShard others_on_shard_;
 };
 
 }  // namespace protocol

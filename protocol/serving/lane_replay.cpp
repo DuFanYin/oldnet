@@ -111,9 +111,12 @@ void RequestRun::record_backfill_start(int32_t peers_logged_through)
 		backfill_start_ = BackfillStart{ stage(), first_incomplete_step(), install_target() };
 }
 
-std::vector<ValueName> RequestRun::log_values_to_fetch(int32_t peers_logged_through, int max_steps) const
+std::vector<ValueName> RequestRun::log_values_to_fetch(
+	int32_t peers_logged_through, int max_steps, bool is_waited_for) const
 {
-	if (!should_backfill(peers_logged_through))
+	const bool may_backfill =
+		is_waited_for ? is_on_shard() && loaded_request() : should_backfill(peers_logged_through);
+	if (!may_backfill)
 		return {};
 	const std::set<int32_t> own_steps = unwritten_steps_of_own_log();
 	// How many steps are in memory: these, those gone over below, and the unwritten later ones of its own log.
@@ -125,7 +128,7 @@ std::vector<ValueName> RequestRun::log_values_to_fetch(int32_t peers_logged_thro
 		if (++steps + common::narrow<int>(later_steps) > max_steps)
 			break;
 	}
-	return log_values_lacking(first_step, end_step);
+	return log_values_lacking(first_step, end_step, is_waited_for ? before_first_step : last_fetch_ahead_step());
 }
 
 bool RequestRun::lacks_log_values(int32_t peers_logged_through, int max_steps) const
@@ -134,7 +137,7 @@ bool RequestRun::lacks_log_values(int32_t peers_logged_through, int max_steps) c
 		return false;
 	const int32_t first_step = first_incomplete_step(), end_step = first_step + max_steps;
 	const int32_t last_step = last_logged_step(peers_logged_through);
-	return end_step <= last_step || !log_values_lacking(first_step, last_step + 1).empty();
+	return end_step <= last_step || !log_values_lacking(first_step, last_step + 1, last_fetch_ahead_step()).empty();
 }
 
 int32_t RequestRun::last_logged_step(int32_t peers_logged_through) const
@@ -142,13 +145,14 @@ int32_t RequestRun::last_logged_step(int32_t peers_logged_through) const
 	return std::min(peers_logged_through, loaded_request()->steps.step_count() - 1);
 }
 
-std::vector<ValueName> RequestRun::log_values_lacking(int32_t first_step, int32_t end_step) const
+std::vector<ValueName> RequestRun::log_values_lacking(
+	int32_t first_step, int32_t end_step, int32_t asked_anyway_through) const
 {
 	std::vector<ValueName> names;
 	const int32_t target = install_target();
 	for (int32_t step = first_step; step < end_step; step++) {
 		// Of a step whose inputs the run asks for anyway, only the output is left to backfill.
-		const bool is_asked_anyway = step <= last_fetch_ahead_step();
+		const bool is_asked_anyway = step <= asked_anyway_through;
 		for (const ValueName &name : shared_log_values(step_inputs_outputs(step), step <= target)) {
 			const bool is_own_output = name.kind == ValueKind::stage_output && name.stage() == stage();
 			if ((!is_asked_anyway || is_own_output) && !logs_.find_log_with(name))

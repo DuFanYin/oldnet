@@ -1,13 +1,17 @@
 // Tests of an endpoint on its loop (runtime/udp_network.h): whom a datagram came from, where a requester is, and what
 // is lost.
+#include "device/clock.h"
 #include "runtime/udp_network.h"
 
+#include <chrono>
 #include <functional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "common/line.h"
+#include "device/clock.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/datagram.h"
 #include "runtime/input_gate.h"
@@ -23,10 +27,10 @@ struct Inbox {
 	};
 	std::vector<Entry> entries;
 
-	std::function<void(int, std::vector<char> &&)> deliver()
+	std::function<void(DatagramInput &&)> deliver()
 	{
-		return [this](int sender, std::vector<char> &&bytes) {
-			entries.push_back({ sender, std::move(bytes) });
+		return [this](DatagramInput &&datagram) {
+			entries.push_back({ datagram.sender, std::move(datagram.bytes) });
 		};
 	}
 };
@@ -64,6 +68,25 @@ TEST(udp_network_gives_each_datagram_with_the_node_it_came_from)
 	first.send(0, numbered(3, 10));
 	first.send(1, numbered(4, max_datagram_bytes + 1));
 	CHECK(first.counts().lost == 2 && first.counts().out_udp == 1);
+}
+
+// Each datagram says how long it waited for the process to read it, from when the kernel took it in.
+TEST(udp_network_says_how_long_a_datagram_waited_to_be_read)
+{
+	Loop loop;
+	const RunPlan plan = plan_of({ free_port(), free_port() });
+	InputGate gate(loop);
+	UdpNetwork sender(plan, 0, plan.node_addresses[0], loop, gate, test_buffers(plan));
+	UdpNetwork receiver(plan, 1, plan.node_addresses[1], loop, gate, test_buffers(plan));
+	std::vector<common::Duration> waits;
+	receiver.start([&](DatagramInput &&datagram) { waits.push_back(datagram.waited); });
+	sender.send(1, numbered(1, 10));
+	const uint64_t sent_at = device::device_ns();
+	std::this_thread::sleep_for(std::chrono::milliseconds(30));
+	CHECK(run_until(loop, [&] { return waits.size() == 1; }));
+	const uint64_t read_by = device::device_ns();
+	// On the loopback it is taken in as it is sent.
+	CHECK(waits[0] >= common::Duration::from_ms(25) && waits[0].ns() <= read_by - sent_at + common::ms_to_ns(1));
 }
 
 // A node sends a requester nothing before it has heard from it. From then on the requester is where its last datagram

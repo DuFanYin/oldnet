@@ -156,8 +156,11 @@ private:
 		int32_t asker = no_node;
 		ValueName name;
 		uint32_t offset = 0;
+		// The whole value's. A parity has only its own: it may wait until its queue is empty, and whoever
+		// provided the value would have to hold the value for as long.
 		SharedBytes bytes;
 		uint8_t parity_count = 0;  // nonzero: the parity of this many pieces from offset on
+		uint32_t value_size = 0;   // of a parity: the bytes of its value
 	};
 	// The place in a queue of one value asked for by one node, from its first ask until the asker stops asking.
 	struct QueuePlace {

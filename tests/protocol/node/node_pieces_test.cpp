@@ -458,7 +458,8 @@ TEST(node_goes_on_whatever_bytes_a_datagram_has)
 			bytes.resize(random() % (bytes.size() + 1));
 		else if (round % 11 == 0)
 			bytes.insert(bytes.end(), random() % 32, static_cast<char>(random()));
-		fixture.node.input(at(fixture.now += common::ms_to_ns(1)), DatagramInput{ 0, std::move(bytes) });
+		fixture.node.input(at(fixture.now += common::ms_to_ns(1)),
+			DatagramInput{ .sender = 0, .bytes = std::move(bytes) });
 	}
 	fixture.advance(fixture.node.env.timing.failure_timeout.ns());
 	// Enough of them are taken as a datagram for the node's handling of what they say to be tried too.

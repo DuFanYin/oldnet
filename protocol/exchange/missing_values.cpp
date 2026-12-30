@@ -97,12 +97,16 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 std::vector<RunInput> list_inputs_with_backfill(const RequestRun &run, const HostedShard &hosted_shard,
 	const std::vector<ValueName> &log_backfill, Priority backfill_priority)
 {
-	std::vector<RunInput> out = list_run_inputs(run, hosted_shard);
+	std::vector<RunInput> out;
+	if (backfill_priority != Priority::step)
+		out = list_run_inputs(run, hosted_shard);
 	for (const ValueName &name : log_backfill)
 		out.push_back(RunInput{ .kind = RunInput::Kind::log,
 			.name = name,
 			.blocked_since = BlockedSince::not_blocking,
 			.priority = backfill_priority });
+	if (backfill_priority == Priority::step)
+		out.append_range(list_run_inputs(run, hosted_shard));
 	return out;
 }
 

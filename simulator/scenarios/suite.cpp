@@ -218,6 +218,16 @@ static std::vector<Scenario> scenarios()
 				"--down-mbit", "100", "--shard-mb", "30", "--start", "10", "--prompt", "300", "--n-gen",
 				"12", "--seconds", "600", "--fault", "kill:1,5,9,13@2" },
 			"done at the pace of what each step's own values take", { .move_count = 0 } },
+		// The nodes of a shard seldom hear each other here. One that is behind the others, and has not heard so
+		// since, must not take it that the request waits for its backfill: many such would fill the uplinks of
+		// those alone on their shards.
+		{ "b17 one to five nodes left a shard: those behind take no uplink from the steps",
+			{ "--stages", "3", "--shards-per-stage", "5", "--replication", "5", "--extra-nodes", "0",
+				"--shards-per-node", "1", "--allreduces", "3", "--step-ms", "60", "--up-mbit", "20",
+				"--down-mbit", "100", "--shard-mb", "30", "--set", "snapshot_every=0", "--start", "10",
+				"--prompt", "150", "--n-gen", "4", "--seconds", "600", "--fault",
+				"kill:1,2,17,3,18,33,4,19,34,49,6,7,22,8,23,38,9,24,39,54,11,12,27,13,28,43,14,29,44,59@2" },
+			"the prompt is read in time", { .move_count = 0 } },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" },
 			"one move onto shard 4 (a node that stores it: 3, 12, 5 or 14), of shard 4's stage: it replays that stage's log in its "
 			"own storage",

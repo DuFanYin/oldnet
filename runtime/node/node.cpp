@@ -251,8 +251,8 @@ void NodeProcess::start()
 	},
 		.restart = [this] { restart_process(argv_); },
 	});
-	network_.start([this](int sender, std::vector<char> &&bytes) {
-		node_.input(common::Time::from_ns(device_ns()), DatagramInput{ sender, std::move(bytes) });
+	network_.start([this](DatagramInput &&datagram) {
+		node_.input(common::Time::from_ns(device_ns()), std::move(datagram));
 	});
 	gate_.after_input = [this] {
 		log_new_events();

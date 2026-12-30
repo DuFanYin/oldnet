@@ -381,7 +381,7 @@ struct GroupNode {
 			return compute.shard_slot().read_rows(stage, token_count, tokens);
 		} });
 		group.endpoints.push_back([this](int from, std::vector<char> &&bytes) {
-			node.input(now(), DatagramInput{ from, std::move(bytes) });
+			node.input(now(), DatagramInput{ .sender = from, .bytes = std::move(bytes) });
 		});
 		node.start(now(), Incarnation{ storage.incarnation(), static_cast<uint32_t>(id) }, storage.shards(),
 			storage.tables());

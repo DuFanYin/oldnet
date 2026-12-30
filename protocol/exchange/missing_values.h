@@ -127,16 +127,19 @@ struct MissingValuesKey {
 };
 // The values to fetch for this stage's log (spec: BackfillLog), of as many steps at once as there are provider slots
 // left by the weights. max_log_step: Holders::max_stage_log_step. weights_slot_count: WeightsToFetch::slot_count.
+// is_holding_up: Holders::is_holding_up.
 inline std::vector<ValueName> find_log_backfill(
-	const Env &env, const RequestRun &run, int32_t max_log_step, int weights_slot_count)
+	const Env &env, const RequestRun &run, int32_t max_log_step, int weights_slot_count, bool is_holding_up)
 {
-	return run.log_values_to_fetch(max_log_step, env.max_providers() - weights_slot_count);
+	return run.log_values_to_fetch(max_log_step, env.max_providers() - weights_slot_count, is_holding_up);
 }
 MissingValuesKey make_missing_values_key(
 	const RunContext &run_context, const std::vector<ValueName> &log_backfill, Priority backfill_priority);
 // The run's missing inputs in the order they are fetched: what it needs to go on (list_run_inputs), then the log
 // backfill, which blocks no step of its own. backfill_priority: Priority::step if the request waits for this node to
-// catch up (Holders::is_holding_up), else background.
+// catch up (Holders::is_holding_up), else background. At Priority::step the backfill comes first: the steps the logs
+// have are what the request waits for, the earliest first, and a value of the next step among them is fetched like the
+// others, from the nodes that hold it.
 std::vector<RunInput> list_inputs_with_backfill(const RequestRun &run, const HostedShard &hosted_shard,
 	const std::vector<ValueName> &log_backfill, Priority backfill_priority);
 // The run's missing values, computed from scratch. Each value once, at the first input that needs it.

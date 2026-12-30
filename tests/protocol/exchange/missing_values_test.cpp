@@ -155,7 +155,7 @@ TEST(missing_values_follow_from_the_run_inputs)
 	node.lane.run()->put_value(value.name, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
 	CHECK(values_for_input(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, -1 }, value).empty());
 	// the log backfill comes after what the run needs to go on
-	const std::vector<ValueName> log_backfill = find_log_backfill(node.env, *node.lane.run(), 2, 0);
+	const std::vector<ValueName> log_backfill = find_log_backfill(node.env, *node.lane.run(), 2, 0, false);
 	inputs = list_inputs_with_backfill(*node.lane.run(), node.hosted_shard, log_backfill, Priority::background);
 	const std::vector<RunInput> run_inputs = list_run_inputs(*node.lane.run(), node.hosted_shard);
 	CHECK(!log_backfill.empty() && inputs.size() == run_inputs.size() + log_backfill.size() &&
@@ -170,15 +170,19 @@ TEST(missing_values_follow_from_the_run_inputs)
 			log_values[0].priority == Priority::background &&
 			log_values[0].blocked_since == BlockedSince::not_blocking);
 	}
+	// while the request waits for the backfill, that comes first
+	inputs = list_inputs_with_backfill(*node.lane.run(), node.hosted_shard, log_backfill, Priority::step);
+	CHECK(inputs.size() == run_inputs.size() + log_backfill.size() && inputs[0].name == log_backfill[0] &&
+		inputs[0].priority == Priority::step && inputs.back().name == run_inputs[0].name);
 	node.lane.run()->put_value(
 		log_backfill[0], encode_stage_output({ 7 }, std::vector<char>{ 'h' }));  // being written
-	const std::vector<ValueName> remaining = find_log_backfill(node.env, *node.lane.run(), 2, 0);
+	const std::vector<ValueName> remaining = find_log_backfill(node.env, *node.lane.run(), 2, 0, false);
 	CHECK(log_backfill[0].kind == ValueKind::stage_output &&
 			std::find(remaining.begin(), remaining.end(), log_backfill[0]) == remaining.end(),
 		log_backfill[0].str());
 	// the slots the weights take are not available to the backfill
-	CHECK(find_log_backfill(node.env, *node.lane.run(), 2, node.env.config.link.max_providers()).empty() &&
-		find_log_backfill(node.env, *node.lane.run(), no_step, 0).empty());
+	CHECK(find_log_backfill(node.env, *node.lane.run(), 2, node.env.config.link.max_providers(), false).empty() &&
+		find_log_backfill(node.env, *node.lane.run(), no_step, 0, false).empty());
 }
 
 // Values are stored and dropped at random for three all-reduces of one step: two of the node's own stage, in slices or
