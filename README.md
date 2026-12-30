@@ -225,3 +225,7 @@ docker exec oldnet tests/check.sh --quick NAME                    # the check of
 docker exec oldnet tests/check.sh NAME                            # the whole check, from an empty build
 docker exec oldnet uv run ruff check                              # Python lint
 ```
+
+## License
+
+Apache License 2.0: see [LICENSE](LICENSE). The code under `third_party/` keeps the licenses it came with.
