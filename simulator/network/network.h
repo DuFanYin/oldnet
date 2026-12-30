@@ -21,12 +21,12 @@
 
 namespace simulator {
 
-// The nodes' network, without loss unless some is given, and what only a simulation sets.
+// The nodes' network: the link as the device has it (device::NetworkSpec, with its loss) unless another is given, and
+// what only a simulation sets.
 // A datagram fits in one packet (device::min_mtu). With burst_ms 0 each datagram on an uplink is lost with probability
 // `loss`, independently. Otherwise the uplink loses everything for `loss` of the time, in bursts of burst_ms on average
 // (Gilbert's model), which pass even if the node sends nothing.
 struct NetworkConfig : device::NetworkSpec {
-	NetworkConfig() { loss = 0; }
 	double burst_ms = 0;
 	double duplicate_probability = 0;  // that a datagram is delivered twice
 	double late_probability = 0;       // that a datagram is up to max_late_s late

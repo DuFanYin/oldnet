@@ -26,7 +26,7 @@ TEST(random_options_of_a_seed_are_those_written_down)
 	const SimulateOptions options = random_options({}, 7);
 	CHECK_EQ(describe(options),
 		"3x3 replication 2 extra-nodes 4 shards-per-node 3, n-gen 24 requests 2 of one requester, "
-		"loss 0 jitter-ms 2 dup 0 late 0, cb-ms 0.269186 late-cb 0");
+		"loss 0.001 jitter-ms 2 dup 0 late 0, cb-ms 0.269186 late-cb 0");
 	CHECK_EQ(options.faults,
 		(std::vector<std::string>{ "cut:~2@after-token#2+0.000-9.354", "kill:s8/feasible@after-token#8+0.269",
 			"restart:holder/feasible@after-replay#1+0.002-0.512",
@@ -158,14 +158,16 @@ TEST(random_runs_lose_as_much_as_the_options_say)
 		base.has_long_chunks = has_chunks;
 		return random_options(base, seed).network.loss;
 	};
+	const double link_loss = device::NetworkSpec().loss;  // what a run loses when no more is drawn for it
 	int losing = 0;
 	for (int seed = 1; seed <= 40; seed++) {
 		CHECK_EQ(loss(true, false, seed), 0.05);
 		CHECK_EQ(loss(true, true, seed), 0.05);
-		CHECK_EQ(loss(false, false, seed), 0);
+		CHECK_EQ(loss(false, false, seed), link_loss);
 		const double in_chunks = loss(false, true, seed);
-		CHECK(in_chunks == 0 || (in_chunks >= 0.005 && in_chunks <= 0.03), std::format("{}", in_chunks));
-		losing += in_chunks > 0;
+		CHECK(in_chunks == link_loss || (in_chunks >= 0.005 && in_chunks <= 0.03),
+			std::format("{}", in_chunks));
+		losing += in_chunks > link_loss;
 	}
 	CHECK(losing > 10 && losing < 30, std::format("{} of 40", losing));
 }

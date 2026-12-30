@@ -415,13 +415,15 @@ void ConditionDraw::draw_storage()
 		set("storage-mbs", options_.device.storage.rate_mbs, mbs);
 }
 
+// More loss than the link's own (device::NetworkSpec), which a run has otherwise.
 void ConditionDraw::draw_loss()
 {
 	Rng losses = source(0x6c73);
+	const double more_loss = draw_condition(losses, 0.5, 0.005, 0.03);
 	if (base_.has_harsh_conditions)
 		set("loss", options_.network.loss, 0.05);
-	else if (base_.has_long_chunks)
-		set("loss", options_.network.loss, draw_condition(losses, 0.5, 0.005, 0.03));
+	else if (base_.has_long_chunks && more_loss > 0)
+		set("loss", options_.network.loss, more_loss);
 }
 
 // The first bytes of a partial sum are then the node's own share of a value that is put together, not added up, as for
@@ -488,7 +490,7 @@ void RunTotals::add(const SimulateOptions &base, const SimulateOptions &options,
 	runs_with_["mem-mb"] += options.device.memory_bytes > 0;
 	runs_with_["burst"] += options.network.loss > 0 && options.network.burst_ms > 0;
 	runs_with_["storage-mbs"] += options.device.storage.rate_mbs != base.device.storage.rate_mbs;
-	runs_with_["loss"] += options.network.loss > 0;
+	runs_with_["loss"] += options.network.loss > base.network.loss;
 	runs_with_["own-bytes"] += options.config.model.own_bytes_per_token > 0;
 	runs_++;
 	failed_runs += !result.is_ok;
