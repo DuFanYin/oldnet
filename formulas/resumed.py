@@ -3,9 +3,9 @@
 A token's step goes through the stages one after another; when the nodes go it is at some stage, at any time of a token
 as likely. A shard vacated is wanted twice by it:
 
-  its stage not come to yet    the step waits there until who took the shard computes with the others: its weights in
+  its stage not done yet       the step waits there until who took the shard computes with the others: its weights in
                                (recovery), and every step so far replayed (replay.steps_s). Shards replay at once, each
-                               by itself
+                               by itself. Under way on that stage as the nodes went, the stage's step is made anew
   at the head, whatever stage  its rows of the head, which want its weights alone: HEAD_S after they are in
                                (shard_lost)
 
@@ -43,8 +43,8 @@ def next_token_s(at: float, ready: Mapping[int, float], prompt: int, decoded: in
     now, there = 0.0, at
     for g in range(G):
         comes = g * t / G
-        if comes >= there:
-            now, there = max(now + comes - there, computes.get(g, 0.0)), comes
+        if g in computes and comes + t / G > there:
+            now, there = max(now + max(0.0, comes - there), computes[g]), comes
     return max(now + t - there, max(ready.values(), default=-shard_lost.HEAD_S) + shard_lost.HEAD_S)
 
 

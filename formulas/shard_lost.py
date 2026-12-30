@@ -6,7 +6,7 @@ ready     found (F after their last word, link.last_word_s old as they went, eve
 the step under way when they went, past the shard's stage already: its token waits for the shard's rows of the head
           alone, HEAD_S after ready; the next step then comes to the stage g g / G of a token later, the replay
           begun at ready: replay - g t / G more
-not there yet: ready + replay, and on from that stage
+not there yet, or under way on that stage: ready + replay, and on from the start of that stage's step
 
 a stage's nodes all lost, their logs with them: the stage makes its steps anew, each t / G, the other stages none
 
@@ -43,7 +43,7 @@ def later_s(stage: int, at: float, ready: float, prompt: int, decoded: int) -> t
     ready `ready` seconds after: of this token, of the next"""
     G, t = facts.layout()[0], token_time.decode_s()
     there, r = stage * t / G, replay.steps_s(stage, prompt, decoded)
-    if at > there:
+    if at >= there + t / G:
         return max(0.0, ready + HEAD_S - (t - at)), max(0.0, r - there)
     return max(0.0, ready + r - (there - at)), 0.0
 

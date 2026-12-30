@@ -2,6 +2,7 @@
 
   uv run -m experiments.record.table a.events b.events runs/runtime/<run> ...      a row a run, tab-separated
   uv run -m experiments.record.table --requests a.events ...                       a row a request
+  uv run -m experiments.record.table --faults a.events ...                         a row a fault
 
   nodes, shards        of the layout
   destroyed            the nodes whose processes were ended and not started again
@@ -29,9 +30,20 @@
 With --requests, of each request: its requester and number, s from the run's origin to when it was asked, s from then
 to its first token and to its last, how many tokens it has, and whether it had its done.
 
+With --faults, of each fault that fell while the first request had tokens to come, those within SAME_FAULT_S one:
+
+  kind, count          what it was, and of how many nodes the run says it
+  at                   s into the first request
+  after_token          the token it fell after, and s from it (into)
+  next_token           s from it to the next token
+  later                how much longer than a token usually takes the one was that it fell in
+  moves, last_ready    from it to the next fault: the times a node went to another shard, and s to the last time a node
+                       had the weights loaded of a shard it moved to
+
 A number the run does not have is left empty. A file that holds several runs has a row for each."""
 
 import argparse
+import math
 import statistics
 import sys
 from collections import Counter
@@ -68,6 +80,8 @@ COLUMNS = (
     "possible",
     "ok",
 )
+FAULT_COLUMNS = ("kind", "count", "at", "after_token", "into", "next_token", "later", "moves", "last_ready")
+SAME_FAULT_S = 0.5
 REQUEST_COLUMNS = ("requester", "number", "asked", "first", "total", "tokens", "done")
 
 
@@ -140,6 +154,43 @@ def request_rows(run: record.Run) -> Iterator[dict[str, float | str]]:
         yield found
 
 
+def fault_rows(run: record.Run) -> Iterator[dict[str, float | str]]:
+    """the run's faults, a row each: {column: number or text}, without the columns it has no number for"""
+    request = next(iter(run.requests.values()), None)
+    faults: list[list[tuple[float, str]]] = []  # those of one moment together
+    for time, kind, _ in run.faults:
+        if kind not in record.FAULTS:
+            continue
+        if faults and time - faults[-1][-1][0] < SAME_FAULT_S:
+            faults[-1].append((time, kind))
+        else:
+            faults.append([(time, kind)])
+    if request is None or len(request.tokens) < 2:
+        return
+    usual = statistics.median(later - earlier for earlier, later in pairwise(request.tokens))
+    ends = [together[0][0] for together in faults[1:]] + [math.inf]
+    for together, end in zip(faults, ends, strict=True):
+        time = together[0][0]
+        before, after = [t for t in request.tokens if t <= time], [t for t in request.tokens if t > time]
+        if not before or not after:
+            continue
+        moved = {(node, shard) for t, node, shard, _ in run.moves if time <= t < end}
+        found: dict[str, float | str] = {
+            "kind": "+".join(sorted({kind for _, kind in together})),
+            "count": len(together),
+            "at": time - request.asked,
+            "after_token": len(before),
+            "into": time - before[-1],
+            "next_token": after[0] - time,
+            "later": after[0] - before[-1] - usual,
+            "moves": sum(time <= t < end for t, _, _, _ in run.moves),
+        }
+        ready = [t for t, node, shard in run.ready if time <= t < end and (node, shard) in moved]
+        if ready:
+            found["last_ready"] = max(ready) - time
+        yield found
+
+
 def text_of(value: str | float) -> str:
     return f"{value:.3f}" if isinstance(value, float) else str(value)
 
@@ -147,14 +198,17 @@ def text_of(value: str | float) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("outputs", nargs="+", help="a file a run's processes wrote, or a real run's directory")
-    parser.add_argument("--requests", action="store_true", help="a row a request, not a row a run")
+    of = parser.add_mutually_exclusive_group()
+    of.add_argument("--requests", action="store_true", help="a row a request, not a row a run")
+    of.add_argument("--faults", action="store_true", help="a row a fault, not a row a run")
     args = parser.parse_args()
-    columns = REQUEST_COLUMNS if args.requests else COLUMNS
+    columns = REQUEST_COLUMNS if args.requests else FAULT_COLUMNS if args.faults else COLUMNS
     print("run", *columns, sep="\t")
     for output in args.outputs:
         for index, run in enumerate(record.runs_of(output)):
             name = f"{output}#{index + 1}" if index else output
-            for found in request_rows(run) if args.requests else [row(run)]:
+            rows = request_rows(run) if args.requests else fault_rows(run) if args.faults else [row(run)]
+            for found in rows:
                 print(name, *(text_of(found[column]) if column in found else "" for column in columns), sep="\t")
     sys.stdout.flush()
 

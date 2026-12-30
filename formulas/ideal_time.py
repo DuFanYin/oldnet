@@ -20,6 +20,8 @@ m the prompt's chunks (a pipeline, full), t_chunk a chunk on a stage, n the toke
 period at most and the request's way to the nodes. t_chunk is measured, not reckoned.
 """
 
+import bisect
+import functools
 import math
 import random
 import statistics as st
@@ -28,7 +30,6 @@ from collections.abc import Callable
 from . import facts, link, slices, token_time
 
 SHARE = 0.85  # the part of the ceiling's pace a token must reach
-WHOLE = 0.4  # of a partial sum, given whole at once: as the yardstick was set (0.45 would lower it by 0.02 s)
 READ_AHEAD_MS = 3.5  # of a stretch: what of its weights a core's 2 MiB of cache takes meanwhile, at the memory's rate
 TOKEN = 8  # bytes: a shard's best token and its score
 CHUNK_STAGE_S = 0.715  # a prompt's chunk on a stage, the pipeline full: measured in simulation
@@ -133,9 +134,23 @@ def as_now_s() -> float:
     return walk.token_s(walk.head_as_now)
 
 
+@facts.cached
+def ceiling() -> tuple[float, int]:
+    """(a token the best way found, s; the share of a partial sum given whole at once with which it is the least, %).
+    An all-reduce ends with the later of two: the slices, sooner the more is given whole, and what is given whole,
+    later. So a token takes less with each hundredth more up to that share, and more with each beyond it."""
+
+    @functools.cache
+    def token_s(percent: int) -> float:
+        walk = Walk(percent / 100, READ_AHEAD_MS)
+        return walk.token_s(walk.head_at_best)
+
+    best = bisect.bisect_left(range(100), True, key=lambda percent: token_s(percent + 1) >= token_s(percent))
+    return token_s(best), best
+
+
 def ceiling_s() -> float:
-    walk = Walk(WHOLE, READ_AHEAD_MS)
-    return walk.token_s(walk.head_at_best)
+    return ceiling()[0]
 
 
 def ideal_s(chunks: int, tokens: int, token_s: float) -> float:
@@ -146,9 +161,10 @@ def main() -> None:
     G, P, S = facts.layout()
     t = token_time.MEASURED_DEFAULT_S
     facts.print_heading(f"{G} x {P}, one node a shard, no loss; seconds")
-    now, least = as_now_s(), ceiling_s()
+    now, (least, whole) = as_now_s(), ceiling()
     facts.say("as_now_s", f"{now:.2f}", "a token as it is done, the protocol free")
     facts.say("ceiling_s", f"{least:.2f}", "... the best way found")
+    facts.say("ceiling_whole", f"{whole}%", "... of each partial sum given whole at once")
     facts.say("passes_s", f"{least / SHARE:.2f}", f"a token at {SHARE * 100:.0f}% of the ceiling's pace")
     facts.say("reached", f"{least / t * 100:.0f}%", f"of the ceiling's pace by the token measured, {t} s")
     facts.say("reached_as_now", f"{now / t * 100:.0f}%", "... of what this way could reach")

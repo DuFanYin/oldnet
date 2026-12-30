@@ -26,7 +26,7 @@ class Resumed(unittest.TestCase):
     def test_one_shard_as_reckoned_before(self):
         t, ready = token_time.decode_s(), 9.3
         for g in (0, 7, 19):
-            for at in (0.1, 3.0, 6.4):
+            for at in (0.1, 2.4, 3.0, 6.4):  # stage 0, 7, 9, 19 under way
                 later = shard_lost.later_s(g, at, ready, 18, 100)[0]
                 with self.subTest(g=g, at=at):
                     self.assertAlmostEqual(resumed.next_token_s(at, {g * 16 + 3: ready}, 18, 100) - (t - at), later)
