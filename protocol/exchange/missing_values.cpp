@@ -204,7 +204,7 @@ std::vector<MissingValue> values_for_input(const RunContext &run_context, const 
 		// writing.
 		out.push_back(MissingValue{ .name = run_input.name,
 			.blocked_since = run_input.blocked_since,
-			.is_for_log = true,
+			.log_stage = run_context.run.stage(),
 			.priority = run_input.priority });
 		break;
 	}

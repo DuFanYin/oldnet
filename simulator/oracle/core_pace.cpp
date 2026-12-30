@@ -52,6 +52,7 @@ void CorePace::add_step(int node, int shard, uint32_t request, int32_t step)
 	StepsDue &due = core_uses_[node].steps;
 	due.without_pieces_s += rates.calls_core_s + rates.asks_core.taken_s;
 	due.pieces_s += rates.pieces_core.taken_s;
+	due.further_pieces_s += rates.pieces_core.taken_s - facts_.rates.token_step.stages[stage].pieces_core.taken_s;
 	add_given(node, shard, step_rates(facts_, request, step));
 	const RequestSteps &steps = facts_.truth.cluster.env.references.at(request).steps;
 	const bool makes_token = step + 1 >= steps.prompt_step_count();
@@ -79,7 +80,9 @@ void CorePace::add_given(int node, int shard, const RecoveryRates::Step &rates)
 		};
 		StepsDue &giver = core_uses_[nodes[of_shard][place % nodes[of_shard].size()]].steps;
 		giver.without_pieces_s += of_shard_s(rates.stages[of_stage].asks_core);
-		giver.pieces_s += of_shard_s(rates.stages[of_stage].pieces_core);
+		const double pieces_s = of_shard_s(rates.stages[of_stage].pieces_core);
+		giver.pieces_s += pieces_s;
+		giver.further_pieces_s += pieces_s - of_shard_s(facts_.rates.token_step.stages[of_stage].pieces_core);
 	}
 }
 
@@ -106,7 +109,25 @@ CorePace::Counted CorePace::count(int node) const
 		.range_bytes_taken = simulated_node.storage.counts.range_bytes_taken,
 		.pieces_used = counts.pieces_in - counts.pieces_unused,
 		.bytes_given = counts.step_piece_bytes_out + counts.background_piece_bytes_out +
-			counts.extra_copy_piece_bytes_out };
+			counts.extra_copy_piece_bytes_out,
+		.copied_bytes_given = counts.background_piece_bytes_out + counts.extra_copy_piece_bytes_out,
+		.values_logged = simulated_node.storage.counts.values_logged };
+}
+
+// Those of its own stage are its steps' inputs, and are due with them (add_step).
+double CorePace::count_copied_values(int node, const Counted &before, const Counted &now) const
+{
+	const int own_shard = facts_.truth.current_shard(node);
+	const int own_stage = own_shard != no_shard ? facts_.truth.cluster.env.layout.stage(own_shard) : no_stage;
+	uint64_t values = 0;
+	for (const auto &[of, count] : now.values_logged) {
+		const auto &[stage, shard] = of;
+		if (stage == own_stage && (shard == no_shard || shard == own_shard))
+			continue;
+		const auto it = before.values_logged.find(of);
+		values += count - (it != before.values_logged.end() ? it->second : 0);
+	}
+	return static_cast<double>(values);
 }
 
 // A node waits for a value while the request does, until its shard is loaded, and while others of its shard are ahead.
@@ -208,7 +229,9 @@ std::map<int, CorePace::Pieces> CorePace::take_pieces()
 		const double weights = count_of(now.range_bytes_taken - before.range_bytes_taken);
 		pieces[node] = { .weights = weights,
 			.values = static_cast<double>(now.pieces_used - before.pieces_used) - weights,
-			.given = count_of(now.bytes_given - before.bytes_given) };
+			.given = count_of(now.bytes_given - before.bytes_given),
+			.copied_given = count_of(now.copied_bytes_given - before.copied_bytes_given),
+			.copied_values = count_copied_values(node, before, now) };
 	}
 	return pieces;
 }
@@ -232,6 +255,11 @@ void CorePace::count_second(bool is_recovering, bool is_waiting)
 	const RecoveryRates::CoreWork &work = facts_.rates.core_work;
 	const std::map<int, Pieces> pieces_by_node = take_pieces();
 	const double useful = useful_share(pieces_by_node);
+	double copied_values = 0, copied_given = 0;
+	for (const auto &[node, pieces] : pieces_by_node) {
+		copied_values += pieces.copied_values;
+		copied_given += pieces.copied_given;
+	}
 	const bool is_counted = !facts_.requests_to_progress.empty() && facts_.is_measuring();
 	const CopiesUnderWay copies(facts_.truth);
 	const Askers askers = is_counted ? find_askers(is_waiting) : Askers{};
@@ -255,18 +283,27 @@ void CorePace::count_second(bool is_recovering, bool is_waiting)
 		CoreTime &time = is_steady ? core.steady : core.recovering;
 		time.seconds++;
 		time.busy_s += core.charged_s / facts_.core_slowdown_of(node);
+		time.further_pieces_s += steps.further_pieces_s;
 		const int pulls = copies.takers_from(node) + (pieces.weights > 0 ? facts_.rates.max_providers : 0);
 		time.due_s += work.always_share + asks_due_share(node, askers) + pulls * work.pull_asks_share +
 			steps.without_pieces_s;
 		time.due_s += is_steady ? steps.pieces_s
 					: pieces.weights * work.weights_piece_taken_s +
 				pieces.values * work.value_piece_taken_s + pieces.given * useful * work.piece_given_s;
+		if (is_steady)
+			continue;
+		time.due_s += pieces.copied_values * work.value_ask_s;
+		// Who gave which value is not known: all that were gained, by how much each node gave.
+		if (copied_given > 0)
+			time.due_s += copied_values * pieces.copied_given / copied_given *
+				(work.value_ask_s + work.value_read_s);
 	}
 }
 
 void CorePace::on_run_end()
 {
 	add_busiest_core(RecoveryPart::core_steady, &CoreUse::steady);
+	add_largest_steady_share();
 	add_busiest_core(RecoveryPart::core_recovery, &CoreUse::recovering);
 }
 
@@ -279,22 +316,28 @@ double CorePace::late_ranges_s() const
 	return ranges * rates.range_bytes / rates.sent_per_byte / piece_bytes * rates.core_work.weights_piece_taken_s;
 }
 
-void CorePace::add_busiest_core(RecoveryPart part, CoreTime CoreUse::*time)
+int CorePace::find_busiest(CoreTime CoreUse::*time, double (CoreTime::*measure)() const) const
 {
 	// Work counts when it is charged, not when it is done or due, so a short look can be off by what waits. Chosen
 	// by hand.
 	constexpr double min_core_seconds = 5;
 	int busiest = no_node;
-	double most_beyond_due = 0;  // a share of the time looked at, below 0 if every core worked less than was due
+	double most = 0;
 	for (const auto &[node, core] : core_uses_) {
 		const CoreTime &of_node = core.*time;
 		if (of_node.seconds < min_core_seconds)
 			continue;
-		if (busiest == no_node || of_node.beyond_due_share() > most_beyond_due) {
-			most_beyond_due = of_node.beyond_due_share();
+		if (busiest == no_node || (of_node.*measure)() > most) {
+			most = (of_node.*measure)();
 			busiest = node;
 		}
 	}
+	return busiest;
+}
+
+void CorePace::add_busiest_core(RecoveryPart part, CoreTime CoreUse::*time)
+{
+	const int busiest = find_busiest(time, &CoreTime::beyond_due_share);
 	if (busiest == no_node) {
 		measured_.leave_unjudged(part, "no core was looked at for long enough");
 		return;
@@ -307,6 +350,22 @@ void CorePace::add_busiest_core(RecoveryPart part, CoreTime CoreUse::*time)
 		.took_s = of_busiest.busy_s,
 		.expected_s = of_busiest.due_s,
 		.besides_s = late_ranges_s() });
+}
+
+void CorePace::add_largest_steady_share()
+{
+	// The rest of a core is for the kernel, the storage and the compute side. Chosen by hand.
+	constexpr double max_share = 0.15;
+	const int busiest = find_busiest(&CoreUse::steady, &CoreTime::share_of_one_token_steps);
+	if (busiest == no_node)
+		return;  // add_busiest_core has said so of the same seconds
+	const CoreTime &of_busiest = core_uses_[busiest].steady;
+	measured_.add({ .part = RecoveryPart::core_steady_share,
+		.node = busiest,
+		.shard = facts_.truth.current_shard(busiest),
+		.ended_at_s = facts_.now_s(),
+		.took_s = of_busiest.busy_s - of_busiest.further_pieces_s,
+		.expected_s = max_share * of_busiest.seconds });
 }
 
 }  // namespace simulator

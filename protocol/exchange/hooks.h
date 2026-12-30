@@ -38,9 +38,14 @@ public:
 	// (Fetcher::choose_target).
 	virtual ProducerChoice choose_producer(
 		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) = 0;
-	// The node asked is not known to hold the value. Whether to ask one more node for it now, in case that one
-	// holds it already: the next of the round (Holders::next_extra_candidate).
-	virtual bool is_extra_search_due(
+	// The node asked is not known to hold the value. Whether to ask one more node for it now, and which: one
+	// whose record shows it to hold the value (holder), else the next of the round, in case that one holds it
+	// (Holders::next_extra_candidate).
+	struct ExtraSearch {
+		bool is_due = false;
+		int32_t holder = no_node;
+	};
+	virtual ExtraSearch find_extra_search(
 		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) = 0;
 	// The ask was just sent to the producer it is left with. says_something_new: it told the node something the
 	// node had not been told. Returns the other asks to repeat to that node with it.
@@ -92,7 +97,7 @@ public:
 	virtual ~ProvideHook() = default;
 	// Node `asker` asks for such a value. Returns whether the ask is kept, which the answer says
 	// (Answer::is_ask_kept). node_record: this node's own.
-	virtual bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now) = 0;
+	virtual bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, const AskTimes &times) = 0;
 	// Provider keeps this ask itself from here on, because the value can be read from storage or produced on
 	// demand. No effect if the hook does not keep it.
 	virtual void drop_ask(const ValueName &name, int32_t asker) = 0;

@@ -212,15 +212,22 @@ TEST(local_values_each_name_is_asked_of_one_local_place)
 	fixture.logs.drop_logs_through(dropped_request, fixture.storage);
 	CHECK(find_local_place(logged_value) == LocalPlace::logs && find_local_place(read_value) == LocalPlace::logs &&
 		!find_local_place(stage_output_name(other_request, 0, 3)));
+	// An ask would get what a log has in storage, and nothing that no local place has.
+	const auto can_give = [&](const ValueName &name) {
+		return fixture.local_values.can_give(name, Priority::step);
+	};
+	CHECK(can_give(logged_value) && !can_give(stage_output_name(other_request, 0, 3)));
 	fixture.begin_request();
 	fixture.put_request();
 	CHECK(find_local_place(own_value) == LocalPlace::run &&
 		find_local_place(request_name(fixture.request)) == LocalPlace::run &&
 		find_local_place(logged_value) == LocalPlace::logs &&
 		!find_local_place(stage_output_name(other_request, 0, 3)));
+	// The run is to make the value and has not yet: an ask would not get it.
+	CHECK(!can_give(own_value));
 	// Its log has it, its run's memory does not.
 	fixture.logs.put(LogId{ fixture.request, 0 }, own_value, make_bytes(8), fixture.storage);
-	CHECK(find_local_place(own_value) == LocalPlace::logs);
+	CHECK(find_local_place(own_value) == LocalPlace::logs && can_give(own_value));
 	fixture.lane.run()->put_value(own_value, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
-	CHECK(find_local_place(own_value) == LocalPlace::run);
+	CHECK(find_local_place(own_value) == LocalPlace::run && can_give(own_value));
 }

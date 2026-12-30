@@ -132,6 +132,7 @@ void Log::append(const ValueName &name, SharedBytes bytes, NodeStorage &storage,
 	const uint64_t size = bytes->size();
 	storage.append_log(id_, name, std::move(bytes), log_write_priority_of(logged_for));
 	unwritten_values_[logged_for].emplace(name, size);
+	is_of_own_steps_ |= logged_for != LoggedFor::snapshot;
 	group_of(name).put(name);
 }
 
@@ -259,7 +260,7 @@ void Logs::put(const LogId &id, const ValueName &name, SharedBytes bytes, NodeSt
 	Log &log = use_log(id);
 	if (find_log_with(name))
 		return;
-	if (log.is_first_of_group(name))
+	if (log.is_first_of_group(name) || (logged_for != LoggedFor::snapshot && !log.is_of_own_steps()))
 		version_++;
 	log.append(name, std::move(bytes), storage, logged_for);
 }
@@ -303,11 +304,23 @@ LogProgress Logs::update_progress(const LogId &id, int32_t shard, LoggedNamesByS
 	Log *log = find(id);
 	if (!log)
 		return {};
-	log_names.is_in_another_log = [this, log](const ValueName &name) {
-		const Log *holder = find_log_with(name);
-		return holder && holder != log;
-	};
+	log_names.is_in_another_log = [&](const ValueName &name) { return is_in_another_log(id, name); };
 	return log->update_progress(shard, log_names, verify);
+}
+
+int32_t Logs::shared_values_through(const LogId &id, LoggedNamesByStep log_names, const Verifier &verify)
+{
+	Log *log = find(id);
+	if (!log)
+		return before_first_step;
+	log_names.is_in_another_log = [&](const ValueName &name) { return is_in_another_log(id, name); };
+	return log->shared_steps_.advance(log_names, verify);
+}
+
+bool Logs::is_in_another_log(const LogId &id, const ValueName &name) const
+{
+	const Log *holder = find_log_with(name);
+	return holder && holder->id() != id;
 }
 
 int Logs::count_unwritten_steps() const
@@ -354,16 +367,19 @@ std::vector<int32_t> shards_with_logged_values(
 	const int32_t home_stage = layout.stage(home_shard);
 	const int32_t current_stage = shard != no_shard ? layout.stage(shard) : no_stage;
 	const std::set<int32_t> &assigned = layout.assigned_shards_by_node[node];
+	const bool takes_snapshots = group_config.snapshot_every > 0;
 	std::vector<int32_t> shards;
 	for (const Log *log : logs.by_last_use()) {
 		std::vector<int32_t> partial_sum_shards = log->partial_sum_shards();
-		if (group_config.snapshot_every > 0)
+		if (takes_snapshots)
 			std::erase_if(partial_sum_shards,
-				[&](int32_t stored) { return stored != home_shard && assigned.count(stored) > 0; });
+				[&](int32_t stored) { return stored != home_shard && assigned.contains(stored); });
 		shards.insert(shards.end(), partial_sum_shards.begin(), partial_sum_shards.end());
 		const int32_t stage = log->id().stage;
 		const bool is_own_stage = stage == home_stage || stage == current_stage;
-		if (partial_sum_shards.empty() && log->has_shared_values() && !is_own_stage)
+		const bool came_with_snapshots = takes_snapshots && !log->is_of_own_steps() &&
+			std::ranges::any_of(assigned, [&](int32_t stored) { return layout.stage(stored) == stage; });
+		if (partial_sum_shards.empty() && log->has_shared_values() && !is_own_stage && !came_with_snapshots)
 			shards.push_back(layout.shard(stage, 0));
 	}
 	return shards;

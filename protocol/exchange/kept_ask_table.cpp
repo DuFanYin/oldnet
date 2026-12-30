@@ -25,7 +25,7 @@ const KeptAsk *KeptAskTable::find(const ValueName &name, int32_t asker) const
 	return by_asker ? common::find_in(*by_asker, asker) : nullptr;
 }
 
-bool KeptAskTable::add(const Ask &ask, int32_t asker, Time at)
+bool KeptAskTable::add(const Ask &ask, int32_t asker, const AskTimes &times)
 {
 	const KeptAsk *before = find(ask.name, asker);
 	if (before)
@@ -34,12 +34,13 @@ bool KeptAskTable::add(const Ask &ask, int32_t asker, Time at)
 		return false;
 	counts_[ask.priority]++;
 	KeptAsk &kept_ask = asks_[ask.name][asker];
-	if (kept_ask.last_asked_at != at)
+	if (kept_ask.last_asked_at != times.came_at)
 		kept_ask.ranges.clear();
 	kept_ask.ranges.push_back({ .offset = ask.offset, .length = ask.length });
-	kept_ask.last_asked_at = at;
+	kept_ask.last_asked_at = times.came_at;
+	kept_ask.read_through = times.read_through;
 	kept_ask.priority = ask.priority;
-	earliest_asked_at_.add(at);
+	earliest_asked_at_.add(times.came_at);
 	return true;
 }
 

@@ -1,7 +1,8 @@
 // Times each part of a recovery on the facts of the run (recovery_facts.h) and compares it with the time it is due to
 // take. The due time follows from how fast the links and storages are (recovery_rates.h), after what goes ahead of the
-// part on them and what others ask of them at the same time. A part that takes more than max_ratio_of times its due
-// time is slow, and the run does not pass (find_slow_parts).
+// part on them and what others ask of them at the same time. Where that time is a bound, a part that takes longer
+// fails the run (find_parts_over_bound). Where it is an average, the part is only measured: how a batch of runs
+// compares with it is for whoever reads their records (experiments/record/parts.py).
 //
 // The copies that nodes pull, the steps of a request and the use of the cores are timed each by itself (copy_pace.h,
 // step_pace.h, core_pace.h). Here it is followed which nodes run, on which shards, and which shards have none:
@@ -13,8 +14,8 @@
 //   as long.
 //
 // Nothing is timed while the running nodes do not all reach each other or cannot compute a request. A part that
-// something cuts short, such as a loss of its node, counts only if it had been too slow by then (MeasuredParts), as one
-// under way when the run ends does. A node that restarts on the shard it had left is no replacement.
+// something cuts short, such as a loss of its node, counts only if it was over its bound by then (MeasuredParts), as
+// one under way when the run ends does. A node that restarts on the shard it had left is no replacement.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -55,7 +56,10 @@ public:
 
 	const std::vector<MeasuredPart> &measured_parts() const { return measured_.all(); }
 	const auto &unjudged_parts() const { return measured_.unjudged(); }  // by part and reason: how many
-	std::vector<std::string> find_slow_parts() const;  // a line for each slow part, those under way included
+	// A line for each part that took longer than its bound, a shard that is still without a node included.
+	std::vector<std::string> find_parts_over_bound() const;
+	// The copies and the catching up that are under way, each as measured so far.
+	std::vector<MeasuredPart> parts_under_way() const;
 
 private:
 	// ---- a node
@@ -84,6 +88,7 @@ private:
 
 	// ---- every second
 	std::set<int> running_nodes() const;
+	Time nodes_changed_at() const;  // the last failure that no look has seen yet, and else now
 	void stop_measuring(const std::set<int> &running);
 	std::map<int, Time> record_failures(const std::set<int> &running);
 

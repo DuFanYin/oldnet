@@ -497,6 +497,17 @@ TEST(budget_of_a_group_that_takes_snapshots_has_them_in_memory_and_in_the_storag
 		stored.snapshots);
 	CHECK(stored.snapshots_fixed > 0 && stored.snapshots_fixed + stored.snapshots_token < stored.snapshots / 2);
 	CHECK(stored.snapshots_text().starts_with(", snapshots "));
+	// Storing the shards of both stages it keeps the log of the one it is not on, too: of each step the sums and
+	// one output.
+	const Layout both_stages = make_block_layout(2, 2, 8, 4);
+	CHECK(stages_kept_beside(layout, 0) == 0 && stages_kept_beside(both_stages, 0) == 1);
+	const Budget keeps_a_log = layout_budget(data, deployment_of(both_stages, settings, device::Devices(device)));
+	const ModelShape shape = demands_of(data, both_stages, keeps_a_log.first, 1).shape;
+	const uint64_t kept_log = std::max(kept_log_bytes(shape, 0), kept_log_bytes(shape, 1));
+	CHECK(keeps_a_log.first == with.first && kept_log > data.stage_output_bytes_per_token);
+	const uint64_t of_two_shards = stored.snapshots - 2 * largest_snapshot;
+	CHECK(keeps_a_log.kinds[0].stored.snapshots ==
+		2 * of_two_shards + 2 * largest_snapshot + static_cast<uint64_t>(settings.n_ctx) * kept_log);
 	for (const NodeBudget &node : with.node_by_stage)
 		CHECK(printed(with).contains(
 			std::format(" to_storage {} snapshot_install {} ", node.to_storage, node.snapshot_install)));

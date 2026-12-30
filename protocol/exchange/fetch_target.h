@@ -22,6 +22,7 @@ struct FetchTarget {
 	std::optional<Placement::CandidateCursor> cursor = {};
 	bool round_done = false;  // also set if the only node that may be asked is skipped
 	bool waits_for_slot = false;
+	bool is_past_stop = false;
 
 	bool operator==(const FetchTarget &) const = default;
 };

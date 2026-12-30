@@ -4,8 +4,8 @@
 # that every node of the stage logs and in its own shard's partial sums of the handoff: it is asked for the values of
 # every step that its KV cache includes, and can compute none of them again. Broken, it does not wait for the values
 # that every node of the stage logs: its test must fail (lane_installs_no_snapshot_past_the_shared_values_of_its_log),
-# and where every node of a stage is killed (the suite's s5) the nodes that come install the snapshots they hold, and
-# the oracle must say that a KV cache includes a step its log is not whole through.
+# and where a node is sent to a stage whose log it has a part of (the suite's s9) it installs the snapshot that it
+# pulls meanwhile, and the oracle must say that a KV cache includes a step its log is not whole through.
 diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
 --- a/protocol/serving/lane_steps.cpp
 +++ b/protocol/serving/lane_steps.cpp

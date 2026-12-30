@@ -22,6 +22,32 @@ namespace simulator {
 
 inline bool is_near(double a, double b, double by = 1e-9) { return std::abs(a - b) < by; }
 
+// What these tests call slow. A part due at a bound is slow beyond it, as the oracle judges it. Of the others the
+// oracle judges no single one. Here one of them is slow that took more than 1.4 times its due time for steps, or 1.5
+// times for copies and cores, and what it may take besides: far enough to tell a due time that follows the rates from
+// one that does not.
+inline bool is_slow(const MeasuredPart &part)
+{
+	if (is_due_at_bound(part.part))
+		return part.is_over_bound();
+	const bool is_of_steps = part.part == RecoveryPart::resumed || part.part == RecoveryPart::prompt ||
+		part.part == RecoveryPart::steady;
+	return part.has_expected_time() && part.took_s > (is_of_steps ? 1.4 : 1.5) * part.expected_s + part.besides_s;
+}
+
+// A line for each slow part: those that are over, those under way, and a shard that is still without a node.
+inline std::vector<std::string> find_slow_parts(const RecoveryPace &pace)
+{
+	std::vector<std::string> slow = pace.find_parts_over_bound();
+	for (const MeasuredPart &part : pace.measured_parts())
+		if (!is_due_at_bound(part.part) && is_slow(part))
+			slow.push_back(describe(part));
+	for (const MeasuredPart &part : pace.parts_under_way())
+		if (is_slow(part))
+			slow.push_back(describe(part));
+	return slow;
+}
+
 inline std::vector<MeasuredPart> parts_of(const RecoveryPace &pace, RecoveryPart part)
 {
 	std::vector<MeasuredPart> out;
@@ -196,13 +222,13 @@ struct HandSetCluster {
 	// Exactly one part is slow, and its report has these words.
 	bool only_slow_is(const std::string &said) const
 	{
-		const std::vector<std::string> all = pace.find_slow_parts();
+		const std::vector<std::string> all = find_slow_parts(pace);
 		return all.size() == 1 && all[0].contains(said);
 	}
 	std::string str() const
 	{
 		std::string out = simulator::str(pace);
-		for (const std::string &said : pace.find_slow_parts())
+		for (const std::string &said : find_slow_parts(pace))
 			out += "slow: " + said + "; ";
 		return out;
 	}

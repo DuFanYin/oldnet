@@ -1,6 +1,7 @@
 // Times how a request goes on, from step to step:
-// - caught_up: from when every shard has a node that computes until each has one at the last step made. It also begins
-//   when a request goes on although all nodes of a shard are behind by more than the current step. Due: catch_up_s
+// - caught_up: from when every shard has a node that computes until each has one at the last step made, or until the
+//   request has made its last step: its nodes drop their KV caches with that one. It also begins when a request goes
+//   on although all nodes of a shard are behind by more than the current step. Due: catch_up_s
 //   (expected_catch_up.h); and before it, if nodes compute a later request, the time until they go over to this one.
 // - resumed: from then until the last stage has made one more step. Due: a step through every stage and the head, by
 //   its schedule, which after a catch-up waits for a log that is still to be written; and with kept asks off, half a
@@ -13,7 +14,8 @@
 //   They are due by their schedule too. They count from the request's start, or from the end of a catch-up; at the
 //   start, the request's way to the nodes is due too. If a node is lost and no shard with it, nobody can say when the
 //   others have noticed. Then they count from the first one that no stage had begun before.
-// If the step after the last one of a row takes too long, up to the loss or the end of the run, the row counts with it.
+// A row counts through its last step: one that was under way when something was lost, or when the run ended, is not
+// in it.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -42,15 +44,18 @@ public:
 	void on_nodes_failed(Time failed);  // the last of them
 	void on_run_end();
 	// While some shard has no node that computes, every request waits. Once each has one, they begin to catch up.
-	void update_loaded_shards();
+	// changed_at: when the nodes came to be as they are.
+	void update_loaded_shards(Time changed_at);
 	void start_catching_up_if_behind();  // for each request that should make progress
-	void drop_other_requests();          // than those that should make progress
-	void start_new_requests();           // of those that should make progress
+	// Drops the requests that should not make progress. They were over by now, but not yet at looked_at: a recovery
+	// that this cuts short is held to what it had taken by then.
+	void drop_other_requests(Time looked_at);
+	void start_new_requests();  // of those that should make progress
 	void stop_measuring();
 
 	bool is_every_shard_loaded() const { return is_every_shard_loaded_; }  // as last looked at
 	bool is_recovering() const { return !recovering_.empty() || !is_every_shard_loaded_; }
-	std::vector<std::string> find_slow_parts() const;  // of those under way
+	std::vector<MeasuredPart> parts_under_way() const;  // each as measured so far
 
 private:
 	// ---- a request that some shard is behind
@@ -62,6 +67,7 @@ private:
 		double expected_s = 0;
 	};
 	int32_t slowest_shard_step(uint32_t request) const;
+	bool has_step_left(uint32_t request) const;  // to make
 	bool is_behind(uint32_t request) const;
 	void start_catching_up_if_behind(uint32_t request);
 	void start_catching_up(uint32_t request, RecoveringRequest &recovering);
@@ -88,8 +94,7 @@ private:
 	void start_row_after(uint32_t request, int32_t step);
 	void go_on_after_recovery(uint32_t request, const RecoveringRequest &recovering);
 	void record_step(uint32_t request, int32_t last_step);
-	// until: as long as its next step may have been under way.
-	void end_row(uint32_t request, Time until);
+	void end_row(uint32_t request);  // it counts through its last step
 	MeasuredPart measured_until(Time until, uint32_t request, const StepsInARow &row) const;
 
 	const RecoveryFacts &facts_;
@@ -101,7 +106,7 @@ private:
 	std::map<uint32_t, RecoveringRequest> recovering_;  // by request
 	std::map<uint32_t, StepsInARow> rows_;
 	std::map<uint32_t, int32_t> begun_chunks_;  // by request without a row: the last that a stage may have begun
-	Time last_step_at_;                         // of any request
+	Time last_step_at_;                         // of any request: a row's, or the one that ended a recovery
 	Time last_failed_at_;                       // a node, as last looked at
 	Time last_idle_at_;                         // the last second in which no request should have made progress
 };

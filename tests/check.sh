@@ -24,8 +24,9 @@
 #             downlink is asked for at once, the one of what a datagram has room for, and the two of what is read for
 #             others class by class, must fail. The same tests and the simulator built with
 #             broken_snapshot_log.patch, the tests with broken_snapshot_partial_sums.patch: the test of each half of
-#             what a node waits for before it installs a snapshot must fail, and where every node of a stage is
-#             killed (the suite's s5) the oracle must say that a KV cache includes a step its log is not whole through.
+#             what a node waits for before it installs a snapshot must fail, and where a node is sent to a stage
+#             whose log it has a part of (the suite's s9) the oracle must say that a KV cache includes a step its log
+#             is not whole through.
 #             The simulator built with broken_storage_order.patch, broken_extra_copies.patch and
 #             broken_first_class.patch, each by itself: where a shard's nodes are wiped, the oracle must say that they
 #             loaded, or pulled, its weights too slowly
@@ -228,6 +229,17 @@ mutant() {
 	done
 }
 
+# most_times_due <events> <part>: of a run's parts of this kind (its `part` events), whether the one that took longest
+# over its due time took more than 1.05 times it (over) or not (as-due); none: the run has no such part. Within 5% a
+# measured time counts as the one that was due
+most_times_due() {
+	awk -v name="name=\"$2\"" '$3 == "part" && $4 == name {
+			split($5, took, "="); split($6, due, "="); found = 1
+			if (due[2] > 0 && took[2] / due[2] > most) most = took[2] / due[2]
+		}
+		END { print(!found ? "none" : (most > 1.05 ? "over" : "as-due")) }' "$1"
+}
+
 if [ $quick -eq 1 ]; then
 	:
 elif [ $built -ne 1 ]; then
@@ -262,7 +274,7 @@ else
 		"$O/mutant-snapshot-log/bin/protocol-tests" > "$O/mutant-snapshot-log.out" 2>&1
 		grep -q "^FAILED lane_installs_no_snapshot_past_the_shared_values_of_its_log\$" "$O/mutant-snapshot-log.out" ||
 			missed="$missed lane_installs_no_snapshot_past_the_shared_values_of_its_log"
-		"$O/mutant-snapshot-log/bin/simulate" --suite --only s5 > "$O/mutant-snapshot-stage.out" 2>&1
+		"$O/mutant-snapshot-log/bin/simulate" --suite --only s9 > "$O/mutant-snapshot-stage.out" 2>&1
 		grep -q "1 scenarios, 1 not as predicted" "$O/mutant-snapshot-stage.out" &&
 			grep -q "its KV cache includes step" "$O/mutant-snapshot-stage.out" || missed="$missed snapshot-stage"
 	fi
@@ -275,22 +287,37 @@ else
 	fi
 	# four of a shard's nodes wiped at once, and two others left with its weights
 	left_with_two="--stages 2 --shards-per-stage 2 --replication 4 --extra-nodes 0 --shards-per-node 2 --n-gen 40 --fault kill:2,6,10,3,7,11@10 --fault wipe:1,5,9,13@12-13"
-	# what is less urgent served before what is more: the oracle must say which part of the recovery took too long
+	# what is less urgent served before what is more: the part of the recovery that it holds up takes more than was
+	# due, as the same run whole does not. No run fails for it, since what the part is due is an average
+	# (simulator/oracle/recovery_part.h); the two runs' records tell it
 	while read -r name part options; do
 		if ! mutant "mutant-$name" "tests/mutations/broken_$name.patch" simulate; then
 			missed="$missed $name-not-built"
 			continue
 		fi
 		# shellcheck disable=SC2086
-		"$O/mutant-$name/bin/simulate" $options > "$O/mutant-$name.out" 2>&1
-		grep -qE "times, [0-9.]+ at the most \\($part\\)" "$O/mutant-$name.out" || missed="$missed $name"
+		build/simulate $options --events "$O/whole-$name.events" > "$O/whole-$name.out" 2>&1
+		# shellcheck disable=SC2086
+		"$O/mutant-$name/bin/simulate" $options --events "$O/mutant-$name.events" > "$O/mutant-$name.out" 2>&1
+		[ "$(most_times_due "$O/whole-$name.events" "$part")" = as-due ] &&
+			[ "$(most_times_due "$O/mutant-$name.events" "$part")" = over ] || missed="$missed $name"
 	done <<- END
 		storage_order loaded --stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --shards-per-node 3 --n-gen 40 --storage-mbs 4 --fault wipe:4,13@10-11
 		extra_copies pulled $left_with_two
 		first_class pulled $left_with_two
 	END
+	# an unanswered ask repeated a failure timeout later, then two, and no sooner once its node is heard: the oracle
+	# must name a value that a node stopped asking for. Other asks soon take the value's place (the next node of the
+	# round, another holder), so few runs have a wait long enough to be seen: of 120 seeds 21, of these 40 five. The
+	# program as it is has none in them (the small runs hard-1 and hard-21)
+	if ! mutant mutant-backoff tests/mutations/broken_backoff.patch simulate; then
+		missed="$missed backoff-not-built"
+	else
+		"$O/mutant-backoff/bin/simulate" --random 40 --first 1 --each --hard > "$O/mutant-backoff.out" 2>&1
+		grep -q "PROBLEM: .* has asked node [0-9]* for nothing in " "$O/mutant-backoff.out" || missed="$missed backoff"
+	fi
 	if [ -z "$missed" ]; then
-		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places, a datagram filled past its room, what is read for others with one room or one copy for every class, a snapshot installed past the log, and a load or a first copy behind what is less urgent, reported"
+		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places, a datagram filled past its room, what is read for others with one room or one copy for every class, a snapshot installed past the log, a load or a first copy behind what is less urgent, and a silent node asked too seldom, told"
 	else
 		say mutants FAIL "not reported:$missed ($O/mutant-*.out)"
 	fi

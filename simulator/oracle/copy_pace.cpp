@@ -46,25 +46,21 @@ MeasuredPart CopyPace::measured_so_far(int node, const Refill &refill) const
 		.besides_s = rates_.longest_outage_s };
 }
 
-std::vector<std::string> CopyPace::find_slow_parts() const
+std::vector<MeasuredPart> CopyPace::parts_under_way() const
 {
-	std::vector<std::string> slow;
-	for (const auto &[node, refill] : refills_) {
-		const MeasuredPart part = measured_so_far(node, refill);
-		if (refill.copies.is_due() && part.is_slow())
-			slow.push_back(describe(part) + ", and lacks some still");
-	}
-	for (const Pull &pull : pulls_) {
-		const MeasuredPart part = measured_so_far(pull);
-		if (pull.is_timed && pull.weights.is_due() && part.is_slow())
-			slow.push_back(describe(part) + ", and has not all");
-	}
-	for (const auto &[node, load] : loads_) {
-		const MeasuredPart part = measured_so_far(node, load);
-		if (load.read.is_due() && part.is_slow())
-			slow.push_back(describe(part) + ", and has not all");
-	}
-	return slow;
+	std::vector<MeasuredPart> parts;
+	for (const auto &[node, refill] : refills_)
+		if (refill.copies.is_due())
+			parts.push_back(measured_so_far(node, refill));
+	for (const Pull &pull : pulls_)
+		if (pull.is_timed && pull.weights.is_due())
+			parts.push_back(measured_so_far(pull));
+	for (const auto &[node, load] : loads_)
+		if (load.read.is_due())
+			parts.push_back(measured_so_far(node, load));
+	for (MeasuredPart &part : parts)
+		part.is_under_way = true;
+	return parts;
 }
 
 // ---- what the links and storages carry

@@ -28,6 +28,7 @@ public:
 	// ---- the process
 
 	void start_process(Time now, const Incarnation &incarnation) { peer_records_.start_process(now, incarnation); }
+	void set_reading_lag(Duration waited) { peer_records_.set_reading_lag(waited); }  // PeerRecords
 	// If the storage was wiped, the node may start with an incarnation number that others already know. These two
 	// detect that, from a datagram's echo and from another node's roster entry for this node, and move to a later
 	// incarnation. They return whether this node's incarnation changed. The caller must then give the storage the

@@ -128,6 +128,10 @@ public:
 	Counts counts() const;
 	// what it waits for, on one line: its KV cache and step, what it asks for and whom it asked
 	std::string describe_waiting() const;
+	// Whether an ask of this priority would get the value from it (LocalValues::can_give).
+	bool can_give(const ValueName &name, Priority priority) const { return local_values_.can_give(name, priority); }
+	// Whether something of the value is yet to leave for `asker` (Uplink::owes).
+	bool owes(int32_t asker, const ValueName &name) const { return uplink_.owes(asker, name); }
 	// The bytes of values in memory, by the items of MemoryBudget. The node's tables are in none of them.
 	struct HeldBytes {
 		// The values that the node itself holds.
@@ -235,6 +239,8 @@ private:
 	const PeerRecord *find_record(int32_t node) const;
 	RequestId request_computed_by(int32_t node) const;
 
+	// How far this node has the log of the stage that the endpoint says it is on (NamedLaneRecord).
+	std::optional<OtherStageLog> find_log_of_stage_of(int32_t endpoint) const;
 	// ---- what it says (messages.cpp)
 	// The header of every datagram to this endpoint: the node's records, its echo of that endpoint, the request
 	// reports, the roster's digest, and as many of the roster entries the endpoint lacks as keep the header within
@@ -311,7 +317,7 @@ private:
 	CacheKey<OwnEntryKey> own_entry_key_;  // of the entry as last computed
 	// when the current refresh interval and gossip interval began
 	Time refresh_at_, gossip_at_;
-	ShardPeers shard_peers_;  // the other nodes on its shard, as last looked at (none: not yet)
+	ShardPeers shard_peers_;  // the other nodes on its shard, as last looked at
 	// The vacant shard it is matched to, and since when.
 	VacancyMatch vacancy_match_;
 	int32_t move_confirmed_by_ = no_node;

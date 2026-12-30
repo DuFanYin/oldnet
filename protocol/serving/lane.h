@@ -159,6 +159,11 @@ public:
 	// ---- its logs
 	// How far the node's logs have the stage's values without a gap (Logs::update_progress).
 	LogProgress log_progress() const;
+	// How far the node has the log of a stage it is not on (before_first_step: no step of it). Both require the
+	// request itself.
+	int32_t other_stage_logged_through(int32_t stage) const;
+	// By step, the values of that log that every node of its stage has alike (Graph::shared_log_values).
+	LoggedNamesByStep shared_log_names(int32_t stage) const;
 	// Whether a step reads this value from a log instead of asking another node for it (spec/decisions/log-replay:
 	// Replay). One of the next fetch_ahead_steps steps takes it from others: it is the step's input, its table
 	// rows, or the sum of an all-reduce. And a log of the request holds it, at the current stage or at one the node
@@ -169,8 +174,8 @@ public:
 	void put_logged_value(const ValueName &name, const std::vector<char> &bytes);
 	// Backfill (spec/decisions/log-replay: BackfillLog): the values that the stage's log lacks and that the node
 	// should ask of the stage's other nodes now, for steps up to `peers_logged_through`, which those nodes' logs
-	// have (negative: none). Only what every node of the stage takes alike (shared_log_values): replay produces the
-	// rest. It needs a shard and the request itself, but no weights.
+	// have (negative: none). Only what every node of the stage logs alike (Graph::shared_log_values): replay
+	// produces the rest. It needs a shard and the request itself, but no weights.
 	//
 	// Up to install_target the stage's output is backfilled too: no step produces it here once the snapshot is
 	// installed.
@@ -242,12 +247,9 @@ private:
 	int count_unwritten_steps_of_other_logs() const;
 	// Notes whether the run waits for the storage, for the report. Returns is_behind.
 	bool waits_for_storage(bool is_behind);
-	// The values of a step that every node of the stage takes from others, or sums, and logs alike: the sums, and
-	// the input unless it is a token. Not the table rows, because no record says that a log holds them
-	// (Graph::holds). with_output: and the stage's output, which the step produces alike on every shard.
-	std::vector<ValueName> shared_log_values(const StepInputsOutputs &inputs_outputs, bool with_output) const;
-	// The first step for which the request's logs do not hold, written, all of shared_log_values, with the stage's
-	// output up to install_target.
+	// Of Graph::shared_log_values, what replaying the step takes, or installing a snapshot of step `target`.
+	std::vector<ValueName> values_to_backfill(int32_t step, int32_t target) const;
+	// The first step for which the request's logs do not hold, written, all of values_to_backfill.
 	int32_t first_incomplete_step() const;
 	// Whether `peers_logged_through` is past the steps whose inputs the run asks for anyway
 	// (last_fetch_ahead_step).

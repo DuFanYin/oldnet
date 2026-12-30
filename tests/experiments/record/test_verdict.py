@@ -358,10 +358,18 @@ class AsTheSimulatorJudges(unittest.TestCase):
             self.assertEqual(parts.unjudged_of(d, 1), unjudged)
             said = list(parts.lines_of(found, found))
             self.assertEqual(len(said), 1 + len(parts.ROWS))
-            self.assertTrue(said[12].startswith("stalled "))
+            self.assertTrue(said[-1].startswith("stalled "))
+            # a part due an average is not as due once the median of enough of them is over; one due a bound never
+            self.assertEqual(parts.not_as_due(found), [])
+            late = [(1.2, 0.0, "a", 1)] * parts.MIN_COUNT
+            self.assertEqual(parts.not_as_due({"pulled": late[1:], "replaced": late}), [])
+            self.assertRegex(
+                parts.not_as_due({"pulled": late})[0], r"^NOT AS DUE  pulled: the median of 10 is 1\.200, 1\.05 at"
+            )
+            self.assertEqual(parts.not_as_due({"pulled": [(0.9, 0.0, "a", 1)] * 6 + late[:5]}), [])
             self.assertRegex(said[0], r"^times due +runs +median +9 in 10 +most   the base: +runs .* the most$")
             self.assertRegex(
-                said[11],
+                said[-2],
                 r"^copies +3 +\d\.\d{3} +\d\.\d{3} +\d\.\d{3} +3 .* at \d+\.\d{3} s of run, "
                 r"seed 300\d$",
             )

@@ -61,19 +61,11 @@ bool RequestRun::waits_for_storage(bool is_behind)
 
 // ---- backfill
 
-std::vector<ValueName> RequestRun::shared_log_values(const StepInputsOutputs &inputs_outputs, bool with_output) const
+std::vector<ValueName> RequestRun::values_to_backfill(int32_t step, int32_t target) const
 {
-	std::vector<ValueName> names;
-	const int32_t own_stage = stage();
-	if (inputs_outputs.input && Graph::is_shared_input(*inputs_outputs.input, own_stage))
-		names.push_back(*inputs_outputs.input);
-	for (const Allreduce &allreduce : inputs_outputs.allreduces)
-		if (Graph::is_shared_input(allreduce.sum, own_stage))
-			names.push_back(allreduce.sum);
-	if (with_output)
-		for (const ValueName &output : inputs_outputs.outputs)
-			if (output.kind == ValueKind::stage_output)
-				names.push_back(output);
+	std::vector<ValueName> names = Graph::shared_log_values(step_inputs_outputs(step), stage());
+	if (step > target)
+		std::erase_if(names, [&](const ValueName &name) { return !Graph::is_shared_input(name, stage()); });
 	return names;
 }
 
@@ -87,7 +79,7 @@ int32_t RequestRun::first_incomplete_step() const
 		return log && !log->is_unwritten(name);
 	};
 	for (; step < loaded_request()->steps.step_count(); step++) {
-		const std::vector<ValueName> names = shared_log_values(step_inputs_outputs(step), step <= target);
+		const std::vector<ValueName> names = values_to_backfill(step, target);
 		if (!std::all_of(names.begin(), names.end(), is_written))
 			break;
 	}
@@ -98,6 +90,23 @@ int32_t RequestRun::last_fetch_ahead_step() const
 {
 	return hosted_shard_.is_loaded() && kv_cache_.last_step != no_step ? kv_cache_.last_step + fetch_ahead_steps
 									   : before_first_step;
+}
+
+int32_t RequestRun::other_stage_logged_through(int32_t stage) const
+{
+	return logs_.shared_values_through(LogId{ request(), stage }, shared_log_names(stage), verify_);
+}
+
+LoggedNamesByStep RequestRun::shared_log_names(int32_t stage) const
+{
+	const int32_t shard = env_.layout.shard(stage, 0);
+	return { .key = { .shard = shard }, .names = [this, stage, shard](int32_t step) {
+		const RequestSteps &steps = loaded_request()->steps;
+		return step < steps.step_count()
+			? LoggedNamesByStep::Names(Graph::shared_log_values(
+				  env_.graph.step_inputs_outputs(request(), steps, shard, env_.id, {}, step), stage))
+			: std::nullopt;
+	} };
 }
 
 bool RequestRun::should_backfill(int32_t peers_logged_through) const
@@ -153,7 +162,7 @@ std::vector<ValueName> RequestRun::log_values_lacking(
 	for (int32_t step = first_step; step < end_step; step++) {
 		// Of a step whose inputs the run asks for anyway, only the output is left to backfill.
 		const bool is_asked_anyway = step <= asked_anyway_through;
-		for (const ValueName &name : shared_log_values(step_inputs_outputs(step), step <= target)) {
+		for (const ValueName &name : values_to_backfill(step, target)) {
 			const bool is_own_output = name.kind == ValueKind::stage_output && name.stage() == stage();
 			if ((!is_asked_anyway || is_own_output) && !logs_.find_log_with(name))
 				names.push_back(name);

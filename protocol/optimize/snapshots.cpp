@@ -1,6 +1,7 @@
 #include "protocol/optimize/snapshots.h"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <ranges>
@@ -88,10 +89,11 @@ std::optional<ValueName> Snapshots::choose_pull() const
 		if (const ValueName &pulled = pull->object; pulled.request == request->id &&
 			(pulled.step == earlier || pulled.step == latest) && is_kept_in_store(pulled.shard()))
 			return pulled;
-	// From the shard after its own on, and round.
+	// From the shard as many places after its own as a stage has shards, and round.
 	const std::set<int32_t> &assigned = env_.layout.assigned_shards_by_node[env_.id];
 	std::vector<int32_t> shards(assigned.begin(), assigned.end());
-	std::ranges::rotate(shards, std::ranges::upper_bound(shards, current));
+	const auto own_place = std::ranges::lower_bound(shards, current) - shards.begin();
+	std::ranges::rotate(shards, shards.begin() + (own_place + env_.layout.P) % std::ssize(shards));
 	for (int32_t shard : shards)
 		if (is_kept_in_store(shard) && held_step(shard) < latest)
 			return snapshot_name(request->id, shard, latest, 0);
@@ -148,30 +150,51 @@ MoreForStorage Snapshots::values_to_fetch(Logs &logs, const ShardPeers &shard_pe
 	const ValueName &snapshot = pull->object;
 	const int32_t stage = env_.layout.stage(snapshot.shard());
 	out.priority = pull_priority(snapshot, shard_peers, holders);
-	// How far the log of the snapshot's stage has the shard's partial sums of the handoff without a gap.
-	Log *log = logs.find(LogId{ snapshot.request, stage });
-	const int32_t step_count = lane_.loaded_request()->steps.step_count();
-	const int32_t partial_sums_through =
-		log ? log->partial_sums_through(snapshot.shard(), step_count, verify_) : before_first_step;
 	const int max_names = common::narrow<int>(max_fetched_names(env_.config));
-	if (env_.graph.has_handoff(stage) && partial_sums_through < snapshot.step) {
-		// Those pulled that wait to be written count, of whichever pull: however slow the storage is, no more
-		// than max_names are in memory.
-		int room = max_names - logs.count_unwritten_pulled_values();
-		for (int32_t step = partial_sums_through + 1; step <= snapshot.step && room > 0; step++) {
-			const ValueName name =
-				partial_sum_name(snapshot.request, snapshot.shard(), handoff_allreduce, step);
-			if (log && log->contains(name))
-				continue;
-			out.missing_values.push_back(
-				MissingValue{ .name = name, .is_for_log = true, .priority = out.priority });
-			room--;
-		}
-		return out;
-	}
-	for (const ValueName &range : stored_objects_.ranges_to_fetch(*pull, max_names))
-		out.missing_values.push_back(MissingValue{ .name = range, .priority = out.priority });
+	const std::vector<ValueName> lacking = log_values_to_fetch(logs, snapshot, max_names);
+	// However slow the storage is, no more than max_names are in memory.
+	const int room = std::max(max_names - logs.count_unwritten_pulled_values(), 0);
+	for (const ValueName &name : lacking | std::views::take(room))
+		out.missing_values.push_back(
+			MissingValue{ .name = name, .log_stage = stage, .priority = out.priority });
+	if (lacking.empty())
+		for (const ValueName &range : stored_objects_.ranges_to_fetch(*pull, max_names))
+			out.missing_values.push_back(MissingValue{ .name = range, .priority = out.priority });
 	return out;
+}
+
+std::vector<ValueName> Snapshots::log_values_to_fetch(Logs &logs, const ValueName &snapshot, int max_names) const
+{
+	const RequestId &request = snapshot.request;
+	const int32_t shard = snapshot.shard(), stage = env_.layout.stage(shard);
+	const int32_t current_shard = hosted_shard_.current_shard();
+	const LogId log_id{ request, stage };
+	const RequestSteps &steps = lane_.loaded_request()->steps;
+	std::vector<ValueName> lacking;
+	const auto add_lacking = [&](int32_t logged_through, const auto &names_of) {
+		int looked_at = 0;
+		for (int32_t step = logged_through + 1; step <= snapshot.step; step++)
+			for (const ValueName &name : names_of(step)) {
+				if (std::cmp_equal(lacking.size(), max_names) ||
+					looked_at++ == max_rounds_ahead * max_names)
+					return;
+				if (!logs.find_log_with(name))
+					lacking.push_back(name);
+			}
+	};
+	if (current_shard == no_shard || env_.layout.stage(current_shard) != stage) {
+		const LoggedNamesByStep names = lane_.run()->shared_log_names(stage);
+		add_lacking(lane_.run()->other_stage_logged_through(stage),
+			[&](int32_t step) { return *names.names(step); });
+	}
+	if (env_.graph.has_handoff(stage)) {
+		Log *log = logs.find(log_id);
+		add_lacking(log ? log->partial_sums_through(shard, steps.step_count(), verify_) : before_first_step,
+			[&](int32_t step) {
+			return std::array{ partial_sum_name(request, shard, handoff_allreduce, step) };
+		});
+	}
+	return lacking;
 }
 
 Priority Snapshots::pull_priority(
@@ -185,7 +208,7 @@ Priority Snapshots::pull_priority(
 
 // ---- memory budget
 
-uint64_t Snapshots::max_to_storage_bytes(const GroupConfig &group_config, uint64_t partial_sum_bytes)
+uint64_t Snapshots::max_to_storage_bytes(const GroupConfig &group_config, int tokens)
 {
 	if (group_config.snapshot_every == 0)
 		return 0;
@@ -196,7 +219,8 @@ uint64_t Snapshots::max_to_storage_bytes(const GroupConfig &group_config, uint64
 		group_config.count_ranges(largest_snapshot), StoredObjects::max_ranges_in_memory(group_config));
 	return largest_snapshot +
 		static_cast<uint64_t>(ranges_in_memory) * (group_config.range_bytes + value_overhead_bytes) +
-		max_fetched_names(group_config) * (partial_sum_bytes + value_overhead_bytes);
+		max_fetched_names(group_config) *
+		(max_step_value_bytes(group_config.model, tokens) + value_overhead_bytes);
 }
 
 }  // namespace protocol

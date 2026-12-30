@@ -22,10 +22,11 @@
 # Every run writes its events (<out dir>/<run>.events), so that what is asked of a run afterwards is answered of its
 # record (experiments/record). Then how fast the recoveries went, of these records: each part of one over the time it
 # was due to take, over all the runs (experiments/record/parts.py); with --base DIR (another batch's <out dir>), beside
-# that one's.
+# that one's. A part that is due an average fails no run; the batch fails if the runs' median of one is over what was
+# due (a line NOT AS DUE).
 #
-# Each line written is a run: "ok", or "FAILED" with what is wrong. It ends with 1 if a run failed, with 2 if it could
-# not run. N runs at once (6 unless given). Run from anywhere.
+# Each line written is a run: "ok", or "FAILED" with what is wrong. It ends with 1 if a run failed or a part was not as
+# due, with 2 if it could not run. N runs at once (6 unless given). Run from anywhere.
 ulimit -c 0
 set -u
 export UV_NO_SYNC=1  # (the Python's environment is used as it is: tests/check.sh)
@@ -153,8 +154,11 @@ batch() {
 	cat "$o/summary"
 	# shellcheck disable=SC2086
 	uv run -m experiments.record.parts -P "$P" "$o" ${3:-} | tee "$o/pace"
-	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed${opts:+, with $opts}" | tee -a "$o/summary"
-	return $failed
+	local not_as_due
+	not_as_due=$(grep -c '^NOT AS DUE' "$o/pace")
+	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed, $not_as_due parts not as due${opts:+, with $opts}" |
+		tee -a "$o/summary"
+	return $((failed + not_as_due))
 }
 
 if [ $switches = 0 ]; then

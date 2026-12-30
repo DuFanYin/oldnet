@@ -33,7 +33,7 @@ bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, co
 {
 	switch (local_place) {
 	case LocalPlace::stored_objects:
-		return is_range(name) ||
+		return is_range(name) || name.kind == ValueKind::stage_output || name.kind == ValueKind::sum ||
 			(name.kind == ValueKind::partial_sum && name.allreduce_number == handoff_allreduce);
 	case LocalPlace::logs:
 		return is_request_or_token(name) && !headers.is_in_storage(name);
@@ -126,6 +126,14 @@ bool LocalValues::can_produce_on_demand(LocalPlace local_place, const ValueName 
 		hosted_shard_.loaded_shard() == hosted_shard_.current_shard();
 }
 
+bool LocalValues::can_give(const ValueName &name, Priority priority) const
+{
+	const std::optional<LocalPlace> local_place = find_local_place(name);
+	return local_place &&
+		(find_bytes(*local_place, name, priority) || is_in_storage(*local_place, name) ||
+			can_produce_on_demand(*local_place, name));
+}
+
 bool LocalValues::will_hold(LocalPlace local_place, const NodeRecord &node_record, const ValueName &name) const
 {
 	if (is_in_storage(local_place, name))
@@ -135,10 +143,11 @@ bool LocalValues::will_hold(LocalPlace local_place, const NodeRecord &node_recor
 			env_.graph.will_produce(env_.id, node_record, lane_.record(), name));
 }
 
-bool LocalValues::is_waiting_for_room(LocalPlace local_place, const ValueName &name, Priority priority) const
+bool LocalValues::is_read_held_up(LocalPlace local_place, const ValueName &name, Priority priority) const
 {
 	const ReadsForPeers &reads = local_place == LocalPlace::stored_objects ? range_reads_ : log_reads_;
-	return is_in_storage(local_place, name) && reads.is_waiting_for_room(priority);
+	const bool is_behind_load = hosted_shard_.is_loading() && load_priority < priority;
+	return is_in_storage(local_place, name) && (is_behind_load || reads.is_waiting_for_room(priority));
 }
 
 LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const

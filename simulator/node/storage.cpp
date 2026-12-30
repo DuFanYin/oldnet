@@ -127,6 +127,8 @@ void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes
 	WorkMeter::OutsideSection outside(device_.meter);
 	if (any_value(id, name))
 		return;
+	const int of_shard = name.kind == ValueKind::partial_sum ? name.shard() : no_shard;
+	counts.values_logged[{ id.stage, of_shard }]++;
 	const size_t size = bytes->size();
 	UnwrittenValue &put = unwritten_logs[id][name];
 	put.bytes = env_.log_value_pool.share(id, name, std::move(bytes));

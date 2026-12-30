@@ -116,7 +116,8 @@ TEST(memory_counts_what_is_on_its_way_into_the_storage)
 	CHECK(budget({ .snapshot_every = 0 }).to_storage == ranges);
 	CHECK(budget({ .down_mbit = 200, .snapshot_every = 0 }).to_storage == 21 * (range + value_overhead_bytes));
 	// Where snapshots are taken: the one that it saved, as large as the largest stage's with every position filled,
-	// the ranges of the one that it pulls, three if the largest has no more, and ten partial sums of a chunk.
+	// the ranges of the one that it pulls, three if the largest has no more, and ten values of a chunk for the
+	// logs.
 	const Settings settings;
 	ModelShape model(2);
 	model.stages[0].snapshot_bytes = range;
@@ -126,7 +127,7 @@ TEST(memory_counts_what_is_on_its_way_into_the_storage)
 	CHECK(max_memory_bytes(layout, make_group_config(settings, model), make_timing(settings), chunk, value_bytes())
 			.to_storage ==
 		ranges + largest_snapshot + 3 * (range + value_overhead_bytes) +
-			10 * (chunk * value_bytes().max_partial_sum + value_overhead_bytes));
+			10 * (max_step_value_bytes(model, chunk) + value_overhead_bytes));
 	// And which ranges are written, one bit each, of the largest stored object: 3 GiB of tables are 6144 ranges.
 	ModelShape big_model(1);
 	big_model.stages[0].tables_bytes = 3ull << 30;

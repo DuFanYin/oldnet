@@ -56,7 +56,7 @@ public:
 	}
 	ProducerChoice choose_producer(
 		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) override;
-	bool is_extra_search_due(
+	ExtraSearch find_extra_search(
 		LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now) override;
 	std::vector<Ask> take_asks_to_repeat(LocalPlace local_place, const MissingValue &missing_value,
 		const FetchState &fetch, bool says_something_new, Time now) override;
@@ -81,6 +81,9 @@ private:
 		// (no_time: none has).
 		Time late_at;
 		Time searched_at;  // when another holder was last looked for
+		// When a search first found another node to hold the value by its record (no_time: the last search
+		// found none).
+		Time holder_seen_at;
 
 		// Until when the ask need not be repeated: answer_lifetime after kept_answer, but not once the value is
 		// late.
@@ -145,7 +148,7 @@ private:
 class KeptAskProvider : public ProvideHook {
 public:
 	KeptAskProvider(const Env &env, const Verifier &verify, const LocalValues &local_values);
-	bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now) override;
+	bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, const AskTimes &times) override;
 	void drop_ask(const ValueName &name, int32_t asker) override;
 	RefreshResult check_refresh(const KeptAskRefresh &refresh, int32_t asker) const override;
 	std::vector<KeptAskTable::EndedAsk> take_ended(

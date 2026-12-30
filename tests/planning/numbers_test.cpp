@@ -212,6 +212,10 @@ TEST(numbers_say_how_many_steps_the_snapshots_take_to_be_sent)
 	}
 	conditions.step_uplink_s = 0.5;
 	CHECK_EQ(numbers(conditions, with_snapshots).least_snapshot_every, 14);
+	// Of two more stages it keeps the logs, 0.4 s of the uplink a step each: 84 s in 5.56 s of each token, 15.1.
+	conditions.copied_stages = 2;
+	conditions.kept_log_s = 0.4;
+	CHECK_EQ(numbers(conditions, with_snapshots).least_snapshot_every, 16);
 	// the partial sums alone take the whole uplink
 	conditions.partial_sum_s = 1;
 	with_snapshots.snapshot_every = 1000;

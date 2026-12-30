@@ -32,8 +32,8 @@ constexpr int max_unwritten_steps = 2;
 //   (max_unwritten_steps).
 // - backfill: the log lacks a step that others hold. The value is of use from memory already, and only more backfill
 //   waits for the write (RequestRun::log_values_to_fetch).
-// - snapshot: a partial sum pulled with a snapshot. Only more of these wait (Snapshots::values_to_fetch), and the pull
-//   with them, so they are written in turn with what loads. At most max_fetched_names of them wait to be written.
+// - snapshot: pulled with a snapshot. Only more of these wait (Snapshots::values_to_fetch), and the pull with them, so
+//   they are written in turn with what loads. At most max_fetched_names of them wait to be written.
 enum class LoggedFor : uint8_t { step, backfill, snapshot };
 constexpr Priority log_write_priority_of(LoggedFor logged_for)
 {
@@ -133,6 +133,8 @@ public:
 	bool is_first_of_group(const ValueName &name) const;
 	bool empty() const;  // it holds nothing, or table rows alone
 	bool has_shared_values() const { return !shared_steps_.empty(); }
+	// The node was on the log's stage: a value was put for a step or as backfill. After a restart it does not say.
+	bool is_of_own_steps() const { return is_of_own_steps_; }
 	std::vector<int32_t> partial_sum_shards() const;  // the shards whose partial sums it holds
 	// How far the log has the handoff's partial sums of `shard` without a gap from step 0 (before_first_step:
 	// none), of a request of step_count steps: a snapshot of the shard is installed only that far.
@@ -157,6 +159,7 @@ private:
 	LoggedSteps table_rows_steps_;
 	std::map<int32_t, LoggedSteps> partial_sum_steps_;  // by shard: its partial sums of the handoff
 	common::EnumArray<LoggedFor, UnwrittenValues, 3> unwritten_values_;
+	bool is_of_own_steps_ = false;
 };
 
 // The logs of a node. A log stays until RequestHeaders drops it (drop_logs_through): a later run of the request replays
@@ -182,10 +185,12 @@ public:
 	// has this stage's outputs in the log that it left, and is not to fetch them again.
 	LogProgress update_progress(
 		const LogId &id, int32_t shard, LoggedNamesByStep log_names, const Verifier &verify);
+	// How far the values of Graph::shared_log_values (log_names) are in the request's logs, `id` its stage's.
+	int32_t shared_values_through(const LogId &id, LoggedNamesByStep log_names, const Verifier &verify);
 	int count_unwritten_steps() const;          // steps with an unwritten value, counted once in each log
 	int count_unwritten_pulled_values() const;  // those pulled with snapshots, of every log
 	// Grows with every change that can change the answer of shards_with_logged_values: of the set of logs, of their
-	// order by last use, and of which groups of a log have a value.
+	// order by last use, of which groups of a log have a value, and of Log::is_of_own_steps.
 	uint64_t version() const { return version_; }
 	// Grows by one with each dropped log. Whoever has recorded that a log holds a value must check again then.
 	uint64_t drop_version() const { return drop_version_; }
@@ -205,6 +210,7 @@ public:
 private:
 	// Finds or creates the log, and marks it as the last used.
 	Log &use_log(const LogId &id);
+	bool is_in_another_log(const LogId &id, const ValueName &name) const;
 
 	std::map<LogId, Log> logs_;
 	std::map<ValueName, Priority> reading_;  // the highest priority at which a read is in progress
@@ -220,7 +226,9 @@ private:
 //
 // In a group that takes snapshots, the shards that the layout has the node store are left out: their partial sums come
 // with their snapshots, and whoever fills a log with one asks the nodes that store the shard (Holders::candidates_of).
-// But for its home shard: a step may wait for a value that a node computed there, and finds it by this alone.
+// But for its home shard: a step may wait for a value that a node computed there, and finds it by this alone. Left out,
+// too, is a log that came with snapshots alone (not Log::is_of_own_steps): whoever lacks a log asks the nodes that
+// store its shard whether they have it (Holders::nodes_to_ask_for_log).
 std::vector<int32_t> shards_with_logged_values(
 	const Layout &layout, const GroupConfig &group_config, int32_t node, int32_t shard, const Logs &logs);
 

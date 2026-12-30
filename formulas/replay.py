@@ -13,7 +13,8 @@ the log filled     the values a step takes (log.inputs) of m others of the stage
                    to be installed the stage's output too. A step takes the longer of two: 8 b_w / min(D, m U), b_w
                    their bytes as they are sent (link.sent_bytes); and a fifth of a round, for no more than so many
                    steps (link.MAX_PROVIDERS) are asked for and not written yet. A round: the ask waits half a tick,
-                   the largest value comes (link.value_s), the step is written
+                   the largest value comes (link.value_s), the step is written; while the shard's weights are loaded,
+                   a part of the load is read before it, for the two take turns
 a request put off  one written before it comes to be known: its steps made so far are replayed once it is its turn
                    again: t_r / t_token of what they took
 """
@@ -72,10 +73,11 @@ def filled_on_link_s(stage: int, providers: int, installs: bool = False) -> floa
     return bits / (min(dev["link_down_mbit"], providers * dev["link_up_mbit"]) * 1e6)
 
 
-def backfill_s(stage: int, steps: int, providers: int, installs: bool = False) -> float:
-    """that many steps filled of so many others of the stage"""
+def backfill_s(stage: int, steps: int, providers: int, installs: bool = False, loading: bool = False) -> float:
+    """that many steps filled of so many others of the stage. loading: beside a load of the shard's weights"""
     values = filled_values(stage, installs)
     round_s = link.tick_s() / 2 + link.value_s(max(values)) + log.on_storage_s(values)
+    round_s += link.range_read_s() if loading else 0
     return steps * max(filled_on_link_s(stage, providers, installs), round_s / link.MAX_PROVIDERS)
 
 

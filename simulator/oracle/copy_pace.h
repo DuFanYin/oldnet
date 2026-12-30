@@ -54,7 +54,7 @@ public:
 	void stop_measuring();
 
 	bool is_pulling() const { return !pulls_.empty(); }
-	std::vector<std::string> find_slow_parts() const;  // of those under way
+	std::vector<MeasuredPart> parts_under_way() const;  // each as measured so far
 
 private:
 	// What comes as fast as the links and storages allow, beside their other work.

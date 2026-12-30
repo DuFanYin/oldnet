@@ -51,6 +51,43 @@ CopiesUnderWay::CopiesUnderWay(const GroundTruth &truth)
 		if (StorageContents missing = truth.missing_objects(node); !missing.empty())
 			missing_by_taker_[node] = std::move(missing);
 	}
+	add_snapshots(truth);
+}
+
+// Its requester has made a later request.
+static bool knows_end_of(const FakeStorage &storage, const RequestId &request)
+{
+	return std::ranges::any_of(storage.marks.latest_marks(), [&](const RequestMark &mark) {
+		return mark.request.requester == request.requester && mark.request.number > request.number;
+	});
+}
+
+// Of the shard that a node computes on it takes each itself, unless it is behind that step.
+void CopiesUnderWay::add_snapshots(const GroundTruth &truth)
+{
+	using Holders = std::map<int32_t, std::set<int>>;       // by step
+	std::map<std::pair<RequestId, int32_t>, Holders> held;  // by request and shard
+	for (const SimulatedNode &simulated_node : cluster_.nodes)
+		if (cluster_.is_running(simulated_node.device.id))
+			for (const auto &[object, snapshot] : simulated_node.storage.snapshots)
+				held[{ object.request, object.shard() }][object.step].insert(simulated_node.device.id);
+	for (const auto &[request_and_shard, holders] : held) {
+		const auto &[id, shard] = request_and_shard;
+		const uint32_t request = cluster_.env.number_in_run(id);
+		const auto &[last_step, having_last] = *holders.rbegin();
+		for (const SimulatedNode &simulated_node : cluster_.nodes) {
+			const int node = simulated_node.device.id;
+			const bool is_to_store = cluster_.env.layout.assigned_shards_by_node[node].contains(shard) &&
+				simulated_node.storage.shards.contains(shard);
+			if (!cluster_.is_running(node) || !is_to_store || having_last.contains(node) ||
+				knows_end_of(simulated_node.storage, id) ||
+				(truth.loaded_shard(node) == shard &&
+					truth.kv_cache_step(node, request) + 1 >= last_step))
+				continue;
+			snapshot_takers_.insert(node);
+			snapshot_givers_.insert(having_last.begin(), having_last.end());
+		}
+	}
 }
 
 int CopiesUnderWay::takers_from(int node) const
@@ -110,7 +147,7 @@ bool CopiesUnderWay::delay_table_rows() const
 
 double CopiesUnderWay::min_step_s(const RecoveryRates &rates, double log_s, int steps_per_turn) const
 {
-	const bool is_any_copying = !copying_.empty() || !missing_by_taker_.empty();
+	const bool is_any_copying = !copying_.empty() || !missing_by_taker_.empty() || !snapshot_takers_.empty();
 	return is_any_copying ? rates.max_storage_turn_s / steps_per_turn + log_s : 0;
 }
 

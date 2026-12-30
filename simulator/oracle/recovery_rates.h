@@ -96,6 +96,9 @@ struct RecoveryRates {
 		// Of a node that pulls, for each node that it pulls from at once: the ask that it repeats, and its
 		// answer. Of the other one as much.
 		double pull_asks_share = 0;
+		// The ask for a value and its answer, at either end; and where it is given, the storage's answer that
+		// it has read it.
+		double value_ask_s = 0, value_read_s = 0;
 		double value_piece_taken_s = 0;
 		double weights_piece_taken_s = 0, piece_given_s = 0;
 		// Pieces that its giver sends for each piece of a value, the parities and those that are lost

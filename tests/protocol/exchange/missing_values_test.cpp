@@ -137,7 +137,7 @@ TEST(missing_values_follow_from_the_run_inputs)
 	const std::vector<MissingValue> request =
 		values_for_input(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, 3 }, inputs[0]);
 	CHECK(request.size() == 1 && request[0].name == request_name(node.request) && request[0].likely_holder == 3 &&
-		request[0].priority == Priority::step && !request[0].is_for_log);
+		request[0].priority == Priority::step && !request[0].is_for_log());
 	CHECK(find_missing_values(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, 3 }, inputs) ==
 		request);
 	node.put_request();
@@ -166,7 +166,7 @@ TEST(missing_values_follow_from_the_run_inputs)
 			input.blocked_since == BlockedSince::not_blocking);
 		const std::vector<MissingValue> log_values = values_for_input(
 			RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, -1 }, input);
-		CHECK(log_values.size() == 1 && log_values[0].is_for_log &&
+		CHECK(log_values.size() == 1 && log_values[0].log_stage == node.lane.run()->stage() &&
 			log_values[0].priority == Priority::background &&
 			log_values[0].blocked_since == BlockedSince::not_blocking);
 	}

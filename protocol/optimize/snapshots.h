@@ -79,7 +79,11 @@ public:
 	//   step, the earlier first: it goes on from that while the later comes. Its next step's it takes itself.
 	// - Of each other shard that the layout has it store: the latest. One being pulled goes on while it is one of
 	//   the two: given up for the latest each time, a slow pull would never end. The shards come in turn from the
-	//   one after its own on, so that the nodes that store the same shards do not all ask one shard's nodes.
+	//   one as many places after its own as a stage has shards. So the nodes that store the same shards do not
+	//   all ask one shard's nodes, and where they store whole stages they all begin on another stage than their
+	//   own: each fills the log of that first, the same one for the same steps, and they go on in step. Were some
+	//   to begin with shards of their own stage, whose log they have, the askers would come to a node by chance,
+	//   and every step goes by the node that got the most.
 	// None while it pulls its own shard's weights.
 	std::optional<ValueName> choose_pull() const;
 	// Sets the snapshot to pull (nullopt: none) and its size, and gives up any other pull.
@@ -91,10 +95,10 @@ public:
 	{
 		return pulled_snapshot_ ? stored_objects_.find_pull(*pulled_snapshot_) : nullptr;
 	}
-	// What to fetch now for the snapshot being pulled: first the shard's partial sums of the handoff up to its step
-	// that the stage's log lacks, then its ranges; at most max_fetched_names with those that wait to be written.
-	// So a node that holds a snapshot holds the partial sums that installing it needs. As what a step waits for
-	// only where the node's own shard does: it is the first there and no other is past that step. Else, as a copy.
+	// What to fetch now for the snapshot being pulled: first what installing it takes of the log and the log lacks
+	// (log_values_to_fetch), then its ranges; at most max_fetched_names with those that wait to be written. So a
+	// node that holds a snapshot can install it. As what a step waits for only where the node's own shard does: it
+	// is the first there and no other is past that step. Else, as a copy.
 	MoreForStorage values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const Holders &holders) const;
 
 	// ---- memory budget
@@ -105,10 +109,16 @@ public:
 	}
 	// The most bytes of snapshots on their way into the storage (0 with no snapshots). The one that the node saved,
 	// as the largest stage's with every position filled: its write waits behind all else, and the node may be on
-	// another stage by then. And of the one that it pulls, the ranges in memory and max_fetched_names partial sums.
-	static uint64_t max_to_storage_bytes(const GroupConfig &group_config, uint64_t partial_sum_bytes);
+	// another stage by then. And of the one that it pulls, the ranges in memory and max_fetched_names values of the
+	// log. tokens: the most of a step.
+	static uint64_t max_to_storage_bytes(const GroupConfig &group_config, int tokens);
 
 private:
+	// What the logs lack up to the snapshot's step, at most max_names: of Graph::shared_log_values, unless the node
+	// is on that stage and logs them anyway, then the shard's partial sums of the handoff. Looks no farther past
+	// the first of each than max_rounds_ahead rounds of names: within so many one that was lost comes again.
+	static constexpr int max_rounds_ahead = 4;
+	std::vector<ValueName> log_values_to_fetch(Logs &logs, const ValueName &snapshot, int max_names) const;
 	Priority pull_priority(const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders) const;
 	bool is_pull_of_ended_request() const
 	{

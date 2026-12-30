@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "common/time.h"
@@ -84,6 +85,9 @@ struct FakeStorage : protocol::NodeStorage {
 		uint64_t written_incarnation_count = 0, max_log_unwritten_ns = 0;
 		uint64_t range_read_ns = 0;      // the storage's time that the ranges read for others took
 		uint64_t range_bytes_taken = 0;  // of the ranges taken from others, each once
+		// The values put in its logs, each once: by the log's stage and, for a partial sum, its shard
+		// (no_shard: any other value).
+		std::map<std::pair<int, int>, uint64_t> values_logged = {};
 	};
 	Counts counts;
 

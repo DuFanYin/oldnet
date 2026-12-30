@@ -10,7 +10,8 @@ An ask expires `StallTimeout` and two one-way delays after the fetcher last aske
 |---|---|---|
 | the other side of it | `DropsQueueAfter` | a node that was not asked again for `StallTimeout`, counted from when the ask came, sends nothing more of what it queued |
 | the bound is hard | `SlotsFull` | with `SlotCount` slots taken no node without one is asked |
-| the round waits | `IsNextInRound` | with no slot free the round stops before a node that has none, and nobody is asked. Were it to pass over that node, it would come round to those that have the slots, and each ask renews a slot |
+| the round waits | `IsNextInRound` | with no slot free the round stops before a node that has none. Were it to pass over that node, it would come round to those that have the slots, and each ask renews a slot |
+| ... and asks past it | `MayBeAskedPastStop` | while it stops, those that have a slot are asked, each once: one of them may hold the value, and what they are asked renews a slot no more than once. (The model forgets whom it asked so when the round goes on; the program not before the next round, so it asks no more) |
 | sent once | `SentLately` | a piece sent less than a round trip ago is not queued again |
 
 Three things free no slot, though they look as if they could:
@@ -54,20 +55,20 @@ That no node has more than a window on its way does not hold (checked apart, 10 
 
 ## Results
 
-TLC with 8 workers on 4 cores. Every world checks `TypeOK` and the four invariants (`2-nodes-1-slot-1-restart-at-once` all but `NoMoreThanOwedAfterSwitch`), those marked "live" `Fetched` and `SlotsFreed` too. If not said otherwise a one-way delay is one tick, `StallTimeout` two, the window and the value two pieces.
+TLC with 2 or 16 workers. Every world checks `TypeOK` and the four invariants (`2-nodes-1-slot-1-restart-at-once` all but `NoMoreThanOwedAfterSwitch`), those marked "live" `Fetched` and `SlotsFreed` too. If not said otherwise a one-way delay is one tick, `StallTimeout` two, the window and the value two pieces.
 
 | world | what it is | live | distinct states | depth |
 |---|---|---|---:|---:|
-| `worlds/2-nodes-1-slot` | two nodes that hold the value, one slot; one datagram lost, one switch for no reason, one thing of others' sent first | yes | 16,313 | 35 |
-| `worlds/2-nodes-1-slot-1-mute` | no ask comes to node 0 | yes | 6,014 | 39 |
-| `worlds/2-nodes-1-slot-3-others-first` | a node sends others' things first up to three times; nothing lost | yes | 19,639 | 43 |
-| `worlds/2-nodes-1-slot-1-holding-change` | node 0 holds nothing; one node comes to hold the value or loses it | yes | 37,309 | 42 |
-| `worlds/2-nodes-1-slot-1-restart` | a node is killed and restarts | yes | 129,447 | 37 |
-| `worlds/2-nodes-1-slot-1-restart-at-once` | the same, back at any time, at once as well | yes | 93,190 | 39 |
-| `worlds/2-nodes-1-slot-2-tick-delay` | a one-way delay of two ticks, `StallTimeout` three | yes | 66,421 | 43 |
+| `worlds/2-nodes-1-slot` | two nodes that hold the value, one slot; one datagram lost, one switch for no reason, one thing of others' sent first | yes | 34,663 | 36 |
+| `worlds/2-nodes-1-slot-1-mute` | no ask comes to node 0 | yes | 12,550 | 41 |
+| `worlds/2-nodes-1-slot-3-others-first` | a node sends others' things first up to three times; nothing lost | yes | 41,105 | 43 |
+| `worlds/2-nodes-1-slot-1-holding-change` | node 0 holds nothing; one node comes to hold the value or loses it | yes | 80,889 | 44 |
+| `worlds/2-nodes-1-slot-1-restart` | a node is killed and restarts | yes | 276,632 | 38 |
+| `worlds/2-nodes-1-slot-1-restart-at-once` | the same, back at any time, at once as well | yes | 200,296 | 41 |
+| `worlds/2-nodes-1-slot-2-tick-delay` | a one-way delay of two ticks, `StallTimeout` three | yes | 139,898 | 44 |
 | `worlds/2-nodes-2-slots` | two slots, three pieces; nothing lost | no | 1,746,067 | 42 |
-| `worlds/3-nodes-2-slots-1-mute` | three nodes, two slots, no ask comes to node 0; nothing lost | no | 96,742 | 44 |
-| `worlds/2-nodes-1-slot-3-pieces-every-fault` | one slot, three pieces, `StallTimeout` three; two lost, two leavings, one change of holding, one kill | no | 11,408,961 | 54 |
+| `worlds/3-nodes-2-slots-1-mute` | three nodes, two slots, no ask comes to node 0; nothing lost | no | 481,842 | 51 |
+| `worlds/2-nodes-1-slot-3-pieces-every-fault` | one slot, three pieces, `StallTimeout` three; two lost, two leavings, one change of holding, one kill | no | not run to the end: 8,500,669 | - |
 
 Each broken variant, in `broken/ProviderSlotsBroken.tla`, swapped in by a configuration of `broken/`, fails the property its configuration names; those of `premises/` break a premise, and those of `apart/` show where a change of the rule holds. (With several workers a trace may be a state or two longer than the shortest.)
 
@@ -86,6 +87,7 @@ Each broken variant, in `broken/ProviderSlotsBroken.tla`, swapped in by a config
 | `expires-once-all-came` | an ask expires also once every piece asked of the node came from it; a node that was killed is back within a round trip | `OnWayHasSlot` violated, 15 states: all came, and the ask still on its way to the node asks it for a piece it no longer knows it sent. Where that node is down for longer all of it holds: `apart/expires-once-all-came-long-downtime` |
 | `premises/restart-at-once` | the premise: a node that was killed is back within a round trip | `NoMoreThanOwedAfterSwitch` violated, 15 states |
 | `round-passes-over-slotless-nodes` | with no slot free the round passes over a node that has none, and comes round to one that has. No ask comes to node 0: its slot is renewed again and again, and node 1, which holds the value, is never asked | `Fetched` violated |
+| `asked-past-stop-again` | while the round stops before a node that has no slot, one that has is asked past it again and again: the same comes of it | `Fetched` violated |
 | `restart-frees-slot` | that a node restarted frees its slot | `ProvidersOnWayBounded` violated, 12 states |
 | `answer-frees-slot` | that a node answered that it does not hold the value frees its slot | `ProvidersOnWayBounded` violated, 10 states |
 | `queues-piece-in-flight-again` | a piece on its way is queued again | `NoMoreThanOwedAfterSwitch` violated, 13 states |

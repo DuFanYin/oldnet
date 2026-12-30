@@ -44,6 +44,8 @@ struct Conditions {
 	int copied_shards = 0;     // whose snapshots a node pulls: those it stores but the one it is on
 	double snapshot_s = 0;     // a largest snapshot sent, by an uplink that is never idle (pull_s)
 	double partial_sum_s = 0;  // ... and with it, for each step, a shard's partial sum of the handoff
+	int copied_stages = 0;     // whose logs it keeps up to their snapshots: at the most, but the one it is on
+	double kept_log_s = 0;     // ... and of such a log, for each step, what it takes (kept_log_bytes)
 	double step_uplink_s = 0;  // what a token's own step takes of an uplink, at the busiest stage
 };
 
@@ -74,7 +76,8 @@ struct Numbers {
 	// timeout_s.min.
 	Bounds refresh_interval_s;
 	// The fewest steps between snapshots in which a node's uplink, beside the steps, sends what the others pull of
-	// it, as much as it pulls itself. Infinite: the steps and partial sums alone fill the uplink. 0: no snapshots.
+	// it, as much as it pulls itself. Infinite: the steps and what is logged alone fill the uplink. 0: no
+	// snapshots.
 	double least_snapshot_every = 0;
 	// ---- what follows from the numbers chosen
 	double gossip_spread_s = 0;  // the age of the oldest news that any node has of a live one

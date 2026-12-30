@@ -29,6 +29,7 @@ struct KeptAsk {
 	};
 	std::vector<Range> ranges;
 	Time last_asked_at;
+	Time read_through;  // AskTimes, as of then
 	Priority priority = Priority::step;
 };
 
@@ -50,10 +51,10 @@ public:
 	KeptAskTable(const Env &env, const Verifier &verify, const LocalValues &local_values, LocalPlace local_place,
 		const ByPriority<size_t> &max_counts);
 	const KeptAsk *find(const ValueName &name, int32_t asker) const;  // nullptr: none is kept
-	// Keeps an ask from `asker` that arrived at time `at`. Asks with the same time add up, since one datagram may
+	// Keeps an ask from `asker`. Asks that came at the same time add up, since one datagram may
 	// ask for several ranges; a later one replaces them. Returns false if the quota of its priority is full and
 	// the ask is not in the table.
-	bool add(const Ask &ask, int32_t asker, Time at);
+	bool add(const Ask &ask, int32_t asker, const AskTimes &times);
 	void drop_ask(const ValueName &name, int32_t asker);  // no effect if it is not kept
 	// Removes and returns the finished asks, by name and then by asker. held_changed: the names that came to be
 	// held or were dropped since the last call. node_record: this node's own.

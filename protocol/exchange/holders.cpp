@@ -34,6 +34,7 @@ void Holders::switch_request(const RequestId *request)
 	has_read_all_ = false;
 	is_holding_up_ = false;
 	others_on_shard_ = {};
+	log_search_ = {};
 }
 
 std::vector<int32_t> Holders::update_nodes(const std::vector<int32_t> &changed_nodes, Time now)
@@ -69,7 +70,12 @@ void Holders::update_progress_of(PeerLogProgress &log_progress, int32_t node, Ti
 	const PeerRecord *peer = peer_records_.find_fresh_and_responsive(node, now);
 	const LaneRecord *lane_record = peer ? find_lane_record(*peer, request_id_, now) : nullptr;
 	const int32_t stage = lane_record ? env_.graph.log_stage(peer->node_record) : no_stage;
-	log_progress.set_progress(node, stage, stage != no_stage ? lane_record->log_progress.shared_through : no_step);
+	LogPosition own, other;
+	if (stage != no_stage)
+		own = { .stage = stage, .step = lane_record->log_progress.shared_through };
+	if (const OtherStageLog *log = lane_record ? find_other_log(*peer) : nullptr)
+		other = { .stage = log->stage, .step = log->through };
+	log_progress.set_progress(node, own, other);
 }
 
 void Holders::update_is_holding_up(int32_t kv_cache_step, int32_t last_token_step, Time now)
@@ -121,6 +127,52 @@ std::vector<int32_t> Holders::nodes_to_ask_how_far(Time now) const
 	return nodes;
 }
 
+std::vector<int32_t> Holders::nodes_to_ask_for_log(int32_t own_log_step, int32_t last_token_step, Time now)
+{
+	const int32_t shard = hosted_shard_.current_shard(), stage = own_stage();
+	if (shard != log_search_.shard)
+		log_search_ = { .shard = shard, .since_stamp = peer_records_.last_stamp() };
+	const int32_t wanted_step = last_token_step - 1;
+	std::vector<int32_t> nodes;
+	if (shard == no_shard || own_log_step >= wanted_step ||
+		log_progress_.have_step(env_.max_providers(), stage, wanted_step))
+		return nodes;
+	for (int looked_at = 0; looked_at < max_candidates_looked_at; looked_at++) {
+		const Candidates candidates = log_search_.is_among_storing ? env_.graph.snapshot_candidates(shard)
+									   : env_.graph.stage_log_candidates(stage);
+		const std::optional<int32_t> node = placement_.advance_cursor(
+			candidates, log_search_.cursor, placement_.start_key_for(candidates, place_in_stage(), 0));
+		if (node && is_to_ask_for_log(*node, now))
+			nodes.push_back(*node);
+		if (node)
+			continue;
+		log_search_.cursor = {};
+		log_search_.is_among_storing =
+			!log_search_.is_among_storing && env_.config.last_snapshot_step(last_token_step) > own_log_step;
+		if (!log_search_.is_among_storing)
+			break;
+	}
+	std::ranges::sort(nodes);
+	const auto repeated = std::ranges::unique(nodes);
+	nodes.erase(repeated.begin(), repeated.end());
+	return nodes;
+}
+
+bool Holders::is_to_ask_for_log(int32_t node, Time now) const
+{
+	if (!has_address(node) || placement_.is_failed(node) || placement_.is_on_stage(node, own_stage()))
+		return false;
+	const Time since = log_search_.since_stamp;
+	if (const PeerRecord *peer = peer_records_.find_answer_after(node, since)) {
+		const bool has_said_it_has_none = peer->lane.request == request_id_ && !find_other_log(*peer);
+		if (peer_records_.is_fresh(*peer, now) || has_said_it_has_none)
+			return false;
+	}
+	const PeerRecord *peer = peer_records_.find_record(node);
+	const bool was_asked = peer && peer->last_ask_stamp > since;
+	return !was_asked || peer_records_.is_ask_due(node, now);
+}
+
 const PeerRecord *Holders::find_record_of_request(int32_t node) const
 {
 	const PeerRecord *peer = peer_records_.find_record(node);
@@ -157,7 +209,17 @@ bool Holders::holds(int32_t endpoint, const PeerRecord &peer, const ValueName &n
 		return name.kind == ValueKind::request || name.step < peer.lane.record.first_missing_token_step;
 	}
 	const LaneRecord *lane_record = name.request ? find_lane_record(peer, name.request, now) : &not_started_record;
-	return lane_record && env_.graph.holds(endpoint, peer.node_record, *lane_record, name);
+	if (!lane_record)
+		return false;
+	const OtherStageLog *log = find_other_log(peer);
+	return (log && name.step <= log->through && env_.graph.is_in_stage_log(name, log->stage)) ||
+		env_.graph.holds(endpoint, peer.node_record, *lane_record, name);
+}
+
+const OtherStageLog *Holders::find_other_log(const PeerRecord &peer) const
+{
+	const std::optional<OtherStageLog> &log = peer.lane.receiver_stage_log;
+	return log && log->stage != env_.graph.log_stage(peer.node_record) ? &*log : nullptr;
 }
 
 bool Holders::will_counterpart_produce_soon(const MissingValue &missing_value, const FetchState &fetch, Time now) const
@@ -181,13 +243,15 @@ const LaneRecord *Holders::find_lane_record(const PeerRecord &peer, const Reques
 
 bool Holders::can_provide(int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
-	return !fetch.is_skipped(endpoint) && has_slot_for(endpoint, missing_value, fetch, now) &&
-		holds(endpoint, missing_value.name, now);
+	const PeerRecord *peer =
+		has_address(endpoint) ? peer_records_.find_fresh_and_responsive(endpoint, now) : nullptr;
+	return peer && !fetch.is_still_skipped(endpoint, peer->record_stamp) &&
+		has_slot_for(endpoint, missing_value, fetch, now) && holds(endpoint, *peer, missing_value.name, now);
 }
 
 bool Holders::is_holder_full(const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
-	if (!missing_value.is_for_log)
+	if (!missing_value.is_for_log())
 		return false;
 	return std::ranges::any_of(slots_.asked_counts(), [&](const auto &entry) {
 		const auto &[node, count] = entry;
@@ -210,7 +274,7 @@ bool Holders::has_slot_for(int32_t endpoint, const MissingValue &missing_value, 
 	if (!needs_slot(missing_value))
 		return true;
 	const bool is_asked_already = fetch.asked_node() == endpoint;
-	const bool has_place = !missing_value.is_for_log || is_asked_already ||
+	const bool has_place = !missing_value.is_for_log() || is_asked_already ||
 		slots_.asked_count(endpoint) < max_backfill_asks(missing_value.priority);
 	return has_place && slots_.can_ask(endpoint, now);
 }
@@ -255,7 +319,7 @@ uint32_t Holders::places_after(const MissingValue &missing_value) const
 {
 	if (is_range(missing_value.name))
 		return static_cast<uint32_t>(missing_value.name.range());
-	return missing_value.is_for_log ? static_cast<uint32_t>(missing_value.name.step) : 0;
+	return missing_value.is_for_log() ? static_cast<uint32_t>(missing_value.name.step) : 0;
 }
 
 uint32_t Holders::rotation_offset(const MissingValue &missing_value) const
@@ -271,7 +335,7 @@ int32_t Holders::home_node_after_own_place(const MissingValue &missing_value, in
 
 int32_t Holders::counterpart(const MissingValue &missing_value) const
 {
-	if (missing_value.only_from_likely_holder || missing_value.is_for_log ||
+	if (missing_value.only_from_likely_holder || missing_value.is_for_log() ||
 		hosted_shard_.current_shard() == no_shard)
 		return no_node;
 	return placement_.counterpart(missing_value.name, hosted_shard_.current_shard(), env_.id);
@@ -280,7 +344,7 @@ int32_t Holders::counterpart(const MissingValue &missing_value) const
 Pairing Holders::pairing(const MissingValue &missing_value) const
 {
 	const bool is_produced = env_.graph.producer_location(missing_value.name).stage != no_stage;
-	if (missing_value.only_from_likely_holder || missing_value.is_for_log || !is_produced)
+	if (missing_value.only_from_likely_holder || missing_value.is_for_log() || !is_produced)
 		return Pairing::any;
 	const bool has_own_counterpart = counterpart(missing_value) != no_node &&
 		placement_.is_paired_first(missing_value.name, hosted_shard_.current_shard(), env_.id);
@@ -292,13 +356,13 @@ Pairing Holders::pairing(const MissingValue &missing_value) const
 Candidates Holders::candidates_of(const MissingValue &missing_value) const
 {
 	const ValueName &name = missing_value.name;
-	if (!missing_value.is_for_log)
+	if (!missing_value.is_for_log())
 		return env_.graph.candidates(name);
 	// A shard's partial sum of the handoff is in no log but those of the shard's own nodes and of the nodes that
 	// pull its snapshots.
 	if (name.kind == ValueKind::partial_sum)
 		return env_.graph.snapshot_candidates(name.shard());
-	return own_stage() != no_stage ? env_.graph.stage_log_candidates(own_stage()) : Candidates{};
+	return env_.graph.stage_log_candidates(missing_value.log_stage);
 }
 
 void Holders::add_if_new(std::vector<int32_t> &nodes, int32_t endpoint) const
@@ -313,7 +377,7 @@ std::vector<int32_t> Holders::candidates_from_own_offset(const MissingValue &mis
 {
 	const ValueName &name = missing_value.name;
 	const bool is_kept_with_snapshot =
-		is_snapshot(name) || (missing_value.is_for_log && name.kind == ValueKind::partial_sum);
+		is_snapshot(name) || (missing_value.is_for_log() && name.kind == ValueKind::partial_sum);
 	const Candidates candidates = is_kept_with_snapshot ? env_.graph.snapshot_taker_candidates(name.shard())
 							    : candidates_of(missing_value);
 	const uint64_t begin = placement_.start_key_for(candidates, place_in_stage(), places_after(missing_value));
@@ -422,7 +486,7 @@ int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const G
 	};
 	int32_t first_stage = stages.producer_stage;
 	int32_t second_stage = stages.consumer_stage;
-	if (missing_value.is_for_log && own_stage() == stages.consumer_stage)
+	if (missing_value.is_for_log() && missing_value.log_stage == stages.consumer_stage)
 		std::swap(first_stage, second_stage);
 	for (int32_t stage : { first_stage, second_stage }) {
 		if (stage == no_stage)
@@ -482,11 +546,16 @@ Holders::NextCandidate Holders::next_in_round(
 {
 	const Candidates candidates = candidates_of(missing_value);
 	const uint64_t begin = placement_.start_key_for(candidates, place_in_stage(), places_after(missing_value));
-	const auto take_or_wait = [&](int32_t node, const Placement::CandidateCursor &before,
-					  const Placement::CandidateCursor &past) {
+	std::optional<Placement::CandidateCursor> stop;  // before the first that cannot get a slot
+	const auto take = [&](int32_t node, const Placement::CandidateCursor &before,
+				  const Placement::CandidateCursor &past) -> std::optional<NextCandidate> {
 		if (has_slot_for(node, missing_value, fetch, now))
-			return NextCandidate{ .node = node, .cursor = past };
-		return NextCandidate{ .cursor = before, .waits_for_slot = true };
+			return NextCandidate{
+				.node = node, .cursor = stop.value_or(past), .is_past_stop = stop.has_value()
+			};
+		if (!stop)
+			stop = before;
+		return std::nullopt;
 	};
 
 	Placement::CandidateCursor cursor = fetch.cursor();
@@ -496,19 +565,23 @@ Holders::NextCandidate Holders::next_in_round(
 		const Placement::CandidateCursor begun{ .is_started = true, .start = begin, .next_key = begin };
 		for (int32_t node : asked_first)
 			if (may_be_next(node, fetch, search, now))
-				return take_or_wait(node, cursor, begun);
+				if (const auto next = take(node, cursor, begun))
+					return *next;
 		cursor = begun;
 	}
 	for (int skipped = 0; skipped < max_skipped; skipped++) {
 		const Placement::CandidateCursor before = cursor;
 		const std::optional<int32_t> node = placement_.advance_cursor(candidates, cursor, begin);
-		if (!node)
+		if (!node && !stop)
 			return NextCandidate{ .cursor = cursor, .round_done = true };
+		if (!node)
+			break;
 		const bool was_asked_first = *node == asked_first[0] || *node == asked_first[1];
 		if (!was_asked_first && may_be_next(*node, fetch, search, now))
-			return take_or_wait(*node, before, cursor);
+			if (const auto next = take(*node, before, cursor))
+				return *next;
 	}
-	return NextCandidate{ .cursor = cursor };
+	return NextCandidate{ .cursor = stop.value_or(cursor), .waits_for_slot = stop.has_value() };
 }
 
 bool Holders::is_stand_in(const MissingValue &missing_value, int32_t counterpart, Time now) const

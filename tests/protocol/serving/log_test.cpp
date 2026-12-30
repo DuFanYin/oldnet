@@ -481,6 +481,40 @@ TEST(logs_give_the_former_shards_a_node_is_asked_for)
 	CHECK(logs.count_unwritten_steps() == 4);  // one step of the first log, two of the second, one of the third
 }
 
+// How far a log has the values that a stage's nodes log alike, with what the log of the stage beside has of them. Of a
+// log that came with snapshots alone the roster entry says nothing; it does once the node was on the stage, until its
+// process restarts, and always of a stage that it stores no shard of.
+TEST(logs_say_how_far_the_log_of_another_stage_is_whole)
+{
+	const Layout layout = make_block_layout(4, 2, 16, 4);
+	CHECK(layout.assigned_shards_by_node[0] == (std::set<int32_t>{ 0, 1, 2, 3 }));
+	Storage storage;
+	Logs logs;
+	const LoggedNamesByStep names{ .key = { .shard = 2 }, .names = [](int32_t step) -> LoggedNamesByStep::Names {
+		if (step > 2)
+			return std::nullopt;
+		return std::vector{ stage_output_name(r1, 0, step), stage_output_name(r1, 1, step) };
+	} };
+	const auto through = [&] { return logs.shared_values_through(LogId{ r1, 1 }, names, checks); };
+	for (int32_t step = 0; step <= 2; step++)
+		logs.put(LogId{ r1, 0 }, stage_output_name(r1, 0, step), bytes('a'), storage);
+	CHECK_EQ(through(), before_first_step);
+	logs.put(LogId{ r1, 1 }, stage_output_name(r1, 1, 1), bytes('b'), storage, LoggedFor::snapshot);
+	CHECK_EQ(through(), before_first_step);
+	logs.put(LogId{ r1, 1 }, stage_output_name(r1, 1, 0), bytes('b'), storage, LoggedFor::snapshot);
+	CHECK_EQ(through(), 1);
+	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs).empty());
+	CHECK(shards_with_logged_values(layout, no_snapshots, 0, 0, logs) == std::vector<int32_t>{ 2 });
+	const uint64_t version = logs.version();
+	logs.put(LogId{ r1, 1 }, stage_output_name(r1, 1, 2), bytes('b'), storage, LoggedFor::backfill);
+	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs) == std::vector<int32_t>{ 2 });
+	CHECK(logs.version() > version);
+	Logs restarted;
+	restarted.restore({ StoredLog{ LogId{ r1, 1 }, { stage_output_name(r1, 1, 0) } },
+		StoredLog{ LogId{ r1, 2 }, { stage_output_name(r1, 2, 0) } } });
+	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, restarted) == std::vector<int32_t>{ 4 });
+}
+
 // A partial sum pulled with a snapshot is in the log like any other: found, read, counted by its shard. It is no value
 // of a step this node made: it is written with no step waiting and counts in no step that waits to be written. Of a
 // shard that the layout has the node store, in a group that takes snapshots, the node does not say that its log holds

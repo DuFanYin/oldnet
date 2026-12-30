@@ -15,7 +15,7 @@ namespace protocol {
 
 namespace {
 
-constexpr uint32_t wire_format_version = 35;  // goes up when the format changes; part of the group's identity
+constexpr uint32_t wire_format_version = 36;  // goes up when the format changes; part of the group's identity
 
 // Where a Writer puts what it writes: the bytes themselves, or only how many they are.
 struct ByteSink {
@@ -194,16 +194,25 @@ NodeRecord Reader::node_record()
 	return node_record;
 }
 
+// In the byte that says whether the sender has the request itself.
+constexpr uint8_t has_request_flag = 1, stage_log_follows_flag = 2;
+
 template <class Sink> void Writer<Sink>::put_lane_record(const NamedLaneRecord &named_record)
 {
 	const LaneRecord &lane_record = named_record.record;
 	put_request(named_record.request);
-	put(static_cast<uint8_t>(lane_record.has_request));
+	const std::optional<OtherStageLog> &log = named_record.receiver_stage_log;
+	put(static_cast<uint8_t>(
+		(lane_record.has_request ? has_request_flag : 0) | (log ? stage_log_follows_flag : 0)));
 	put(lane_record.kv_cache_step);
 	put(lane_record.computing_step);
 	put(lane_record.first_missing_token_step);
 	put(lane_record.log_progress.shared_through);
 	put(lane_record.log_progress.partial_sums_through);
+	if (log) {
+		put(common::narrow<uint16_t>(log->stage));
+		put(log->through);
+	}
 }
 
 NamedLaneRecord Reader::lane_record()
@@ -211,12 +220,17 @@ NamedLaneRecord Reader::lane_record()
 	NamedLaneRecord named_record;
 	LaneRecord &lane_record = named_record.record;
 	named_record.request = request();
-	lane_record.has_request = get<uint8_t>() & 1;
+	const uint8_t flags = get<uint8_t>();
+	lane_record.has_request = flags & has_request_flag;
 	lane_record.kv_cache_step = get<int32_t>();
 	lane_record.computing_step = get<int32_t>();
 	lane_record.first_missing_token_step = get<int32_t>();
 	lane_record.log_progress.shared_through = get<int32_t>();
 	lane_record.log_progress.partial_sums_through = get<int32_t>();
+	if (flags & stage_log_follows_flag) {
+		const int32_t stage = get<uint16_t>();
+		named_record.receiver_stage_log = OtherStageLog{ .stage = stage, .through = get<int32_t>() };
+	}
 	return named_record;
 }
 
@@ -397,13 +411,16 @@ std::vector<Ask> Reader::asks()
 
 // Codes in an answer's bytes_ahead for the cases that have no number: not held; not held, but the ask is kept; held,
 // but still being read or produced.
-constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_preparing = UINT32_MAX - 2;
-static_assert(held_preparing == max_bytes_ahead + 1);
+constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_preparing = UINT32_MAX - 2,
+		   held_no_place = UINT32_MAX - 3;
+static_assert(held_no_place == max_bytes_ahead + 1);
 
 uint32_t encode_answer_state(const Answer &answer)
 {
 	if (!answer.is_held)
 		return answer.is_ask_kept ? not_held_kept : not_held;
+	if (answer.has_no_place)
+		return held_no_place;
 	return answer.is_preparing ? held_preparing : answer.bytes_ahead;
 }
 
@@ -424,8 +441,9 @@ std::vector<Answer> Reader::answers()
 		answer.name = name();
 		const uint32_t bytes_ahead = get<uint32_t>();
 		answer.is_held = bytes_ahead <= held_preparing;
-		answer.bytes_ahead = bytes_ahead < held_preparing ? bytes_ahead : 0;
+		answer.bytes_ahead = bytes_ahead <= max_bytes_ahead ? bytes_ahead : 0;
 		answer.is_preparing = bytes_ahead == held_preparing;
+		answer.has_no_place = bytes_ahead == held_no_place;
 		answer.is_ask_kept = bytes_ahead == not_held_kept;
 		answers.push_back(answer);
 	}
@@ -496,6 +514,7 @@ template <class Sink> void Writer<Sink>::put_datagram(const Datagram &datagram, 
 	put(datagram.sender);
 	put_stamp(datagram.stamp);
 	put_stamp(datagram.echo);
+	put(datagram.read_past_echo_ms);
 	put_node_record(datagram.node_record);
 	put_lane_record(datagram.lane);
 	put(datagram.roster_digest);
@@ -536,6 +555,7 @@ std::optional<Datagram> decode(const std::vector<char> &bytes, uint32_t group_id
 	datagram.sender = in.get<int32_t>();
 	datagram.stamp = in.stamp();
 	datagram.echo = in.stamp();
+	datagram.read_past_echo_ms = in.get<uint16_t>();
 	datagram.node_record = in.node_record();
 	datagram.lane = in.lane_record();
 	datagram.roster_digest = in.get<uint64_t>();
@@ -754,6 +774,8 @@ bool has_valid_names_and_shards(const Layout &layout, const Graph &graph, const 
 	for (const RosterEntry &entry : datagram.roster_entries)
 		if (!are_shards_of_layout(layout, entry.shard, entry.storage_diff, entry.former_shards))
 			return false;
+	if (const auto &log = datagram.lane.receiver_stage_log; log && !layout.is_stage(log->stage))
+		return false;
 	return are_shards_of_layout(layout, datagram.node_record.shard, datagram.node_record.storage_diff, {});
 }
 

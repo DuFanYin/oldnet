@@ -403,11 +403,99 @@ bool Oracle::is_position_lost(const IndexedVector<NodePosition> &before, const I
 
 // A request's count of seconds without progress starts again only when it makes progress or loses something it stood
 // on. Nothing else excuses it: not a fault elsewhere, and not data that is still on its way.
+// Whether the node asked could give the value to the one that asks, at once. Both run and reach each other. The node
+// asked has the value in its memory or its storage, or produces it when asked, and has nothing of it left to send to
+// this asker: no piece queued, no read or computation under way.
+bool Oracle::can_be_given_now(int node, int asked_node, const ValueName &name, Priority priority) const
+{
+	if (!cluster.env.layout.is_node(asked_node) || !cluster.is_running(asked_node))
+		return false;
+	if (!cluster.network.can_reach(node, asked_node) || !cluster.network.can_reach(asked_node, node))
+		return false;
+	const Node &holder = process_of(asked_node);
+	return holder.can_give(name, priority) && !holder.owes(node, name);
+}
+
+// Whether the node that a fetch asked last is still one that its asker has reason to ask for the value: one of the
+// value's candidates as the asker has them now, one whose record shows the value, or the one that said it holds the
+// value and has not restarted since. A node that restarted and went home to another shard is none of these, though
+// the log of the shard it left is still in its storage: it does not say so, and nobody is to ask it.
+static bool is_still_to_ask(
+	const Node &asker, const FetchState &fetch, const MissingValue &missing_value, int asked_node, Time now)
+{
+	const Holders &holders = asker.fetcher().holders();
+	const bool said_it_holds = fetch.known_holder() == asked_node &&
+		fetch.known_holder_incarnation() == asker.membership().peer_records().last_incarnation(asked_node);
+	return said_it_holds || holders.holds(asked_node, missing_value.name, now) ||
+		std::ranges::contains(holders.all_candidates(missing_value), asked_node);
+}
+
+// A node keeps asking for what it lacks. Of the node that it asked for a value last it wants an answer again after a
+// retry interval, and of one that it takes for silent after a refresh interval at the latest (PeerRecords): so,
+// whatever is lost on the way, something that wants an answer leaves for that node at least that often. A node that
+// has sent it nothing of the kind for longer, while all that time it was to ask and that node could give the value at
+// once (can_be_given_now), is reported, once for each value. How soon the value then comes is not judged here:
+// datagrams may be lost.
+//
+// The node is not to ask, by a rule, for a value that waits for a provider slot, which its own downlink gives; for a
+// sum that it adds up itself while the partial sums are on their way, which are looked at each for itself; of a node
+// that it takes to have failed, which it asks again once it hears that node; and of the node it asked last once that
+// is no longer one to ask (is_still_to_ask). All of this is looked at once a second, so the time counts from the
+// first second at which the node was seen to be able to ask and be given, and begins anew when at a second it was
+// not, or did not run: after an outage or a stop, however long, it has that time again. So a wait shorter than two
+// seconds is not seen, and one of three seconds always is.
+void Oracle::check_no_idle_wait(int node)
+{
+	const Node &process = process_of(node);
+	const Time now = cluster.nodes[node].device.local_time();  // the node's own clock, which its times are of
+	const Duration longest = process.env.timing.refresh_interval + process.env.retry_interval();
+	IdleWaits &seen = idle_since_[node];
+	if (seen.power_epoch != cluster.nodes[node].device.power_epoch)
+		seen = IdleWaits{ .power_epoch = cluster.nodes[node].device.power_epoch, .since = {} };
+	std::map<ValueName, Time> since;
+	for (LocalPlace local_place : { LocalPlace::stored_objects, LocalPlace::logs, LocalPlace::run }) {
+		const FetchTable *table = process.fetcher().find_table(local_place);
+		if (!table)
+			continue;
+		for (const auto &[name, fetch] : table->all()) {
+			const int asked_node = fetch.asked_node();
+			if (asked_node == no_node || fetch.waits_for_slot())
+				continue;
+			const MissingValue &missing_value = table->missing_value(fetch);
+			if (missing_value.can_be_summed_here && table->are_partial_sums_expected(fetch))
+				continue;
+			if (process.membership().liveness().is_failed(asked_node, now) ||
+				!can_be_given_now(node, asked_node, name, fetch.priority()) ||
+				!is_still_to_ask(process, fetch, missing_value, asked_node, now))
+				continue;
+			const auto seen_before = seen.since.find(name);
+			const Time seen_since = seen_before != seen.since.end() ? seen_before->second : now;
+			since.emplace(name, seen_since);
+			// The latest datagram to that node that wanted an answer, whether or not it named the value.
+			// Its stamp may be a few ns ahead of the clock, as no two stamps of a node are the same.
+			const PeerRecord *peer = process.membership().peer_records().find_record(asked_node);
+			const Time last_asked_at =
+				std::max({ seen_since, fetch.last_asked_at(), peer ? peer->last_ask_stamp : Time() });
+			if (now <= last_asked_at + longest || !reported_waits_.insert({ node, name }).second)
+				continue;
+			idle_waits.push_back(std::format(
+				"{}: it lacks {} and has asked node {} for nothing in {:.1f} s, {:.2f} s at the most, while "
+				"that node, which it asked for the value last, could give it at once all that time; {}",
+				at_node(node), name.str(), asked_node, common::ns_to_s((now - last_asked_at).ns()),
+				common::ns_to_s(longest.ns()), process.describe_waiting()));
+		}
+	}
+	seen.since = std::move(since);
+}
+
 void Oracle::on_second()
 {
 	for (int node = 0; node < cluster.env.layout.N; node++)
-		if (cluster.is_running(node))
+		if (cluster.is_running(node)) {
 			check_not_idle(node);
+			check_no_idle_wait(node);
+		} else
+			idle_since_.erase(node);
 	const std::vector<int> connected_nodes = truth.connected_nodes();
 	const bool feasible =
 		!connected_nodes.empty() && cluster.is_feasible({ connected_nodes.begin(), connected_nodes.end() });
@@ -612,7 +700,8 @@ Oracle::Verdict Oracle::verify() const
 	append_first(problems, "record", false_records);
 	append_first(problems, "stall", stalled_requests);
 	append_first(problems, "rollback", unexcused_rollbacks);
-	append_first(problems, "slow", pace.find_slow_parts());
+	append_first(problems, "slow", pace.find_parts_over_bound());
+	append_first(problems, "wait", idle_waits);
 	if (idle_count > 0)
 		problems.push_back({ "idle",
 			std::format("a node idle with its next step's inputs, {} times seen; the first {}", idle_count,

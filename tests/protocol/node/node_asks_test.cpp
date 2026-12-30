@@ -136,13 +136,24 @@ TEST(node_asks_the_next_candidate_when_one_sends_nothing)
 			CHECK(fixture.network.asked(3, name) != fixture.network.asked(4, name));
 		asked_after(retry_interval_ms(fixture.settings));
 	}
+	// By a record later than its answer node 2 is asked once more, and says the same. Node 0 is heard meanwhile.
+	hear(0, {});
 	int others_asked = 0;
-	while (others_asked < 10 && asked_after(retry_interval_ms(fixture.settings)) != Nodes{ 0 })
-		others_asked++;
-	CHECK(others_asked < 4, std::format("asked again after {}", others_asked));
+	for (; others_asked < 10; others_asked++) {
+		const Nodes asked = asked_after(retry_interval_ms(fixture.settings));
+		if (asked == Nodes{ 0 })
+			break;
+		if (asked.contains(2))
+			hear(2, { Answer{ name } });
+	}
+	CHECK(others_asked < 5, std::format("asked again after {}", others_asked));
 	// What node 0 said before it was left counts no more. It is asked until it has said the same twice again.
 	hear(0, { held_answer(name) });
 	CHECK(asked_after(retry_interval_ms(fixture.settings)) == Nodes{ 0 });
+	// Nodes 3 and 4 are heard, so the round has others to go on to: node 2 has said twice that it does not hold the
+	// value.
+	for (int32_t node : { 3, 4 })
+		hear(node, {});
 	hear(0, { held_answer(name) });
 	asked_after(fixture.settings.tick_ms);
 	CHECK(asked_after(retry_interval_ms(fixture.settings)) != Nodes{ 0 });

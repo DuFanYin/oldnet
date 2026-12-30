@@ -18,13 +18,15 @@ namespace protocol {
 struct PeerRecord {
 	Time unanswered_since;  // since when it owes an answer: an ask's stamp, or start_timeout() (no_time: none)
 	Time last_ask_stamp;    // the stamp of the latest ask to it (no_time: none)
-	uint32_t unanswered_repeats = 0;  // repeats of an unanswered ask: each doubles the retry interval
+	// repeats of an unanswered ask since the endpoint was last heard: each doubles the retry interval
+	uint32_t unanswered_repeats = 0;
 	// the first requester in its latest Datagram::request_reports (no_node: none yet)
 	int32_t last_reported_requester = no_node;
 	// the latest stamp of this endpoint that it echoed, on this endpoint's clock (no_time: none)
 	Time echo;
-	Stamp record_stamp;  // its own stamp on the datagram with that echo
-	Stamp latest_stamp;  // the latest stamp heard from it, which is echoed back to it
+	Stamp record_stamp;   // its own stamp on the datagram with that echo
+	Stamp latest_stamp;   // the latest stamp heard from it, which is echoed back to it
+	Time latest_came_at;  // when the datagram with that stamp reached this endpoint, on its clock
 	NodeRecord node_record;
 	NamedLaneRecord lane;  // a node's lane; a requester's own request
 	// when to check it next for a change by time alone (PeerRecords::take_time_changes; no_time: not scheduled)
@@ -52,7 +54,11 @@ struct RecordChange {
 // - Unresponsive: an ask to it went unanswered for Timing::unresponsive_after. A value is asked of it only when an ask
 //   is due again (is_ask_due).
 //
-// An unanswered ask is repeated with backoff, so the loss of a datagram or two makes no endpoint time out.
+// An unanswered ask is repeated with backoff, so the loss of a datagram or two makes no endpoint time out. The backoff
+// grows only while nothing is heard of the endpoint: any datagram of it, whether it answers the ask or not, shows that
+// it is there, and the ask is repeated a retry interval after the last one. The interval grows to a refresh interval at
+// the most. So an endpoint that was silent is asked again within a refresh interval after it is back, and at once if it
+// speaks first.
 //
 // What an endpoint says before it echoes anything is kept as a hint of whom to ask, until a datagram with an echo
 // comes. It is never evidence.
@@ -112,10 +118,18 @@ public:
 	// Whether the endpoint said this datagram before another of its datagrams that came already. What it says of
 	// things that change is then no longer so: the word said later stands, not the one that came later.
 	bool is_said_before_latest(const Datagram &datagram) const;
+	// Whether the endpoint has said, a retry interval or more after this datagram, another one that came already.
+	// What it asked for here and still lacked by then, it has asked for again.
+	bool is_superseded(const Datagram &datagram) const;
 	// Whether it ever sent this endpoint a datagram.
 	bool has_heard_from(int32_t endpoint) const;
-	// The latest stamp heard from it (unset: none).
-	Stamp echo_to(int32_t endpoint) const;
+	// Says in a datagram to the endpoint the latest stamp heard from it, and until when what it sent has been read
+	// (protocol::read_through).
+	void put_echo(Datagram &datagram, int32_t endpoint, Time now) const;
+	// How long the datagram read last had waited at this endpoint. What came after it waits as long: at a time t,
+	// what came by t - reading_lag() has been read.
+	void set_reading_lag(Duration waited) { reading_lag_ = waited; }
+	Duration reading_lag() const { return reading_lag_; }
 
 	// ---- what is heard, and what time alone changes
 	// Call before record_datagram(). If the datagram answers an ask by which its sender had timed out, and the
@@ -146,7 +160,7 @@ public:
 	// when a value or the gossip rotation comes to it. Stops the retries of those that have timed out.
 	std::vector<int32_t> update_due_retries(Time now);
 	// Whether an ask to the endpoint is due. It is if the endpoint was never asked; if an ask is unanswered and the
-	// backoff interval is over (at most a failure timeout, so a timed-out node is still tried); or if it answered,
+	// backoff interval is over (at most a refresh interval, so a timed-out node is still tried); or if it answered,
 	// and a refresh interval has passed since it was asked.
 	bool is_ask_due(int32_t endpoint, Time now) const;
 	// The next candidate to ask for a value, in rotation, whatever each said: the first after `last_asked` in the
@@ -184,6 +198,7 @@ private:
 	const int32_t nodes_;
 	Incarnation incarnation_;
 	Time started_at_;
+	Duration reading_lag_;
 	// `echo` may be a little past `now`: take_stamp() never gives the same stamp twice.
 	bool is_within_timeout(Time echo, Time now) const
 	{
@@ -211,6 +226,7 @@ private:
 	Duration retry_interval_for(const PeerRecord &peer) const;
 	Time next_retry_at(const PeerRecord &peer) const { return peer.last_ask_stamp + retry_interval_for(peer); }
 	void record_answer(int32_t endpoint, PeerRecord &peer, Time echo);
+	void restart_backoff(int32_t endpoint, PeerRecord &peer);
 	void clear_ask(int32_t endpoint, const PeerRecord &peer);
 	void stop_retrying(int32_t endpoint, const PeerRecord &peer);
 	void schedule_check(int32_t endpoint, PeerRecord &peer);

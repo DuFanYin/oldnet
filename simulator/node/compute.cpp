@@ -232,7 +232,7 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	auto done = [this, number = load_number, loaded_shard, epoch] { on_load_end(number, loaded_shard, epoch); };
 	if (read_ns)
 		load_storage_job =
-			device_.add_storage_job(Priority::background, [read_ns] { return read_ns; }, std::move(done));
+			device_.add_storage_job(load_priority, [read_ns] { return read_ns; }, std::move(done));
 	else
 		device_.call_after(Duration{}, std::move(done));
 }

@@ -63,8 +63,7 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 		StoredObjects::max_memory_bytes(layout, group_config.snapshot_every > 0 ? snapshots_per_shard : 0);
 
 	budget.to_storage = HostedShard::max_memory_bytes(group_config);
-	budget.to_storage += Snapshots::max_to_storage_bytes(
-		group_config, static_cast<uint64_t>(tokens) * bytes_per_token.max_partial_sum);
+	budget.to_storage += Snapshots::max_to_storage_bytes(group_config, tokens);
 	return budget;
 }
 

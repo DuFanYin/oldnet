@@ -180,7 +180,8 @@ TEST(held_memory_of_the_log_progress)
 	check_bound("PeerLogProgress", PeerLogProgress::max_memory_bytes(layout.G, layout.N), 0.9, [] {
 		auto progress = std::make_unique<PeerLogProgress>(layout.G, layout.N);
 		for (int32_t node = 0; node < layout.N; node++)
-			progress->set_progress(node, layout.stage(layout.home_shard(node)), node);
+			progress->set_progress(node, { layout.stage(layout.home_shard(node)), node },
+				{ (layout.stage(layout.home_shard(node)) + 1) % layout.G, node });
 		return progress;
 	});
 }
@@ -209,7 +210,7 @@ TEST(held_memory_of_the_kept_asks)
 			for (uint32_t range = 0; range < PieceAssembly::max_missing_ranges; range++)
 				table->add(Ask{ stage_output_name(fixture.request, 0, step), 2 * range * piece_bytes,
 						   piece_bytes },
-					1, at(100));
+					1, { .came_at = at(100), .read_through = {} });
 		return table;
 	});
 }
@@ -231,7 +232,7 @@ TEST(held_memory_of_what_the_uplink_sent)
 		// until the link has been given as much as it takes ahead, and a piece waits
 		do {
 			const Ask ask{ stage_output_name(RequestId{ 99, 1 }, 0, step++), 0, piece_bytes };
-			uplink.enqueue_pieces(1, ask, bytes, at(now), link);
+			uplink.enqueue_pieces(1, ask, bytes, { .came_at = at(now), .read_through = at(now) }, link);
 			uplink.send_ready_pieces(at(now), [](int32_t) { return false; },
 				[&](int32_t, Piece &&piece) { uplink.occupy_link(piece.bytes.size(), at(now)); });
 		} while (!uplink.next_wakeup_at());

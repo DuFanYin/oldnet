@@ -158,6 +158,9 @@ void Fetcher::update_run_missing(OutgoingAsks &out, const ChangeList &changes, i
 		lane_.record().kv_cache_step, request_headers_.last_token_step(lane_.request()), now);
 	for (int32_t node : holders_.nodes_to_ask_how_far(now))
 		out.add_probe(node);
+	for (int32_t node : holders_.nodes_to_ask_for_log(lane_.record().log_progress.shared_through,
+		     request_headers_.last_token_step(lane_.request()), now))
+		out.add_probe(node);
 	const std::vector<ValueName> log_backfill = find_log_backfill(
 		env_, run, holders_.max_stage_log_step(), weights_slot_count, holders_.is_holding_up());
 	const Priority backfill_priority = holders_.is_holding_up() ? Priority::step : Priority::background;
@@ -322,6 +325,7 @@ FetchTarget Fetcher::take_target(const Attempt &attempt)
 	else if (target.cursor)
 		fetch.set_cursor(*target.cursor);
 	fetch.set_waits_for_slot(target.waits_for_slot);
+	fetch.set_is_asked_past_stop(target.is_past_stop);
 	return target;
 }
 
@@ -340,8 +344,14 @@ void Fetcher::ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, ui
 			.only_if_held = true,
 			.priority = fetch.priority_for(missing_value, node) };
 	};
-	if (!hook_->is_extra_search_due(attempt.local_place, missing_value, fetch, now))
+	const FetchHook::ExtraSearch search = hook_->find_extra_search(attempt.local_place, missing_value, fetch, now);
+	if (!search.is_due)
 		return;
+	fetch.set_extra_asked_node(search.holder);
+	if (search.holder != no_node) {
+		attempt.out.add(search.holder, extra_ask_to(search.holder));
+		return;
+	}
 	// One try may only end the round.
 	constexpr int max_tries = 2;
 	for (int i = 0; i < max_tries; i++) {
@@ -390,19 +400,21 @@ Fetcher::PieceResult Fetcher::take_piece_for(
 	const bool is_due = fetch && fetch->is_due_now();
 	const bool needs_reconcile = result.whole || is_due || fetch_table.is_loss_due(now);
 	if (result.whole)
-		put_value(local_place, piece.name, std::move(*result.whole), result.priority);
+		put_value(local_place, piece.name, std::move(result));
 	return PieceResult{ .is_used = true, .needs_reconcile = needs_reconcile };
 }
 
-void Fetcher::put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes, Priority priority)
+void Fetcher::put_value(LocalPlace local_place, const ValueName &name, FetchTable::PieceResult &&piece_result)
 {
+	std::vector<char> &bytes = *piece_result.whole;
 	switch (local_place) {
 	case LocalPlace::stored_objects:
 		if (is_range(name))
 			// What waits for a range waits for its object to be loaded: the writes and the load take turns.
-			stored_objects_.write_range(name, std::move(bytes), std::max(priority, Priority::background));
+			stored_objects_.write_range(
+				name, std::move(bytes), std::max(piece_result.priority, Priority::background));
 		else
-			logs_.put(LogId{ name.request, env_.layout.stage(name.shard()) }, name, share(std::move(bytes)),
+			logs_.put(LogId{ name.request, piece_result.log_stage }, name, share(std::move(bytes)),
 				storage_, LoggedFor::snapshot);
 		break;
 	case LocalPlace::logs:

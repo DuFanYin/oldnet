@@ -580,6 +580,33 @@ TEST(node_pulls_the_first_copy_of_a_shard_before_extra_copies)
 	CHECK(pull_priorities() == std::set<Priority>{ Priority::step });
 }
 
+// Node 4 starts with its storage wiped on shard 0, where the layout has nodes 0, 2, 6 and 8. It has heard nobody and
+// has not yet looked who is with it, which it does once per gossip interval. Nothing shows that the shard waits for its
+// copy, so what it pulls meanwhile is an extra copy too.
+TEST(node_that_has_just_started_pulls_no_first_copy_while_the_layout_has_others_on_its_shard)
+{
+	OneNode fixture({
+		.layout = make_block_layout(2, 1, 11, 1),
+		.id = 4,
+		.is_storage_empty = true,
+		.shard_bytes = 12 * GroupConfig{}.range_bytes,
+	});
+	std::set<Priority> priorities;
+	const auto note_pulls = [&](const std::vector<Sent> &sent) {
+		for (const Sent &datagram : sent)
+			for (const Ask &ask : datagram.asks)
+				if (ask.name.kind == ValueKind::weights)
+					priorities.insert(ask.priority);
+	};
+	note_pulls(fixture.network.sent);
+	CHECK(fixture.retry_interval() < fixture.node.env.timing.gossip_interval.ns());
+	fixture.hear_presence(0, 0);
+	note_pulls(fixture.sent_after(fixture.retry_interval()));
+	CHECK(priorities == std::set<Priority>{ Priority::extra_copy },
+		std::format("{} priorities, the first {}", priorities.size(),
+			priorities.empty() ? -1 : static_cast<int>(*priorities.begin())));
+}
+
 // ---- what its storage holds, provided to those who ask
 
 namespace {

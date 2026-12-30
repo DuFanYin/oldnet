@@ -44,6 +44,9 @@ struct StoredSnapshot {
 // The next step waits for the values and marks put in the logs: with max_unwritten_steps (protocol/serving/log.h) not
 // yet written, a node begins none.
 inline constexpr Priority log_write_priority = Priority::unpaired_step;
+// Of the read of a whole shard for the compute side. It is one access of many turns: nothing of a lower priority is
+// read before its end.
+inline constexpr Priority load_priority = Priority::background;
 // Whether the accesses of this priority have one part each in turn, so that a load does not hold up what is read for
 // others. Those of another priority are done in the order they were asked: so a value put later is never in storage
 // without the values put before it, wherever the writes stop.

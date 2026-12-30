@@ -102,14 +102,16 @@ TEST(holders_the_counterpart_is_a_node_that_has_not_failed)
 
 // For a step, the same value has the nodes of both stages as candidates. The farthest log step an asker knows of is
 // that of its own stage, whatever nodes of another stage say (no_step: none says anything).
-TEST(holders_log_backfill_is_asked_only_of_the_own_stage)
+TEST(holders_a_value_for_a_log_is_asked_only_of_the_logs_stage)
 {
 	World world(8);  // shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const ValueName name = stage_output_name(world.request, 0, 3);
 	MissingValue backfill{ name };
-	backfill.is_for_log = true;
+	backfill.log_stage = 1;
 	CHECK(world.candidates(name, 100) == (std::vector<int32_t>{ 0, 2, 4, 6, 3, 5, 7 }));
 	CHECK(AskerAt(world, 100).holders.all_candidates(backfill) == (std::vector<int32_t>{ 3, 5, 7 }));
+	// a node that fills a log of another stage asks that one
+	CHECK(AskerAt(world, 100, 0).holders.all_candidates(backfill) == (std::vector<int32_t>{ 3, 5, 7 }));
 	const auto max_log_step = [&](int32_t shard, uint64_t now) {  // as an asker on this shard knows it
 		return AskerAt(world, now, shard).holders.max_stage_log_step();
 	};
@@ -122,6 +124,89 @@ TEST(holders_log_backfill_is_asked_only_of_the_own_stage)
 	world.log_step = 12;
 	world.receive_record(2, 0, 12, 350, 400);  // (of stage 0)
 	CHECK(max_log_step(1, 410) == 9 && max_log_step(0, 410) == 12);
+}
+
+// Node 2, on stage 0, has the log of stage 1 through step 7, more than any node on that stage: it was there and left,
+// or keeps it with snapshots. It says so to node 1, and counts as a holder of what the nodes of stage 1 log alike, not
+// of one shard's partial sums nor of a later step. What it said on that stage itself does not count twice.
+TEST(holders_a_node_that_says_it_has_the_log_of_a_stage_it_is_not_on_gives_it)
+{
+	World world(8);  // shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
+	const auto say = [&](int32_t shard, uint64_t now) {
+		Datagram datagram;
+		datagram.sender = 2;
+		datagram.stamp = Stamp{ incarnation_of(2), at(now) };
+		datagram.echo = Stamp{ world.membership.peer_records().incarnation(), at(now - 50) };
+		datagram.node_record.shard = shard;
+		datagram.node_record.is_loaded = true;
+		datagram.lane.request = world.request;
+		datagram.lane.record.log_progress.shared_through = 3;
+		datagram.lane.receiver_stage_log = OtherStageLog{ .stage = 1, .through = 7 };
+		world.receive_datagram(datagram, now);
+	};
+	world.log_step = 5;
+	world.receive_record(3, 1, 5, 150, 200);
+	say(0, 200);
+	AskerAt asker(world, 210);
+	const auto holds = [&](const ValueName &name) { return asker.holders.holds(2, name, at(210)); };
+	CHECK(asker.holders.max_stage_log_step() == 7);
+	CHECK(holds(stage_output_name(world.request, 1, 7)) && holds(stage_output_name(world.request, 0, 7)));
+	CHECK(!holds(stage_output_name(world.request, 1, 8)) &&
+		!holds(partial_sum_name(world.request, 1, handoff_allreduce, 7)));
+	MissingValue backfill{ stage_output_name(world.request, 0, 6) };
+	backfill.priority = Priority::background;
+	backfill.log_stage = 1;
+	FetchState fetch;
+	CHECK(asker.choose_target(backfill, fetch) == target_at(2, TargetRole::holder));
+	say(1, 300);
+	CHECK(AskerAt(world, 310).holders.max_stage_log_step() == 5);
+}
+
+// Node 1 lacks steps that the tokens are past. Those that may have its stage's log though they are on another are asked
+// whether they do: node 4, which left the stage, and with snapshots node 6 too, which stores shard 1. Each once until
+// it has had time to answer, none once enough say that they have it, and not again one that says it has none.
+TEST(holders_the_nodes_off_the_stage_that_may_have_its_log_are_asked)
+{
+	const auto ask_at = [](bool with_snapshots) {
+		World world(8, 1, 1, 1, with_snapshots ? 4 : 0);
+		const auto hear = [&](int32_t node, std::vector<int32_t> former_shards, bool has_log, uint64_t now) {
+			Datagram datagram;
+			datagram.sender = node;
+			datagram.stamp = Stamp{ incarnation_of(node), at(now) };
+			datagram.echo = Stamp{ world.membership.peer_records().incarnation(), at(now - 50) };
+			datagram.node_record.shard = 0;
+			datagram.lane.request = world.request;
+			if (has_log)
+				datagram.lane.receiver_stage_log = OtherStageLog{ .stage = 1, .through = 9 };
+			StorageDiff &stored = datagram.node_record.storage_diff;
+			if (node == 6)
+				stored.add_extra(1);
+			datagram.roster_entries = { RosterEntry{ node, datagram.stamp.incarnation,
+				static_cast<uint32_t>(now), 0, stored, std::move(former_shards) } };
+			world.receive_datagram(datagram, now);
+		};
+		hear(4, { 1 }, false, 100);
+		hear(6, {}, false, 100);
+		hear(2, {}, false, 100);
+		Datagram sent;
+		world.membership.stamp_and_record(0, sent, at(150));  // what was heard before says nothing of now
+		AskerAt asker(world, 200);
+		const auto to_ask = [&](int32_t own_log_step, uint64_t now) {
+			asker.holders.update_nodes({ 2, 4, 6 }, at(now));
+			return asker.holders.nodes_to_ask_for_log(own_log_step, 10, at(now));
+		};
+		CHECK(to_ask(9, 200).empty(), "its log has the step before the last token's");
+		const std::vector<int32_t> nodes = to_ask(3, 200);
+		hear(4, { 1 }, true, 300);
+		hear(6, {}, false, 300);
+		CHECK(to_ask(3, 310).empty(), "both have answered");
+		CHECK(asker.holders.max_stage_log_step() == 9);
+		CHECK(to_ask(3, 300 + 2 * failure_timeout) == std::vector<int32_t>{ 4 },
+			"what it said is no longer fresh; the other has none");
+		return nodes;
+	};
+	CHECK(ask_at(false) == std::vector<int32_t>{ 4 });
+	CHECK(ask_at(true) == (std::vector<int32_t>{ 4, 6 }));
 }
 
 // It is so whether the logs of the nodes asked just reached the step or are all equally far past it, and also for the
@@ -142,7 +227,7 @@ TEST(holders_askers_of_a_logged_value_each_start_at_another_node)
 					if (node != asker)
 						world.receive_record(node, layout.home_shard(node), log_step, 150, 200);
 				MissingValue missing_value{ stage_output_name(world.request, 0, 3) };
-				missing_value.is_for_log = is_for_log;
+				missing_value.log_stage = is_for_log ? 1 : no_stage;
 				const AskerAt at(world, 210, layout.home_shard(asker));
 				const int32_t node =
 					at.holders.choose_holder(missing_value, FetchState(), Time::from_ns(210));
@@ -194,13 +279,17 @@ TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 	};
 	const int stages = 3, nodes = 40;
 	PeerLogProgress log_progress(stages, nodes);
-	std::vector<std::pair<int, int32_t>> positions(static_cast<size_t>(nodes), { -1, no_step });
+	std::vector<std::vector<LogPosition>> positions(static_cast<size_t>(nodes));  // by node: one or two
 	for (int iteration = 0; iteration < 4000; iteration++) {
 		const int32_t node = static_cast<int32_t>(draw_below(nodes));
-		positions[static_cast<size_t>(node)] = { static_cast<int>(draw_below(stages + 1)) - 1,
+		const LogPosition own{ static_cast<int32_t>(draw_below(stages + 1)) - 1,
 			static_cast<int32_t>(draw_below(9)) - 1 };
-		log_progress.set_progress(
-			node, positions[static_cast<size_t>(node)].first, positions[static_cast<size_t>(node)].second);
+		LogPosition elsewhere{ static_cast<int32_t>(draw_below(stages + 1)) - 1,
+			static_cast<int32_t>(draw_below(9)) - 1 };
+		if (elsewhere.stage == own.stage)
+			elsewhere = {};
+		positions[static_cast<size_t>(node)] = { own, elsewhere };
+		log_progress.set_progress(node, own, elsewhere);
 		const int32_t stage = static_cast<int>(draw_below(stages));
 		const int32_t step = static_cast<int32_t>(draw_below(9)),
 			      excluded = static_cast<int32_t>(draw_below(nodes));
@@ -208,12 +297,16 @@ TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 		const size_t limit = 1 + draw_below(6);
 		const auto is_suitable = [&](int32_t other) { return other % 3 != excluded % 3; };
 		int32_t max_step = no_step;
+		int having_step = 0;
 		std::vector<std::pair<int32_t, int32_t>> holders;  // the step of the log, the node
 		std::pair<std::pair<int32_t, int32_t>, int32_t> closest_behind{ { INT32_MIN, 0 }, -1 };
 		for (int32_t other = 0; other < nodes; other++) {
-			const auto &[other_stage, other_step] = positions[static_cast<size_t>(other)];
-			if (other_stage != stage)
+			const std::vector<LogPosition> &said = positions[static_cast<size_t>(other)];
+			const auto of_stage = std::ranges::find(said, stage, &LogPosition::stage);
+			if (of_stage == said.end())
 				continue;
+			const int32_t other_step = of_stage->step;
+			having_step += other_step >= step;
 			max_step = std::max(max_step, other_step);
 			if (is_suitable(other) && other_step >= step)
 				holders.push_back({ other_step, other });
@@ -222,6 +315,8 @@ TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
 			if (is_suitable(other) && other_step < step)
 				closest_behind = std::max(closest_behind, { { other_step, other }, other });
 		}
+		CHECK(log_progress.have_step(having_step, stage, step) &&
+			!log_progress.have_step(having_step + 1, stage, step));
 		// Of the `limit` nearest logs, by step and then by id, the one at `offset` modulo their number.
 		std::sort(holders.begin(), holders.end());
 		holders.resize(std::min(holders.size(), limit));
@@ -256,7 +351,7 @@ TEST(holders_askers_of_a_snapshot_take_the_nodes_on_its_shard_in_turn)
 				MissingValue missing_value{ is_partial_sum
 						? partial_sum_name(world.request, shard, handoff_allreduce, part)
 						: snapshot_name(world.request, shard, 3, part) };
-				missing_value.is_for_log = is_partial_sum;
+				missing_value.log_stage = is_partial_sum ? 0 : no_stage;
 				missing_value.priority = Priority::extra_copy;
 				const AskerAt at(world, 210, layout.home_shard(asker));
 				asked_counts[at.holders.choose_holder(

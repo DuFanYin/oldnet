@@ -31,6 +31,11 @@ struct Demands {
 Demands demands_of(const ModelData &data, const protocol::Layout &layout, const common::IndexedVector<int> &first,
 	double memory_gbs);
 
+// With snapshots a node keeps the logs of the stages that it stores shards of (protocol::Snapshots): how many besides
+// its own, and the bytes it takes for one of a step of one token. The output between the two its own log has.
+int stages_kept_beside(const protocol::Layout &layout, int node);
+uint64_t kept_log_bytes(const protocol::ModelShape &shape, int stage);
+
 // One step on a stage, computed in compute_s. duration_s: compute_s, the stage's all-reduces and its handoff on the
 // link, and the ask that starts the step (one way and a tick). uplink_bytes: what the step puts on a node's uplink
 // (protocol::step_uplink_bytes).

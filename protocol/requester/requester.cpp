@@ -71,7 +71,10 @@ void Requester::receive_datagram(Time now, int32_t from, std::vector<char> &&byt
 	peer_records_.clear_foreign_echo(datagram);
 	if (!layout_.is_node(from))
 		return;
-	record_datagram(datagram);
+	// Datagrams may come in another order than they were said in. What a node said before a word of it that has
+	// come already does not stand.
+	if (!peer_records_.is_said_before_latest(datagram))
+		record_datagram(datagram);
 	peer_records_.record_datagram(datagram, now_);
 	for (const Ask &ask : datagram.asks)
 		answer_ask(from, ask);
@@ -190,6 +193,12 @@ void Requester::send_reports()
 			continue;
 		nodes_to_tell--;
 		const auto [told, is_first] = told_at_.try_emplace(node, now_);
+		// One that was told a retry interval ago and is not heard may be gone: two more are told for it. So the
+		// nodes told double with each interval until one answers, however many in a row are gone.
+		const bool is_silent = !is_first && now_ - told->second >= timing_.retry_interval(config_.link) &&
+			!peer_records_.find_fresh_and_responsive(node, now_);
+		if (is_silent)
+			nodes_to_tell += 2;
 		const bool was_just_told = !is_first && now_ - told->second < timing_.refresh_interval;
 		if (was_just_told && !is_unresponsive)
 			continue;
@@ -256,7 +265,7 @@ Datagram Requester::start_datagram(int32_t to)
 {
 	Datagram datagram;
 	datagram.sender = id_;
-	datagram.echo = peer_records_.echo_to(to);
+	peer_records_.put_echo(datagram, to, now_);
 	if (!request_.id.number)
 		return datagram;
 	datagram.lane.request = request_.id;

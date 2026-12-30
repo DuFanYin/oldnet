@@ -66,8 +66,9 @@ class Run:
     that are there, a token `token` s with no shard behind; .end (None: not by the horizon). A shard is behind while no
     node on it has replayed as far as the request is: the request goes as far as that shard's stage, and, past it, to
     the step's end: its token waits for the shard's rows of the head, which want its weights alone.
-    snapshot: a node that comes replays from the last multiple of so many steps, once its log of the stage, which goes
-    as far as the request was when it last left that stage, is filled up to there"""
+    snapshot: a node that comes replays from the last multiple of so many steps, once its log of the stage is whole up
+    to there. The log of a stage that it stores shards of by the layout goes as far as the request while the node is
+    up; that of any other as far as the request was when the node left the stage"""
 
     def __init__(
         self,
@@ -92,6 +93,7 @@ class Run:
         self.weights: dict[int, float] = {}  # when its weights are in
         self.of: dict[int, float] = {}  # the step replayed from
         self.logged: dict[tuple[int, int], int] = {}  # by node and stage it has left: the steps of its log
+        self.off_from: dict[int, int] = {}  # by node, when it was last off: the steps the request had made
         self.version = dict.fromkeys(nodes, 0)
         self.extra: dict[int, set[int]] = {n: set() for n in nodes}  # shards pulled: in the storage from then on
         self.waits: dict[int, int] = {}  # a node on a shard no node there stores
@@ -118,6 +120,7 @@ class Run:
                 self.place(n, x, True)
         self.behind.clear()
         self.logged.clear()  # (that was before the request)
+        self.off_from.clear()
         for t, n, back in leavings:
             self.push(t, self.off, n)
             self.push(back, self.back, n)
@@ -224,12 +227,13 @@ class Run:
                 gone.add(n)
         return goes
 
-    def computes(self, n: int, at: float) -> None:
-        """n's weights in at `at`: it replays from there, the request going on or not"""
+    def computes(self, n: int, stored: float, logged: float = math.inf) -> None:
+        """n has its shard's weights in its storage at `stored`, and so many steps of the stage's log: it loads them,
+        and replays from there, the request going on or not"""
+        at = stored + self.cluster.R
         if self.snapshot and self.step >= self.snapshot:
             installs = self.step // self.snapshot * self.snapshot
-            lacking = max(0, installs - self.logged.get((n, self.at[n] // self.cluster.P), 0))
-            at = max(at, self.now + self.cluster.R + snapshot_cost.installed_later_s(lacking)) + installed_s()
+            at += snapshot_cost.installed_later_s(max(0, installs - logged)) + installed_s()
         self.weights[n] = at
         self.push(max(at, self.now), self.replays, n, self.version[n])
 
@@ -247,8 +251,10 @@ class Run:
 
     def begin(self, n: int, x: int) -> None:
         self.place(n, x)
+        is_kept = self.cluster.block[n % self.cluster.S] == self.cluster.block[x]
+        logged = math.inf if is_kept else self.logged.get((n, x // self.cluster.P), 0)
         if self.stores(n, x):
-            self.computes(n, self.now + self.cluster.R)
+            self.computes(n, self.now, logged)
             return
         m = sum(1 for y in self.up if self.stores(y, x))
         if not m:
@@ -261,7 +267,7 @@ class Run:
         self.pulls += self.now >= self.begin_at
         self.pull_s += (done - self.now) * (self.now >= self.begin_at)
         self.push(done, self.pulled, n, self.version[n], x)
-        self.computes(n, done + self.cluster.R)
+        self.computes(n, done, logged)
 
     def pulled(self, n: int, version: int, x: int) -> None:
         if version == self.version[n]:
@@ -271,6 +277,7 @@ class Run:
         if n not in self.up:
             return
         self.up.discard(n)
+        self.off_from[n] = math.floor(self.step)
         x = self.leave(n)
         if x is not None and not self.on[x]:
             self.emptied += self.now >= self.begin_at
@@ -292,7 +299,7 @@ class Run:
     def back(self, n: int) -> None:
         self.up.add(n)
         self.place(n, n % self.cluster.S)
-        self.computes(n, self.now + self.cluster.R)
+        self.computes(n, self.now, self.off_from.get(n, 0))
         self.look(n % self.cluster.S)
         for y, z in list(self.waits.items()):
             if self.stores(n, z):

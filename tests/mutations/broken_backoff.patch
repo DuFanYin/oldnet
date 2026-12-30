@@ -1,0 +1,17 @@
+diff --git a/protocol/membership/peer_records.cpp b/protocol/membership/peer_records.cpp
+--- a/protocol/membership/peer_records.cpp
++++ b/protocol/membership/peer_records.cpp
+@@ -196,5 +196,5 @@ void PeerRecords::record_answer(int32_t endpoint, PeerRecord &peer, Time echo)
+ void PeerRecords::restart_backoff(int32_t endpoint, PeerRecord &peer)
+ {
+-	if (peer.unanswered_repeats == 0)
++	if (peer.unanswered_repeats == 0 || endpoint >= 0)  // broken: a node that is heard keeps its grown interval
+ 		return;
+ 	const bool was_in_retries = retries_.erase({ next_retry_at(peer), endpoint }) > 0;
+@@ -303,5 +303,5 @@ Duration PeerRecords::retry_interval_for(const PeerRecord &peer) const
+ 	// The bound of 20 only keeps the shift from overflowing.
+ 	const uint32_t doublings = std::min<uint32_t>(peer.unanswered_repeats, 20);
+-	return std::min((uint64_t{ 1 } << doublings) * timing_.retry_interval(nominal_), timing_.refresh_interval);
++	return (uint64_t{ 1 } << doublings) * timing_.failure_timeout;  // broken: the interval begins at a failure timeout
+ }
+ 

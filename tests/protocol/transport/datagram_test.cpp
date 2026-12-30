@@ -36,6 +36,7 @@ Datagram full_datagram()
 	datagram.sender = 37;
 	datagram.stamp = Stamp{ Incarnation{ 3, 0xdeadbeef }, at(123456789012ULL) };
 	datagram.echo = Stamp{ Incarnation{ 2, 0x01234567 }, at(98765432101ULL) };
+	datagram.read_past_echo_ms = 0x1234;
 	datagram.node_record =
 		NodeRecord{ 300, true, make_diff(5, { 301, 7 }, 2) };  // its storage differs from the layout
 	NamedLaneRecord &lane = datagram.lane;
@@ -143,14 +144,15 @@ TEST(datagram_decodes_to_what_was_encoded)
 		std::format("{} and {}", datagram_bytes(missing_tables), encode(missing_tables, group_id).size()));
 	datagram.wants_answer = false;  // its bit is in one byte with that of the roster entries
 	CHECK(decode(encode(datagram, group_id), group_id) == datagram);
-	// the five answers: not held; held with bytes ahead; held and next to leave; not held but the ask kept; held
-	// but being read
+	// the six answers: not held; held with bytes ahead; held and next to leave; not held but the ask kept; held
+	// but being read; held with no place for the ask
 	Datagram with_answers = datagram;
 	with_answers.answers = { Answer{ partial_sum_name(r1, 300, 41, 12) },
 		Answer{ slice_name(sum_name(r1, 18, 7, 12), 15), true, 123456 },
 		Answer{ stage_output_name(r1, 2, 12), true, 0 },
 		Answer{ partial_sum_name(r1, 300, 41, 13), false, 0, false, true },
-		Answer{ stage_output_name(r1, 2, 13), true, 0, true } };
+		Answer{ stage_output_name(r1, 2, 13), true, 0, true },
+		Answer{ .name = stage_output_name(r1, 2, 14), .is_held = true, .has_no_place = true } };
 	decoded = decode(encode(with_answers, group_id), group_id).value();
 	CHECK(decoded == with_answers);
 	CHECK(decoded.answers[1].bytes_ahead == 123456);
@@ -159,7 +161,8 @@ TEST(datagram_decodes_to_what_was_encoded)
 	CHECK(!decoded.answers[2].is_preparing);
 	CHECK(decoded.answers[3].is_ask_kept);
 	CHECK(decoded.answers[4].is_preparing);
-	CHECK(datagram_bytes(with_answers) == datagram_bytes(datagram) + 1 + 5 * answer_bytes &&
+	CHECK(decoded.answers[5].has_no_place && decoded.answers[5].is_held);
+	CHECK(datagram_bytes(with_answers) == datagram_bytes(datagram) + 1 + 6 * answer_bytes &&
 		datagram_bytes(with_answers) == encode(with_answers, group_id).size());
 	// a refresh of the kept asks, and the answer to one
 	Datagram with_refresh = with_answers;
@@ -423,6 +426,10 @@ TEST(datagram_that_names_what_is_outside_the_layout_is_found)
 	datagram.roster_entries = { RosterEntry{
 		1, Incarnation{ 1, 5 }, 0, 0, make_diff(0, { 0 }), { 0, layout.S - 1 } } };
 	CHECK(is_valid(datagram) && is_valid(Datagram{}));
+	datagram.lane.receiver_stage_log = OtherStageLog{ .stage = layout.G, .through = 3 };
+	CHECK(!is_valid(datagram));
+	datagram.lane.receiver_stage_log->stage = layout.G - 1;
+	CHECK(is_valid(datagram));
 	const auto is_within_after = [&](auto &&change) {
 		Datagram changed_datagram = datagram;
 		change(changed_datagram);
@@ -447,7 +454,7 @@ TEST(datagram_with_every_part_is_these_bytes)
 	const std::string bytes =
 		"d4c3b2a1" "25000000"               // the group, the sender
 		"03000000efbeadde141a99be1c000000"  // the stamp: number, nonce, time
-		"020000006745230125e5e0fe16000000"  // the echo
+		"020000006745230125e5e0fe16000000" "3412"  // the echo, and what was read past it
 		"2c010000" "0a" "05000000" "a6" "02000000"  // the node record: shard, flags, missing weights, count, tables
 		"8000000000000000000000000000000000000000000000000000000000000000000000000020"  // the extra shards' bits
 		"8002000007000000" "01" "0b0000000c000000040000000e00000009000000"  // the lane: request, whether it has it
@@ -514,9 +521,9 @@ TEST(datagram_digests_of_names_and_roster_entries_are_these_numbers)
 // They change with the version of the wire format and with the size of a piece, as they should, and with nothing else.
 TEST(datagram_group_ids_are_these_numbers)
 {
-	CHECK_EQ(pinned_id_of(make_block_layout(2, 1, 5, 2), { 0, 1 }), 0x2816e1f0u);
-	CHECK_EQ(pinned_id_of(make_block_layout(3, 4, 29, 2), { 0 }), 0x5a08d5d4u);
-	CHECK_EQ(pinned_id_of(make_block_layout(3, 4, 29, 2), {}), 0xa3f8fed2u);
+	CHECK_EQ(pinned_id_of(make_block_layout(2, 1, 5, 2), { 0, 1 }), 0x8b8438c3u);
+	CHECK_EQ(pinned_id_of(make_block_layout(3, 4, 29, 2), { 0 }), 0x5833bc49u);
+	CHECK_EQ(pinned_id_of(make_block_layout(3, 4, 29, 2), {}), 0x4c022c60u);
 }
 
 // Each size that the header gives for a part is what encode() writes for that part.
@@ -532,6 +539,10 @@ TEST(datagram_byte_constants_are_the_lengths_written)
 	};
 	CHECK_EQ(written(Datagram{}), min_header_bytes + lane_record_bytes);
 	CHECK_EQ(written(whole), datagram_bytes(whole));
+	Datagram with_other_log = whole;
+	with_other_log.lane.receiver_stage_log = OtherStageLog{ .stage = 3, .through = 11 };
+	CHECK_EQ(written(with_other_log), written(whole) + other_stage_log_bytes);
+	CHECK(decode(encode(with_other_log, pinned_group_id), pinned_group_id) == with_other_log);
 	CHECK_EQ(saved_by([](Datagram &changed) { changed.asks.pop_back(); }), ask_bytes);
 	CHECK_EQ(saved_by([](Datagram &changed) { changed.answers.pop_back(); }), answer_bytes);
 	CHECK_EQ(saved_by([](Datagram &changed) { changed.answers.clear(); }), 1 + 4 * answer_bytes);

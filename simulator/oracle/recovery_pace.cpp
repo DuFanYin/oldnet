@@ -10,16 +10,21 @@ using namespace protocol;
 
 namespace simulator {
 
-std::vector<std::string> RecoveryPace::find_slow_parts() const
+std::vector<std::string> RecoveryPace::find_parts_over_bound() const
 {
-	std::vector<std::string> slow;
+	std::vector<std::string> over;
 	for (const MeasuredPart &part : measured_.all())
-		if (part.is_slow())
-			slow.push_back(describe(part));
-	slow.append_range(find_late_replacements());
-	slow.append_range(copies_.find_slow_parts());
-	slow.append_range(steps_.find_slow_parts());
-	return slow;
+		if (part.is_over_bound())
+			over.push_back(describe(part));
+	over.append_range(find_late_replacements());
+	return over;
+}
+
+std::vector<MeasuredPart> RecoveryPace::parts_under_way() const
+{
+	std::vector<MeasuredPart> parts = copies_.parts_under_way();
+	parts.append_range(steps_.parts_under_way());
+	return parts;
 }
 
 // ---- the inputs, the seconds, the end
@@ -33,7 +38,7 @@ void RecoveryPace::on_input_handled(int node, bool has_kv_cache_step_changed)
 		return;
 	const bool has_loaded = before.activity == NodeActivity::loading && state.activity == NodeActivity::none;
 	if (before.power_epoch != state.power_epoch || before.shard != state.shard || has_loaded)
-		steps_.update_loaded_shards();
+		steps_.update_loaded_shards(nodes_changed_at());
 	if (has_kv_cache_step_changed) {
 		cores_.on_kv_cache_step_changed(node);
 		steps_.on_kv_cache_step_changed(node);
@@ -54,7 +59,7 @@ void RecoveryPace::on_second(
 	const bool was_measuring = facts_.is_measuring();
 	facts_.connected_nodes = connected_nodes;
 	facts_.requests_to_progress = requests_to_progress;
-	steps_.drop_other_requests();
+	steps_.drop_other_requests(looked_at_);
 
 	const std::map<int, Time> shards_of_failed = record_failures(running);
 	if (was_measuring)
@@ -65,7 +70,7 @@ void RecoveryPace::on_second(
 		if (vacant_shards_.erase(facts_.truth.current_shard(node)) > 0)
 			measured_.leave_unjudged(RecoveryPart::replaced, "a node that had left the shard runs again");
 	if (!shards_of_failed.empty() || !was_measuring || !steps_.is_every_shard_loaded())
-		steps_.update_loaded_shards();
+		steps_.update_loaded_shards(nodes_changed_at());
 	steps_.start_catching_up_if_behind();
 	steps_.start_new_requests();
 	for (int node : running)
@@ -79,6 +84,14 @@ std::set<int> RecoveryPace::running_nodes() const
 		if (cluster_.is_running(simulated_node.device.id))
 			running.insert(simulated_node.device.id);
 	return running;
+}
+
+Time RecoveryPace::nodes_changed_at() const
+{
+	Time last_failed;  // no_time: none did
+	for (int node = 0; node < cluster_.env.layout.N; node++)
+		last_failed = std::max({ last_failed, cluster_.died_at[node], cluster_.stopped_at[node] });
+	return last_failed > looked_at_ ? last_failed : cluster_.env.queue.now;
 }
 
 void RecoveryPace::stop_measuring(const std::set<int> &running)
@@ -226,9 +239,9 @@ void RecoveryPace::postpone_replacements(Time failed)
 {
 	std::erase_if(vacant_shards_, [&](const auto &entry) {
 		const MeasuredPart so_far = measured_until(failed, entry.first, entry.second);
-		if (so_far.is_slow())
+		if (so_far.is_over_bound())
 			measured_.add(so_far);
-		return so_far.is_slow();
+		return so_far.is_over_bound();
 	});
 	for (auto &[shard, vacant_shard] : vacant_shards_)
 		vacant_shard.due_at = std::max(vacant_shard.due_at, replacement_due_at(failed));
@@ -246,15 +259,13 @@ MeasuredPart RecoveryPace::measured_until(Time until, int shard, const VacantSha
 std::vector<std::string> RecoveryPace::find_late_replacements() const
 {
 	std::vector<std::string> late;
-	const double max_ratio = max_ratio_of(RecoveryPart::replaced);
 	for (const auto &[shard, vacant_shard] : vacant_shards_) {
 		const MeasuredPart so_far = measured_until(cluster_.env.queue.now, shard, vacant_shard);
-		if (so_far.is_slow())
-			late.push_back(
-				std::format("at {:.3f} shard {} has had no node for {:.1f} s, one was to come in "
-					    "{:.1f} s: {:.2f} times, {:.2f} at the most (replaced)",
-					facts_.now_s(), shard, so_far.took_s, so_far.expected_s,
-					so_far.ratio_to_expected(), max_ratio));
+		if (so_far.is_over_bound())
+			late.push_back(std::format(
+				"at {:.3f} shard {} has had no node for {:.1f} s, one was to come in "
+				"{:.1f} s: {:.2f} times its bound (replaced)",
+				facts_.now_s(), shard, so_far.took_s, so_far.expected_s, so_far.ratio_to_expected()));
 	}
 	return late;
 }

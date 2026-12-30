@@ -29,30 +29,33 @@ void Uplink::reserve_place(int32_t asker, const Ask &ask, Time now)
 }
 
 uint32_t Uplink::enqueue_pieces(
-	int32_t asker, const Ask &ask, const SharedBytes &bytes, Time asked_at, const Link &asker_link)
+	int32_t asker, const Ask &ask, const SharedBytes &bytes, const AskTimes &times, const Link &asker_link)
 {
 	const PlaceKey key{ asker, ask.name };
-	QueuePlace &place = find_or_add_place(asker, ask, std::max<uint64_t>(bytes->size(), 1), asked_at);
+	QueuePlace &place = find_or_add_place(asker, ask, std::max<uint64_t>(bytes->size(), 1), times.came_at);
 	place.is_preparing = false;
 	update_owed(place);
 
 	const auto sent_of_value = sent_pieces_.find(key);
-	const Duration in_flight_time = timing_.in_flight_time(asker_link);
-	const auto may_be_in_flight = [&](uint32_t offset) {
-		if (ask.is_for_lost_bytes || sent_of_value == sent_pieces_.end())
+	const auto may_be_unread = [&](uint32_t offset) {
+		if (sent_of_value == sent_pieces_.end())
 			return false;
 		const auto sent = sent_of_value->second.find(offset);
-		return sent != sent_of_value->second.end() && asked_at < sent->second + in_flight_time;
+		if (sent == sent_of_value->second.end())
+			return false;
+		return ask.is_for_lost_bytes
+			? times.read_through + timing_.max_read_through_error(asker_link) < sent->second
+			: times.read_through < sent->second + asker_link.max_jitter;
 	};
-	bool is_any_in_flight = false;
+	bool is_any_unread = false;
 	for (uint32_t offset :
 		asked_piece_offsets(ask, common::narrow<uint32_t>(bytes->size()), timing_.window_bytes(asker_link))) {
-		if (may_be_in_flight(offset))
-			is_any_in_flight = true;
+		if (may_be_unread(offset))
+			is_any_unread = true;
 		else
 			queue_piece(place, key, offset, bytes);
 	}
-	return is_any_in_flight ? 0 : bytes_ahead_of(queue_of(ask.priority), place.queue_order);
+	return is_any_unread ? 0 : bytes_ahead_of(queue_of(ask.priority), place.queue_order);
 }
 
 // The piece stands behind the pieces of its own place, and before every place of its priority that was taken later. No

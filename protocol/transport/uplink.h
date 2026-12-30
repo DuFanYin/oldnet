@@ -17,6 +17,12 @@
 
 namespace protocol {
 
+// The times of an ask, on this node's clock.
+struct AskTimes {
+	Time came_at;
+	Time read_through;  // of the datagram that brought it (protocol::read_through)
+};
+
 // There is one queue per priority. In it each asker has one place for each value it asks for. Places leave in the order
 // they were taken, so a value leaves whole before one asked for later: its later windows, and pieces of it that were
 // lost, leave from its place. While a place has nothing to send, the ones behind it leave.
@@ -45,22 +51,29 @@ public:
 	// place now, and its pieces are queued once it is there (enqueue_pieces). A new place counts for the size
 	// assumed; one that the value had already keeps its size.
 	void reserve_place(int32_t asker, const Ask &ask, Time now);
-	// Queues the pieces of the window asked for, at the value's place. asked_at: when the ask arrived. asker_link:
-	// the link to the asker.
+	// Queues the pieces of the window asked for, at the value's place. asker_link: the link to the asker.
 	//
-	// Not queued are pieces that are queued already, and pieces that may still be in flight: they left less than
-	// Timing::in_flight_time before asked_at, and the ask does not say that they were lost
-	// (Ask::is_for_lost_bytes). An ask with another priority than before moves the place, with its queued
-	// pieces, to the end of that queue.
+	// Not queued are pieces that are queued already, and those that the asker had not read up to when it asked
+	// (AskTimes::read_through): they are on their way, or wait at its device. It allows for a jitter: a piece may
+	// come after what left behind it. An asker that says the pieces were lost has waited that long
+	// (Ask::is_for_lost_bytes). An ask with another priority than before moves the place, with its queued pieces,
+	// to the end of that queue.
 	//
-	// Returns the bytes ahead of the value (0: it is next, or a piece asked for is in flight).
+	// Returns the bytes ahead of the value (0: it is next, or a piece asked for has left).
 	uint32_t enqueue_pieces(
-		int32_t asker, const Ask &ask, const SharedBytes &bytes, Time asked_at, const Link &asker_link);
+		int32_t asker, const Ask &ask, const SharedBytes &bytes, const AskTimes &times, const Link &asker_link);
 	// The value will not be sent to `asker` after all. Its place is freed, unless pieces of it are still queued.
 	void release_place(int32_t asker, const ValueName &name);
 
 	// The bytes ahead of the value that `asker` asked for (0: it is next). Requires that it has a place.
 	uint32_t bytes_ahead_of(int32_t asker, const ValueName &name) const;
+	// Whether something of the value is yet to leave for `asker`: pieces of it are queued, or it is still being
+	// read or produced.
+	bool owes(int32_t asker, const ValueName &name) const
+	{
+		const auto place = places_.find({ asker, name });
+		return place != places_.end() && (place->second.queued_count > 0 || place->second.is_preparing);
+	}
 	// The bytes queued at this priority: a value asked for now would have them ahead of it.
 	uint32_t queued_bytes(Priority priority) const
 	{

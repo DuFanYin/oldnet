@@ -9,10 +9,9 @@
 (* nodes that hold it, one or two slots; up to two datagrams lost, one       *)
 (* restart, two moves with no reason; time in ticks, a datagram on its way   *)
 (* for one or two.                                                           *)
-(* Checked: ten worlds to the end, the largest of 11,408,961 distinct        *)
-(* states; 14 broken rules and two broken premises, each caught. All of it   *)
-(* takes about 9 minutes on eight CPUs, four at a time                       *)
-(* (../../expected.tsv).                                                     *)
+(* Checked: nine worlds to the end, the largest of 1,746,067 distinct        *)
+(* states, and a tenth, with every fault, for its first 8,500,669; 15 broken *)
+(* rules and two broken premises, each caught (../../expected.tsv).          *)
 (*                                                                           *)
 (* How many nodes have pieces on their way to one fetcher at once. A value   *)
 (* fetched in the background comes from a node window by window; the fetcher *)
@@ -40,8 +39,8 @@
 (* for StallTimeout (SwitchFromSilentNode), or at any time at all, at most   *)
 (* MaxSwitches times (SwitchForNoReason, which stands for the rules that     *)
 (* compare two answers: Fetch, ManyFetchers). It then asks the next in turn; *)
-(* one with no slot only if a slot is free, and until one is it asks nobody: *)
-(* the round stops before that node.                                         *)
+(* one with no slot only if a slot is free. Until one is the round stops     *)
+(* before that node, and those that have a slot are asked past it, each once.*)
 (*                                                                           *)
 (* A node. The pieces asked for queue in the order they were asked for; one  *)
 (* asked for again keeps its place, and one it sent less than a round trip   *)
@@ -95,7 +94,8 @@ VARIABLES
     \* the fetcher
     received_pieces,       \* the pieces that came
     asked_node,            \* the node it asks now
-    last_asked,            \* the one it asked last: the round goes on from it
+    last_asked,            \* the one it asked last in turn: the round goes on from it
+    asked_past_stop,       \* those it asked while the round stopped before one with no slot
     ticks_since_asked,     \* [x]: ticks since it last asked x; None: x has no slot
     silent_ticks,          \* [x]: ticks with nothing from x
     owed_pieces,           \* [x]: the pieces asked of x that have not come from x since
@@ -107,7 +107,8 @@ VARIABLES
 
 node_state == <<holds, down_ticks, others_first_left, queued_pieces, ticks_since_ask_came, ticks_since_sent>>
 in_flight == <<ask_in_flight, ask_transit, answer_in_flight, pieces_in_flight>>
-fetcher == <<received_pieces, asked_node, last_asked, ticks_since_asked, silent_ticks, owed_pieces>>
+round_place == <<last_asked, asked_past_stop>>
+fetcher == <<received_pieces, asked_node, round_place, ticks_since_asked, silent_ticks, owed_pieces>>
 records == <<owed_at_switch, provided_more_than_owed>>
 counts == <<switches, losses, holding_changes, restarts>>
 vars == <<node_state, in_flight, fetcher, unheard_restart, records, counts>>
@@ -140,8 +141,11 @@ AskExpired(x) == ticks_since_asked[x] >= SlotExpiry
 \* that piece p came from x frees x's slot: no, not even if with it every piece asked of x came from x (a node that
 \* was killed and was back within a round trip does not know what it sent, and sends it again on the last ask)
 PieceFreesSlot(x, p) == FALSE
-\* with no slot free, the round stops before a node that has none: it does not pass over it
+\* with no slot free, the round stops before a node that has none
 IsNextInRound(x) == x = (last_asked + 1) % N
+StopsInRound == \E y \in Nodes : IsNextInRound(y) /\ ~HasSlot(y) /\ SlotsFull
+\* ... and while it does, one that has a slot is asked past it once
+MayBeAskedPastStop(x) == HasSlot(x) /\ x \notin asked_past_stop
 \* x's answer that it does not hold the value frees its slot: no (a piece it sent before may come after it)
 AnswerFreesSlot == FALSE
 \* that x restarted frees its slot: no (the last ask may come to it after it did)
@@ -164,7 +168,7 @@ Init ==
     /\ ticks_since_sent = [x \in Nodes |-> NoAges]
     /\ ask_in_flight = [x \in Nodes |-> {}] /\ ask_transit = [x \in Nodes |-> 0]
     /\ answer_in_flight = [x \in Nodes |-> None] /\ pieces_in_flight = [x \in Nodes |-> NoAges]
-    /\ received_pieces = {} /\ asked_node = None /\ last_asked = N - 1
+    /\ received_pieces = {} /\ asked_node = None /\ last_asked = N - 1 /\ asked_past_stop = {}
     /\ ticks_since_asked = [x \in Nodes |-> None] /\ silent_ticks = [x \in Nodes |-> 0]
     /\ owed_pieces = [x \in Nodes |-> {}]
     /\ unheard_restart = [x \in Nodes |-> FALSE]
@@ -180,8 +184,12 @@ Init ==
 Ask(x) ==
     /\ received_pieces # Pieces /\ ask_in_flight[x] = {} /\ answer_in_flight[x] = None
     /\ \/ asked_node = x /\ ticks_since_asked[x] >= 1
+            /\ UNCHANGED round_place
        \/ asked_node = None /\ IsNextInRound(x) /\ (HasSlot(x) \/ ~SlotsFull)
-    /\ asked_node' = x /\ last_asked' = x
+            /\ last_asked' = x /\ asked_past_stop' = {}
+       \/ asked_node = None /\ StopsInRound /\ MayBeAskedPastStop(x)
+            /\ asked_past_stop' = asked_past_stop \cup {x} /\ UNCHANGED last_asked
+    /\ asked_node' = x
     /\ ticks_since_asked' = [ticks_since_asked EXCEPT ![x] = 0]
     /\ silent_ticks' = [silent_ticks EXCEPT ![x] = IF asked_node = x THEN @ ELSE 0]
     /\ owed_pieces' = [owed_pieces EXCEPT ![x] = @ \cup PiecesInWindow]
@@ -197,8 +205,8 @@ SwitchFrom(x) ==
     /\ asked_node' = None
     /\ silent_ticks' = [silent_ticks EXCEPT ![x] = SilentTicksAfterSwitch(@)]
     /\ owed_at_switch' = [owed_at_switch EXCEPT ![x] = Cardinality(owed_pieces[x])]
-    /\ UNCHANGED <<node_state, in_flight, received_pieces, last_asked, ticks_since_asked, owed_pieces, unheard_restart,
-                   provided_more_than_owed, losses, holding_changes, restarts>>
+    /\ UNCHANGED <<node_state, in_flight, received_pieces, round_place, ticks_since_asked, owed_pieces,
+                   unheard_restart, provided_more_than_owed, losses, holding_changes, restarts>>
 SwitchFromSilentNode(x) == asked_node = x /\ silent_ticks[x] >= StallTimeout /\ SwitchFrom(x) /\ UNCHANGED switches
 SwitchForNoReason(x) == asked_node = x /\ switches < MaxSwitches /\ SwitchFrom(x) /\ switches' = switches + 1
 
@@ -207,7 +215,7 @@ ExpireSlot(x) ==
     /\ HasSlotUnasked(x) /\ AskExpired(x)
     /\ ticks_since_asked' = [ticks_since_asked EXCEPT ![x] = None] /\ silent_ticks' = [silent_ticks EXCEPT ![x] = 0]
     /\ owed_pieces' = [owed_pieces EXCEPT ![x] = {}]
-    /\ UNCHANGED <<node_state, in_flight, received_pieces, asked_node, last_asked, unheard_restart, records, counts>>
+    /\ UNCHANGED <<node_state, in_flight, received_pieces, asked_node, round_place, unheard_restart, records, counts>>
 
 -----------------------------------------------------------------------------
 (* What is on its way comes, or is lost                                      *)
@@ -242,7 +250,7 @@ AnswerArrives(x) ==
             /\ owed_pieces' = [owed_pieces EXCEPT ![x] = {}]
        ELSE /\ silent_ticks' = [silent_ticks EXCEPT ![x] = IF asked_node = x THEN SilentTicksAfterSwitch(@) ELSE @]
             /\ UNCHANGED <<ticks_since_asked, owed_pieces>>
-    /\ UNCHANGED <<node_state, ask_in_flight, ask_transit, pieces_in_flight, received_pieces, last_asked,
+    /\ UNCHANGED <<node_state, ask_in_flight, ask_transit, pieces_in_flight, received_pieces, round_place,
                    unheard_restart, provided_more_than_owed, counts>>
 
 PieceArrives(x, p) ==
@@ -262,7 +270,7 @@ PieceArrives(x, p) ==
           /\ owed_at_switch' = [y \in Nodes |-> IF y = asked_node THEN IF done THEN Cardinality(left[y]) ELSE 0
                                                 ELSE IF y = x /\ owed_at_switch[y] > 0 THEN owed_at_switch[y] - 1
                                                      ELSE owed_at_switch[y]]
-    /\ UNCHANGED <<node_state, ask_in_flight, ask_transit, answer_in_flight, last_asked, unheard_restart, counts>>
+    /\ UNCHANGED <<node_state, ask_in_flight, ask_transit, answer_in_flight, round_place, unheard_restart, counts>>
 
 LoseDatagram == losses < MaxLosses /\ losses' = losses + 1
                 /\ UNCHANGED <<node_state, fetcher, unheard_restart, records, switches, holding_changes, restarts>>
@@ -309,7 +317,7 @@ HearOfRestart(x) ==
             /\ silent_ticks' = [silent_ticks EXCEPT ![x] = 0]
             /\ owed_pieces' = [owed_pieces EXCEPT ![x] = {}]
        ELSE UNCHANGED <<ticks_since_asked, silent_ticks, owed_pieces>>
-    /\ UNCHANGED <<node_state, in_flight, received_pieces, asked_node, last_asked, records, counts>>
+    /\ UNCHANGED <<node_state, in_flight, received_pieces, asked_node, round_place, records, counts>>
 
 Aged(a) == IF a = None THEN None ELSE a + 1
 
@@ -339,7 +347,7 @@ ClockTicks ==
     /\ ticks_since_asked' = [x \in Nodes |-> IF HasSlot(x) THEN Min(SlotExpiry, ticks_since_asked[x] + 1) ELSE None]
     /\ silent_ticks' = [x \in Nodes |-> IF SilentTicksAreCounted(x) THEN Min(MaxSilentTicks, silent_ticks[x] + 1)
                                        ELSE silent_ticks[x]]
-    /\ UNCHANGED <<holds, ask_in_flight, received_pieces, asked_node, last_asked, owed_pieces, unheard_restart,
+    /\ UNCHANGED <<holds, ask_in_flight, received_pieces, asked_node, round_place, owed_pieces, unheard_restart,
                    records, counts>>
 
 -----------------------------------------------------------------------------
@@ -378,7 +386,8 @@ TypeOK ==
     /\ ask_in_flight \in [Nodes -> SUBSET Pieces] /\ ask_transit \in [Nodes -> 0 .. MaxTransit]
     /\ answer_in_flight \in [Nodes -> Ages(MaxTransit)]
     /\ pieces_in_flight \in [Nodes -> [Pieces -> Ages(MaxTransit)]]
-    /\ received_pieces \subseteq Pieces /\ asked_node \in Nodes \cup {None} /\ last_asked \in Nodes
+    /\ received_pieces \subseteq Pieces /\ asked_node \in Nodes \cup {None}
+    /\ last_asked \in Nodes /\ asked_past_stop \subseteq Nodes
     /\ ticks_since_asked \in [Nodes -> Ages(SlotExpiry)] /\ silent_ticks \in [Nodes -> 0 .. MaxSilentTicks]
     /\ owed_pieces \in [Nodes -> SUBSET Pieces]
     /\ asked_node # None => HasSlot(asked_node)

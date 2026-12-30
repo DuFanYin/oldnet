@@ -141,6 +141,60 @@ TEST(requester_is_accepted_once_enough_nodes_wrote_the_request)
 	CHECK(world.requester.is_accepted() && !world.requester.is_finished() && !world.requester.is_superseded());
 }
 
+// Datagrams may come in another order than they were said in. Node 2 said that it knows the request's name, and after
+// that, that it wrote the request: the later word stands though the earlier one comes last.
+TEST(requester_keeps_the_later_word_of_a_node_whichever_comes_last)
+{
+	OneRequester world;
+	world.says(0, 5);
+	const RequestId request = world.requester.request_id();
+	world.wrote(0, request);
+	world.wrote(1, request);
+	const auto comes = [&](uint64_t said_at, RequestReport report) {
+		Datagram datagram;
+		datagram.stamp = Stamp{ Incarnation{ 1, 12 }, at(said_at) };
+		datagram.echo = world.network.last_stamps[2];
+		datagram.lowest_free_request_number = request.number + 1;
+		datagram.request_reports = { report };
+		world.requester.receive_datagram(
+			at(world.now += 1000000), 2, encode(datagram, world.requester.group_id()));
+	};
+	const uint64_t said_first = world.now + 1, said_later = world.now + 2;
+	comes(said_later, RequestReport{ request, 0 });
+	CHECK(world.requester.is_accepted());
+	comes(said_first, RequestReport{ request });
+	CHECK(world.requester.is_accepted());
+}
+
+// Before it has a number the requester speaks to one node. Nodes that do not answer are not waited for one by one: for
+// each that was told a retry interval ago and is not heard, two more are told, so those told double with each interval.
+TEST(requester_tells_twice_as_many_nodes_while_none_answers)
+{
+	OneRequester world;
+	CHECK(world.network.sent.size() == 1 && world.network.sent[0].first == 0);
+	world.network.sent.clear();
+	const Duration retry_interval = world.requester.timing().retry_interval(world.requester.config().link);
+	const auto told_a_retry_interval_later = [&] {
+		world.now += retry_interval.ns();
+		world.requester.tick(at(world.now));
+		std::set<int32_t> nodes;
+		for (const auto &[to, datagram] : world.network.sent)
+			nodes.insert(to);
+		world.network.sent.clear();
+		return nodes;
+	};
+	const auto str = [](const std::set<int32_t> &nodes) {
+		std::string text;
+		for (int32_t node : nodes)
+			text += std::format(" {}", node);
+		return text;
+	};
+	const std::set<int32_t> second = told_a_retry_interval_later(), third = told_a_retry_interval_later();
+	// node 0 is told again too: its retry is due
+	CHECK(second == (std::set<int32_t>{ 0, 1, 2 }), str(second));
+	CHECK(third == (std::set<int32_t>{ 3, 4, 5, 6 }), str(third));
+}
+
 TEST(requester_is_refused_if_a_node_knows_a_higher_number)
 {
 	OneRequester world(3);

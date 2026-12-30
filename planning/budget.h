@@ -101,13 +101,14 @@ struct NodeBudget {
 // (Layout::assigned_shards_by_node, assigned_tables), and the logs of one longest request. That request has n_ctx steps
 // of one token each (step_values_budget), logged at the stage whose log is the largest.
 // With snapshots also, for each of those shards, that request's snapshots kept (Snapshots::kept_count), each as the
-// largest stage's with n_ctx positions, and the shard's partial sums of the handoff; and two that are not whole yet.
+// largest stage's with n_ctx positions, and the shard's partial sums of the handoff; two that are not whole yet; and
+// the logs of the stages of those shards but one (kept_log_bytes).
 struct NodeStored {
 	int node = -1;   // the first of the nodes whose storage holds the most
 	int shards = 0;  // how many shards are assigned to it
 	uint64_t weights = 0, tables = 0, logs = 0;
 	uint64_t logs_token = 0;  // bytes of logs per token: logs is n_ctx times this
-	uint64_t snapshots = 0;   // with the partial sums pulled with them (0: the group takes no snapshots)
+	uint64_t snapshots = 0;   // with what is logged for them (0: the group takes no snapshots)
 	// No request's snapshots take more than snapshots_fixed and snapshots_token for each of its tokens.
 	uint64_t snapshots_fixed = 0, snapshots_token = 0;
 	uint64_t all() const { return weights + tables + logs + snapshots; }

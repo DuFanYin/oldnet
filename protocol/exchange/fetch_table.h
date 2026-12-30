@@ -33,12 +33,13 @@ struct MissingValue {
 	// are missing are on their way, the sum is asked only from a node known to hold it.
 	bool can_be_summed_here = false;
 	BlockedSince blocked_since = BlockedSince::first_asked;
-	// The value fills a gap in a log: of this node's stage or, for a shard's partial sum of the handoff, of that
-	// shard's. While no holder is known, only the nodes that may have it in a log are asked.
-	bool is_for_log = false;
+	// The value fills a gap in this node's log of that stage (no_stage: in none). While no holder is known, only
+	// the nodes that may have it in such a log are asked.
+	int32_t log_stage = no_stage;
 	// What an ask for it is for, asked of the node that is to give it (FetchState::priority_for).
 	Priority priority = Priority::step;
 	bool only_from_likely_holder = false;  // likely_holder said it has the value: nobody else is asked
+	bool is_for_log() const { return log_stage != no_stage; }
 	bool operator==(const MissingValue &) const = default;
 };
 
@@ -47,7 +48,7 @@ struct MissingValue {
 // hold it already; the ask is never left with a producer.
 inline bool needs_slot(const MissingValue &missing_value)
 {
-	return missing_value.is_for_log || is_range(missing_value.name);
+	return missing_value.is_for_log() || is_range(missing_value.name);
 }
 
 // How the node asked was chosen. candidate: it may hold the value. holder: it is known to hold it. producer: it will
@@ -94,11 +95,18 @@ public:
 
 	// ---- which node may be asked next
 	// Whether this round is done with the node: it said it holds the value but made no progress with it
-	// (is_stalled_), or it was asked as a holder and said it does not hold it. Of more than max_remembered_nodes
+	// (is_stalled_), or it was asked as a holder and said it does not hold it, or it was asked while the round
+	// stopped before another (set_is_asked_past_stop). Of more than max_remembered_nodes
 	// such nodes the oldest is forgotten, and may be asked again in the round.
-	bool is_skipped(int32_t node) const
+	bool is_skipped(int32_t node) const { return find_skipped(node) != nullptr; }
+	// The same for a node whose record, with this stamp, shows it to hold the value. Its answer that it does not
+	// hold it was of the moment it was given: a record of a later moment stands, and the node is asked again at
+	// once, not when the round is over. If it then says the same, the round is done with it: by a record that
+	// keeps showing what the node keeps denying it would be asked without end.
+	bool is_still_skipped(int32_t node, const Stamp &record_stamp) const
 	{
-		return std::find(skipped_nodes_.begin(), skipped_nodes_.end(), node) != skipped_nodes_.end();
+		const SkippedNode *skipped = find_skipped(node);
+		return skipped && !(skipped->not_held_at.time.is_set() && record_stamp > skipped->not_held_at);
 	}
 	// How far the round through the candidates has come (Holders::next_candidate). A node it has passed is not
 	// asked as a candidate again before the next round, but it may still be asked as a holder.
@@ -138,6 +146,13 @@ public:
 	void set_cursor(const Placement::CandidateCursor &cursor) { cursor_ = cursor; }
 	// Nobody is asked: the next node has no provider slot and none is free.
 	void set_waits_for_slot(bool waits) { waits_for_slot_ = waits; }
+	bool waits_for_slot() const { return waits_for_slot_; }
+	// The node asked is after the one before which the round stopped (Holders::next_candidate). The round's cursor
+	// does not pass it, so the next attempt skips it, unless it has shown that it holds the value.
+	void set_is_asked_past_stop(bool is_past_stop) { is_asked_past_stop_ = is_past_stop; }
+	// A node asked besides the one the ask is left with, because its record shows it to hold the value (no_node:
+	// none; Fetcher::ask_extra_nodes). The round skips it if it answers that it does not, or has no place.
+	void set_extra_asked_node(int32_t node) { extra_asked_node_ = node; }
 
 private:
 	friend class FetchTable;
@@ -150,6 +165,17 @@ private:
 		uint32_t bytes_ahead = 0;            // bytes of that priority queued ahead of the value
 		bool has_sent = false;               // a piece of the value came from it since
 	};
+	// not_held_at: the stamp of its answer that it does not hold the value (no_time: it is skipped for another
+	// reason).
+	struct SkippedNode {
+		int32_t node = no_node;
+		Stamp not_held_at;
+	};
+	const SkippedNode *find_skipped(int32_t node) const
+	{
+		const auto found = std::ranges::find(skipped_nodes_, node, &SkippedNode::node);
+		return found != skipped_nodes_.end() ? &*found : nullptr;
+	}
 	// A place in FetchTable::groups_.
 	struct ListPosition {
 		uint32_t group = 0, index = 0;
@@ -157,7 +183,7 @@ private:
 	};
 
 	const ListPosition &position() const { return positions_.front(); }
-	void skip_node(int32_t node);
+	void skip_node(int32_t node, const Stamp &not_held_at = {});
 	void unskip_node(int32_t node);
 	void record_sender(int32_t node);  // a piece of the value came from the node
 	// the node sent a piece or said it holds the value
@@ -179,7 +205,8 @@ private:
 	uint32_t window_offset_ = 0, window_length_ = 0;
 	TargetRole role_ = TargetRole::candidate;
 
-	std::vector<int32_t> skipped_nodes_;  // the oldest first
+	std::vector<SkippedNode> skipped_nodes_;  // the oldest first
+	int32_t extra_asked_node_ = no_node;
 	Placement::CandidateCursor cursor_;
 	int32_t known_holder_ = no_node;
 	bool is_found_nowhere_ = false;
@@ -188,7 +215,7 @@ private:
 	// Between its last two answers known_holder_ sent nothing of the value, and the queue ahead of the value did
 	// not shrink. The next attempt skips it, unless it sends a piece first.
 	bool is_stalled_ = false;
-	bool waits_for_slot_ = false;
+	bool waits_for_slot_ = false, is_asked_past_stop_ = false;
 	int32_t counterpart_ = no_node;
 	Pairing pairing_ = Pairing::any;
 	bool is_counterpart_unresponsive_ = false;
@@ -229,6 +256,7 @@ public:
 		bool is_first = false;                   // the first piece of its value
 		bool is_added = false;                   // a missing piece was stored
 		Priority priority = Priority::step;      // the priority the value was asked with
+		int32_t log_stage = no_stage;            // MissingValue::log_stage
 		std::optional<std::vector<char>> whole;  // the value's bytes, once complete
 	};
 	// What switching from one node to another cost.
@@ -317,6 +345,9 @@ public:
 	// The node does not hold the value: if it was asked as a holder, the round skips it, and the value is due at
 	// once. Otherwise the ask stays with it, and a suspension ends unless it keeps the ask (Answer::is_ask_kept).
 	//
+	// The node holds the value but has no place for the ask (Answer::has_no_place): the round skips it, and the
+	// value is due at once.
+	//
 	// The node holds the value: it becomes the known holder, unless the node asked is one already. The next attempt
 	// skips a known holder that has made no progress since its previous answer: it sent no piece of the value, not
 	// even a duplicate, and no fewer bytes are queued ahead of the value. Only answers from one incarnation and at
@@ -348,7 +379,7 @@ public:
 	// max_value_bytes: of the longest value, for the bit per piece.
 	static uint64_t bytes_per_name(uint64_t max_value_bytes)
 	{
-		constexpr uint64_t places = 2, node_lists = 2, byte_vectors = 2;  // the assembly's, the kept parity's
+		constexpr uint64_t places = 2, byte_vectors = 2;  // the assembly's, the kept parity's
 		return tree_entry_bytes<decltype(states_)::value_type> +
 			tree_entry_bytes<decltype(assemblies_)::value_type> +
 			places * sizeof(std::optional<MissingValue>) +
@@ -356,7 +387,8 @@ public:
 			allocated_bytes(2 * sizeof(void *) + sizeof(FetchState *)) +  // in by_asked_at_ or suspended_
 			tree_entry_bytes<decltype(suspended_by_time_)::value_type> +
 			tree_entry_bytes<decltype(suspended_by_asked_node_)::value_type> +
-			node_lists * allocated_bytes(FetchState::max_remembered_nodes * sizeof(int32_t)) +
+			allocated_bytes(FetchState::max_remembered_nodes * sizeof(FetchState::SkippedNode)) +
+			allocated_bytes(FetchState::max_remembered_nodes * sizeof(int32_t)) +
 			allocated_bytes(max_value_bytes / piece_bytes / 8 + sizeof(uint64_t)) + byte_vectors * 16;
 	}
 	static uint64_t max_memory_bytes(uint64_t names, uint64_t max_value_bytes)
@@ -390,7 +422,7 @@ private:
 	// Takes the complete bytes and ends the fetch.
 	std::vector<char> finish_value(std::map<ValueName, FetchState>::iterator entry);
 	// The two cases of record_answer.
-	void record_not_held(FetchState &fetch, int32_t node, bool is_ask_kept);
+	void record_not_held(FetchState &fetch, int32_t node, const Stamp &stamp, bool is_ask_kept);
 	void record_held(FetchState &fetch, const Answer &answer, int32_t node, const Stamp &stamp, Duration min_gap);
 
 	// Counts what switching from the node asked for this one may cost (DuplicateCounts). Call it before asked_node_

@@ -34,6 +34,7 @@ public:
 		Placement::CandidateCursor cursor;  // how far the round came (for FetchState::set_cursor)
 		bool round_done = false;            // no candidate was left in this round
 		bool waits_for_slot = false;        // the next candidate has no slot, and none is free
+		bool is_past_stop = false;          // `node` is after one that has none (next_candidate)
 	};
 
 	// hosted_shard, slots: this node's own.
@@ -48,7 +49,8 @@ public:
 	std::vector<int32_t> update_nodes(const std::vector<int32_t> &changed_nodes, Time now);
 	// What is known of the node, fresh or not, if its lane record is about the lane's request (nullptr otherwise).
 	const PeerRecord *find_record_of_request(int32_t node) const;
-	// The farthest log step in this node's own stage (no_step: no node reports one, or this node is on no shard).
+	// The farthest step to which any node says it has the log of this node's own stage, whether or not it is there
+	// (no_step: no node reports one, or this node is on no shard).
 	int32_t max_stage_log_step() const { return log_progress_.max_step(own_stage()); }
 	// Whether the request waits for this node to catch up: its stage's logs are past the step after its KV cache,
 	// and every other node on its shard has said, since those logs last grew, that it is no farther. What a node
@@ -65,6 +67,15 @@ public:
 	}
 	// The nodes that have not said how far they are, and are to be asked now. Empty while this node is not behind.
 	std::vector<int32_t> nodes_to_ask_how_far(Time now) const;
+	// The nodes to ask now whether they have the log of this node's stage though they are not on it: they left it,
+	// or keep its log with the snapshots of this node's shard. They say so to a node of that stage alone
+	// (NamedLaneRecord::receiver_stage_log), so they must first hear from this one. They are asked while this
+	// node's log lacks the step before the last token's and fewer nodes than there are provider slots say that they
+	// have it: in turn, from this node's own place on, those that the roster lists for the stage, then, if the last
+	// snapshot is past this node's log, those that store the shard. One is asked again if it did not answer, or if
+	// it had a part and what it said is no longer fresh. At most max_candidates_looked_at are looked at in one
+	// call.
+	std::vector<int32_t> nodes_to_ask_for_log(int32_t own_log_step, int32_t last_token_step, Time now);
 	// The node last heard to say it has the request (no_node: none).
 	int32_t request_holder() const { return request_holder_; }
 
@@ -89,8 +100,8 @@ public:
 	// It is responsive and says it holds the value: a node by its record (Graph::holds), a requester its request
 	// and the tokens it has received.
 	bool holds(int32_t endpoint, const ValueName &name, Time now) const;
-	// It holds the value, this round does not skip it (FetchState::is_skipped), and it may be asked for it as far
-	// as slots go (has_slot_for).
+	// It holds the value, this round does not skip it (FetchState::is_still_skipped), and it may be asked for it as
+	// far as slots go (has_slot_for).
 	bool can_provide(int32_t endpoint, const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The same for FetchState::known_holder, whatever its record says, until it restarts.
 	bool can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
@@ -104,7 +115,7 @@ public:
 	// may have before the step that produced it is done: it is asked as a holder.
 	bool will_counterpart_produce_soon(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 
-	// ---- the value's candidates; for the log backfill, the nodes that may store this stage's log
+	// ---- the value's candidates; for a log, the nodes that may store that log
 	// How far past its own place this node starts for the value: for the log backfill and for ranges of weights
 	// or tables the step or the range, so that consecutive ones are asked of different nodes; 0 for another value.
 	uint32_t places_after(const MissingValue &missing_value) const;
@@ -162,8 +173,9 @@ public:
 	// counterpart (FetchState::is_counterpart_unresponsive). After max_skipped of them nobody is asked, and the
 	// round goes on at the next attempt.
 	//
-	// If the next candidate has no slot and none is free, the round stops before it. If it went on, it would come
-	// back to the nodes that hold the slots and renew them by asking again, so none would ever be free.
+	// If the next candidate has no slot and none is free, the round stops before it. Meanwhile those after it that
+	// have a slot are asked, each once in a round (FetchState::set_is_asked_past_stop): one of them may hold the
+	// value. Asked again and again they would renew their slots, and none would ever be free.
 	NextCandidate next_candidate(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The same while the value is already asked of a node (FetchState::asked_node), which it also passes over.
 	NextCandidate next_extra_candidate(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
@@ -185,6 +197,9 @@ private:
 	// priority. They keep its uplink busy, and one beyond them would get no place there.
 	int max_backfill_asks(Priority priority) const;
 	bool can_be_tried(int32_t endpoint, Time now) const;
+	// What it says of the log of a stage it is not on (nullptr: nothing).
+	const OtherStageLog *find_other_log(const PeerRecord &peer) const;
+	bool is_to_ask_for_log(int32_t node, Time now) const;
 	Candidates candidates_of(const MissingValue &missing_value) const;
 	void hear_others_on_shard(Time now);
 	void add_if_new(std::vector<int32_t> &nodes, int32_t endpoint) const;  // if an ask can be sent to it
@@ -221,6 +236,14 @@ private:
 		bool have_all_said = false;
 	};
 	OthersOnShard others_on_shard_;
+	// Where nodes_to_ask_for_log is among the nodes.
+	struct LogSearch {
+		int32_t shard = no_shard;
+		Time since_stamp;               // this node's last stamp when it came to the shard, or to the request
+		bool is_among_storing = false;  // among those that store the shard, else those listed for the stage
+		Placement::CandidateCursor cursor = {};
+	};
+	LogSearch log_search_;
 };
 
 }  // namespace protocol

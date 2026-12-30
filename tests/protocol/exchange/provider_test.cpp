@@ -46,8 +46,7 @@ TEST(provider_keeps_a_bounded_number_of_asks_and_serves_every_asker)
 						    LocalPlace::stored_objects, name, Priority::step) &&
 						!table.find(name, asker)) {
 						turned_away++;
-						CHECK(before == max_count && !answer.is_preparing &&
-							answer.bytes_ahead > 0);
+						CHECK(before == max_count && answer.has_no_place);
 					}
 					max_kept = std::max(max_kept, fixture.count_kept(table));
 				}
@@ -83,6 +82,24 @@ TEST(provider_answers_reading_until_what_leaves_next_is_read)
 	const Answer later_answer = fixture.receive_ask(2, two, Priority::background);
 	CHECK(later_answer.is_held && !later_answer.is_preparing && later_answer.bytes_ahead > 0,
 		std::format("{} {} {}", later_answer.is_held, later_answer.is_preparing, later_answer.bytes_ahead));
+}
+
+// Then the bytes ahead do not become less, as the asker sees from one answer to the next. What is read in turn with the
+// load is being read.
+TEST(provider_does_not_answer_reading_while_its_own_shard_is_loaded_first)
+{
+	OneProvider fixture(make_config(100 * piece_size, 101 * piece_size));
+	fixture.stored_objects.restore({ 0 }, {});
+	const ValueName extra = weights_name(0, 0), first = weights_name(0, 1);
+	const auto ask = [&] { return fixture.receive_ask(1, extra, Priority::extra_copy, true); };
+	const Answer reading{ .name = extra, .is_held = true, .is_preparing = true };
+	CHECK(ask() == reading);
+	fixture.hosted_shard.start_load(fixture.compute);
+	const Answer held_up = ask();
+	CHECK(held_up.is_held && !held_up.is_preparing && held_up.bytes_ahead > 0 && ask() == held_up);
+	CHECK(fixture.receive_ask(2, first, Priority::background, true).is_preparing);
+	fixture.hosted_shard.finish_load(fixture.hosted_shard.load_epoch());
+	CHECK(ask() == reading);
 }
 
 // Before the weights are loaded the node could not produce it, and an ask with only_if_held starts nothing. Both are
@@ -259,10 +276,11 @@ TEST(provider_gives_what_it_is_to_give_however_much_is_asked_of_what_it_only_hol
 	read_all_that_starts();
 	const std::vector<Answer> answers = ask_unpaired();
 	CHECK(std::ranges::none_of(answers, &Answer::is_preparing) && answers.front().bytes_ahead == 0 &&
-		std::ranges::all_of(answers.begin() + 1, answers.end(),
-			[](const Answer &answer) { return answer.is_held && answer.bytes_ahead > 0; }));
+		std::ranges::all_of(answers.begin() + 1, answers.end(), [](const Answer &answer) {
+		return answer.is_held && (answer.bytes_ahead > 0 || answer.has_no_place);
+	}));
 	const KeptAskTable &kept = fixture.provider.promised_asks(LocalPlace::logs);
-	CHECK(!kept.find(name(count - 1), count));
+	CHECK(!kept.find(name(count - 1), count) && answers.back().has_no_place);
 	// One of the values that wait at the other priority, and one that nobody else asks for.
 	for (const int32_t i : { 0, count }) {
 		CHECK(fixture.receive_ask(100, name(i), Priority::step).is_held && kept.find(name(i), 100));

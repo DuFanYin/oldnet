@@ -46,7 +46,7 @@ uint64_t rows_read(const ModelData &data, const Layout &layout_with_tables, cons
 
 // The fullest storage among these nodes. It takes the division, the table stages and the stages' items from the budget.
 NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, const Settings &settings,
-	const Budget &budget, const std::vector<int> &nodes)
+	const Budget &budget, const ModelShape &shape, const std::vector<int> &nodes)
 {
 	Layout layout_with_tables = layout;
 	layout_with_tables.table_stages = budget.table_stages;
@@ -68,6 +68,9 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 	}
 	const uint64_t snapshots_of_shard = Snapshots::kept_count * largest_snapshot +
 		static_cast<uint64_t>(settings.n_ctx) * data.max_partial_sum_bytes_per_token;
+	uint64_t largest_kept_log = 0;  // of a step
+	for (int stage = 0; stage < layout.G; stage++)
+		largest_kept_log = std::max(largest_kept_log, kept_log_bytes(shape, stage));
 	for (int node : nodes) {
 		NodeStored stored;
 		stored.node = node;
@@ -75,10 +78,13 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 		if (settings.snapshot_every > 0) {
 			const uint64_t shards = layout.assigned_shards(node).size(),
 				       count = Snapshots::kept_count * shards + 2;
-			stored.snapshots = shards * snapshots_of_shard + 2 * largest_snapshot;
+			const uint64_t kept_logs_token =
+				static_cast<uint64_t>(stages_kept_beside(layout, node)) * largest_kept_log;
+			stored.snapshots = shards * snapshots_of_shard + 2 * largest_snapshot +
+				static_cast<uint64_t>(settings.n_ctx) * kept_logs_token;
 			stored.snapshots_fixed = count * largest_parts.fixed;
-			stored.snapshots_token =
-				count * largest_parts.per_position + shards * data.max_partial_sum_bytes_per_token;
+			stored.snapshots_token = count * largest_parts.per_position +
+				shards * data.max_partial_sum_bytes_per_token + kept_logs_token;
 		}
 		for (int shard : layout.assigned_shards(node))
 			stored.weights += budget.node_by_stage[layout.stage(shard)].stage.weights;
@@ -289,9 +295,10 @@ Budget budget_at(const ModelData &data, const Deployment &deployment, const Sett
 	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
 	for (const auto &[kind, nodes] : kinds) {
 		const auto &[name, device] = devices.kinds[kind];
-		budget.kinds.push_back({ kinds.size() > 1 ? name : "", nodes, device.memory_bytes,
-			device.storage.size_bytes(), find_fullest_storage(data, layout, settings, budget, nodes),
-			udp_room(network, settings, layout, device.socket_limits) });
+		budget.kinds.push_back(
+			{ kinds.size() > 1 ? name : "", nodes, device.memory_bytes, device.storage.size_bytes(),
+				find_fullest_storage(data, layout, settings, budget, demands.shape, nodes),
+				udp_room(network, settings, layout, device.socket_limits) });
 	}
 	return budget;
 }

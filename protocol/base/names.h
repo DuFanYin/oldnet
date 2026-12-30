@@ -301,6 +301,13 @@ struct LaneRecord {
 };
 inline const LaneRecord not_started_record;  // of a node whose lane is not on the request
 
+// How far a node has a request's log of a stage that it is not on: the last step up to which it has every value that
+// the stage's nodes log alike.
+struct OtherStageLog {
+	int32_t stage = no_stage, through = before_first_step;
+	bool operator==(const OtherStageLog &) const = default;
+};
+
 // Names a request's log at one stage in a node's storage. The shard and the lane are not part of the name: a node that
 // left the stage, or whose lane went to another request and came back, finds the log again.
 struct LogId {

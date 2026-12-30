@@ -176,7 +176,7 @@ void ShardSlot::read(const LoadJob &job)
 	const StorageWork read{
 		.accesses = model_->w.index.size(), .bytes = model_->w.bytes, .spent_ns = now - began_at
 	};
-	if (!storage_thread_.wait(protocol::Priority::background, now, read, [&] { return wait_ns(0, job.number); }))
+	if (!storage_thread_.wait(protocol::load_priority, now, read, [&] { return wait_ns(0, job.number); }))
 		return;
 	log_loaded(job, began_at);
 	hooks_.loaded({ .load_epoch = job.load_epoch, .ok = true });

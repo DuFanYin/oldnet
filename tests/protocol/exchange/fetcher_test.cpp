@@ -25,18 +25,25 @@ struct Attached : FetchHook {
 	ProducerChoice choice;
 	std::map<ValueName, int> choice_counts;  // how often it was asked for a producer, by value
 	std::set<ValueName> ended_values;        // the values whose fetch ended
+	std::map<ValueName, int> answer_counts;  // how often it was told of an answer, by value
 	ProducerChoice choose_producer(LocalPlace, const MissingValue &missing_value, const FetchState &, Time) override
 	{
 		choice_counts[missing_value.name]++;
 		return choice;
 	}
-	bool is_extra_search_due(LocalPlace, const MissingValue &, const FetchState &, Time) override { return false; }
+	ExtraSearch find_extra_search(LocalPlace, const MissingValue &, const FetchState &, Time) override
+	{
+		return {};
+	}
 	std::vector<Ask> take_asks_to_repeat(LocalPlace, const MissingValue &, const FetchState &, bool, Time) override
 	{
 		return {};
 	}
 	std::map<int32_t, CombinedRefresh> take_refreshes() override { return {}; }
-	void on_answer(LocalPlace, const Answer &, const AnswerSource &) override {}
+	void on_answer(LocalPlace, const Answer &answer, const AnswerSource &) override
+	{
+		answer_counts[answer.name]++;
+	}
 	void on_answer(const KeptAskRefresh::Answer &, const AnswerSource &) override {}
 	std::vector<Deadline> on_piece(
 		LocalPlace, const ValueName &, const FetchTable::PieceResult &, int32_t, Time) override
@@ -66,11 +73,13 @@ TEST(fetcher_gives_a_piece_to_the_local_places_that_are_missing_it)
 	CHECK(accepting_local_places(weights_name(0, 0)) == std::vector<LocalPlace>{ LocalPlace::stored_objects } &&
 		accepting_local_places(tables_name(0, 0)) == std::vector<LocalPlace>{ LocalPlace::stored_objects });
 	// there is no run yet
-	CHECK(accepting_local_places(output).empty() &&
+	CHECK(accepting_local_places(output) == std::vector<LocalPlace>{ LocalPlace::stored_objects } &&
 		accepting_local_places(request_name(node.request)) == std::vector<LocalPlace>{ LocalPlace::logs });
 	node.begin_request();
-	CHECK(accepting_local_places(output) == std::vector<LocalPlace>{ LocalPlace::run } &&
-		accepting_local_places(stage_output_name(other, 0, 1)).empty());
+	CHECK(accepting_local_places(output) ==
+			(std::vector<LocalPlace>{ LocalPlace::stored_objects, LocalPlace::run }) &&
+		accepting_local_places(stage_output_name(other, 0, 1)) ==
+			std::vector<LocalPlace>{ LocalPlace::stored_objects });
 	CHECK(accepting_local_places(request_name(node.request)) ==
 			(std::vector<LocalPlace>{ LocalPlace::logs, LocalPlace::run }) &&
 		accepting_local_places(token) == (std::vector<LocalPlace>{ LocalPlace::logs, LocalPlace::run }));
@@ -78,7 +87,7 @@ TEST(fetcher_gives_a_piece_to_the_local_places_that_are_missing_it)
 	node.put_request();
 	CHECK(accepting_local_places(request_name(node.request)).empty());  // its header has it
 	node.lane.run()->put_value(output, encode_stage_output({ 7 }, std::vector<char>{ 'h' }));
-	CHECK(accepting_local_places(output).empty());
+	CHECK(accepting_local_places(output) == std::vector<LocalPlace>{ LocalPlace::stored_objects });
 }
 
 TEST(fetcher_packs_asks_into_datagrams)
@@ -143,22 +152,25 @@ TEST(fetcher_packs_asks_into_datagrams)
 		CHECK(steps(sent[2].datagram) == std::vector<int32_t>{ 9000 } && sent[3].datagram.asks.empty());
 	}
 	{
-		// A refresh of steps 0 to 2 goes first. The asks it replaces are in no datagram, and there is one ask
-		// less in the first than without it.
+		// A refresh of steps 0 to 2 goes first. The asks it replaces are in no datagram, and the first is full
+		// with the others.
 		sent.clear();
 		OutgoingAsks asks;
-		for (size_t i = 0; i < asks_per_datagram; i++)
+		const KeptAskRefresh refresh{ 3, 77 };
+		Datagram with_refresh;
+		with_refresh.kept_ask_refresh = refresh;
+		const size_t asks_beside_it = (max_datagram_bytes - datagram_bytes(with_refresh)) / ask_bytes;
+		for (size_t i = 0; i < asks_beside_it + 1; i++)
 			asks.add(5, ask(static_cast<int32_t>(i)));
 		for (const Ask &ask_said : { ask(0), ask(1, true), ask(2, false, true), ask(3) })
 			asks.add(5, ask_said);
 		asks.add(6, ask(0));
-		const KeptAskRefresh refresh{ 3, 77 };
 		asks.refreshes[5] = FetchHook::CombinedRefresh{ refresh, { ask(0).name, ask(1).name, ask(2).name } };
 		pack_asks(std::move(asks), start_datagram, send);
 		CHECK(sent.size() == 3);
 		if (sent.size() != 3)
 			return;
-		std::vector<int32_t> expected_steps = consecutive(3, asks_per_datagram - 3);
+		std::vector<int32_t> expected_steps = consecutive(3, asks_beside_it - 2);
 		expected_steps.insert(expected_steps.end(), { 1, 2 });
 		CHECK(sent[0].to == 5 && sent[0].datagram.kept_ask_refresh == refresh &&
 			steps(sent[0].datagram) == expected_steps &&
@@ -350,14 +362,36 @@ TEST(fetcher_asks_again_later_by_as_long_as_datagrams_wait_to_be_read)
 		return !nodes_asked_for(asker.prepare_asks(), name).empty();
 	};
 	CHECK(is_asked());
-	asker.fetcher.record_datagram_wait(Duration::from_ns(asker.retry_interval));
+	asker.membership.set_reading_lag(Duration::from_ns(asker.retry_interval));
 	asker.now += asker.retry_interval;
 	CHECK(!is_asked());
 	asker.now += asker.retry_interval;
 	CHECK(is_asked());
-	asker.fetcher.record_datagram_wait({});
+	asker.membership.set_reading_lag({});
 	asker.now += asker.retry_interval;
 	CHECK(is_asked(), "it has read all that came");
+}
+
+// An answer is recorded as often when it comes with others in one datagram as when it comes alone: a second time would
+// count as the node saying the same again.
+TEST(fetcher_records_each_answer_of_a_datagram_once)
+{
+	OneFetcher asker;
+	Attached hook;
+	asker.fetcher.attach(&hook);
+	asker.start_run();
+	const ValueName first = stage_output_name(asker.request, 0, 0), second = stage_output_name(asker.request, 0, 1);
+	const auto hear_answers = [&](const std::vector<ValueName> &names) {
+		Datagram datagram = asker.make_datagram(0);
+		for (const ValueName &name : names)
+			datagram.answers.push_back(Answer{ .name = name, .is_ask_kept = true });
+		asker.fetcher.record_answers(datagram);
+	};
+	hear_answers({ first });
+	const int alone = hook.answer_counts[first];
+	hear_answers({ first, second });
+	CHECK(alone > 0 && hook.answer_counts[first] == 2 * alone && hook.answer_counts[second] == alone,
+		std::format("alone {}, then {} and {}", alone, hook.answer_counts[first], hook.answer_counts[second]));
 }
 
 // It is told at the next asks, and of no other value.
@@ -413,7 +447,7 @@ TEST(fetcher_backfills_as_for_a_step_while_the_request_waits_for_this_node)
 		std::set<Priority> priorities;
 		for (const MissingValue &missing_value :
 			std::as_const(asker.fetcher).find_table(LocalPlace::run)->missing_values())
-			if (missing_value.is_for_log) {
+			if (missing_value.is_for_log()) {
 				CHECK(needs_slot(missing_value));
 				priorities.insert(missing_value.priority);
 			}
@@ -463,14 +497,31 @@ TEST(fetcher_asks_a_holder_for_no_more_of_the_backfill_than_it_keeps_asks_for)
 		const OutgoingAsks outgoing = asker.prepare_asks();
 		const FetchTable &table = *std::as_const(asker.fetcher).find_table(LocalPlace::run);
 		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
-			if (outgoing_ask.ask && table.missing_value(*table.find(outgoing_ask.ask->name)).is_for_log)
+			if (outgoing_ask.ask && table.missing_value(*table.find(outgoing_ask.ask->name)).is_for_log())
 				(outgoing_ask.node == 3 ? of_the_holder : of_others).insert(outgoing_ask.ask->name);
 	}
 	const auto backfill =
 		std::ranges::count_if(std::as_const(asker.fetcher).find_table(LocalPlace::run)->missing_values(),
-			[](const MissingValue &missing_value) { return missing_value.is_for_log; });
+			[](const MissingValue &missing_value) { return missing_value.is_for_log(); });
 	CHECK(of_the_holder.size() == most && backfill > static_cast<std::ptrdiff_t>(most) && of_others.empty(),
 		std::format("{} of {}, {} of others", of_the_holder.size(), backfill, of_others.size()));
+}
+
+// What is pulled with a snapshot goes into the log that it was asked for. The value's name does not say which: the
+// output of stage 0 is in the log of stage 1 too. No step waits for its write.
+TEST(fetcher_puts_a_value_pulled_with_a_snapshot_in_the_log_it_is_for)
+{
+	OneFetcher asker(0);
+	asker.stored_objects.restore({ 0 }, {});
+	asker.start_run();
+	const ValueName output = stage_output_name(asker.request, 0, 3);
+	asker.prepare_asks({},
+		{ .missing_values = { { .name = output, .log_stage = 1, .priority = Priority::extra_copy } },
+			.priority = Priority::extra_copy });
+	asker.receive_piece(1, output, piece_bytes);
+	const Log *log = asker.logs.find(LogId{ asker.request, 1 });
+	CHECK(log && log->contains(output) && log->unwritten_values(LoggedFor::snapshot).size() == 1);
+	CHECK(asker.logs.all().size() == 1 && asker.logs.count_unwritten_steps() == 0);
 }
 
 // An extra copy of weights waits for a snapshot that a step waits for, also while nothing of that can be asked for

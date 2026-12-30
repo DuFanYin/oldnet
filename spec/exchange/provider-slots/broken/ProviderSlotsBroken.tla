@@ -37,6 +37,8 @@ LastWindowPieceFreesSlot(x, p) == p \in owed_pieces[x] /\ \A r \in owed_pieces[x
 MayBeAsked(x) == HasSlot(x) \/ ~SlotsFull
 PlacesAhead(x) == ((x - last_asked - 1 + N) % N) + 1
 RoundPassesOverSlotless(x) == MayBeAsked(x) /\ \A y \in Nodes : MayBeAsked(y) => PlacesAhead(x) <= PlacesAhead(y)
+\* while the round stops before a node that has no slot, one that has is asked past it again and again
+AskedPastStopAgain(x) == HasSlot(x)
 \* x's answer that it does not hold the value frees its slot; that x restarted does
 AnswerFreesSlotAtOnce == TRUE
 RestartFreesSlotAtOnce == TRUE

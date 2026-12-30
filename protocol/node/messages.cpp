@@ -77,6 +77,8 @@ bool Node::handle_datagram(Datagram &&datagram)
 	if (membership_.raise_incarnation_past_roster())
 		storage_.raise_incarnation(membership_.peer_records().incarnation().number);
 	fetcher_.record_answers(datagram);
+	if (membership_.peer_records().is_superseded(datagram))
+		datagram.asks.clear();
 	if (datagram.wants_answer || !datagram.asks.empty())
 		answer_asks(datagram);
 	if (is_node && membership_.finish_gossip(datagram))
@@ -115,13 +117,31 @@ RequestId Node::request_computed_by(int32_t node) const
 
 // ---- what it says
 
+std::optional<OtherStageLog> Node::find_log_of_stage_of(int32_t endpoint) const
+{
+	const PeerRecord *peer = find_record(endpoint);
+	const RequestRun *run = lane_.run();
+	const bool may_lack_it = peer && peer->node_record.shard != no_shard && run && run->loaded_request() &&
+		peer->lane.request == run->request();
+	if (!may_lack_it)
+		return std::nullopt;
+	const int32_t stage = env.layout.stage(peer->node_record.shard);
+	if (run->is_on_shard() && run->stage() == stage)
+		return std::nullopt;
+	const int32_t through = run->other_stage_logged_through(stage);
+	return through != before_first_step ? std::optional(OtherStageLog{ .stage = stage, .through = through })
+					    : std::nullopt;
+}
+
 Datagram Node::start_datagram(int32_t endpoint, size_t max_bytes)
 {
 	Datagram datagram;
 	datagram.sender = env.id;
-	datagram.echo = membership_.peer_records().echo_to(endpoint);
+	membership_.peer_records().put_echo(datagram, endpoint, now_);
 	datagram.node_record = node_record_;
-	datagram.lane = NamedLaneRecord{ lane_.request(), lane_.record() };
+	datagram.lane = NamedLaneRecord{ .request = lane_.request(),
+		.record = lane_.record(),
+		.receiver_stage_log = find_log_of_stage_of(endpoint) };
 	add_request_reports(endpoint, datagram);
 	datagram.roster_digest = membership_.roster().digest();
 	const size_t size = datagram_bytes(datagram);

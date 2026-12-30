@@ -140,7 +140,7 @@ TEST(fetch_target_is_found_wherever_the_holders_log_is)
 	CHECK(choose_target(MissingValue{ name }) == target_at(2, TargetRole::holder));
 	reports(3, 1, true);
 	MissingValue for_log{ name };
-	for_log.is_for_log = true;
+	for_log.log_stage = 1;
 	for_log.priority = Priority::background;
 	CHECK(choose_target(for_log) == target_at(3, TargetRole::holder));
 	FetchTable table;
@@ -152,7 +152,7 @@ TEST(fetch_target_is_found_wherever_the_holders_log_is)
 		moment.choose_target(for_log, skipped_fetch) == target_at(2, TargetRole::holder));
 	MissingValue other_value{ sum_name(world.request, 1, 0, 3) };
 	other_value.priority = Priority::background;
-	other_value.is_for_log = true;
+	other_value.log_stage = 1;
 	other_table.replace_all({ other_value });
 	ask_node(other_table, *other_table.find(other_value.name), 3, 211);
 	CHECK(choose_target(for_log) == target_at(2, TargetRole::holder));
@@ -250,8 +250,61 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 	// A value that fills a log needs a slot like a range does.
 	MissingValue for_log{ stage_output_name(world.request, 0, 3) };
 	for_log.priority = Priority::background;
-	for_log.is_for_log = true;
+	for_log.log_stage = 1;
 	CHECK(needs_slot(for_log) && full.choose_target(for_log, last_fetch).node == -1);
+}
+
+// Every slot is taken. The round stops before the first candidate, which has none. The five that have one are asked
+// meanwhile, each once, whether or not anything is heard of them; then nobody is, until a slot is free and the round
+// goes on where it stopped. One that shows that it holds the value stays the one asked.
+TEST(fetch_target_is_asked_once_past_the_node_that_waits_for_a_slot)
+{
+	World world(14);  // shard 1: the odd nodes
+	const int slot_count = world.env.config.link.max_providers();
+	MissingValue range{ weights_name(1, 3) };
+	range.priority = Priority::background;
+	FetchTable table;
+	table.replace_all({ range });
+	FetchState &fetch = *table.find(range.name);
+	const auto ask = [&](AskerAt &moment) {
+		const FetchTarget target = moment.choose_target(range, fetch);
+		if (target.cursor)
+			fetch.set_cursor(*target.cursor);
+		fetch.set_is_asked_past_stop(target.is_past_stop);
+		if (target.node != no_node)
+			ask_node(table, fetch, target.node, moment.now);
+		return target;
+	};
+	// The round's order, by a node whose slots are all free.
+	const int32_t first = AskerAt(world, 100).choose_target(range, fetch).node;
+	std::set<int32_t> others;
+	for (int32_t node : AskerAt(world, 100).holders.all_candidates(range))
+		if (node != first)
+			others.insert(node);
+	CHECK(first != no_node && std::ssize(others) == slot_count);
+	const auto take_slots = [&](AskerAt &moment) {
+		for (int32_t node : others)
+			moment.slots.take_slot(node, at(100), at(500));
+	};
+	AskerAt full(world, 200), later(world, 500);
+	take_slots(full);
+	take_slots(later);
+	std::set<int32_t> asked;
+	for (int k = 0; k < slot_count; k++) {
+		const FetchTarget target = ask(full);
+		CHECK(target.is_past_stop && !target.waits_for_slot && asked.insert(target.node).second);
+	}
+	CHECK(asked == others);
+	CHECK(ask(full).waits_for_slot && ask(full).node == no_node);
+	const FetchTarget next = ask(later);
+	CHECK(next.node == first && !next.is_past_stop);
+
+	fetch.start_new_round();
+	const int32_t holder = ask(full).node;
+	table.record_answer(Answer{ range.name, true }, holder,
+		Stamp{ world.membership.peer_records().last_incarnation(holder), at(201) }, { ns(1), ns(1), ns(1) });
+	fetch.start_attempt(no_node, Pairing::any, false, at(210));
+	CHECK(others.contains(holder) && !fetch.is_skipped(holder) && fetch.known_holder() == holder);
 }
 
 // The values that no step waits for are counted over all local places. A value that is already being fetched stays with
@@ -296,7 +349,7 @@ TEST(fetch_target_is_the_holder_asked_for_the_least)
 	const ValueName log_value = stage_output_name(world.request, 0, 3),
 			next_log_value = stage_output_name(world.request, 0, 4);
 	const auto for_log = [](const ValueName &name) {
-		return MissingValue{ .name = name, .is_for_log = true, .priority = Priority::background };
+		return MissingValue{ .name = name, .log_stage = 1, .priority = Priority::background };
 	};
 	log_table.replace_all({ for_log(log_value), MissingValue{ next_log_value } });
 	ask_for_ranges({ 0, 1 });
@@ -343,7 +396,7 @@ TEST(fetch_target_is_one_of_as_many_nodes_as_the_downlink_takes)
 	std::vector<MissingValue> log_values;
 	for (int32_t step = 0; step < 5; step++)
 		log_values.push_back(MissingValue{ .name = stage_output_name(world.request, 0, step),
-			.is_for_log = true,
+			.log_stage = 1,
 			.priority = Priority::background });
 	log_table.replace_all(log_values);
 	int32_t node = 31;
@@ -401,4 +454,40 @@ TEST(fetch_target_is_no_other_holder_while_the_counterpart_will_produce_the_valu
 	const int32_t other = counterpart == 0 ? 1 : 0;
 	CHECK(choose(step - 1, other).first == target_at(other, TargetRole::holder));
 	CHECK(choose(step - 1, no_node, 1).first == target_at(counterpart, TargetRole::holder));
+}
+
+// The ask is left with node 0, which will produce the value soon, and stays with it: what node 0 gives its own asker
+// leaves before all that another node sends. Node 2 was asked besides whether it has the value: once it says so, it is
+// the one that gives it besides node 0, whatever others say meanwhile, until it says that it does not have the value.
+TEST(fetch_target_stays_with_the_producer_and_one_node_that_says_it_has_the_value)
+{
+	World world(6);
+	const ValueName name = stage_output_name(world.request, 0, 3);
+	for (int32_t node : { 0, 2, 4 })
+		world.receive_record(node, 0, 2, 150, 200);
+	FetchTable table;
+	table.replace_all({ MissingValue{ name } });
+	FetchState &fetch = *table.find(name);
+	ask_node(table, fetch, 0, 205, TargetRole::soon_producer);
+	uint64_t time = 210;
+	const auto answers = [&](int32_t node, const Answer &answer) {
+		const Incarnation incarnation = world.membership.peer_records().last_incarnation(node);
+		table.record_answer(answer, node, Stamp{ incarnation, at(++time) }, {});
+	};
+	const auto choose = [&] {
+		const FetchTarget target = AskerAt(world, ++time).choose_target(MissingValue{ name }, fetch);
+		if (target.node != no_node)
+			ask_node(table, fetch, target.node, time, target.role);
+		return target;
+	};
+	const auto stays_with_0 = [&] { return choose().node != 2 && fetch.asked_node() == 0; };
+	CHECK(stays_with_0());
+	fetch.set_extra_asked_node(2);
+	answers(2, Answer{ .name = name, .is_held = true, .bytes_ahead = 5000 });
+	CHECK(stays_with_0() && fetch.known_holder() == 2);
+	answers(4, Answer{ .name = name, .is_held = true });
+	answers(0, Answer{ .name = name, .is_ask_kept = true });
+	CHECK(stays_with_0() && fetch.known_holder() == 2, "one node at a time gives it besides the producer");
+	answers(2, Answer{ .name = name });
+	CHECK(stays_with_0() && fetch.known_holder() == no_node && fetch.is_skipped(2));
 }

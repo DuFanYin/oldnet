@@ -111,8 +111,6 @@ public:
 	// fetching it. is_used: at least one of them took it. needs_reconcile: the node must reconcile, because the
 	// value is complete, more of it is due at once, or a loss deadline has passed.
 	PieceResult take_piece(const Piece &piece, int32_t sender, const Incarnation &incarnation, Time now);
-	// How long the datagram read last had waited at this node. What it asked for may be waiting there as long.
-	void record_datagram_wait(Duration waited) { datagram_wait_ = waited; }
 	// The endpoint, a node or a requester, said how much of a request it has. What the headers lack of it can be
 	// asked from there.
 	void record_report(int32_t endpoint, const RequestReport &report)
@@ -171,7 +169,7 @@ private:
 
 	// How long after an ask a value still missing is asked for again. A node whose core is behind has not read yet
 	// what came since: were that taken for lost, it would ask for it once more, and be further behind.
-	Duration retry_interval() const { return env_.retry_interval() + datagram_wait_; }
+	Duration retry_interval() const { return env_.retry_interval() + peer_records_.reading_lag(); }
 	// Updates the run's FetchTable. weights_slot_count: WeightsToFetch::slot_count.
 	void update_run_missing(OutgoingAsks &out, const ChangeList &changes, int weights_slot_count, Time now);
 	// Shortens the suspension of the fetches that these stored values make due sooner (FetchHook::on_value_put).
@@ -213,16 +211,16 @@ private:
 	// since a node was last asked.
 	FetchTarget take_target(const Attempt &attempt);
 	// The node asked is not known to hold the value, so one more node may be asked for this window of it
-	// (FetchHook::is_extra_search_due), with only_if_held set: it neither keeps the ask nor produces the value. It
-	// is the next of the round, and a finished round starts again: while an ask is kept nothing else moves the
-	// round on, and the nodes it skips wait for its end.
+	// (FetchHook::find_extra_search), with only_if_held set: it neither keeps the ask nor produces the value. It
+	// is one whose record shows it to hold the value, else the next of the round, and a finished round starts
+	// again: while an ask is kept nothing else moves the round on, and the nodes it skips wait for its end.
 	void ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, uint32_t window_length);
 
 	// For one local place that accepts the name.
 	PieceResult take_piece_for(
 		LocalPlace local_place, const Piece &piece, int32_t sender, const Incarnation &incarnation, Time now);
 	// Gives a complete value to its local place.
-	void put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes, Priority priority);
+	void put_value(LocalPlace local_place, const ValueName &name, FetchTable::PieceResult &&piece_result);
 
 	const Env &env_;
 	const Verifier &verify_;
@@ -236,7 +234,6 @@ private:
 	const OnDemandValues *on_demand_values_ = nullptr;  // nullptr: there is no run
 	// nullptr: a value without a known holder is asked from one candidate after another.
 	FetchHook *hook_ = nullptr;
-	Duration datagram_wait_;  // of the datagram read last
 
 	// ---- its own state
 	// Shared by all local places. It outlives the run and a move to another shard: what was asked for before may

@@ -123,6 +123,11 @@ Duration Timing::min_answer_comparison_gap(const Link &link, Priority priority) 
 	return tick_interval + full_datagram_time(*this, link) + wait_behind_step;
 }
 
+Duration Timing::max_read_through_error(const Link &link) const
+{
+	return link.max_jitter + 2 * max_wakeup_delay + full_datagram_time(*this, link) + Duration::from_ms(1);
+}
+
 uint32_t Timing::window_bytes(const Link &link) const
 {
 	const double uplink_kb_per_s = link.up_mbit * 1e3 / 8;

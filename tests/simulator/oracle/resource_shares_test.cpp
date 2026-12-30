@@ -269,6 +269,34 @@ TEST(resource_shares_let_a_turn_that_has_begun_end)
 	CHECK_EQ(copies.min_step_s(rates, 1, 2), 3);
 }
 
+// Node 13, on shard 4, has a snapshot of it after step 7; node 4, on that shard too, takes its own after that step.
+// Node 3 stores the shard and lacks the snapshot, whatever of its log or of its ranges came already: it takes one in
+// until it has that, or a later one, whole. Not one that does not store the weights, nor once the request has ended.
+TEST(resource_shares_know_who_takes_a_snapshot_by_what_the_storages_have)
+{
+	Asked asked;
+	SimulatedCluster &sim = *asked.cluster.sim;
+	const RequestId id{ .requester = sim.env.layout.N, .number = 1 };
+	asked.cluster.reach_step(asked.cluster.truth.connected_nodes(), 7);
+	for (int node = 0; node < sim.env.layout.N; node++)
+		asked.cluster.is_assigned(node, { sim.env.layout.home_shard(node) });
+	asked.cluster.is_assigned(3, { 3, 4 });
+	const auto copies = [&] { return CopiesUnderWay(asked.cluster.truth); };
+	CHECK(!copies().is_taking(3) && !copies().use_storage_of(13));
+	sim.nodes[13].storage.snapshots[snapshot_name(id, 4, 7, 0)] = {};
+	CHECK(copies().is_taking(3) && copies().use_storage_of(13));
+	const RequestMarks marks = sim.nodes[3].storage.marks;
+	sim.nodes[3].storage.marks.put(RequestMark{ .request = { .requester = id.requester, .number = 2 } });
+	CHECK(!copies().is_taking(3) && !copies().use_storage_of(13));
+	sim.nodes[3].storage.marks = marks;
+	CHECK(!copies().is_taking(4) && !copies().is_taking(13) && !copies().is_taking(5));
+	CHECK(copies().takers_from(13) == 0, "no weights");
+	sim.nodes[3].storage.snapshots[snapshot_name(id, 4, 3, 0)] = {};
+	CHECK(copies().is_taking(3), "its own is of an earlier step");
+	sim.nodes[3].storage.snapshots[snapshot_name(id, 4, 7, 0)] = {};
+	CHECK(!copies().is_taking(3) && !copies().use_storage_of(13));
+}
+
 // The pieces of weights that a core takes in leave the rest to what it computes, until the weights are there.
 TEST(resource_shares_of_a_core)
 {

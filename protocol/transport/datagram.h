@@ -50,11 +50,14 @@ struct Answer {
 	// Only if not is_held: the node keeps the ask and will send the value once it has it. If neither is set, the
 	// answer means only that the ask was heard.
 	bool is_ask_kept = false;
+	// Only if is_held: the node keeps as many asks as it can, and nothing is kept, read or sent for this one.
+	// How many bytes are ahead would not tell the asker that none of them makes way for it.
+	bool has_no_place = false;
 	bool operator==(const Answer &) const = default;
 };
 
-// The most that Answer::bytes_ahead says: the wire uses the three values above it as codes.
-constexpr uint32_t max_bytes_ahead = UINT32_MAX - 3;
+// The most that Answer::bytes_ahead says: the wire uses the four values above it as codes.
+constexpr uint32_t max_bytes_ahead = UINT32_MAX - 4;
 
 // Repeats in one word all the asks that the sender left with the receiver and that the receiver confirmed keeping
 // (Answer::is_ask_kept): their count and the xor of their names' digests (name_digest). If the receiver keeps the same
@@ -135,16 +138,23 @@ uint64_t roster_entry_digest(const RosterEntry &entry);
 struct NamedLaneRecord {
 	RequestId request;
 	LaneRecord record;
+	// Of the stage that the receiver is on, where the sender is on another and has a step of its log (nullopt: not
+	// so). Whoever has a log can give it, wherever it is and however the log came: this says that it has.
+	std::optional<OtherStageLog> receiver_stage_log = {};
 	bool operator==(const NamedLaneRecord &) const = default;
 };
 
+constexpr uint16_t max_read_past_echo_ms = UINT16_MAX;
 constexpr size_t max_request_reports = 3;  // the most requests one datagram reports on
 
 struct Datagram {
 	// As the datagram names it. A node goes by DatagramInput::sender, which the network gives.
 	int32_t sender = no_node;
 	Stamp stamp;
-	Stamp echo;              // the receiver's stamp that the sender last heard (time no_time: none)
+	Stamp echo;  // the receiver's stamp that the sender last heard (time no_time: none)
+	// ms: the sender has also read what reached it up to this long after the datagram with that stamp did. A longer
+	// time is given as max_read_past_echo_ms: it says less than is so, never more.
+	uint16_t read_past_echo_ms = 0;
 	NodeRecord node_record;  // set by a node only
 	NamedLaneRecord lane;
 	// The requests reported on, each once. A node reports on up to max_request_reports to another node, and to a
@@ -173,6 +183,15 @@ struct Datagram {
 	std::optional<KeptAskRefresh::Answer> kept_ask_refresh_answer;
 	bool operator==(const Datagram &) const = default;
 };
+
+// Until when the datagram's sender has read what the receiver sent it, on the receiver's clock (no_time: it has heard
+// nothing of this process). Of what left later, the sender cannot say whether it was lost: it is on its way, or waits
+// there to be read.
+inline Time read_through(const Datagram &datagram)
+{
+	return datagram.echo.time.is_set() ? datagram.echo.time + Duration::from_ms(datagram.read_past_echo_ms)
+					   : no_time;
+}
 
 // The most bytes in a datagram: the smallest MTU minus the IP and UDP headers.
 constexpr size_t max_datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
@@ -236,8 +255,8 @@ std::optional<ReceivedPiece> decode_piece(const std::vector<char> &bytes, uint32
 std::optional<ValueKind> find_piece_kind(const std::vector<char> &bytes, uint32_t group_id);
 
 // Encoded sizes of the header's parts. min_header_bytes: what every datagram carries besides the lane record.
-// lane_record_bytes: the lane record with its request.
-constexpr size_t min_header_bytes = 55, lane_record_bytes = 29;
+// lane_record_bytes: the lane record with its request. other_stage_log_bytes: what it says of one, if it does.
+constexpr size_t min_header_bytes = 57, lane_record_bytes = 29, other_stage_log_bytes = 6;
 // the count of the request reports with lowest_free_request_number; one report
 constexpr size_t report_header_bytes = 5, request_report_bytes = 12;
 // NodeRecord::storage_diff takes no bytes if the storage is as the layout has it. Otherwise it is missing_weights, the
@@ -247,8 +266,9 @@ size_t encoded_diff_bytes(const StorageDiff &storage_diff);
 
 // The largest header without asks and roster entries leaves room for a piece's worth of asks, and, in a datagram
 // without asks, for the most liveness ages.
-constexpr size_t max_fixed_header_bytes = min_header_bytes + lane_record_bytes + report_header_bytes +
-	request_report_bytes * max_request_reports + storage_diff_bytes + missing_tables_bytes + max_shards / 8;
+constexpr size_t max_fixed_header_bytes = min_header_bytes + lane_record_bytes + other_stage_log_bytes +
+	report_header_bytes + request_report_bytes * max_request_reports + storage_diff_bytes + missing_tables_bytes +
+	max_shards / 8;
 static_assert(max_fixed_header_bytes <= max_header_bytes &&
 	max_fixed_header_bytes + age_header_bytes + max_age_nodes <= max_datagram_bytes);
 

@@ -117,6 +117,8 @@ static Settings run_settings(const SimulateOptions &options, const Layout &layou
 	set_from_network(derived, options.network);
 	if (!is_given("one_way_delay_ms"))
 		settings.one_way_delay_ms = derived.one_way_delay_ms;
+	if (!is_given("max_jitter_ms"))
+		settings.max_jitter_ms = derived.max_jitter_ms;
 	if (!is_given("up_mbit"))
 		settings.up_mbit = derived.up_mbit;
 	if (!is_given("down_mbit"))
@@ -596,6 +598,8 @@ static RecoveryRates::CoreWork core_work_of(const RunFacts &facts)
 		work.asked_share.push_back((of_stage + asked_after) * message_s / asked_every_s);
 	}
 	work.pull_asks_share = work.requester_asks_share = message_s / retried_every_s;
+	work.value_ask_s = message_s;
+	work.value_read_s = common::ns_to_s(core.ns_of(protocol_work_of(facts.model.fake_model).answer_instructions));
 	// A piece that is lost is asked for again.
 	const double asked_again_s = facts.lost_share() * message_s;
 	work.value_piece_taken_s =
@@ -690,7 +694,7 @@ double longest_unharmed_request_s(const RunFacts &facts)
 		const bool is_chunk = steps.token_count(step) > 1;
 		through_s += (is_chunk ? rates.chunk_step : rates.token_step).all_stages_s(device_kind_by_stage);
 	}
-	return max_ratio_of(RecoveryPart::steady) * through_s;
+	return unharmed_request_margin * through_s;
 }
 
 // ---- the run

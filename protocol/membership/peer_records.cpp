@@ -99,16 +99,29 @@ bool PeerRecords::is_said_before_latest(const Datagram &datagram) const
 	return peer && datagram.stamp < peer->latest_stamp;
 }
 
+bool PeerRecords::is_superseded(const Datagram &datagram) const
+{
+	const PeerRecord *peer = find_record(datagram.sender);
+	const Stamp repeated_by{ .incarnation = datagram.stamp.incarnation,
+		.time = datagram.stamp.time + timing_.retry_interval(nominal_) };
+	return peer && repeated_by <= peer->latest_stamp;
+}
+
 bool PeerRecords::has_heard_from(int32_t endpoint) const
 {
 	const PeerRecord *peer = find_record(endpoint);
 	return peer && peer->latest_stamp.time.is_set();
 }
 
-Stamp PeerRecords::echo_to(int32_t endpoint) const
+void PeerRecords::put_echo(Datagram &datagram, int32_t endpoint, Time now) const
 {
 	const PeerRecord *peer = find_record(endpoint);
-	return peer ? peer->latest_stamp : Stamp{};
+	if (!peer || !peer->latest_stamp.time.is_set())
+		return;
+	datagram.echo = peer->latest_stamp;
+	const Time came_and_waited = peer->latest_came_at + reading_lag_;
+	const uint64_t read_past_ms = now > came_and_waited ? (now - came_and_waited).ns() / common::ms_to_ns(1) : 0;
+	datagram.read_past_echo_ms = static_cast<uint16_t>(std::min<uint64_t>(read_past_ms, max_read_past_echo_ms));
 }
 
 // ---- what is heard, and what time alone changes
@@ -136,7 +149,11 @@ RecordChange PeerRecords::record_datagram(const Datagram &datagram, Time now)
 	RecordChange change;
 	change.has_restarted = peer.latest_stamp.time.is_set() &&
 		datagram.stamp.incarnation != peer.latest_stamp.incarnation && datagram.stamp > peer.latest_stamp;
-	peer.latest_stamp = std::max(peer.latest_stamp, datagram.stamp);
+	if (datagram.stamp > peer.latest_stamp) {
+		peer.latest_stamp = datagram.stamp;
+		peer.latest_came_at = std::max(now, no_time + reading_lag_) - reading_lag_;
+		restart_backoff(sender, peer);
+	}
 	record_answer(sender, peer, datagram.echo.time);
 	// The later word replaces the record: that of a later incarnation, then that with the later echo, then the one
 	// said later. So within an incarnation one without an echo (no_time) replaces only another without an echo.
@@ -159,20 +176,31 @@ RecordChange PeerRecords::record_datagram(const Datagram &datagram, Time now)
 	return change;
 }
 
-// An ask sent after the echoed stamp is still unanswered, and unanswered_repeats stays. Otherwise an endpoint that
-// always answers late would be asked at the shortest interval for ever.
+// An ask sent after the echoed stamp is still unanswered.
 void PeerRecords::record_answer(int32_t endpoint, PeerRecord &peer, Time echo)
 {
 	if (!peer.unanswered_since.is_set() || echo < peer.unanswered_since)
 		return;
 	clear_ask(endpoint, peer);
+	peer.unanswered_repeats = 0;
 	if (peer.last_ask_stamp > echo) {
 		peer.unanswered_since = peer.last_ask_stamp;
 		retries_.insert({ next_retry_at(peer), endpoint });
 	} else {
 		peer.unanswered_since = no_time;
-		peer.unanswered_repeats = 0;
 	}
+}
+
+// The endpoint was heard. Its ask is due a retry interval after the last one again, as if none had been repeated: how
+// long an ask waits follows from how long the endpoint has been silent, not from what it left unanswered before.
+void PeerRecords::restart_backoff(int32_t endpoint, PeerRecord &peer)
+{
+	if (peer.unanswered_repeats == 0)
+		return;
+	const bool was_in_retries = retries_.erase({ next_retry_at(peer), endpoint }) > 0;
+	peer.unanswered_repeats = 0;
+	if (was_in_retries)
+		retries_.insert({ next_retry_at(peer), endpoint });
 }
 
 std::vector<int32_t> PeerRecords::take_time_changes(Time now)
@@ -267,12 +295,14 @@ void PeerRecords::record_ask(int32_t endpoint, Time stamp)
 	schedule_check(endpoint, peer);
 }
 
-// From the latest ask to the next: Timing::retry_interval, doubled with each repeat, at most a failure timeout.
+// From the latest ask to the next: Timing::retry_interval, doubled with each repeat since the endpoint was last heard,
+// at most a refresh interval. So an endpoint that is back is asked within a refresh interval however long it was away,
+// and until it has timed out it gets a few asks more than if the interval went on doubling.
 Duration PeerRecords::retry_interval_for(const PeerRecord &peer) const
 {
 	// The bound of 20 only keeps the shift from overflowing.
 	const uint32_t doublings = std::min<uint32_t>(peer.unanswered_repeats, 20);
-	return std::min((uint64_t{ 1 } << doublings) * timing_.retry_interval(nominal_), timing_.failure_timeout);
+	return std::min((uint64_t{ 1 } << doublings) * timing_.retry_interval(nominal_), timing_.refresh_interval);
 }
 
 // Takes the endpoint out of retries_ or timed_out_. Call before its ask fields change: its place there is found by

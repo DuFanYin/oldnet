@@ -52,7 +52,9 @@ RecoveryBound recovery_bound_of(const RunFacts &facts, const RecoveryRates &rate
 // The longest a run may take.
 protocol::Time latest_end_at(const RunFacts &facts, const SimulatedCluster &cluster);
 // How long after its start a request's last token is due at the latest, if nothing is lost: the time of its steps on
-// the nodes that the run starts with, times what the oracle allows for steady steps (max_ratio_of).
+// the nodes that the run starts with, times unharmed_request_margin. The steps' time is an average, so one request
+// may take longer than it; the margin is what a run waits for it before the request counts as not done.
+inline constexpr double unharmed_request_margin = 1.4;
 double longest_unharmed_request_s(const RunFacts &facts);
 
 }  // namespace simulator

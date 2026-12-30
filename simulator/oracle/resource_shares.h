@@ -44,10 +44,11 @@ public:
 	// The node's storage takes in a copy, or has what another one takes in.
 	bool use_storage_of(int node) const
 	{
-		return copying_.contains(node) || is_taking(node) || takers_from(node) > 0;
+		return copying_.contains(node) || is_taking(node) || takers_from(node) > 0 ||
+			snapshot_givers_.contains(node);
 	}
-	bool is_taking(int node) const { return missing_by_taker_.contains(node); }
-	int takers_from(int node) const;  // that lack something that the node's storage has
+	bool is_taking(int node) const { return missing_by_taker_.contains(node) || snapshot_takers_.contains(node); }
+	int takers_from(int node) const;  // that lack weights or tables that the node's storage has
 	// What the node's storage has yet to take in; and its part of what others have, if all that have an object give
 	// as much of it. Bytes as they are sent.
 	double bytes_to_take(int node, const RecoveryRates &rates) const;
@@ -62,7 +63,13 @@ public:
 private:
 	const SimulatedCluster &cluster_;
 	std::map<int, StorageContents> missing_by_taker_;
-	std::set<int> copying_;  // nodes whose storage has work that no step waits for, snapshots too
+	void add_snapshots(const GroundTruth &truth);
+
+	// A node lacks a snapshot while another storage has a later one of a shard whose weights the layout has it
+	// store than its own is. It has one only when that is whole, and that comes last: after the partial sums and
+	// the log that it is installed with. So a node that takes any of these lacks one.
+	std::set<int> snapshot_takers_, snapshot_givers_;
+	std::set<int> copying_;  // nodes whose storage has a turn to do that no step waits for, still of use or not
 };
 
 // Its shard waits for this node's copy of its weights, or did until now: no other node on the shard has them, and none

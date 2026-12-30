@@ -156,13 +156,17 @@ inline std::vector<int32_t> held_snapshot_steps(
 	return steps;
 }
 
-// Node 0 of two_by_two with a request of a prompt of one step and eight tokens to produce in its lane, and its weights
-// loaded.
+// A node, by default node 0 of two_by_two, with a request of a prompt of one step and eight tokens to produce in its
+// lane, and its weights loaded.
 struct SnapshotLane : OneLane {
 	SnapshotLane()
-		: OneLane(0, with_snapshots(two_by_two()), two_by_two())
+		: SnapshotLane(0, with_snapshots(two_by_two()), two_by_two())
 	{
-		stored_objects.restore({ 0, 1 }, {});
+	}
+	SnapshotLane(int32_t id, const GroupConfig &used_config, const Layout &used_layout)
+		: OneLane(id, used_config, used_layout)
+	{
+		stored_objects.restore(layout.assigned_shards(id), {});
 		begin_request();
 		headers.put_value(request_name(request), encode_request(Request{ request, 8, 8, { 11 } }));
 		headers.record_mark_written(storage.last_mark);

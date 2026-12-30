@@ -252,7 +252,11 @@ struct Timing {
 	// Two answers of a provider are compared only if they are at least this far apart. By then the uplink of a
 	// provider that is sending has sent a queued datagram of the priority, so Answer::bytes_ahead has shrunk.
 	Duration min_answer_comparison_gap(const Link &link, Priority priority) const;
-	// A piece sent less than this before an ask for it arrives may still be in flight: it does not count as lost.
+	// How much earlier an ask may say that its asker has read (protocol::read_through) than it has: the stamp that
+	// it echoes was given before that datagram left the link, which may have come late by a jitter, and the time
+	// since is told in whole ms.
+	Duration max_read_through_error(const Link &link) const;
+	// A piece that left this long ago has come, or is lost.
 	Duration in_flight_time(const Link &link) const { return 2 * link.one_way_delay; }
 	// How many bytes of a large value are asked of one holder at a time: what the uplink sends in two round trips,
 	// rounded up to 64 KiB. The next window is asked for when half of this one has arrived.

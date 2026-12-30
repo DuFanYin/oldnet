@@ -33,19 +33,19 @@ void StepPace::on_nodes_failed(Time failed)
 {
 	last_failed_at_ = cluster_.env.queue.now;
 	for (uint32_t request : facts_.requests_to_progress)
-		end_row(request, failed);
+		end_row(request);
 	for (auto &[request, recovering] : recovering_)
 		cut_short(request, recovering, failed, "a node was lost, and it began again");
-	update_loaded_shards();
+	update_loaded_shards(failed);
 }
 
 void StepPace::on_run_end()
 {
 	for (const auto &[request, reference] : cluster_.env.references)
-		end_row(request, cluster_.env.queue.now);
+		end_row(request);
 }
 
-void StepPace::update_loaded_shards()
+void StepPace::update_loaded_shards(Time changed_at)
 {
 	std::set<int> shards;
 	for (const auto &[node, shard] : truth_.nodes_with_loaded_shard())
@@ -53,9 +53,9 @@ void StepPace::update_loaded_shards()
 	is_every_shard_loaded_ = std::ssize(shards) == cluster_.env.layout.S;
 	if (!is_every_shard_loaded_) {
 		for (uint32_t request : facts_.requests_to_progress) {
-			cut_short(request, recovering_[request], cluster_.env.queue.now,
+			cut_short(request, recovering_[request], changed_at,
 				"a shard was left with no node that computes");
-			end_row(request, cluster_.env.queue.now);
+			end_row(request);
 		}
 		return;
 	}
@@ -70,14 +70,14 @@ void StepPace::start_catching_up_if_behind()
 		start_catching_up_if_behind(request);
 }
 
-void StepPace::drop_other_requests()
+void StepPace::drop_other_requests(Time looked_at)
 {
 	for (const auto &[request, reference] : cluster_.env.references)
 		if (!facts_.requests_to_progress.contains(request)) {
-			end_row(request, last_step_at_);
+			end_row(request);
 			if (const auto it = recovering_.find(request); it != recovering_.end()) {
-				cut_short(request, it->second, cluster_.env.queue.now,
-					"its request was over, or no longer to go on");
+				cut_short(
+					request, it->second, looked_at, "its request was over, or no longer to go on");
 				recovering_.erase(it);
 			}
 		}
@@ -107,19 +107,18 @@ void StepPace::stop_measuring()
 	last_idle_at_ = cluster_.env.queue.now;
 }
 
-std::vector<std::string> StepPace::find_slow_parts() const
+std::vector<MeasuredPart> StepPace::parts_under_way() const
 {
-	std::vector<std::string> slow;
+	std::vector<MeasuredPart> parts;
 	for (const auto &[request, recovering] : recovering_) {
 		const bool has_step_to_make =
 			recovering.last_step_at_start + 1 < cluster_.env.references.at(request).steps.step_count();
 		if (recovering.phase == RecoveryPhase::waiting || !has_step_to_make)
 			continue;
-		if (const MeasuredPart part = measured_until(cluster_.env.queue.now, request, recovering);
-			part.is_slow())
-			slow.push_back(describe(part) + ", and has not yet");
+		parts.push_back(measured_until(cluster_.env.queue.now, request, recovering));
+		parts.back().is_under_way = true;
 	}
-	return slow;
+	return parts;
 }
 
 // ---- a request that some shard is behind
@@ -128,7 +127,7 @@ void StepPace::start_catching_up_if_behind(uint32_t request)
 {
 	if (!is_every_shard_loaded_ || recovering_.contains(request) || !is_behind(request))
 		return;
-	end_row(request, cluster_.env.queue.now);
+	end_row(request);
 	start_catching_up(request, recovering_[request]);
 }
 
@@ -143,10 +142,14 @@ int32_t StepPace::slowest_shard_step(uint32_t request) const
 // a value before its step ends.
 bool StepPace::is_behind(uint32_t request) const
 {
-	const int32_t last_step = truth_.last_produced_step(request, facts_.connected_nodes);
-	if (last_step + 1 >= cluster_.env.references.at(request).steps.step_count())
-		return false;
-	return slowest_shard_step(request) + 1 < last_step;
+	return has_step_left(request) &&
+		slowest_shard_step(request) + 1 < truth_.last_produced_step(request, facts_.connected_nodes);
+}
+
+bool StepPace::has_step_left(uint32_t request) const
+{
+	return truth_.last_produced_step(request, facts_.connected_nodes) + 1 <
+		cluster_.env.references.at(request).steps.step_count();
 }
 
 void StepPace::start_catching_up(uint32_t request, RecoveringRequest &recovering)
@@ -217,7 +220,8 @@ bool StepPace::has_ended(uint32_t request, const RecoveringRequest &recovering) 
 	case RecoveryPhase::waiting:
 		return false;
 	case RecoveryPhase::catching_up:
-		return slowest_shard_step(request) >= recovering.last_step_at_start;
+		// With its last step the request has caught up as well, and no KV cache is left to show it.
+		return slowest_shard_step(request) >= recovering.last_step_at_start || !has_step_left(request);
 	case RecoveryPhase::stepping:
 		return truth_.last_produced_step(request, facts_.connected_nodes) > recovering.last_step_at_start;
 	}
@@ -233,7 +237,7 @@ void StepPace::record_recovery_step(int node, uint32_t request, RecoveringReques
 	part.node = node;
 	part.shard = truth_.current_shard(node);
 	measured_.add(part);
-	if (recovering.phase == RecoveryPhase::catching_up)
+	if (recovering.phase == RecoveryPhase::catching_up && has_step_left(request))
 		start_step(request, recovering);
 	else {
 		last_step_at_ = cluster_.env.queue.now;
@@ -277,10 +281,13 @@ void StepPace::start_request(uint32_t request)
 			.schedule = StepSchedule(facts_.rates.stage_count) });
 }
 
-// The step has just been made. A chunk that a stage had begun before may have waited for what was lost.
+// The step has just been made. A chunk that a stage had begun before may have waited for what was lost. No row follows
+// the request's last step.
 void StepPace::start_row_after(uint32_t request, int32_t step)
 {
 	const RequestSteps &steps = cluster_.env.references.at(request).steps;
+	if (step + 1 >= steps.step_count())
+		return;
 	const bool is_of_prompt = step + 1 < steps.prompt_step_count();
 	if (is_of_prompt) {
 		const int32_t farthest = std::ranges::max(truth_.farthest_step_by_shard(request));
@@ -336,28 +343,18 @@ void StepPace::record_step(uint32_t request, int32_t last_step)
 	row.last_at = now;
 	last_step_at_ = now;
 	if (step == last_chunk) {
-		end_row(request, now);
+		end_row(request);
 		start_row_after(request, step);
 	}
 }
 
-void StepPace::end_row(uint32_t request, Time until)
+void StepPace::end_row(uint32_t request)
 {
 	begun_chunks_.erase(request);
 	const auto it = rows_.find(request);
 	if (it == rows_.end())
 		return;
 	const StepsInARow &row = it->second;
-	const bool has_step_to_make = row.last_step + 1 < cluster_.env.references.at(request).steps.step_count();
-	if (has_step_to_make) {
-		StepsInARow with_next = row;
-		with_next.expected_s += with_next.schedule.add_step(facts_, request, row.last_step + 1);
-		if (const MeasuredPart part = measured_until(until, request, with_next); part.is_slow()) {
-			measured_.add(part);
-			rows_.erase(it);
-			return;
-		}
-	}
 	if (row.last_at.is_set() && row.last_step >= row.first_step + row.min_count)
 		measured_.add(measured_until(row.last_at, request, row));
 	else

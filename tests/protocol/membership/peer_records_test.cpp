@@ -79,6 +79,13 @@ TEST(peer_records_keep_the_requester_last_reported_on)
 	CHECK(says(402, 300, -1) == 23 && says(403, 301, 25) == 25);
 }
 
+static Stamp echo_of(const PeerRecords &peer_records, int32_t endpoint)
+{
+	Datagram datagram;
+	peer_records.put_echo(datagram, endpoint, at(any_time));
+	return datagram.echo;
+}
+
 TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 {
 	PeerRecords peer_records(timing, link, 10);  // ten nodes
@@ -86,13 +93,13 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 	CHECK(!peer_records.has_timed_out(5, at(10)));
 	CHECK(!peer_records.is_unresponsive(5, at(10)));
 	CHECK(!peer_records.has_heard_from(5));
-	CHECK(peer_records.echo_to(5) == Stamp{});
+	CHECK(echo_of(peer_records, 5) == Stamp{});
 	CHECK(peer_records.is_ask_due(5, at(10)));
 	// Before it echoes anything: kept as a hint, neither fresh nor timed out.
 	CHECK(!peer_records.record_datagram(datagram_from(5, 100, 0, 3), at(any_time)));
 	CHECK(!peer_records.find_fresh(5, at(110)));
 	CHECK(peer_records.has_heard_from(5));
-	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 1, 5 }, at(100) }));
+	CHECK(echo_of(peer_records, 5) == (Stamp{ Incarnation{ 1, 5 }, at(100) }));
 	CHECK(kv_cache_step_of(peer_records.records().at(5)) == 3);
 	peer_records.record_ask(5, at(200));
 	CHECK(!peer_records.is_unresponsive(5, at(200 + 4 * answer_time)) &&
@@ -112,9 +119,9 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 		kv_cache_step_of(peer_records.records().at(5)) == 4);
 	CHECK(peer_records.record_datagram(datagram_from(5, 401, 300, 5), at(any_time)) &&
 		kv_cache_step_of(peer_records.records().at(5)) == 5 &&
-		peer_records.echo_to(5) == (Stamp{ Incarnation{ 1, 5 }, at(401) }));
-	// Asked again while fresh, it is judged by this ask. An echo between two asks leaves the later one unanswered
-	// and keeps the repeat count.
+		echo_of(peer_records, 5) == (Stamp{ Incarnation{ 1, 5 }, at(401) }));
+	// Asked again while fresh, it is judged by this ask. An echo between two asks leaves the later one unanswered.
+	// Its repeats are counted anew: the endpoint was heard.
 	peer_records.record_ask(5, at(1000));
 	CHECK(peer_records.record_datagram(datagram_from(5, 402, 900, 6), at(any_time)) &&
 		peer_records.records().at(5).unanswered_since == at(1000));
@@ -123,7 +130,7 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 		peer_records.records().at(5).unanswered_repeats == 1);
 	CHECK(peer_records.record_datagram(datagram_from(5, 403, 1200, 6), at(any_time)) &&
 		peer_records.records().at(5).unanswered_since == at(1500) &&
-		peer_records.records().at(5).unanswered_repeats == 1);
+		peer_records.records().at(5).unanswered_repeats == 0);
 	CHECK(!peer_records.has_timed_out(5, at(1500 + failure_timeout)) &&
 		peer_records.has_timed_out(5, at(1501 + failure_timeout)));
 	CHECK(peer_records.record_datagram(datagram_from(5, 9000, 8800, 6), at(any_time)));
@@ -145,11 +152,12 @@ TEST(peer_records_repeat_an_unanswered_ask_with_backoff)
 			repeated_at.push_back(now);
 			peer_records.record_ask(node, at(now));
 		}
-	CHECK(repeated_at == (std::vector<uint64_t>{ 1050, 1150, 1350, 1750, 2550, 4150 }));
+	// The interval doubles to a refresh interval at the most.
+	CHECK(repeated_at == (std::vector<uint64_t>{ 1050, 1150, 1350, 1750, 2550, 3550, 4550 }));
 	CHECK(!peer_records.has_timed_out(3, at(1000 + failure_timeout)));
 	CHECK(peer_records.has_timed_out(3, at(1001 + failure_timeout)));
-	CHECK(!peer_records.is_ask_due(3, at(7349)));
-	CHECK(peer_records.is_ask_due(3, at(7350)));
+	CHECK(!peer_records.is_ask_due(3, at(4549 + refresh_interval)));
+	CHECK(peer_records.is_ask_due(3, at(4550 + refresh_interval)));
 
 	peer_records.record_ask(4, at(1000));
 	CHECK(peer_records.record_datagram(datagram_from(4, 1, 1000, 0), at(any_time)));
@@ -164,6 +172,38 @@ TEST(peer_records_repeat_an_unanswered_ask_with_backoff)
 	CHECK(peer_records.is_unresponsive(4, at(2001 + 4 * answer_time)));
 	CHECK(!peer_records.find_fresh_and_responsive(4, at(2001 + 4 * answer_time)));
 	CHECK(peer_records.find_fresh_and_responsive(4, at(2000 + 4 * answer_time)));
+}
+
+// Node 5 leaves an ask unanswered, and the ask is repeated at longer and longer intervals. At 1400 a datagram of it
+// comes that answers none of the asks: it was sent before they reached it, or they were lost. The node is there, so
+// the ask is repeated a retry interval after the last one, and the intervals grow from the shortest again. It still
+// owes the answer: it stays unresponsive, and times out a failure timeout after the first ask.
+TEST(peer_records_repeat_an_ask_at_the_shortest_interval_once_the_endpoint_is_heard)
+{
+	PeerRecords peer_records(timing, link, 10);
+	std::vector<uint64_t> repeated_at;
+	peer_records.record_ask(5, at(1000));
+	for (uint64_t now = 1000; now <= 3000; now += 25) {
+		if (now == 1400)
+			CHECK(!peer_records.record_datagram(datagram_from(5, 1390, 0, 0), at(now)));
+		for (int32_t node : peer_records.update_due_retries(at(now))) {
+			CHECK(node == 5);
+			repeated_at.push_back(now);
+			peer_records.record_ask(node, at(now));
+		}
+	}
+	CHECK(repeated_at == (std::vector<uint64_t>{ 1050, 1150, 1350, 1400, 1500, 1700, 2100, 2900 }));
+	CHECK(peer_records.is_unresponsive(5, at(1401)) && !peer_records.has_timed_out(5, at(1000 + failure_timeout)));
+	CHECK(peer_records.has_timed_out(5, at(1001 + failure_timeout)));
+
+	// An answer to the first asks alone does the same for the ask that is still open.
+	peer_records.record_ask(6, at(1000));
+	peer_records.record_ask(6, at(1050));
+	peer_records.record_ask(6, at(1150));
+	CHECK(!peer_records.is_ask_due(6, at(1349)));
+	CHECK(peer_records.record_datagram(datagram_from(6, 1160, 1050, 0), at(1170)));
+	CHECK(!peer_records.is_ask_due(6, at(1199)) && peer_records.is_ask_due(6, at(1200)));
+	CHECK(peer_records.update_due_retries(at(1200)) == std::vector<int32_t>{ 6 });
 }
 
 // A timed-out node that answers in the same incarnation was cut off, not stopped. One that answers in a later
@@ -285,11 +325,11 @@ TEST(peer_records_ignore_an_echo_of_another_incarnation)
 	datagram = datagram_from(5, 50, 0, 4);
 	datagram.stamp.incarnation = Incarnation{ 2, 1 };
 	peer_records.record_datagram(datagram, at(any_time));
-	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 2, 1 }, at(50) }) &&
+	CHECK(echo_of(peer_records, 5) == (Stamp{ Incarnation{ 2, 1 }, at(50) }) &&
 		kv_cache_step_of(peer_records.records().at(5)) == 4);
 	datagram = datagram_from(5, 9500, 0, 9);  // of its earlier incarnation, and late
 	peer_records.record_datagram(datagram, at(any_time));
-	CHECK(peer_records.echo_to(5) == (Stamp{ Incarnation{ 2, 1 }, at(50) }) &&
+	CHECK(echo_of(peer_records, 5) == (Stamp{ Incarnation{ 2, 1 }, at(50) }) &&
 		kv_cache_step_of(peer_records.records().at(5)) == 4);
 	for (Incarnation other : { Incarnation{ 1, 7 }, Incarnation{ 2, 8 } }) {
 		datagram = datagram_from(5, 60, 300, 5);
@@ -657,4 +697,50 @@ TEST(peer_records_report_what_a_datagram_changed)
 	change = peer_records.record_datagram(datagram, at(later + 10));
 	CHECK(change.has_restarted &&
 		!peer_records.record_datagram(on_shard_3(2, asked + 20), at(later + 20)).has_restarted);
+}
+
+// A datagram that waited 30 ms at this endpoint came that long before it was read. Said 100 ms after it was read, while
+// the last one read had waited 20 ms: what came in the 110 ms after it has been read. A time too long for the
+// datagram's field is cut short.
+TEST(peer_records_say_until_when_an_endpoint_was_read)
+{
+	PeerRecords peer_records(timing, link, 10);
+	const auto read_past_ms = [&](Time now) {
+		Datagram datagram;
+		peer_records.put_echo(datagram, 5, now);
+		return static_cast<int>(datagram.read_past_echo_ms);
+	};
+	const Time heard_at = Time::from_s(5);
+	CHECK_EQ(read_past_ms(heard_at), 0, "it was never heard");
+	peer_records.set_reading_lag(Duration::from_ms(30));
+	peer_records.record_datagram(datagram_from(5, 100, 0, 3), heard_at);
+	CHECK_EQ(read_past_ms(heard_at), 0);
+	peer_records.set_reading_lag(Duration::from_ms(20));
+	CHECK_EQ(read_past_ms(heard_at + Duration::from_ms(100)), 110);
+	peer_records.record_datagram(datagram_from(5, 99, 0, 3), heard_at + Duration::from_ms(100));
+	CHECK_EQ(read_past_ms(heard_at + Duration::from_ms(100)), 110, "one said earlier is not echoed");
+	CHECK_EQ(read_past_ms(heard_at + Duration::from_s(65.5)), 65510);
+	CHECK_EQ(read_past_ms(heard_at + Duration::from_s(1000)), 65535);
+
+	Datagram datagram;
+	datagram.read_past_echo_ms = 7;
+	CHECK(read_through(datagram) == no_time);
+	datagram.echo.time = at(100);
+	CHECK(read_through(datagram) == at(100) + Duration::from_ms(7));
+}
+
+// By then its sender has repeated what it asked for. One that is a little late only is not.
+TEST(peer_records_tell_a_datagram_that_a_later_one_supersedes)
+{
+	PeerRecords peer_records(timing, link, 10);
+	const uint64_t retry_interval = timing.retry_interval(link).ns();
+	const Datagram early = datagram_from(5, 100, 0, 3);
+	CHECK(!peer_records.is_superseded(early));
+	peer_records.record_datagram(datagram_from(5, 99 + retry_interval, 0, 3), at(any_time));
+	CHECK(!peer_records.is_superseded(early));
+	peer_records.record_datagram(datagram_from(5, 100 + retry_interval, 0, 3), at(any_time));
+	CHECK(peer_records.is_superseded(early));
+	Datagram of_next_process = early;
+	of_next_process.stamp.incarnation.number++;
+	CHECK(!peer_records.is_superseded(of_next_process));
 }

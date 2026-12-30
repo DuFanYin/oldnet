@@ -69,6 +69,8 @@ void Node::start(Time now, Incarnation incarnation, const std::set<int32_t> &sto
 	logs_.restore(stored_logs);
 	request_headers_.restore(storage_.stored_marks(), stored_logs);
 	hosted_shard_.move_to_shard(env.layout.home_shard(env.id));
+	// As in move_to_shard: it has heard nobody yet, and takes the others to be where the layout has them.
+	shard_peers_ = find_shard_peers(env, membership_, hosted_shard_.current_shard(), {}, now);
 	refresh_at_ = gossip_at_ = now;
 	// It goes on from what its storage holds.
 	reconcile();
@@ -79,7 +81,7 @@ void Node::start(Time now, Incarnation incarnation, const std::set<int32_t> &sto
 void Node::input(Time now, DatagramInput &&datagram)
 {
 	now_ = std::max(now_, now);
-	fetcher_.record_datagram_wait(datagram.waited);
+	membership_.set_reading_lag(datagram.waited);
 	receive_datagram(datagram.sender, std::move(datagram.bytes));
 }
 
@@ -441,7 +443,9 @@ void Node::move_to_shard(int32_t shard)
 	lane_.drop_kv_cache();
 	hosted_shard_.move_to_shard(shard);
 	move_confirmed_by_ = shard_peers_.lowest_confirmed_below_self;
-	shard_peers_ = {};
+	// Those of the shard it is on now. By an empty list it would take itself for the only node there until it
+	// next looks, and pull the weights as the copy that the shard waits for.
+	shard_peers_ = find_shard_peers(env, membership_, shard, {}, now_);
 	vacancy_match_ = {};
 }
 

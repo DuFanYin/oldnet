@@ -34,8 +34,8 @@ constexpr std::array all_local_places{ LocalPlace::stored_objects, LocalPlace::l
 template <class T> using ByLocalPlace = common::EnumArray<LocalPlace, T, all_local_places.size()>;
 
 // Whether the local place takes a piece of this value or an answer about it, if it asked for it. stored_objects: a
-// range (is_range), or a partial sum of the handoff, which it pulls with a snapshot. logs: a request or a token that
-// the stored headers lack. run: a value of the lane's request that neither the run nor the stored headers have.
+// range (is_range), or a value of a stage's log, which it pulls with a snapshot. logs: a request or a token that the
+// stored headers lack. run: a value of the lane's request that neither the run nor the stored headers have.
 bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, const RequestHeaders &headers);
 
 class LocalValues {
@@ -63,6 +63,9 @@ public:
 	// Whether the run produces the value once it is asked for, so that this node can answer that it holds it. This
 	// is so for the head's partial sum of this node's shard and of the lane's request, with the weights loaded.
 	bool can_produce_on_demand(LocalPlace local_place, const ValueName &name) const;
+	// Whether an ask for the value at this priority would get it: its bytes are in memory, it is in storage, or the
+	// run produces it once it is asked for. Not so while a local place is only to come to hold it.
+	bool can_give(const ValueName &name, Priority priority) const;
 	// Whether the local place has or will have a value that is not in memory: it is in storage, or, for the run, it
 	// is produced on demand, or the run will come to it as it computes or gets a token (Graph::will_produce).
 	bool will_hold(LocalPlace local_place, const NodeRecord &node_record, const ValueName &name) const;
@@ -77,8 +80,9 @@ public:
 	};
 	WillHoldKey make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const;
 
-	// Whether a stored value asked for at this priority cannot be read before others read for it have left.
-	bool is_waiting_for_room(LocalPlace local_place, const ValueName &name, Priority priority) const;
+	// Whether the read of a stored value asked for at this priority has to wait: until what was read for others has
+	// left, or until the storage has loaded this node's own shard, which goes before it.
+	bool is_read_held_up(LocalPlace local_place, const ValueName &name, Priority priority) const;
 
 	// Node `asker` asks for a value that is not in memory. A stored value is queued to be read. A value the run
 	// produces on demand becomes a job, and so do table rows that lack a token (OnDemandValues::record_ask).

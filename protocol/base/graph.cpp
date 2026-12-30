@@ -380,6 +380,20 @@ std::optional<Graph::SharedLogStages> Graph::shared_log_stages(const ValueName &
 		.consumer_stage = next_stage < layout_.G ? next_stage : no_stage };
 }
 
+std::vector<ValueName> Graph::shared_log_values(const StepInputsOutputs &inputs_outputs, int32_t stage)
+{
+	std::vector<ValueName> names;
+	if (inputs_outputs.input && is_shared_input(*inputs_outputs.input, stage))
+		names.push_back(*inputs_outputs.input);
+	for (const Allreduce &allreduce : inputs_outputs.allreduces)
+		if (is_shared_input(allreduce.sum, stage))
+			names.push_back(allreduce.sum);
+	for (const ValueName &output : inputs_outputs.outputs)
+		if (output.kind == ValueKind::stage_output)
+			names.push_back(output);
+	return names;
+}
+
 // ---- what a node holds and will produce, by its record
 
 bool Graph::holds(

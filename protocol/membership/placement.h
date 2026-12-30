@@ -41,6 +41,11 @@ public:
 	{
 		return layout_.is_node(node) && shard != no_shard && current_shard_[node] == shard;
 	}
+	bool is_on_stage(int32_t node, int32_t stage) const
+	{
+		return layout_.is_node(node) && current_shard_[node] != no_shard &&
+			layout_.stage(current_shard_[node]) == stage;
+	}
 	// Whether listed_nodes(shard) has the node. A node stays on its home's list wherever it is.
 	bool is_listed_on(int32_t node, int32_t shard) const
 	{

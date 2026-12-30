@@ -92,7 +92,7 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 	result.pull_s = conditions.pull_s;
 	// A token goes through every stage.
 	const double spare_s = conditions.G * conditions.step_s - conditions.step_uplink_s -
-		conditions.copied_shards * conditions.partial_sum_s;
+		conditions.copied_shards * conditions.partial_sum_s - conditions.copied_stages * conditions.kept_log_s;
 	const double snapshots_s = conditions.copied_shards * conditions.snapshot_s;
 	result.least_snapshot_every = snapshots_s == 0 ? 0
 		: spare_s > 0                          ? std::ceil(snapshots_s / spare_s)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 #include <utility>
 
 #include "common/expect.h"
@@ -41,6 +42,25 @@ Demands demands_of(
 			1e3);
 	}
 	return demands;
+}
+
+int stages_kept_beside(const Layout &layout, int node)
+{
+	std::set<int32_t> stages;
+	for (const int32_t shard : layout.assigned_shards(node))
+		stages.insert(layout.stage(shard));
+	return std::max(common::narrow<int>(stages.size()) - 1, 0);
+}
+
+uint64_t kept_log_bytes(const ModelShape &shape, int stage)
+{
+	const ModelShape::StageShape &stage_shape = shape.stages[stage];
+	uint64_t bytes = stage_shape.output_bytes_per_token;
+	for (const AllreduceBytes &allreduce : stage_shape.allreduces)
+		bytes += allreduce.own + allreduce.added;
+	if (stage > 0)
+		bytes += shape.stages[stage - 1].handoff.own + shape.stages[stage - 1].handoff.added;
+	return bytes;
 }
 
 StageStep stage_step(const ModelShape &shape, int stage, double compute_s, int token_count, int P,
@@ -206,8 +226,11 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 	result.up_mbit = network.up_mbit;
 	result.loss = settings.loss;
 	const bool takes_snapshots = settings.snapshot_every > 0;
-	if (takes_snapshots)
+	if (takes_snapshots) {
 		result.copied_shards = std::max(layout.shards_per_node - 1, 0);
+		for (int node = 0; node < layout.N; node++)
+			result.copied_stages = std::max(result.copied_stages, stages_kept_beside(layout, node));
+	}
 	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
 	for (int stage = 0; stage < layout.G; stage++) {
 		const ModelShape::StageShape &stage_shape = demands.shape.stages[stage];
@@ -250,6 +273,8 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 			result.partial_sum_s = std::max(result.partial_sum_s,
 				pull_s(static_cast<double>(stage_shape.handoff.own + stage_shape.handoff.added),
 					network.up_mbit));
+			result.kept_log_s = std::max(result.kept_log_s,
+				pull_s(static_cast<double>(kept_log_bytes(demands.shape, stage)), network.up_mbit));
 		}
 	}
 	return result;

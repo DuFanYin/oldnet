@@ -4,8 +4,11 @@ all the runs, a line a part.
   uv run -m experiments.record.parts <dir> [<base dir>]      of every *.events in <dir>; beside another batch's
 
   replaced .. core-recovery   the parts that the simulator's oracle times (the run's `part` events; simulator/oracle/
-                              recovery_part.h: a run with one too slow has a problem): what it took over what it was
-                              due to take by who used which link, storage and core
+                              recovery_part.h): what it took over what it was due to take by who used which link,
+                              storage and core. `replaced` and `core-steady-share` are due at a bound, and a run with
+                              one beyond it has a problem. The others are due an average, which one run says nothing
+                              of: the batch is as due if the median of each is at most 1.05, the 5% within which a
+                              measured time counts as the one that was due
   copies                      a run's pieces that came once more from a node an ask had gone from, over what such
                               nodes still had to send and the datagrams the network gave twice. Said only: nothing
                               keeps it below 1
@@ -14,7 +17,8 @@ all the runs, a line a part.
                               `recoveries` holds to 1 (experiments/record/verdict.py)
 
 Of each: how many, the median, nine in ten, the most, and where the most was. Then, of each part, how many the oracle
-did not judge, and why (the runs' `unjudged` events)."""
+did not judge, and why (the runs' `unjudged` events). Then a line `NOT AS DUE` for each part due an average whose median
+is over; it ends with 1 if there is one."""
 
 import argparse
 import sys
@@ -37,9 +41,13 @@ TIMED = (
     "steady",
     "refilled",
     "core-steady",
+    "core-steady-share",
     "core-recovery",
 )
 ROWS = (*TIMED, "copies", "stalled")
+AVERAGES = tuple(row for row in TIMED if row not in ("replaced", "core-steady-share"))  # the others are due a bound
+AS_DUE = 1.05  # a median of what was taken over what was due, up to which the batch counts as due
+MIN_COUNT = 10  # of fewer parts the median says nothing
 
 
 type Table = dict[str, list[tuple[float, float, str, int]]]  # by row: (ratio, when, file, seed)
@@ -117,7 +125,20 @@ def numbers(found: Sequence[tuple[float, float, str, int]]) -> str:
     n = len(found)
     if not n:
         return f"{0:6d} {'-':>7} {'-':>7} {'-':>7}"
-    return f"{n:6d} {found[(n + 1) // 2 - 1][0]:7.3f} {found[(9 * n + 9) // 10 - 1][0]:7.3f} {found[-1][0]:7.3f}"
+    return f"{n:6d} {median_of(found):7.3f} {found[(9 * n + 9) // 10 - 1][0]:7.3f} {found[-1][0]:7.3f}"
+
+
+def median_of(found: Sequence[tuple[float, float, str, int]]) -> float:
+    return found[(len(found) + 1) // 2 - 1][0]
+
+
+def not_as_due(table: Table) -> list[str]:
+    """a line for each part due an average that the batch's runs took longer over, by their median"""
+    return [
+        f"NOT AS DUE  {row}: the median of {len(table[row])} is {median_of(table[row]):.3f}, {AS_DUE} at the most"
+        for row in AVERAGES
+        if len(table.get(row, [])) >= MIN_COUNT and median_of(table[row]) > AS_DUE
+    ]
 
 
 def lines_of(table: Table, base: Table | None = None) -> Iterator[str]:
@@ -140,11 +161,16 @@ def main() -> None:
     parser.add_argument("-P", type=int, default=6, help="how many files are read at once")
     args = parser.parse_args()
     base = table_of(args.base, args.P) if args.base else None
-    for said in lines_of(table_of(args.directory, args.P), base):
+    table = table_of(args.directory, args.P)
+    for said in lines_of(table, base):
         print(said)
     for (part, reason), count in sorted(unjudged_of(args.directory, args.P).items()):
         print(f"not judged {count:5d}  {part}: {reason}")
+    over = not_as_due(table)
+    for said in over:
+        print(said)
     sys.stdout.flush()
+    sys.exit(1 if over else 0)
 
 
 if __name__ == "__main__":

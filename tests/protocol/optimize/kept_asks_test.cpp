@@ -380,7 +380,8 @@ TEST(kept_asks_other_holders_are_looked_for_while_a_step_waits)
 
 // Node 2 is asked first, because its record says that it holds the value. The round skips it: it says that it does not,
 // or that it does and then sends nothing. The ask is left with node 0, which keeps it and is behind, so at every retry
-// interval the next candidate of the round is asked. After all the others node 2 is asked again.
+// interval the next candidate of the round is asked. After all the others node 2 is asked again. If it said that it
+// does not hold the value, its later record lets it be asked once more before the others; it says the same.
 TEST(kept_asks_a_node_that_the_round_skips_is_asked_again_once_the_search_has_gone_round)
 {
 	for (const bool says_it_holds : { false, true }) {
@@ -398,19 +399,23 @@ TEST(kept_asks_a_node_that_the_round_skips_is_asked_again_once_the_search_has_go
 			fixture.receive_answer(2, awaited, true);
 
 		std::vector<int32_t> asked;
-		for (int attempt = 0; attempt < 8; attempt++) {
+		for (int attempt = 0; attempt < 9; attempt++) {
 			fixture.receive_record(0, before_first_step);
-			for (int32_t node : ask())
+			for (int32_t node : ask()) {
 				asked.push_back(node);
+				if (node == 2 && !says_it_holds)
+					fixture.receive_answer(2, awaited, false);
+			}
 			fixture.receive_answer(0, awaited, false, true);
 			fixture.now += fixture.retry_interval;
 		}
 		std::string order;
 		for (int32_t node : asked)
 			order += std::format(" {}", node);
-		const auto again = std::find(asked.begin(), asked.end(), 2);
-		CHECK(again != asked.end() &&
-				std::set<int32_t>(asked.begin(), again) == (std::set<int32_t>{ 0, 3, 4, 5, 6, 7 }),
+		const auto others = asked.begin() + (says_it_holds ? 0 : 1);
+		const auto again = std::find(others, asked.end(), 2);
+		CHECK((says_it_holds || asked.front() == 2) && again != asked.end() &&
+				std::set<int32_t>(others, again) == (std::set<int32_t>{ 0, 3, 4, 5, 6, 7 }),
 			std::format("it says it holds the value: {}; asked:{}", says_it_holds, order));
 	}
 }
@@ -455,8 +460,11 @@ TEST(kept_asks_a_value_that_needs_a_slot_is_asked_of_one_node_at_a_time)
 	}
 }
 
-// While the node that keeps the ask will produce the value soon, a node whose log should have the value is not asked:
-// the value is on its way. Once nothing fresh is known of the first node, the ask moves to the other, and so
+// While the node that keeps the ask will produce the value soon, a node whose log should have the value is not asked
+// at once: the value is on its way. The search made once per refresh interval finds it, and the next one asks it too:
+// by then its record has shown the value for a refresh interval. It is asked once more by a record later than its
+// answer; then the round is done with it. Once nothing fresh is known of the first node, the ask moves to the other,
+// and so
 // does the one for the next value, which the other will produce. Once the first is heard again, both go back to it, its
 // asker's counterpart, and are repeated there until it says again that it keeps them.
 TEST(kept_asks_an_ask_moved_to_another_node_is_not_kept_by_the_first)
@@ -475,13 +483,33 @@ TEST(kept_asks_an_ask_moved_to_another_node_is_not_kept_by_the_first)
 	advance();
 	for (const ValueName &name : { first, next })
 		fixture.receive_answer(0, name, false, true);
-	for (int k = 0; k < 3; k++)
-		CHECK(names_asked_of(advance(), 0).empty() && nodes_asked_for(advance(), first).empty(),
+	// For a few retry intervals nobody is asked again: neither node 0, which keeps the asks, nor node 2.
+	for (int k = 0; k < 3; k++) {
+		const auto asks = advance();
+		CHECK(names_asked_of(asks, 0).empty() && nodes_asked_for(asks, first).empty(), std::to_string(k));
+	}
+	// Node 2's record goes on showing the value. The first search, once the value has blocked the step for a
+	// refresh interval, finds node 2 and asks nobody. The next asks it too, and the one after once more, by a
+	// record later than its answer. No other node is asked meanwhile.
+	const int most = static_cast<int>(4 * fixture.timing.refresh_interval.ns() / fixture.retry_interval);
+	int asked_of_other = 0;
+	for (int k = 0; k < most && asked_of_other < 2; k++) {
+		const std::vector<int32_t> nodes = nodes_asked_for(advance(), first);
+		CHECK(std::ranges::all_of(nodes, [](int32_t node) { return node == 0 || node == 2; }),
 			std::to_string(k));
+		if (!std::ranges::contains(nodes, 2))
+			continue;
+		asked_of_other++;
+		fixture.receive_answer(2, first, false);
+	}
+	CHECK(asked_of_other == 2, std::to_string(asked_of_other));
 	int intervals = 0;
 	while (intervals < 100 && nodes_asked_for(advance(false), first) != std::vector<int32_t>{ 2 })
 		intervals++;
 	CHECK(intervals > 0 && intervals < 100, std::format("node 2 asked after {} retry intervals", intervals));
+	// As before: by a record later than its answer node 2 is asked once more, and says the same.
+	fixture.receive_answer(2, first, false);
+	CHECK(std::ranges::contains(nodes_asked_for(advance(), first), 2));
 	fixture.receive_answer(2, first, false);
 	for (int k = 0; k < 3; k++)
 		CHECK((names_asked_of(advance(), 0) == std::set<ValueName>{ first, next }), std::to_string(k));
@@ -607,7 +635,7 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 		is_ask_kept(2, produced) && fixture.count_kept_by_hook() == static_cast<size_t>(max_run_asks));
 	for (int32_t node = 1; node <= max_stored_asks; node++)
 		CHECK(fixture.receive_ask(30 + node, stored_rows).is_held);
-	CHECK(fixture.receive_ask(30, other_rows).bytes_ahead > 0 &&
+	CHECK(fixture.receive_ask(30, other_rows).has_no_place &&
 		fixture.count_kept_by_hook() == static_cast<size_t>(max_run_asks) &&
 		fixture.count_kept(stored_asks) == static_cast<size_t>(max_stored_asks) &&
 		fixture.on_demand_values->all().empty());

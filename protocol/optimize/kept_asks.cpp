@@ -160,7 +160,7 @@ KeptAskFetcher::PreferredProducer KeptAskFetcher::find_producer(
 		const bool is_going_round = visited++ < static_cast<uint32_t>(Holders::max_candidates_looked_at);
 		return best.preference >= (is_going_round ? ProducerPreference::soon : ProducerPreference::later);
 	};
-	if (!missing_value.is_for_log && holders.visit_producers(missing_value, is_found_with))
+	if (!missing_value.is_for_log() && holders.visit_producers(missing_value, is_found_with))
 		return best;
 	CandidateChoice choice(fetch.asked_node(), fetch.counterpart());
 	for (int32_t node : holders.candidates_from_own_offset(missing_value))
@@ -255,20 +255,30 @@ static bool start_search_if_due(Time &searched_at, Time since, Duration interval
 }
 
 // Other holders are looked for only once the value blocks a step. If the node that the ask is left with is behind, the
-// search starts at once, or after a retry interval if nothing fresh is known of that node, and the next candidate is
-// asked at every retry interval. If the node is not behind, the search runs once per refresh interval: the other
-// producers have the value at about the same moment, and asking them just then would bring it twice.
-bool KeptAskFetcher::is_extra_search_due(
+// search starts at once, or after a retry interval if nothing fresh is known of that node, and a node is asked at every
+// retry interval.
+//
+// If it is not behind, the other producers have the value at about the same moment, and asking them just then would
+// bring it twice. So a search is made once per refresh interval, and a node whose record shows the value is not asked
+// by the search that first finds it but by the next: by then its record has shown the value for a refresh interval.
+//
+// The node asked is one that has said it holds the value, else one whose record shows it, else the next candidate of
+// the round. So how long the value is waited for does not grow with the nodes that might hold it: a node whose record
+// shows it is asked within two refresh intervals. The ask stays with the producer all the while: at most two nodes
+// give a value at a time, its producer and the one found.
+//
+// Who holds the value is looked up only when a search is due. It is the work of many records, and an ask that waits
+// for a step is looked at every retry interval.
+FetchHook::ExtraSearch KeptAskFetcher::find_extra_search(
 	LocalPlace local_place, const MissingValue &missing_value, const FetchState &fetch, Time now)
 {
 	if (missing_value.blocked_since == BlockedSince::not_blocking)
-		return false;
+		return {};
 	const Duration refresh_interval = env_.timing.refresh_interval;
 	const Duration retry_interval = env_.retry_interval();
 	const bool is_behind = is_producer_behind(missing_value, fetch, now);
 	const bool has_fresh_record = !missing_value.name.request ||
 		peer_records_.find_fresh_lane_record(fetch.asked_node(), missing_value.name.request, now);
-
 	// Since when the value blocks the step.
 	Time since = fetch.missing_since();
 	if (missing_value.blocked_since == BlockedSince::compute_stopped && lane_.run())
@@ -277,9 +287,23 @@ bool KeptAskFetcher::is_extra_search_due(
 	if (is_behind)
 		wait = has_fresh_record ? Duration{} : retry_interval;
 	if (now - since < wait)
-		return false;
-	return start_search_if_due(states_[local_place][missing_value.name].searched_at, since,
-		is_behind ? retry_interval : refresh_interval, now);
+		return {};
+	KeptAskState &kept_ask = states_[local_place][missing_value.name];
+	if (!start_search_if_due(kept_ask.searched_at, since, is_behind ? retry_interval : refresh_interval, now))
+		return {};
+	// One that has said so has begun to give the value, and goes on.
+	const Holders &holders = fetcher_.holders();
+	const bool has_said_so = holders.can_known_holder_provide(missing_value, fetch, now);
+	const int32_t holder = has_said_so ? fetch.known_holder() : holders.choose_holder(missing_value, fetch, now);
+	const bool was_seen = kept_ask.holder_seen_at.is_set() && kept_ask.holder_seen_at >= since;
+	if (holder == no_node)
+		kept_ask.holder_seen_at = {};
+	else if (!was_seen)
+		kept_ask.holder_seen_at = now;
+	const bool is_first_seen_now = holder != no_node && !has_said_so && !was_seen;
+	if (is_first_seen_now && !is_behind)
+		return {};
+	return { .is_due = true, .holder = holder };
 }
 
 // ---- the fetching side: repeating kept asks
@@ -454,9 +478,9 @@ ByPriority<size_t> KeptAskProvider::max_counts(const Layout &layout, const Group
 	return { { of_one_a_shard, (askers_per_shard - 1) * of_one_a_shard, 0, 0 } };
 }
 
-bool KeptAskProvider::try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now)
+bool KeptAskProvider::try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, const AskTimes &times)
 {
-	if (!local_values_.will_hold(LocalPlace::run, node_record, ask.name) || !asks_.add(ask, asker, now))
+	if (!local_values_.will_hold(LocalPlace::run, node_record, ask.name) || !asks_.add(ask, asker, times))
 		return false;
 	names_by_asker_[asker].insert(ask.name);
 	return true;

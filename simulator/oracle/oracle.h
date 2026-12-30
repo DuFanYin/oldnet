@@ -8,7 +8,9 @@
 //   depends only on what was lost (RecoveryBound).
 // - sparing: a KV cache goes back only if its own node fails or moves. Only a failure leaves a shard without a node.
 //   Nothing is kept of a request that is over. A node that can compute its next step does so.
-// - in time: no part of a recovery takes much longer than the resources allow (RecoveryPace).
+// - in time: no part of a recovery that has a bound takes longer (RecoveryPace), and no node stops asking for a value
+//   that the node it asked last could give it at once (check_no_idle_wait). What a part takes on average is measured
+//   and not judged: one run says nothing of an average.
 //
 // Each thing it finds wrong the run says as an event, `problem`. Whoever judges a run by its record
 // (experiments/record/verdict.py) finds for itself what the events tell: the tokens, the requests that ended, the
@@ -18,6 +20,7 @@
 // - a node's record (false_records): each name it claims, against what its log and its memory hold;
 // - the tokens in a node's log (check_node_tokens);
 // - an idle node (check_not_idle): whether its next step's inputs are in its memory;
+// - an idle wait (check_no_idle_wait): whether the node that a value was last asked of holds it;
 // - a shard left with no node (emptied_shards): whether the node whose word the mover went by is still that process;
 // - the parts of a recovery (RecoveryPace): what each was due to take needs who used whose uplink, pair by pair;
 // - the simulation's own accounts: the memory budget's premises, an optimization that is off, a device's memory, and
@@ -25,6 +28,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,8 +48,9 @@ namespace simulator {
 // the problems of many runs.
 //   wrong          a check failed                    rule           a node broke a rule of the protocol
 //   record         a node's record was false         stall          a request stood still too long
-//   rollback       a KV cache went back for others   slow           a part of a recovery took too long
+//   rollback       a KV cache went back for others   slow           a part of a recovery took longer than its bound
 //   idle           a node idle with its inputs       emptied        a shard was left with no node
+//   wait           a node stopped asking for what it could be given
 //   no-requester   a request's requester not started unfinished     a request did not come to its end
 //   token          a requester's token is wrong      log-token      a token in a node's log is wrong
 //   memory         a device's memory was exceeded    budget         a premise of the memory budget broke
@@ -116,6 +121,7 @@ struct Oracle final : ClusterWatcher {
 
 	// ---- what it found: not in time
 	RecoveryPace pace;
+	std::vector<std::string> idle_waits;  // a value whose node stopped asking the one that could give it at once
 
 	// ---- counted, not judged
 	// Steps begun when the node's log of the stage already held everything they take from other nodes.
@@ -170,6 +176,18 @@ private:
 
 	// ---- every second: idle nodes, and requests that stand still
 	void check_not_idle(int node);
+	// A value that a node lacks and could be given at once, of a node that it has stopped asking.
+	void check_no_idle_wait(int node);
+	bool can_be_given_now(
+		int node, int asked_node, const protocol::ValueName &name, protocol::Priority priority) const;
+	std::set<std::pair<int, protocol::ValueName>> reported_waits_;  // by the node that waits, and the value
+	// The values that a node could have asked for and been given at once, each since when on the node's clock, as
+	// seen at every second since then. power_epoch: the node's when they were seen.
+	struct IdleWaits {
+		uint64_t power_epoch = 0;
+		std::map<protocol::ValueName, Time> since;
+	};
+	std::map<int, IdleWaits> idle_since_;  // by node
 	// What a request stands on at one node, as of a second.
 	struct NodePosition {
 		uint64_t power_epoch = 0;  // 0: the node is not connected

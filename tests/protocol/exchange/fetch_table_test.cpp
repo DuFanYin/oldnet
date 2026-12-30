@@ -110,7 +110,7 @@ TEST(fetch_table_asks_again_at_once_at_a_higher_priority)
 	const ValueName name = sum_name(request, 1, 0, 3), other_name = sum_name(request, 1, 1, 3);
 	const auto for_log = [](const ValueName &value) {
 		MissingValue missing_value = with_priority(Priority::background, value);
-		missing_value.is_for_log = true;
+		missing_value.log_stage = 1;
 		return missing_value;
 	};
 	FetchTable table;
@@ -125,7 +125,7 @@ TEST(fetch_table_asks_again_at_once_at_a_higher_priority)
 	table.commit();
 	const std::vector<FetchState *> due = table.collect_due({}, at(110), ns(50));
 	CHECK(due.size() == 1 && due[0] == table.find(name) &&
-		table.missing_value(*due[0]).priority == Priority::step && !table.missing_value(*due[0]).is_for_log);
+		table.missing_value(*due[0]).priority == Priority::step && !table.missing_value(*due[0]).is_for_log());
 	ask_node(table, *due[0], 3, 110);
 	table.set_missing(0, 0, std::nullopt);
 	table.commit();
@@ -342,6 +342,56 @@ TEST(fetch_table_starts_an_attempt_by_skipping_a_stalled_node)
 	CHECK(skipped_nodes(fetch).empty() && !fetch.cursor().is_started && !fetch.is_counterpart_unresponsive());
 	fetch.start_attempt(6, Pairing::counterpart, false, at(600));
 	CHECK(skipped_nodes(fetch).empty());  // it was skipped once for those answers
+}
+
+// A node asked as a holder answers that it does not hold the value: the round skips it. That answer was of its moment,
+// so a record of the node from a later one counts again. One that has no place, or made no progress, is skipped
+// whatever its record says.
+TEST(fetch_table_skips_a_node_that_said_no_until_it_says_more_of_itself)
+{
+	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
+	const ByPriority<Duration> min_gaps{ ns(1), ns(1), ns(1) };
+	const auto stamp_of = [](uint32_t node, uint64_t time) { return Stamp{ Incarnation{ 1, node }, at(time) }; };
+	FetchTable table;
+	table.replace_all({ MissingValue{ name } });
+	FetchState &fetch = *table.find(name);
+	ask_node(table, fetch, 3, 50);
+	table.record_answer(Answer{ name }, 3, stamp_of(3, 20), min_gaps);
+	CHECK(fetch.is_skipped(3) && fetch.is_due_now());
+	CHECK(fetch.is_still_skipped(3, stamp_of(3, 20)) && fetch.is_still_skipped(3, stamp_of(3, 10)));
+	CHECK(!fetch.is_still_skipped(3, stamp_of(3, 21)));
+	// asked again by that record, it says no again: the round is done with it
+	ask_node(table, fetch, 3, 60);
+	table.record_answer(Answer{ name }, 3, stamp_of(3, 30), min_gaps);
+	CHECK(skipped_nodes(fetch) == (std::vector<int32_t>{ 3 }) && fetch.is_still_skipped(3, stamp_of(3, 31)));
+	// a node asked besides the one that the ask is left with
+	ask_node(table, fetch, 5, 70, TargetRole::soon_producer);
+	fetch.set_extra_asked_node(7);
+	table.record_answer(Answer{ name }, 7, stamp_of(7, 40), min_gaps);
+	CHECK(fetch.asked_node() == 5 && fetch.is_skipped(7) && !fetch.is_still_skipped(7, stamp_of(7, 41)));
+}
+
+// A node that holds the value and has no place for the ask sends nothing by it: the round goes on without it at once,
+// and comes back to it no sooner than the next round.
+TEST(fetch_table_skips_at_once_a_holder_that_has_no_place)
+{
+	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
+	const ByPriority<Duration> min_gaps{ ns(1), ns(1), ns(1) };
+	const Answer no_place{ .name = name, .is_held = true, .has_no_place = true };
+	FetchTable table;
+	table.replace_all({ MissingValue{ name } });
+	FetchState &fetch = *table.find(name);
+	ask_node(table, fetch, 3, 50);
+	CHECK(!fetch.is_due_now());
+	table.record_answer(no_place, 3, Stamp{ Incarnation{ 1, 3 }, at(20) }, min_gaps);
+	CHECK(fetch.is_skipped(3) && fetch.is_due_now() && fetch.known_holder() == no_node);
+	CHECK(fetch.is_still_skipped(3, Stamp{ Incarnation{ 1, 3 }, at(21) }));
+	ask_node(table, fetch, 5, 60, TargetRole::soon_producer);
+	fetch.set_extra_asked_node(7);
+	table.record_answer(no_place, 7, Stamp{ Incarnation{ 1, 7 }, at(30) }, min_gaps);
+	CHECK(fetch.is_skipped(7) && fetch.asked_node() == 5 && !fetch.is_due_now());
+	fetch.start_new_round();
+	CHECK(skipped_nodes(fetch).empty());
 }
 
 TEST(fetch_table_remembers_only_the_last_skipped_nodes)

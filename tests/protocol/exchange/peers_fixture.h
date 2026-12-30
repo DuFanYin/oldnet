@@ -69,18 +69,20 @@ struct World {
 	LaneRecord lane_record;
 	const RequestId request;               // the one the lane computes
 	int32_t log_step = before_first_step;  // the log step a node reports in receive_record
-	explicit World(int nodes = 4, int shards_per_stage = 1, int32_t id = 1, int shards_per_node = 1)
+	explicit World(int nodes = 4, int shards_per_stage = 1, int32_t id = 1, int shards_per_node = 1,
+		int snapshot_every = 0)
 		: layout(make_block_layout(2, shards_per_stage, nodes, shards_per_node)),
-		  group_config(make_group_config()),
+		  group_config(make_group_config(snapshot_every)),
 		  env(id, layout, group_config, timing, 0),
 		  membership(env, changed_nodes),
 		  request{ nodes, 1 }
 	{
 		lane_record.kv_cache_step = 2;
 	}
-	GroupConfig make_group_config() const
+	GroupConfig make_group_config(int snapshot_every) const
 	{
 		GroupConfig config;
+		config.snapshot_every = snapshot_every;
 		config.model = ModelShape(layout.G);
 		return config;
 	}

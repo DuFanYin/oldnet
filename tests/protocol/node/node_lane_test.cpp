@@ -96,15 +96,18 @@ TEST(node_computes_the_first_request_in_order)
 	CHECK(fixture.lane.record().first_missing_token_step == 0 &&
 		fixture.lane.record().log_progress == LogProgress{});
 	// Step 0's input is asked at once of node 0, the counterpart on stage 0. Node 0 stays silent for a retry
-	// interval, so the next candidate, node 2, is asked.
+	// interval, so the next candidate, node 2, is asked. Node 4 gets a datagram with no ask for a value: it was
+	// heard since it left one unanswered, so it is asked again a retry interval after that.
 	const ValueName input = stage_output_name(request_b, 0, 0);
 	CHECK(fixture.lane.record().kv_cache_step == before_first_step);
 	CHECK(fixture.network.asked(4, request_name(request_b)));
 	CHECK(fixture.network.asked(0, input) && !fixture.network.asked(2, input) && !fixture.network.asked(4, input));
 	const size_t sent = fixture.network.sent.size();
 	fixture.advance(fixture.retry_interval());
-	CHECK(fixture.network.sent.size() == sent + 1 && fixture.network.asked(2, input) &&
-		!fixture.network.asked(4, input));
+	size_t asking_for_values = 0;
+	for (size_t k = sent; k < fixture.network.sent.size(); k++)
+		asking_for_values += !fixture.network.sent[k].asks.empty();
+	CHECK(asking_for_values == 1 && fixture.network.asked(2, input) && !fixture.network.asked(4, input));
 
 	// What comes late of a: the value of the same name but for the request, and the answer of the compute side.
 	const uint64_t unused = fixture.unused_pieces();

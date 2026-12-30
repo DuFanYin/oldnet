@@ -25,6 +25,7 @@ namespace {
 
 // SnapshotLane with its snapshots. Of the other nodes it has heard nothing.
 struct SnapshotNode : SnapshotLane {
+	using SnapshotLane::SnapshotLane;
 	Snapshots snapshots{ env, verify, stored_objects, hosted_shard, headers, lane };
 	std::vector<int32_t> changed_nodes;
 	Membership membership{ env, changed_nodes };
@@ -37,7 +38,7 @@ struct SnapshotNode : SnapshotLane {
 		std::vector<ValueName> names;
 		for (const MissingValue &missing_value : snapshots.values_to_fetch(logs, {}, holders).missing_values) {
 			CHECK(missing_value.priority == Priority::extra_copy && needs_slot(missing_value));
-			CHECK_EQ(missing_value.is_for_log, missing_value.name.kind == ValueKind::partial_sum);
+			CHECK_EQ(missing_value.is_for_log(), !is_range(missing_value.name));
 			names.push_back(missing_value.name);
 		}
 		return names;
@@ -250,13 +251,14 @@ TEST(snapshots_one_being_pulled_goes_on_while_it_is_one_of_the_two_kept)
 	CHECK(snapshots.choose_pull() == node.snapshot(1, 5), "it is kept no more");
 }
 
-// Nodes that store the same shards pass a step together. Each begins at the shard after its own, so that they do not
-// all ask the few nodes of one shard.
-TEST(snapshots_of_the_other_shards_are_pulled_from_the_one_after_its_own_on)
+// Nodes that store the same shards pass a step together. Each begins at the shard of the next stage that is where its
+// own is in its stage: no two at the same one, and all with the log of a stage beside, which that shard's snapshot
+// needs and theirs does not.
+TEST(snapshots_of_the_other_shards_are_pulled_from_the_one_a_stage_after_its_own_on)
 {
 	const Layout layout = make_block_layout(2, 2, 4, 4);  // each of the four nodes stores all four shards
-	const std::map<int, std::vector<int32_t>> shards_by_node{ { 0, { 1, 2, 3 } }, { 1, { 2, 3, 0 } },
-		{ 3, { 0, 1, 2 } } };
+	const std::map<int, std::vector<int32_t>> shards_by_node{ { 0, { 2, 3, 1 } }, { 1, { 3, 0, 2 } },
+		{ 3, { 1, 2, 0 } } };
 	for (const auto &[id, shards] : shards_by_node) {
 		OneLane node(id, lane_fixture::with_snapshots(layout), layout);
 		const Snapshots snapshots(
@@ -316,6 +318,48 @@ TEST(snapshots_one_is_pulled_by_the_partial_sums_up_to_it_and_then_its_ranges)
 	node.log_partial_sum(1, 0);
 	// the log has them up to the step: now the snapshot itself
 	CHECK(node.names_to_fetch() == (std::vector{ node.snapshot(1, 1, 0), node.snapshot(1, 1, 1) }));
+}
+
+// Every node stores all four shards. Node 2 is on shard 2, of the last stage: of stage 0, whose shards' snapshots it
+// pulls, its own log has the outputs that it took, here of step 0 alone. What else a snapshot needs of that stage's log
+// it fetches first: once for the stage, then each shard's partial sums. On that stage itself it fetches only those, as
+// its steps and the backfill log the rest.
+TEST(snapshots_of_another_stage_are_pulled_after_what_its_log_lacks)
+{
+	const Layout layout = make_block_layout(2, 2, 4, 4);
+	GroupConfig group_config = lane_fixture::with_snapshots(layout);
+	group_config.model.stages[0].allreduces = { AllreduceBytes{ .own = 0, .added = 8 } };
+	SnapshotNode node(2, group_config, layout);
+	node.put_tokens_through(1);
+	const RequestId &request = node.request;
+	const auto output = [&](int32_t step) { return stage_output_name(request, 0, step); };
+	const auto sum = [&](int32_t step) { return sum_name(request, 0, 0, step); };
+	const auto partial_sum = [&](int32_t shard, int32_t step) {
+		return partial_sum_name(request, shard, handoff_allreduce, step);
+	};
+	node.logs.put(LogId{ request, 1 }, output(0), node.bytes, node.storage);
+	node.snapshots.set_pull(node.stored_objects, node.snapshot(0, 1), snapshot_bytes);
+	const std::vector<ValueName> lacking{ sum(0), sum(1), output(1), partial_sum(0, 0), partial_sum(0, 1) };
+	CHECK(node.names_to_fetch() == lacking);
+	for (const ValueName &name : lacking)
+		node.logs.put(LogId{ request, 0 }, name, node.bytes, node.storage, LoggedFor::snapshot);
+	CHECK(node.names_to_fetch() == (std::vector{ node.snapshot(0, 1, 0), node.snapshot(0, 1, 1) }));
+	node.snapshots.set_pull(node.stored_objects, node.snapshot(1, 1), snapshot_bytes);
+	CHECK(node.names_to_fetch() == (std::vector{ partial_sum(1, 0), partial_sum(1, 1) }));
+	// No step's sum but the first is lacking for as many names as it looks at from there on: no later one is asked
+	// for.
+	const int32_t last_step = 63;
+	node.put_tokens_through(last_step);
+	for (int32_t step = 0; step <= last_step / 2; step++)
+		for (const ValueName &name : { sum(step), output(step), partial_sum(0, step) })
+			if (step != 2 || name != sum(2))
+				node.logs.put(LogId{ request, 0 }, name, node.bytes, node.storage, LoggedFor::backfill);
+	node.snapshots.set_pull(node.stored_objects, node.snapshot(0, last_step), snapshot_bytes);
+	CHECK(node.names_to_fetch().front() == sum(2) && node.names_to_fetch()[1] == partial_sum(0, last_step / 2 + 1));
+	SnapshotNode on_the_stage(0, group_config, layout);
+	on_the_stage.put_tokens_through(1);
+	on_the_stage.snapshots.set_pull(on_the_stage.stored_objects, node.snapshot(1, 1), snapshot_bytes);
+	CHECK(on_the_stage.names_to_fetch() == (std::vector{ partial_sum(1, 0), partial_sum(1, 1) }));
 }
 
 // It is fetched as what a step waits for only where the node is to go on from it and its shard waits for that: the

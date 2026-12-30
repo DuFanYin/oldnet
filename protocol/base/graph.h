@@ -249,6 +249,12 @@ public:
 	// The stages where every node past the value's step has logged it alike: the stage that produces it and, for a
 	// stage output, the next stage. A slice counts as its sum. nullopt: neither a stage output nor a sum.
 	std::optional<SharedLogStages> shared_log_stages(const ValueName &name) const;
+	// Whether every node of this stage past the value's step has logged it alike.
+	bool is_in_stage_log(const ValueName &name, int32_t stage) const
+	{
+		const std::optional<SharedLogStages> stages = shared_log_stages(name);
+		return stages && (stage == stages->producer_stage || stage == stages->consumer_stage);
+	}
 	// For a value of this stage's steps: whether every node of the stage takes it from others or sums it, and logs
 	// it alike.
 	static bool is_shared_input(const ValueName &name, int32_t stage)
@@ -256,6 +262,8 @@ public:
 		return name.kind == ValueKind::sum ||
 			(name.kind == ValueKind::stage_output && name.stage() == stage - 1);
 	}
+	// The values of a step that every node of this stage logs alike: is_shared_input's, then the stage's output.
+	static std::vector<ValueName> shared_log_values(const StepInputsOutputs &inputs_outputs, int32_t stage);
 
 	// ---- what a node holds and will produce, by its record
 	// Whether the node holds the value, by its records:
