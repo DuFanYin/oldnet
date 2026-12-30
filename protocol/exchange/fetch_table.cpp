@@ -644,7 +644,11 @@ std::string FetchTable::describe_waiting(Time now) const
 		const std::string window = fetch.window_length_ != 0
 			? std::format(", window {}+{}", fetch.window_offset_, fetch.window_length_)
 			: "";
-		line += std::format("; asks {} of {} (for {:.3f} s{})", name.str(), fetch.asked_node_, seconds, window);
+		std::string skipped;
+		for (int32_t node : fetch.skipped_nodes_)
+			skipped += std::format("{}{}", skipped.empty() ? ", skips " : " ", node);
+		line += std::format(
+			"; asks {} of {} (for {:.3f} s{}{})", name.str(), fetch.asked_node_, seconds, window, skipped);
 	}
 	for (const auto &[name, assembly] : assemblies_)
 		if (assembly.missing_count() != 0)

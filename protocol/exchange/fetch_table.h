@@ -352,7 +352,8 @@ public:
 	{
 		return names * bytes_per_name(max_value_bytes);
 	}
-	// As text: what is asked from whom, and how many pieces are missing of what is arriving.
+	// As text: what is asked from whom, which nodes this round skips, and how many pieces are missing of what is
+	// arriving.
 	std::string describe_waiting(Time now) const;
 
 private:

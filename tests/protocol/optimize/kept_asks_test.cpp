@@ -1,5 +1,6 @@
 // Tests of kept asks (protocol/optimize/kept_asks.h): the fetching side, then the providing side on a node with a lane,
 // a storage and an uplink of its own.
+#include <algorithm>
 #include <cstdint>
 #include <format>
 #include <map>
@@ -343,6 +344,43 @@ TEST(kept_asks_other_holders_are_looked_for_while_a_step_waits)
 			others.insert(searched_now.begin(), searched_now.end());
 		}
 		CHECK(others.size() == 4);  // each time the next of the round
+	}
+}
+
+// Node 2 is asked first, because its record says that it holds the value. The round skips it: it says that it does not,
+// or that it does and then sends nothing. The ask is left with node 0, which keeps it and is behind, so at every retry
+// interval the next candidate of the round is asked. After all the others node 2 is asked again.
+TEST(kept_asks_a_node_that_the_round_skips_is_asked_again_once_the_search_has_gone_round)
+{
+	for (const bool says_it_holds : { false, true }) {
+		OneFetcher fixture;
+		fixture.start_run();
+		const ValueName awaited = stage_output_name(fixture.request, 0, 0);
+		const auto ask = [&] {
+			fixture.receive_record(2, 1, 0);
+			return nodes_asked_for(fixture.prepare_asks(), awaited);
+		};
+		CHECK(ask() == std::vector<int32_t>{ 2 });
+		fixture.receive_answer(2, awaited, says_it_holds);
+		fixture.now += fixture.retry_interval;
+		if (says_it_holds)
+			fixture.receive_answer(2, awaited, true);
+
+		std::vector<int32_t> asked;
+		for (int attempt = 0; attempt < 8; attempt++) {
+			fixture.receive_record(0, before_first_step);
+			for (int32_t node : ask())
+				asked.push_back(node);
+			fixture.receive_answer(0, awaited, false, true);
+			fixture.now += fixture.retry_interval;
+		}
+		std::string order;
+		for (int32_t node : asked)
+			order += std::format(" {}", node);
+		const auto again = std::find(asked.begin(), asked.end(), 2);
+		CHECK(again != asked.end() &&
+				std::set<int32_t>(asked.begin(), again) == (std::set<int32_t>{ 0, 3, 4, 5, 6, 7 }),
+			std::format("it says it holds the value: {}; asked:{}", says_it_holds, order));
 	}
 }
 

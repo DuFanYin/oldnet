@@ -312,6 +312,31 @@ TEST(fetcher_counts_the_memory_of_an_arriving_request)
 	CHECK(budget(two_requesters) - budget(one_requester) >= request_bytes + piece_bytes);
 }
 
+// A request that no run needs is asked only from the node that reported it. That node says that it does not hold it, or
+// that it does and then sends nothing.
+TEST(fetcher_asks_the_only_node_that_reported_a_value_again_a_retry_interval_after_it_gave_none)
+{
+	for (const bool says_it_holds : { false, true }) {
+		OneFetcher asker;
+		const ValueName name = request_name(asker.request);
+		const int32_t requester = asker.request.requester;
+		const RequestReport reports[] = { { asker.request, 0 } };
+		asker.headers.merge_reports(requester, reports, 0, true, [](int32_t) { return true; });
+		asker.fetcher.record_report(requester, reports[0]);
+		const auto ask = [&] {
+			asker.receive_record(requester, before_first_step);
+			return nodes_asked_for(asker.prepare_asks(), name);
+		};
+		for (int round = 0; round < 3; round++) {
+			CHECK(ask() == std::vector<int32_t>{ requester },
+				std::format("round {}, it says it holds the value: {}", round, says_it_holds));
+			asker.receive_answer(requester, name, says_it_holds);
+			CHECK(ask().empty());
+			asker.now += asker.retry_interval;
+		}
+	}
+}
+
 // It is told at the next asks, and of no other value.
 TEST(fetcher_tells_the_hook_which_fetches_ended)
 {

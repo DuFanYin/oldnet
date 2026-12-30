@@ -23,9 +23,11 @@ FetchTarget choose_provider(
 	const Holders &holders, const MissingValue &missing_value, const FetchState &fetch, bool is_due_soon, Time now)
 {
 	if (missing_value.only_from_likely_holder) {
-		const bool is_available = !fetch.is_skipped(missing_value.likely_holder) &&
-			holders.can_be_asked(missing_value.likely_holder, now);
-		return is_available ? target_at(missing_value.likely_holder, TargetRole::holder) : FetchTarget();
+		if (fetch.is_skipped(missing_value.likely_holder))
+			return { .round_done = true };
+		return holders.can_be_asked(missing_value.likely_holder, now)
+			? target_at(missing_value.likely_holder, TargetRole::holder)
+			: FetchTarget();
 	}
 	if (is_due_soon) {
 		const bool is_asked_from_holder =

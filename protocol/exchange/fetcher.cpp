@@ -297,7 +297,7 @@ FetchTarget Fetcher::take_target(const Attempt &attempt)
 		target = is_retry_due ? choose_target(attempt) : FetchTarget();
 	}
 	if (target.round_done)
-		fetch.set_cursor({});
+		fetch.start_new_round();
 	else if (target.cursor)
 		fetch.set_cursor(*target.cursor);
 	fetch.set_waits_for_slot(target.waits_for_slot);
@@ -326,7 +326,10 @@ void Fetcher::ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, ui
 	constexpr int max_tries = 2;
 	for (int i = 0; i < max_tries; i++) {
 		const Holders::NextCandidate next = holders_.next_extra_candidate(missing_value, fetch, now);
-		fetch.set_cursor(next.round_done ? Placement::CandidateCursor{} : next.cursor);
+		if (next.round_done)
+			fetch.start_new_round();
+		else
+			fetch.set_cursor(next.cursor);
 		if (next.node != no_node) {
 			attempt.out.add(next.node, extra_ask_to(next.node));
 			return;

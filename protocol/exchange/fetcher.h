@@ -204,7 +204,9 @@ private:
 	// since a node was last asked.
 	FetchTarget take_target(const Attempt &attempt);
 	// The node asked is not known to hold the value, so one more node may be asked for this window of it
-	// (FetchHook::is_extra_search_due), with only_if_held set: it neither keeps the ask nor produces the value.
+	// (FetchHook::is_extra_search_due), with only_if_held set: it neither keeps the ask nor produces the value. It
+	// is the next of the round, and a finished round starts again: while an ask is kept nothing else moves the
+	// round on, and the nodes it skips wait for its end.
 	void ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, uint32_t window_length);
 
 	// For one local place that accepts the name.

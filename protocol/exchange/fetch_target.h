@@ -20,7 +20,7 @@ struct FetchTarget {
 	FetchHook::ProducerChoice producer_choice = {};
 	// Set if the round was asked for its next candidate: as in Holders::NextCandidate.
 	std::optional<Placement::CandidateCursor> cursor = {};
-	bool round_done = false;
+	bool round_done = false;  // also set if the only node that may be asked is skipped
 	bool waits_for_slot = false;
 
 	bool operator==(const FetchTarget &) const = default;
@@ -42,8 +42,9 @@ FetchTarget target_of(const Holders::NextCandidate &next);       // the round's 
 // asking another node that has it first would bring the value twice, and every node that knows a node ahead of the
 // others would ask that one node, whose link up then serves them before the nodes it is the counterpart of.
 //
-// If likely_holder said it has the value, only that node is considered (MissingValue::only_from_likely_holder). A value
-// that needs a slot is asked only from a node that has one or can get one.
+// If likely_holder said it has the value, only that node is considered (MissingValue::only_from_likely_holder): it is
+// the whole round, which is done once it is skipped. A value that needs a slot is asked only from a node that has one
+// or can get one.
 FetchTarget choose_provider(
 	const Holders &holders, const MissingValue &missing_value, const FetchState &fetch, bool is_due_soon, Time now);
 
