@@ -5,6 +5,7 @@
 
 #include "common/numbers.h"
 #include "common/time.h"
+#include "protocol/exchange/reads_for_peers.h"
 
 using namespace protocol;
 
@@ -34,8 +35,10 @@ void RecoveryPace::on_input_handled(int node, bool has_kv_cache_step_changed)
 	const bool has_loaded = before.activity == NodeActivity::loading && state.activity == NodeActivity::none;
 	if (before.power_epoch != state.power_epoch || before.shard != state.shard || has_loaded)
 		steps_.update_loaded_shards();
-	if (has_kv_cache_step_changed)
+	if (has_kv_cache_step_changed) {
+		cores_.on_kv_cache_step_changed(node);
 		steps_.on_kv_cache_step_changed(node);
+	}
 }
 
 void RecoveryPace::on_second(
@@ -63,6 +66,7 @@ void RecoveryPace::on_second(
 	if (!shards_of_failed.empty() || !was_measuring || !steps_.is_every_shard_loaded())
 		steps_.update_loaded_shards();
 	steps_.start_catching_up_if_behind();
+	steps_.start_new_requests();
 	for (int node : running)
 		copies_.update_refill(node);
 }
@@ -144,9 +148,9 @@ void RecoveryPace::record_arrival(int node, WatchedNode &state)
 	const bool is_same_power_epoch = before.power_epoch == simulated_node.device.power_epoch;
 	const bool has_moved = is_same_power_epoch && !before.is_down;
 	const bool has_started_again = !is_same_power_epoch && simulated_node.device.power_epoch > 1;
-	copies_.advance();  // what its storage has read for others so far, before on_node_arrived forgets it
 	state = { .power_epoch = simulated_node.device.power_epoch,
 		.since = now,
+		.range_read_ns = simulated_node.storage.counts.range_read_ns,
 		.shard = facts_.truth.current_shard(node) };
 	running_.insert(node);
 	if (!has_moved)
@@ -182,18 +186,22 @@ void RecoveryPace::record_pulled(int node, WatchedNode &state)
 	copies_.on_weights_stored(node);
 	state.activity = NodeActivity::loading;
 	state.since = cluster_.env.queue.now;
+	state.range_read_ns = cluster_.nodes[node].storage.counts.range_read_ns;
 }
 
+// The storage takes turns between the load and the few ranges that it reads for others at a time.
 void RecoveryPace::record_loaded(int node, WatchedNode &state)
 {
-	copies_.advance();
 	const double load_s = facts_.storage_rates_of(node).load_s;
+	const double read_for_others_s =
+		common::ns_to_s(cluster_.nodes[node].storage.counts.range_read_ns - state.range_read_ns);
+	const double lent_s = std::min(read_for_others_s, ReadsForPeers::values_per_priority * load_s);
 	measured_.add({ .part = RecoveryPart::loaded,
 		.node = node,
 		.shard = state.shard,
 		.ended_at_s = facts_.now_s(),
 		.took_s = common::ns_to_s((cluster_.env.queue.now - state.since).ns()),
-		.expected_s = load_s > 0 ? load_s + copies_.storage_lent_s(node) : 0 });
+		.expected_s = load_s > 0 ? load_s + lent_s : 0 });
 	state.activity = NodeActivity::none;
 }
 

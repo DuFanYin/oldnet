@@ -5,11 +5,15 @@ a step replayed    t_r: the stage's step on the node alone (stage_ms + stage_ops
                    compute ends and as each value of the step is read of the log; the last stage, its rows of the
                    head too. The compute has what the core's other work leaves: the ticks and, where no other node of
                    the shard is there, the asks of the others of its stage, each T again, for what it has yet to make
+                   (planning::replay_step_s, which a simulation's oracle times a catch-up by; build_test.cpp holds the
+                   two the same)
 the request still  t = R + n t_r: no other node of the shard has its KV cache there
 going on           t = (R + n t_r) / (1 - t_r / t_token): another node of the shard computes on
-the log filled     the values a step takes (log.inputs) of m others of the stage, in the background: 8 b_w / min(D, m
-                   U), b_w their
-                   bytes as they are sent (link.sent_bytes)
+the log filled     the values a step takes (log.inputs) of m others of the stage, in the background; for a snapshot
+                   to be installed the stage's output too. A step takes the longer of two: 8 b_w / min(D, m U), b_w
+                   their bytes as they are sent (link.sent_bytes); and a fifth of a round, for no more than so many
+                   steps (link.MAX_PROVIDERS) are asked for and not written yet. A round: the ask waits half a tick,
+                   the largest value comes (link.value_s), the step is written
 a request put off  one written before it comes to be known: its steps made so far are replayed once it is its turn
                    again: t_r / t_token of what they took
 """
@@ -55,11 +59,24 @@ def going_on_s(n: int) -> float:
     return (link.load_s() + n * t) / (1 - t / token_time.decode_s())
 
 
-def backfill_s(stage: int, steps: int, providers: int) -> float:
-    """that many steps filled of so many others of the stage: their uplinks, or the taker's down, the bound"""
+def filled_values(stage: int, installs: bool = False) -> list[float]:
+    """the bytes of what is filled of a step, one each. installs: a snapshot is to be installed past it, so that no
+    replay makes the stage's output"""
+    return log.inputs(stage) + ([facts.profile()["handed_bytes"]] if installs and stage < facts.layout()[0] - 1 else [])
+
+
+def filled_on_link_s(stage: int, providers: int, installs: bool = False) -> float:
+    """a step filled, were as many asked for at once as the links carry: their uplinks, or the taker's down"""
     dev = facts.device()
-    bits = 8 * sum(link.sent_bytes(b) for b in log.inputs(stage))
-    return steps * bits / (min(dev["link_down_mbit"], providers * dev["link_up_mbit"]) * 1e6)
+    bits = 8 * sum(link.sent_bytes(b) for b in filled_values(stage, installs))
+    return bits / (min(dev["link_down_mbit"], providers * dev["link_up_mbit"]) * 1e6)
+
+
+def backfill_s(stage: int, steps: int, providers: int, installs: bool = False) -> float:
+    """that many steps filled of so many others of the stage"""
+    values = filled_values(stage, installs)
+    round_s = link.tick_s() / 2 + link.value_s(max(values)) + log.on_storage_s(values)
+    return steps * max(filled_on_link_s(stage, providers, installs), round_s / link.MAX_PROVIDERS)
 
 
 def main() -> None:
@@ -79,6 +96,10 @@ def main() -> None:
     for m in (1, P - 1):
         facts.say(f"fill_cell_m{m}_ms", f"{backfill_s(1, 1, m) * 1e3:.0f}", f"of {m} of the stage")
     facts.say("fill_2048_s", f"{backfill_s(1, 2048, P - 1):.0f}")
+    for what, installs in (("", False), ("_to_install", True)):
+        on_link_s = filled_on_link_s(1, P - 1, installs)
+        both = f"{backfill_s(1, 1, P - 1, installs) * 1e3:.1f},{on_link_s * 1e3:.1f}"
+        facts.say(f"fill_step{what}_ms", both, "a step filled; were the downlink kept full")
 
 
 if __name__ == "__main__":

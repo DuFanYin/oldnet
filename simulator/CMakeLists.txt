@@ -18,7 +18,9 @@ add_library(simulator STATIC
             oracle/ground_truth.cpp
             oracle/recovery_rates.cpp
             oracle/recovery_part.cpp
+            oracle/copies_under_way.cpp
             oracle/expected_step_time.cpp
+            oracle/expected_catch_up.cpp
             oracle/copy_pace.cpp
             oracle/step_pace.cpp
             oracle/core_pace.cpp

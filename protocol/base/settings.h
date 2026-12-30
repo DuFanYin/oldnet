@@ -10,6 +10,7 @@
 
 #include "common/numbers.h"
 #include "device/network.h"
+#include "protocol/base/allreduce_load.h"
 #include "protocol/base/names.h"
 
 namespace protocol {
@@ -271,6 +272,9 @@ Timing make_timing(const Settings &settings, int P, const GroupConfig &group_con
 
 // ---- what a step puts on an uplink
 
+// Of one all-reduce in a step of `tokens` tokens, whole or in slices as it would be exchanged.
+AllreduceLoad step_allreduce_load(
+	int P, const GroupConfig &group_config, const AllreduceBytes &per_token, int tokens, SummedBy summed_by);
 // How many bytes a step of `tokens` tokens puts on the uplink of a node at this stage: its all-reduces with the
 // handoff, as they would be exchanged, and its stage output to one node of the next stage. The last stage sends only
 // the last token's output, to one node of every other stage, as the head's input. The head's all-reduce and the token

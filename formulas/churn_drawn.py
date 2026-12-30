@@ -66,7 +66,8 @@ class Run:
     that are there, a token `token` s with no shard behind; .end (None: not by the horizon). A shard is behind while no
     node on it has replayed as far as the request is: the request goes as far as that shard's stage, and, past it, to
     the step's end: its token waits for the shard's rows of the head, which want its weights alone.
-    snapshot: a node that comes replays from the last multiple of so many steps"""
+    snapshot: a node that comes replays from the last multiple of so many steps, once its log of the stage, which goes
+    as far as the request was when it last left that stage, is filled up to there"""
 
     def __init__(
         self,
@@ -90,6 +91,7 @@ class Run:
         self.live: dict[int, bool] = {}  # its KV cache is where the request is
         self.weights: dict[int, float] = {}  # when its weights are in
         self.of: dict[int, float] = {}  # the step replayed from
+        self.logged: dict[tuple[int, int], int] = {}  # by node and stage it has left: the steps of its log
         self.version = dict.fromkeys(nodes, 0)
         self.extra: dict[int, set[int]] = {n: set() for n in nodes}  # shards pulled: in the storage from then on
         self.waits: dict[int, int] = {}  # a node on a shard no node there stores
@@ -115,6 +117,7 @@ class Run:
                 self.extra[n].add(x)
                 self.place(n, x, True)
         self.behind.clear()
+        self.logged.clear()  # (that was before the request)
         for t, n, back in leavings:
             self.push(t, self.off, n)
             self.push(back, self.back, n)
@@ -196,6 +199,7 @@ class Run:
         self.waits.pop(n, None)
         x = self.at.pop(n, None)
         if x is not None:
+            self.logged[n, x // self.cluster.P] = math.floor(self.step)
             self.on[x].discard(n)
             self.live[n] = False
             self.look(x)
@@ -223,7 +227,9 @@ class Run:
     def computes(self, n: int, at: float) -> None:
         """n's weights in at `at`: it replays from there, the request going on or not"""
         if self.snapshot and self.step >= self.snapshot:
-            at += installed_s()
+            installs = self.step // self.snapshot * self.snapshot
+            lacking = max(0, installs - self.logged.get((n, self.at[n] // self.cluster.P), 0))
+            at = max(at, self.now + self.cluster.R + snapshot_cost.installed_later_s(lacking)) + installed_s()
         self.weights[n] = at
         self.push(max(at, self.now), self.replays, n, self.version[n])
 

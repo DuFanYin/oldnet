@@ -205,20 +205,45 @@ static uint64_t value_bytes(const Graph &graph, const ValueName &name, int token
 	return (allreduce.own + allreduce.added) * token_count;
 }
 
-// What a step with this many tokens adds to a node's log: the values that the protocol logs of it (logged_values),
-// without its table rows, which are small. Of a step that yields a token, so the last stage's has the head's sum.
-static double logged_bytes(const RunFacts &facts, const Graph &graph, int stage, int tokens)
+// The values that the protocol logs of a step with this many tokens (logged_values). It yields a token, so the last
+// stage's has the head's sum.
+static std::vector<ValueName> values_of_step(const RunFacts &facts, const Graph &graph, int stage, int tokens)
 {
 	const RequestId request{ .requester = facts.layout.N, .number = 1 };
 	const RequestSteps steps(tokens, tokens, 1);  // its prompt is this one step
 	const int32_t shard = facts.layout.shard(stage, 0);
 	const StepInputsOutputs inputs_outputs =
 		graph.step_inputs_outputs(request, steps, shard, facts.layout.home_node(shard, 0), {}, 0);
+	return logged_values(facts.layout, shard, inputs_outputs);
+}
+
+// What it adds to a node's log, without its table rows, which are small.
+static double logged_bytes(const RunFacts &facts, const Graph &graph, int stage, int tokens)
+{
 	uint64_t bytes = 0;
-	for (const ValueName &name : logged_values(facts.layout, shard, inputs_outputs))
+	for (const ValueName &name : values_of_step(facts, graph, stage, tokens))
 		if (name.kind != ValueKind::table_rows)
 			bytes += value_bytes(graph, name, tokens);
 	return static_cast<double>(bytes);
+}
+
+// What a node takes of a step from others: its input, and its sums.
+struct TakenBytes {
+	uint64_t input = 0, sums = 0, largest = 0;  // largest: of its values
+};
+static TakenBytes taken_bytes(const RunFacts &facts, const Graph &graph, int stage, int tokens)
+{
+	TakenBytes taken;
+	for (const ValueName &name : values_of_step(facts, graph, stage, tokens)) {
+		const bool is_sum = name.kind == ValueKind::sum && name.allreduce_number != head_allreduce;
+		const bool is_input = name.kind == ValueKind::stage_output && name.stage() == stage - 1;
+		if (!is_sum && !is_input)
+			continue;
+		const uint64_t bytes = value_bytes(graph, name, tokens);
+		(is_sum ? taken.sums : taken.input) += bytes;
+		taken.largest = std::max(taken.largest, bytes);
+	}
+	return taken;
 }
 
 // ---- what a recovery takes
@@ -339,32 +364,80 @@ static IndexedVector<RecoveryRates::Storage> storage_rates(const RunFacts &facts
 	return storages;
 }
 
+// The bytes sent for each byte of a value: with the headers of each piece, and with lost pieces sent again.
+static double sent_per_byte(const RunFacts &facts)
+{
+	return static_cast<double>(piece_bytes + piece_header_bytes + device::ip_udp_header_bytes) / piece_bytes /
+		(1 - facts.lost_share());
+}
+
 // log_bytes_per_s: the slowest storage's (0: no limit).
-static RecoveryRates::Step step_rates(
-	const RunFacts &facts, int tokens, double uplink_bytes_per_s, double log_bytes_per_s)
+static RecoveryRates::Step step_rates(const RunFacts &facts, int tokens, double log_bytes_per_s)
 {
 	const ModelOnLayout &model = facts.model;
 	const Graph graph(facts.layout, make_group_config(facts.settings, model.shape));
 	const int kinds = facts.devices.kinds.size();
+	const planning::ProtocolWork work{ .answer_instructions = model.fake_model.input_instructions.answer,
+		.tick_instructions = model.fake_model.input_instructions.tick,
+		.answer_delay_s = model.fake_model.max_callback_delay_ms / 2 / 1e3,
+		.piece_instructions = model.fake_model.input_instructions.piece,
+		.sent_piece_instructions = model.fake_model.input_instructions.sent_piece };
 	RecoveryRates::Step step;
 	step.ask_s = facts.conditions.one_way_delay_s + facts.conditions.tick_s;
 	for (int kind = 0; kind < kinds; kind++)
 		step.head_s.push_back(
 			facts.options.config.model.head_ms / 1e3 * facts.devices.slowdown_of(kind).read_ratio);
 	for (int stage = 0; stage < facts.layout.G; stage++) {
-		IndexedVector<double> computed_s;  // by kind of device
-		for (int kind = 0; kind < kinds; kind++)
+		const bool is_last = stage == facts.layout.G - 1;
+		IndexedVector<double> computed_s, replay_s;  // by kind of device
+		for (int kind = 0; kind < kinds; kind++) {
 			computed_s.push_back(compute_s(model, stage, tokens, facts.devices.slowdown_of(kind)));
+			replay_s.push_back(planning::replay_step_s(model.shape, stage, facts.layout.P,
+				computed_s[kind] + (is_last ? step.head_s[kind] : 0),
+				facts.devices.kinds[kind].spec.core, work, facts.settings));
+		}
 		const double nominal_s = computed_s[0];
 		const planning::StageStep planned = stage_step(model, facts.network, stage, tokens, nominal_s);
 		const int waits = waits_per_step(model, stage);
 		const double pieces_per_wait =
 			facts.layout.P * std::max(1.0, planned.uplink_bytes / piece_bytes / waits);
 		const double retries_s = waits * retry_s(facts, pieces_per_wait, facts.settings.parity);
+		// With kept asks off, a value that is not there yet is asked for again every retry interval, so it
+		// leaves half of one late on average.
+		const double asked_late_s =
+			facts.settings.kept_asks ? 0 : waits * retry_interval_ms(facts.settings) / 2 / 1e3;
+		const TakenBytes taken = taken_bytes(facts, graph, stage, tokens);
+		const AllreduceBytes &handoff = model.shape.stages[stage].handoff;
+		const double sent = sent_per_byte(facts);
+		const double rows_bytes = facts.layout.reads_tables(stage)
+			? static_cast<double>(facts.options.config.model.rows_bytes(tokens))
+			: 0;
+		const auto on_storage_s = [&](double bytes) {
+			return log_bytes_per_s > 0 ? bytes / log_bytes_per_s : 0;
+		};
+		const planning::StepPiecesCore pieces =
+			planning::step_pieces_core(graph, stage, tokens, facts.devices.nominal().core, work);
+		const double lost_pieces =
+			static_cast<double>(taken.input + taken.sums) / piece_bytes * facts.lost_share();
+		const double log_s = on_storage_s(logged_bytes(facts, graph, stage, tokens));
+		const double fill_round_s = facts.conditions.tick_s / 2 + 2 * facts.conditions.one_way_delay_s +
+			sent * static_cast<double>(taken.largest) * 8 / (facts.network.up_mbit * 1e6) +
+			planning::rounds_asked_again(lost_pieces, facts.lost_share()) *
+				retry_interval_ms(facts.settings) / 1e3 +
+			log_s;
 		step.stages.push_back({ .compute_s = std::move(computed_s),
-			.wait_for_others_s = planned.duration_s + retries_s - nominal_s,
-			.log_s = log_bytes_per_s > 0 ? logged_bytes(facts, graph, stage, tokens) / log_bytes_per_s : 0,
-			.uplink_s = planned.uplink_bytes / uplink_bytes_per_s });
+			.replay_s = std::move(replay_s),
+			.wait_for_others_s = planned.duration_s + retries_s + asked_late_s - nominal_s,
+			.rows_s = on_storage_s(rows_bytes),
+			.log_s = log_s,
+			.read_s = on_storage_s(static_cast<double>(taken.input + taken.sums)),
+			.input_bytes = sent * static_cast<double>(taken.input),
+			.sum_bytes = sent * static_cast<double>(taken.sums),
+			.partial_sum_bytes = sent * tokens * static_cast<double>(handoff.own + handoff.added),
+			.fill_round_s = fill_round_s,
+			.pieces_core = { .taken_s = pieces.taken_s,
+				.given_in_stage_s = pieces.given_in_stage_s,
+				.given_on_s = pieces.given_on_s } });
 	}
 	return step;
 }
@@ -376,17 +449,14 @@ RecoveryRates rates_of(const RunFacts &facts)
 	const FakeModel &model = facts.options.config.model;
 	const double shard_bytes = model.shard_mb * 1e6;
 	const double range_bytes = std::min(settings.range_kb * 1024.0, shard_bytes);
-	// The bytes sent for each byte of a value: with the headers of each piece, and with lost pieces sent again.
-	const double sent_per_byte =
-		static_cast<double>(piece_bytes + piece_header_bytes + device::ip_udp_header_bytes) / piece_bytes /
-		(1 - facts.lost_share());
 	RecoveryRates rates;
+	rates.sent_per_byte = sent_per_byte(facts);
 	rates.timeout_s = settings.failure_timeout_ms / 1e3;
 	rates.spread_s = planning::gossip_spread_s(
 		layout.N, settings.gossip_interval_ms / 1e3, facts.conditions.one_way_delay_s);
-	rates.shard_bytes = shard_bytes * sent_per_byte;
-	rates.range_bytes = range_bytes * sent_per_byte;
-	rates.table_bytes = model.tables_mb * 1e6 * sent_per_byte;
+	rates.shard_bytes = shard_bytes * rates.sent_per_byte;
+	rates.range_bytes = range_bytes * rates.sent_per_byte;
+	rates.table_bytes = model.tables_mb * 1e6 * rates.sent_per_byte;
 	rates.range_retry_s = range_retry_s(facts, range_bytes);
 	rates.tick_s = facts.conditions.tick_s;
 	rates.uplink_bytes_per_s = facts.network.up_mbit * 1e6 / 8;
@@ -407,8 +477,8 @@ RecoveryRates rates_of(const RunFacts &facts)
 	const double candidates = 2.0 * layout.N / layout.G;
 	const double ask_round_s = (candidates - 1) * retry_interval_ms(settings) / 1e3;
 	rates.lone_value_delay_s = settings.kept_asks ? 0 : ask_round_s / 2;
-	rates.token_step = step_rates(facts, 1, rates.uplink_bytes_per_s, log_bytes_per_s);
-	rates.chunk_step = step_rates(facts, settings.chunk_len, rates.uplink_bytes_per_s, log_bytes_per_s);
+	rates.token_step = step_rates(facts, 1, log_bytes_per_s);
+	rates.chunk_step = step_rates(facts, settings.chunk_len, log_bytes_per_s);
 	return rates;
 }
 

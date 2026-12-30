@@ -117,15 +117,19 @@ def closed(
 ) -> Pace:
     """pace_of the protocol, the log replayed a step at a time. snapshot: with a snapshot of the KV cache every so many
     steps. Whoever comes on a shard installs the latest that has come to its storage: it replays half as many steps on
-    average, and those that the copies' way takes, however long the request. A token is slower by the upkeep
-    (snapshot_cost). copied False: a node keeps the snapshots of its own shard alone, which costs no upkeep: a node
-    back goes on from its own, who comes on a vacated shard has none"""
+    average, and those that the copies' way takes, however long the request. Who comes from another stage has the log
+    up to there to fill first, which takes the longer the further the request is (snapshot_cost.installed_later_s). A
+    token is slower by the upkeep (snapshot_cost). copied False: a node keeps the snapshots of its own shard alone,
+    which costs no upkeep: a node back goes on from its own, who comes on a vacated shard has none"""
     t_r, R = replay.mean_step_s(), link.load_s()
     way = snapshot_cost.upkeep(facts.SHARDS_PER_NODE, snapshot, n)[1] if snapshot and copied else 0  # of an interval
-    from_snapshot_s = installed_s() + (0.5 + way) * snapshot * t_r
+    after = (0.5 + way) * snapshot  # the steps replayed from the snapshot on
+    from_snapshot_s = installed_s() + after * t_r
     replayed_s = lambda p: from_snapshot_s if snapshot and p > snapshot else p * t_r
     back_s = lambda p, t: (R + replayed_s(p)) / (1 - t_r / t)
-    redone_s = replayed_s if copied else lambda p: p * t_r
+    other_stage = snapshot_cost.from_another_stage()
+    filled_s = lambda p: other_stage * snapshot_cost.installed_later_s(p - after) if snapshot and p > after else 0
+    redone_s = (lambda p: min(p * t_r, replayed_s(p) + filled_s(p))) if copied else lambda p: p * t_r
     u, enough, rate, D0, pace = pace_of(k, X, A, B, token_s, n, redone_s, back_s)
     if snapshot and copied:
         pace /= 1 + snapshot_cost.slower_over(facts.SHARDS_PER_NODE, snapshot, n)

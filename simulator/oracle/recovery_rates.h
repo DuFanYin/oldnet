@@ -12,9 +12,26 @@ struct RecoveryRates {
 	struct Step {
 		struct Stage {
 			common::IndexedVector<double> compute_s;  // by kind of device (device::Devices::kinds)
+			// To replay the step (planning::replay_step_s), by kind of device.
+			common::IndexedVector<double> replay_s;
 			double wait_for_others_s = 0;
-			double log_s = 0;     // to write its log, on the slowest storage
-			double uplink_s = 0;  // for an uplink to send each value of a node once
+			// On the slowest storage: to read the step's table rows as it begins, to write its log, and to
+			// read of the log what a replay takes.
+			double rows_s = 0, log_s = 0, read_s = 0;
+			// What a node takes of others to make the step, as it is sent: its input, the output of the
+			// stage before, and its sums. partial_sum_bytes: the shard's own of the handoff, if it is taken
+			// too.
+			double input_bytes = 0, sum_bytes = 0, partial_sum_bytes = 0;
+			// To have them of others' logs (formulas/replay.py, a step filled): the ask waits half a tick,
+			// the largest value comes, lost pieces are asked for again, and the log is written.
+			double fill_round_s = 0;
+			// Of a nominal core, for the pieces of a node's step (planning::step_pieces_core).
+			struct PiecesCore {
+				double taken_s = 0;           // by the node that makes the step
+				double given_in_stage_s = 0;  // for its all-reduces, by a node of each other shard
+				double given_on_s = 0;        // to it by the stage before, by a node of each shard
+			};
+			PiecesCore pieces_core = {};
 		};
 		common::IndexedVector<Stage> stages;
 		common::IndexedVector<double> head_s;  // to compute the head's rows, by kind of device
@@ -26,14 +43,14 @@ struct RecoveryRates {
 		common::IndexedVector<int> pacing_device_kinds(const common::IndexedVector<std::set<int>> &kinds) const;
 
 		// device_kind_by_stage: what pacing_device_kinds returned. all_stages_s: a step through every stage and
-		// the head. catch_up_s: the step on one stage, or the write of its log if that is longer.
-		// slowest_stage: where catch_up_s is longest.
+		// the head. made_again_s: the step made again on one stage with the others of the stage, or the write
+		// of its log if that is longer, behind the read of its table rows. slowest_stage: where made_again_s is
+		// longest.
 		double all_stages_s(const common::IndexedVector<int> &device_kind_by_stage) const;
-		double catch_up_s(int stage, const common::IndexedVector<int> &device_kind_by_stage) const;
+		double made_again_s(int stage, const common::IndexedVector<int> &device_kind_by_stage) const;
 		int slowest_stage(const common::IndexedVector<int> &device_kind_by_stage) const;
 
 		double max_log_s() const;  // of any stage
-		double max_uplink_s() const;
 	};
 	struct Storage {
 		double bytes_per_s = 0;  // reading or writing (0: no limit)
@@ -49,6 +66,7 @@ struct RecoveryRates {
 	double range_bytes = 0;    // the same
 	double table_bytes = 0;    // one stage's tables
 	double range_retry_s = 0;  // at the end of a range: asking again until its last piece has come
+	double sent_per_byte = 1;  // of anything else
 	double tick_s = 0;  // a node scans the ranges that it holds for others this often (ReadsForPeers::range_held_s)
 
 	double uplink_bytes_per_s = 0;

@@ -25,7 +25,18 @@ from experiments import record
 from experiments.record.recoveries import recoveries
 from experiments.record.verdict import stalls_timed
 
-TIMED = ("replaced", "pulled", "loaded", "caught-up", "resumed", "steady", "refilled", "core-steady", "core-recovery")
+TIMED = (
+    "replaced",
+    "pulled",
+    "loaded",
+    "caught-up",
+    "resumed",
+    "prompt",
+    "steady",
+    "refilled",
+    "core-steady",
+    "core-recovery",
+)
 ROWS = (*TIMED, "copies", "stalled")
 
 

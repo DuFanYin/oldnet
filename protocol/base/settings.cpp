@@ -145,20 +145,19 @@ uint32_t Timing::max_parity_group(const Link &link) const
 
 // ---- what a step puts on an uplink
 
-// Of one all-reduce, whole or in slices as it would be exchanged.
-static double allreduce_uplink_bytes(
+AllreduceLoad step_allreduce_load(
 	int P, const GroupConfig &group_config, const AllreduceBytes &per_token, int tokens, SummedBy summed_by)
 {
 	const AllreduceBytes bytes = per_token.of_tokens(tokens);
 	const size_t own = bytes.own;
 	const size_t whole = own + bytes.added;
 	if (whole == 0)
-		return 0;
+		return {};
 	const Link &link = group_config.link;
 	const bool in_slices = group_config.allreduce_slices &&
 		is_slicing_sooner(link.up_mbit, link.one_way_delay_ms(), P, whole, own, summed_by);
 	const Exchange exchange = in_slices ? Exchange::in_slices : Exchange::whole;
-	return allreduce_load(P, whole, exchange, own, summed_by).uplink_bytes;
+	return allreduce_load(P, whole, exchange, own, summed_by);
 }
 
 double step_uplink_bytes(int P, const GroupConfig &group_config, int32_t stage, int tokens)
@@ -166,8 +165,10 @@ double step_uplink_bytes(int P, const GroupConfig &group_config, int32_t stage, 
 	const ModelShape::StageShape &stage_shape = group_config.model.stages[stage];
 	double uplink_bytes = 0;
 	for (const AllreduceBytes &per_token : stage_shape.allreduces)
-		uplink_bytes += allreduce_uplink_bytes(P, group_config, per_token, tokens, SummedBy::own_stage);
-	uplink_bytes += allreduce_uplink_bytes(P, group_config, stage_shape.handoff, tokens, SummedBy::next_stage);
+		uplink_bytes +=
+			step_allreduce_load(P, group_config, per_token, tokens, SummedBy::own_stage).uplink_bytes;
+	uplink_bytes +=
+		step_allreduce_load(P, group_config, stage_shape.handoff, tokens, SummedBy::next_stage).uplink_bytes;
 	if (stage_shape.output_bytes_per_token == 0)
 		return uplink_bytes;
 	const int other_stages = group_config.model.stages.size() - 1;

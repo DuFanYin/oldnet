@@ -158,7 +158,7 @@ static void report_bytes_ahead_of_weights(SimulatedCluster &cluster, RecoveryPac
 		if (!is_weights)
 			pace.on_sent_ahead_of_weights(from, bytes);
 		if (piece && !is_weights)
-			pace.on_value_sent_to(to, bytes);
+			pace.on_value_sent_to(to);
 		if (then)
 			then(from, to, datagram);
 	};

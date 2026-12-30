@@ -10,10 +10,9 @@
 //   gets one in between. Due: the bytes of one object after another (HostedShard::start_pull), over what the nodes that
 //   have it can send once they have no first copy to provide, from as many at once as the puller's downlink takes
 //   (Link::max_providers). The puller's downlink and storage are a limit too. The time in which nobody has the object
-//   does not count. The time in which the node catches up on a request counts in what this took, not in what is due.
-//   The time in which values of a request are under way to a node with no weights loaded counts in neither: it
-//   fetches them in the background and starts no range of such a copy meanwhile (find_weights_to_fetch). A value
-//   comes from one node, so its bytes are under way for as long as one uplink takes to send them, at least.
+//   does not count. Nor does the time in which values of a request are under way to a node that has no weights loaded
+//   or catches up: it fetches them in the background and starts no range of such a copy meanwhile
+//   (find_weights_to_fetch). A value is under way from its ask on, which is an answer's time before it is sent.
 //
 // One that ends before it is done is measured only if all of it could have come by then.
 #pragma once
@@ -43,7 +42,7 @@ public:
 	}
 
 	void on_sent_ahead_of_weights(int from, size_t bytes);  // everything a node sends except weights and tables
-	void on_value_sent_to(int to, size_t bytes);            // of those, the pieces of values
+	void on_value_sent_to(int to);                          // a piece of a value
 	// Works out what the links and storages could carry since the last call.
 	void advance();
 
@@ -55,9 +54,6 @@ public:
 	void stop_measuring();
 
 	bool is_pulling() const { return !pulls_.empty(); }
-	// The storage's time that the node gave to others while it loaded its shard, since it came to the shard or
-	// stored its weights.
-	double storage_lent_s(int node) const;
 	std::vector<std::string> find_slow_parts() const;  // of those under way
 
 private:
@@ -101,17 +97,17 @@ private:
 	// ---- what the links and storages carry
 	// By provider: the bytes for each of the nodes that take from it.
 	using BytesByProvider = std::map<int, double>;
-	struct Offer {
-		int provider;
-		double bytes;
+	struct ValuesUnderWay {
+		Time last_sent_at;
+		double uncounted_s = 0;  // of the time in which they were under way (take_value_seconds)
 	};
 	void advance_by(double seconds);
 	double take_unused_uplink_bytes(int node, double seconds);
-	// How much of this time the values sent to the node were under way, at an uplink's rate.
+	// How much of this time values were under way to the node.
 	double take_value_seconds(int node, double seconds);
 	bool is_loading(int node) const;
 	double bytes_for_each_taker(int provider, int takers, double uplink_left, double seconds) const;
-	double take_in(int node, std::vector<Offer> offers, size_t max_providers, double missing_bytes, double seconds);
+	double arriving_bytes(int node, std::vector<double> offers, size_t max_providers, double seconds) const;
 	void advance_pull(Pull &pull, const BytesByProvider &bytes_by_provider, double seconds);
 	void advance_refill(int node, Refill &refill, const BytesByProvider &bytes_by_provider, double seconds);
 
@@ -144,10 +140,8 @@ private:
 	std::map<int, Refill> refills_;  // by node
 	// By node: the bytes it sent ahead of weights that its uplink has yet to carry.
 	std::map<int, double> queued_uplink_bytes_;
-	// By the node they are sent to: the bytes of values not yet counted as time (take_value_seconds).
-	std::map<int, double> queued_value_bytes_;
+	std::map<int, ValuesUnderWay> values_under_way_;    // by the node they are sent to
 	common::IndexedVector<double> values_under_way_s_;  // by node: of the seconds of this advance
-	std::map<int, double> storage_lent_s_;              // by node
 	Time advanced_until_;                               // the transfers are worked out up to here
 };
 

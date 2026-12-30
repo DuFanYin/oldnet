@@ -1,10 +1,11 @@
 """What snapshots of the KV cache cost and save (formulas/snapshot_cost.py), against what the simulator goes by and
 against itself."""
 
+import random
 import re
 import unittest
 
-from formulas import facts, link, replay, shard_lost, snapshot, snapshot_cost
+from formulas import churn_drawn, facts, link, log, recovery, replay, shard_lost, snapshot, snapshot_cost
 
 
 class SnapshotCost(unittest.TestCase):
@@ -73,6 +74,42 @@ class SnapshotCost(unittest.TestCase):
         self.assertAlmostEqual(max(at_most), min(at_most))
         self.assertAlmostEqual(at_most[0], ready + snapshot_cost.install_s(snapshot.max_bytes(2048)) + 127 * step)
         self.assertLess(at_most[0], snapshot_cost.stop_s(2048) / 9)
+
+    def test_a_node_from_another_stage_fills_its_log_first_and_the_stop_grows_with_the_steps_made(self):
+        # simulated, 4 stages of 6, the shard's nodes lost after 200 and after 1096 steps, seconds to the next token:
+        # 15.8 and 15.9 where the next comes from the stage itself, 17.2 and 28.0 where from one two stages off
+        own, other = ([snapshot_cost.stop_s(n, 128, other_stage=x) for n in (200, 1096)] for x in (False, True))
+        self.assertAlmostEqual(own[0], own[1], delta=0.1)
+        self.assertAlmostEqual(other[0] - own[0], 17.2 - 15.8, delta=0.5)
+        self.assertAlmostEqual(other[1] - own[1], 28.0 - 15.9, delta=1.2)
+        # as long as the log is filled within the load, by what the storage writes; then by the filling itself
+        written = log.on_storage_s(replay.filled_values(1, installs=True))
+        filled = replay.backfill_s(1, 1, 15, installs=True)
+        later = snapshot_cost.installed_later_s
+        self.assertAlmostEqual(later(200) - later(100), 100 * written)
+        self.assertAlmostEqual(later(2000) - later(1900), 100 * filled)
+        self.assertAlmostEqual(filled, 0.0168, delta=0.001)  # simulated: 1023 steps in 17.2 s
+
+    def test_half_of_those_that_store_a_shard_are_of_another_stage(self):
+        cluster, drawn = recovery.Cluster(5), []
+        for r in recovery.cell(cluster, 0.65, 100):
+            drawn += [q // cluster.P != n % cluster.S // cluster.P for q, n in r["goes"].items() if q not in r["pulls"]]
+        self.assertAlmostEqual(sum(drawn) / len(drawn), snapshot_cost.from_another_stage(32), delta=0.03)
+        self.assertEqual(snapshot_cost.from_another_stage(16), 0)
+
+    def test_the_draws_fill_the_log_of_who_comes_from_another_stage(self):
+        """a shard's two nodes gone at step 1000: the one stop of the request is as reckoned"""
+        cluster, t = recovery.Cluster(2), 6.5
+        stops: dict[bool, float] = {}
+        for x in range(cluster.S):
+            gone = [(1000 * t, n, 1e9) for n in (x, x + cluster.S)]
+            args = cluster, t, range(cluster.N), gone, 1100, random.Random(x), 2e4
+            r = churn_drawn.Run(*args, snapshot=128)
+            (n,) = r.on[x]
+            stops.setdefault(n % cluster.S // cluster.P != x // cluster.P, r.longest)
+            if len(stops) == 2:
+                break
+        self.assertAlmostEqual(stops[True] - stops[False], snapshot_cost.installed_later_s(896), delta=0.3)
 
 
 if __name__ == "__main__":

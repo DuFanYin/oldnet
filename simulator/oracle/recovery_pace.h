@@ -52,7 +52,7 @@ public:
 		const std::vector<int> &connected_nodes, bool feasible, const std::set<uint32_t> &requests_to_progress);
 	// Everything that a node sends except weights and tables.
 	void on_sent_ahead_of_weights(int from, size_t bytes) { copies_.on_sent_ahead_of_weights(from, bytes); }
-	void on_value_sent_to(int to, size_t bytes) { copies_.on_value_sent_to(to, bytes); }
+	void on_value_sent_to(int to) { copies_.on_value_sent_to(to); }
 	void on_run_end();
 
 	const std::vector<MeasuredPart> &measured_parts() const { return measured_.all(); }
@@ -63,7 +63,8 @@ private:
 	enum class NodeActivity { none, pulling, loading };
 	struct WatchedNode {  // as last looked at
 		uint64_t power_epoch = 0;
-		Time since;  // it came to its shard; after a pull: it began to load
+		Time since;                  // it came to its shard; after a pull: it began to load
+		uint64_t range_read_ns = 0;  // FakeStorage::Counts::range_read_ns as of then
 		int shard = protocol::no_shard;
 		NodeActivity activity = NodeActivity::none;
 		bool is_down = false;  // it failed or was stopped, and has not run since

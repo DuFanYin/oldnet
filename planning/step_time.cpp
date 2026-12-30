@@ -62,6 +62,54 @@ StageStep stage_step(const ModelShape &shape, int stage, double compute_s, int t
 	return step;
 }
 
+double replay_step_s(const ModelShape &shape, int stage, int P, double compute_s, const device::CoreCosts &core,
+	const ProtocolWork &work, const Settings &settings)
+{
+	const ModelShape::StageShape &stage_shape = shape.stages[stage];
+	const bool is_last = stage + 1 == shape.stages.size();
+	const bool gives_handoff = stage_shape.handoff != AllreduceBytes{};
+	const bool takes_handoff = stage > 0 && shape.stages[stage - 1].handoff != AllreduceBytes{};
+	const int own_allreduces = stage_shape.allreduces.size();
+	constexpr int head_stretches = 3;  // the head's rows, their all-reduce and the end of the step
+	const int stretches = own_allreduces + 1 + (is_last ? head_stretches : gives_handoff ? 1 : 0);
+	const int values_read = own_allreduces + (stage > 0 ? 1 : 0) + (takes_handoff ? 1 : 0);
+	const double answer_s = common::ns_to_s(core.ns_of(work.answer_instructions));
+	const double calls_s = stretches * (answer_s + work.answer_delay_s) + values_read * answer_s;
+
+	const double tick_s = settings.tick_ms / 1e3;
+	// An ask is repeated at the first tick after the retry interval.
+	const double ask_interval_s = std::ceil(retry_interval_ms(settings) / settings.tick_ms - 1e-9) * tick_s;
+	const double ask_s = common::ns_to_s(core.message_in_ns() + core.datagram_out_ns);
+	const double busy_share =
+		common::ns_to_s(core.ns_of(work.tick_instructions)) / tick_s + (P - 1) * ask_s / ask_interval_s;
+	return (compute_s + calls_s) / (1 - busy_share);
+}
+
+StepPiecesCore step_pieces_core(
+	const Graph &graph, int stage, int token_count, const device::CoreCosts &core, const ProtocolWork &work)
+{
+	const auto load_of = [&](const AllreduceBytes &per_token, SummedBy summed_by) {
+		return step_allreduce_load(graph.layout().P, graph.config(), per_token, token_count, summed_by);
+	};
+	const auto handed_on = [&](int from_stage) {
+		const ModelShape::StageShape &shape = graph.stage_shape(from_stage);
+		return load_of(shape.handoff, SummedBy::next_stage).sent_datagrams +
+			count_pieces(shape.output_bytes_per_token * static_cast<size_t>(token_count));
+	};
+	double received = 0, sent = 0;
+	for (const AllreduceBytes &per_token : graph.stage_shape(stage).allreduces) {
+		const AllreduceLoad load = load_of(per_token, SummedBy::own_stage);
+		received += load.received_datagrams;
+		sent += load.sent_datagrams;
+	}
+	if (stage > 0)
+		received += handed_on(stage - 1);
+	const double sent_on = stage < graph.last_stage() ? handed_on(stage) : 0;
+	const double received_s = common::ns_to_s(core.datagram_in_ns + core.ns_of(work.piece_instructions));
+	const double sent_s = common::ns_to_s(core.datagram_out_ns + core.ns_of(work.sent_piece_instructions));
+	return { .taken_s = received * received_s, .given_in_stage_s = sent * sent_s, .given_on_s = sent_on * sent_s };
+}
+
 Conditions conditions(const Demands &demands, const Layout &layout, const device::NetworkSpec &network,
 	const Settings &settings, const device::Devices &devices)
 {

@@ -599,6 +599,26 @@ def step_sent_bytes(inputs: TokenInputs, stage: int, tokens: int = 1, head: bool
     return slices * link.sent_bytes(tokens * inputs.partial_sum / P) + sum(map(link.sent_bytes, whole))
 
 
+def step_pieces(inputs: TokenInputs, stage: int, tokens: int = 1) -> tuple[float, float]:
+    """(taken in, sent): the pieces of a node's step of so many tokens, large partial sums in slices, both rounds of a
+    handoff counted with its giver; without the head's, the parities and what is said, which do not grow with the
+    tokens. inputs: a token's"""
+    P = inputs.P
+    a_slice = inputs.pieces(math.ceil(tokens * inputs.partial_sum / P))
+    own = (P - 1) * sum(
+        2 * a_slice if b > inputs.piece else inputs.pieces(tokens * b) for b in inputs.allreduces[stage]
+    )
+    handed_on = (2 * P - 1) * a_slice + inputs.pieces(tokens * inputs.stage_output)
+    return own + (handed_on if stage else 0), own + (handed_on if stage < inputs.G - 1 else 0)
+
+
+def pieces_core_ms(inputs: TokenInputs, stage: int, tokens: int = 1) -> float:
+    """what those take of the node's core (planning::step_pieces_core, by which a simulation's oracle knows a prompt's
+    work from a token's; build_test.cpp holds the two together)"""
+    taken, sent = step_pieces(inputs, stage, tokens)
+    return taken * inputs.pc + sent * link.piece_sent_ms()
+
+
 def step_uplink_ms(inputs: TokenInputs, tokens: int = 1) -> float:
     """what a middle stage's node has its uplink in use for in a step of so many tokens"""
     return inputs.uplink_ms(step_sent_bytes(inputs, 1, tokens))
@@ -680,6 +700,11 @@ def main() -> None:
     facts.say("chunk_ask_lost_ms", f"{output_ms:.0f}", "... its step later then")
     facts.say("chunk_ask_lost_stage_ms", f"{asked_elsewhere * output_ms:.1f}", "... a stage on average")
     drawn_out, handed_ahead = giving_others_ms(chunk)
+    on_the_core = [[pieces_core_ms(inputs, g, n) for g in (0, 1, G - 1)] for n in (1, chunk)]
+    facts.say(
+        "token_pieces_core_ms", ",".join(f"{x:.1f}" for x in on_the_core[0]), "the core: stage 0's, 1's, the last's"
+    )
+    facts.say("chunk_pieces_core_ms", ",".join(f"{x:.1f}" for x in on_the_core[1]), f"... a step of {chunk} tokens")
     facts.say("chunk_giving_ms", f"{drawn_out:.1f},{handed_ahead:.1f}", "a stage whose nodes give others all through")
     handed, core = after_loss_s((P - 1) / 2)
     facts.say("after_loss_handed_s", f"{handed:.2f}", "nodes destroyed, the shards filled: handed ahead, at the most")

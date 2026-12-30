@@ -5,6 +5,7 @@
 
 #include "common/numbers.h"
 #include "common/time.h"
+#include "simulator/oracle/expected_catch_up.h"
 #include "simulator/oracle/expected_step_time.h"
 
 using namespace protocol;
@@ -21,21 +22,26 @@ void StepPace::on_kv_cache_step_changed(int node)
 		if (const auto it = recovering_.find(request); it != recovering_.end())
 			record_recovery_step(node, request, it->second);
 		else if (shard != no_shard && cluster_.env.layout.is_last_stage(shard))
-			record_steady_step(request, truth_.last_produced_step(request, facts_.connected_nodes));
+			record_step(request, truth_.last_produced_step(request, facts_.connected_nodes));
 	}
 }
 
-// The next step waits for the nodes to notice the loss.
+// The next step waits for the nodes to notice the loss. A recovery is due to take what it takes the nodes that are
+// left, from this loss on.
 void StepPace::on_nodes_failed()
 {
+	last_failed_at_ = cluster_.env.queue.now;
 	for (uint32_t request : facts_.requests_to_progress)
-		end_steady_steps(request);
+		end_row(request);
+	for (auto &[request, recovering] : recovering_)
+		recovering = {};
+	update_loaded_shards();
 }
 
 void StepPace::on_run_end()
 {
 	for (const auto &[request, reference] : cluster_.env.references)
-		end_steady_steps(request);
+		end_row(request);
 }
 
 void StepPace::update_loaded_shards()
@@ -47,7 +53,7 @@ void StepPace::update_loaded_shards()
 	if (!is_every_shard_loaded_) {
 		for (uint32_t request : facts_.requests_to_progress) {
 			recovering_[request] = {};
-			end_steady_steps(request);
+			end_row(request);
 		}
 		return;
 	}
@@ -66,15 +72,28 @@ void StepPace::drop_other_requests()
 {
 	for (const auto &[request, reference] : cluster_.env.references)
 		if (!facts_.requests_to_progress.contains(request)) {
-			end_steady_steps(request);
+			end_row(request);
 			recovering_.erase(request);
 		}
+}
+
+void StepPace::start_new_requests()
+{
+	for (uint32_t request : facts_.requests_to_progress) {
+		const bool goes_on = rows_.contains(request) || recovering_.contains(request);
+		if (!goes_on && truth_.last_produced_step(request, facts_.connected_nodes) <= before_first_step)
+			start_request(request);
+	}
+	if (facts_.requests_to_progress.empty())
+		last_idle_at_ = cluster_.env.queue.now;
 }
 
 void StepPace::stop_measuring()
 {
 	recovering_.clear();
-	steady_steps_.clear();
+	rows_.clear();
+	begun_chunks_.clear();
+	last_idle_at_ = cluster_.env.queue.now;
 }
 
 std::vector<std::string> StepPace::find_slow_parts() const
@@ -97,7 +116,7 @@ void StepPace::start_catching_up_if_behind(uint32_t request)
 {
 	if (!is_every_shard_loaded_ || recovering_.contains(request) || !is_behind(request))
 		return;
-	end_steady_steps(request);
+	end_row(request);
 	start_catching_up(request, recovering_[request]);
 }
 
@@ -120,30 +139,29 @@ bool StepPace::is_behind(uint32_t request) const
 
 void StepPace::start_catching_up(uint32_t request, RecoveringRequest &recovering)
 {
+	const int32_t last_step = truth_.last_step_replayable(request, facts_.connected_nodes);
 	recovering = { .phase = RecoveryPhase::catching_up,
 		.since = cluster_.env.queue.now,
-		.last_step_at_start = truth_.last_step_replayable(request, facts_.connected_nodes) };
-	for (int32_t step = slowest_shard_step(request) + 1; step <= recovering.last_step_at_start; step++)
-		recovering.expected_s += catch_up_step_s(facts_, request, step);
-	if (recovering.expected_s > 0)
-		recovering.expected_s += (facts_.rates.stage_count - 1) *
-			catch_up_step_s(facts_, request, recovering.last_step_at_start);
-	else
+		.last_step_at_start = last_step,
+		.expected_s = catch_up_s(facts_, request, last_step) };
+	if (recovering.expected_s <= 0)
 		start_step(request, recovering);
 }
 
-// If the request had nothing to catch up on, its last step waits for no log.
+// If the request had nothing to catch up on, its last step waits for no log. If a node was lost just now, the step may
+// wait for its answer.
 void StepPace::start_step(uint32_t request, RecoveringRequest &recovering)
 {
 	const bool has_caught_up = recovering.expected_s > 0;
 	const int32_t last_step =
 		std::max(truth_.last_produced_step(request, facts_.connected_nodes), before_first_step);
 	const double logs_s = has_caught_up ? unwritten_logs_s(facts_, request, last_step) : 0;
+	const double asked_in_vain_s = last_failed_at_ == cluster_.env.queue.now ? given_up_s(facts_.rates) : 0;
 	recovering = { .phase = RecoveryPhase::stepping,
 		.since = cluster_.env.queue.now,
 		.last_step_at_start = last_step,
 		.expected_s = all_stages_step_s(facts_, request, last_step + 1) +
-			facts_.rates.stage_count * facts_.rates.lone_value_delay_s + logs_s };
+			facts_.rates.stage_count * facts_.rates.lone_value_delay_s + logs_s + asked_in_vain_s };
 }
 
 bool StepPace::has_ended(uint32_t request, const RecoveringRequest &recovering) const
@@ -170,8 +188,11 @@ void StepPace::record_recovery_step(int node, uint32_t request, RecoveringReques
 	measured_.add(part);
 	if (recovering.phase == RecoveryPhase::catching_up)
 		start_step(request, recovering);
-	else
+	else {
+		last_step_at_ = cluster_.env.queue.now;
+		go_on_after_recovery(request, recovering);
 		recovering_.erase(request);
+	}
 }
 
 // Without the node that ends it.
@@ -186,36 +207,98 @@ MeasuredPart StepPace::measured_so_far(uint32_t request, const RecoveringRequest
 
 // ---- a request that goes on with nothing lost
 
-void StepPace::record_steady_step(uint32_t request, int32_t last_step)
+// It begins when its requester asks it, or when the one before it is done. The nodes may still have to notice a loss
+// then, or the requester may not have reached them before. Neither is timed.
+void StepPace::start_request(uint32_t request)
 {
-	SteadySteps &steady = steady_steps_[request];
-	if (last_step <= before_first_step || last_step <= steady.last_step)
+	const Requester *requester = cluster_.process_of_request(request);
+	if (!requester)
 		return;
-	const Time now = cluster_.env.queue.now;
-	if (steady.first_step != no_step) {
-		steady.expected_s += (last_step - steady.last_step) * all_stages_step_s(facts_, request, last_step);
-		steady.last_step = last_step;
-		steady.last_at = now;
-	} else if (cluster_.env.references.at(request).steps.token_count(last_step) == 1)
-		steady = { .since = now, .first_step = last_step, .last_step = last_step };
+	const Time since = std::max(requester->started_at(), last_step_at_);
+	const Duration timeout = Duration::from_s(facts_.rates.timeout_s);
+	if (since < last_idle_at_ || (last_failed_at_.is_set() && since < last_failed_at_ + timeout))
+		return;
+	const double before_first_chunk_s = request_arrival_s(facts_, requester->id()) +
+		all_stages_step_s(facts_, request, 0) - following_step_s(facts_, request, 0);
+	rows_[request] = { .part = RecoveryPart::prompt,
+		.since = since,
+		.first_step = before_first_step,
+		.last_step = before_first_step,
+		.expected_s = before_first_chunk_s };
 }
 
-void StepPace::end_steady_steps(uint32_t request)
+// The step has just been made. A chunk that a stage had begun before may have waited for what was lost.
+void StepPace::start_row_after(uint32_t request, int32_t step)
 {
-	const auto it = steady_steps_.find(request);
-	if (it == steady_steps_.end())
+	const RequestSteps &steps = cluster_.env.references.at(request).steps;
+	const bool is_of_prompt = step + 1 < steps.prompt_step_count();
+	if (is_of_prompt) {
+		const int32_t farthest = std::ranges::max(truth_.farthest_step_by_shard(request));
+		if (step <= begun_chunks_.try_emplace(request, farthest + 1).first->second)
+			return;
+	} else if (steps.token_count(step) > 1)
 		return;
-	const SteadySteps &steady = it->second;
-	// One late step moves the ratio of n steps by 1/n of what it is late, so fewer steps say too little about the
-	// pace. Chosen by hand.
-	constexpr int min_steady_steps = 5;
-	if (steady.last_step >= steady.first_step + min_steady_steps)
-		measured_.add({ .part = RecoveryPart::steady,
+	// One late step moves the ratio of n steps by 1/n of what it is late. Chosen by hand.
+	constexpr int min_steps_in_a_row = 5;
+	rows_[request] = { .part = is_of_prompt ? RecoveryPart::prompt : RecoveryPart::steady,
+		.since = cluster_.env.queue.now,
+		.first_step = step,
+		.last_step = step,
+		.min_count = min_steps_in_a_row };
+}
+
+// The chunks after the first step made count with it: the stages behind the one that caught up may have had that step's
+// inputs before.
+void StepPace::go_on_after_recovery(uint32_t request, const RecoveringRequest &recovering)
+{
+	const int32_t last_step = truth_.last_produced_step(request, facts_.connected_nodes);
+	if (last_step + 1 < cluster_.env.references.at(request).steps.prompt_step_count())
+		rows_[request] = { .part = RecoveryPart::prompt,
+			.since = recovering.since,
+			.first_step = recovering.last_step_at_start,
+			.last_step = last_step,
+			.expected_s = recovering.expected_s };
+}
+
+void StepPace::record_step(uint32_t request, int32_t last_step)
+{
+	if (last_step <= before_first_step)
+		return;
+	const auto it = rows_.find(request);
+	if (it == rows_.end()) {
+		start_row_after(request, last_step);
+		return;
+	}
+	StepsInARow &row = it->second;
+	if (last_step <= row.last_step)
+		return;
+	const Time now = cluster_.env.queue.now;
+	const int32_t last_chunk = cluster_.env.references.at(request).steps.prompt_step_count() - 1;
+	const int32_t step = row.part == RecoveryPart::prompt ? std::min(last_step, last_chunk) : last_step;
+	row.expected_s += (step - row.last_step) * following_step_s(facts_, request, step);
+	row.last_step = step;
+	row.last_at = now;
+	last_step_at_ = now;
+	if (step == last_chunk) {
+		end_row(request);
+		start_row_after(request, step);
+	}
+}
+
+void StepPace::end_row(uint32_t request)
+{
+	begun_chunks_.erase(request);
+	const auto it = rows_.find(request);
+	if (it == rows_.end())
+		return;
+	const StepsInARow &row = it->second;
+	if (row.last_at.is_set() && row.last_step >= row.first_step + row.min_count)
+		measured_.add({ .part = row.part,
 			.request = request,
 			.ended_at_s = facts_.now_s(),
-			.took_s = common::ns_to_s((steady.last_at - steady.since).ns()),
-			.expected_s = steady.expected_s });
-	steady_steps_.erase(it);
+			.took_s = common::ns_to_s((row.last_at - row.since).ns()),
+			.expected_s = row.expected_s });
+	rows_.erase(it);
 }
 
 }  // namespace simulator

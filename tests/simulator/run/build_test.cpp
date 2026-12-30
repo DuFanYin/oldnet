@@ -3,8 +3,11 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <ranges>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -256,6 +259,41 @@ TEST(build_plans_the_allreduces_and_the_snapshots_of_the_profile)
 				planned.snapshot_bytes, planned.snapshot_position_bytes, profiled.snapshot_bytes,
 				profiled.snapshot_position_bytes));
 	}
+}
+
+// The model of the target layout and the oracle's rates, as formulas/cited.tsv cites them, give the same times: a
+// replayed step (formulas/replay.py), and what a step's pieces take of the core (formulas/token_time.py).
+TEST(build_gives_a_step_replayed_and_its_pieces_the_times_of_the_model)
+{
+	const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path() / "../../..";
+	const SimulateOptions options = with_arguments({},
+		{ "--stages", "20", "--shards-per-stage", "16", "--replication", "1", "--extra-nodes", "0",
+			"--shards-per-node", "8", "--profile",
+			(root / "simulator/profiles/qwen4-20x16.txt").string() });
+	const RecoveryRates rates = rates_of(RunFacts(options));
+	std::map<std::string, std::string> cited;
+	std::ifstream lines(root / "formulas/cited.tsv");
+	for (std::string line; std::getline(lines, line);) {
+		std::istringstream words(line);
+		std::string section, key, value;
+		if (words >> section >> key >> value && (section == "replay" || section == "token_time"))
+			cited[key] = value;
+	}
+	const auto check_stage = [&](const std::string &key, int stage) {
+		CHECK_EQ(std::format("{:.0f}", rates.token_step.stages[stage].replay_s[0] * 1e3), cited[key], key);
+	};
+	check_stage("replay_stage1_ms", 1);
+	check_stage("replay_stage2_ms", 2);
+	check_stage("replay_last_ms", 19);
+	const auto pieces_core_ms = [](const RecoveryRates::Step &step) {
+		const auto total_ms = [&](int stage) {
+			const RecoveryRates::Step::Stage::PiecesCore &pieces = step.stages[stage].pieces_core;
+			return (pieces.taken_s + pieces.given_in_stage_s + pieces.given_on_s) * 1e3;
+		};
+		return std::format("{:.1f},{:.1f},{:.1f}", total_ms(0), total_ms(1), total_ms(19));
+	};
+	CHECK_EQ(pieces_core_ms(rates.token_step), cited["token_pieces_core_ms"]);
+	CHECK_EQ(pieces_core_ms(rates.chunk_step), cited["chunk_pieces_core_ms"]);
 }
 
 TEST(build_gives_each_request_the_prompt_written_down)

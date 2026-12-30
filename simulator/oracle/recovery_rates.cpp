@@ -38,31 +38,26 @@ double RecoveryRates::Step::all_stages_s(const IndexedVector<int> &device_kind_b
 	double waited_s = ask_s;
 	for (int stage = 0; stage < stages.size(); stage++) {
 		computed_s += stages[stage].compute_s[device_kind_by_stage[stage]];
-		waited_s += stages[stage].wait_for_others_s;
+		waited_s += stages[stage].wait_for_others_s + stages[stage].rows_s;
 	}
 	return computed_s + waited_s;
 }
 
-double RecoveryRates::Step::catch_up_s(int stage, const IndexedVector<int> &device_kind_by_stage) const
+double RecoveryRates::Step::made_again_s(int stage, const IndexedVector<int> &device_kind_by_stage) const
 {
 	const Stage &on = stages[stage];
-	return std::max(on.compute_s[device_kind_by_stage[stage]] + on.wait_for_others_s, on.log_s);
+	return on.rows_s + std::max(on.compute_s[device_kind_by_stage[stage]] + on.wait_for_others_s, on.log_s);
 }
 
 int RecoveryRates::Step::slowest_stage(const IndexedVector<int> &device_kind_by_stage) const
 {
 	int slowest = 0;
 	for (int stage = 1; stage < stages.size(); stage++)
-		if (catch_up_s(stage, device_kind_by_stage) > catch_up_s(slowest, device_kind_by_stage))
+		if (made_again_s(stage, device_kind_by_stage) > made_again_s(slowest, device_kind_by_stage))
 			slowest = stage;
 	return slowest;
 }
 
 double RecoveryRates::Step::max_log_s() const { return std::ranges::max(std::views::transform(stages, &Stage::log_s)); }
-
-double RecoveryRates::Step::max_uplink_s() const
-{
-	return std::ranges::max(std::views::transform(stages, &Stage::uplink_s));
-}
 
 }  // namespace simulator

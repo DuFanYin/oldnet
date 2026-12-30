@@ -14,9 +14,14 @@ a shard with no node left, n steps made: the node sent there is ready (shard_los
             a snapshot of step b in its storage, and its log whole up to b: ready, installed, and the steps after b
             replayed. b is the last step a snapshot is taken after that is `behind` epochs back: 0 if the copy of
             the latest has come, which the upkeep's share of an epoch says; before the first, nothing is saved
+... from another stage: its log of the stage is empty, and the snapshot is installed only once the log is whole up to
+            b. It fills those steps while the weights are read, and the storage writes them before it goes on
+            reading: installed at max(R + b w, b f) after it came, w a step written, f a step filled
+            (replay.backfill_s). So the stop grows with the steps made, by w a step at first, then by f. Of those that
+            store a vacant shard's weights the nodes of its own stage are P - 1 of c - 1
 """
 
-from . import facts, link, replay, shard_lost, snapshot, token_time
+from . import facts, link, log, replay, shard_lost, snapshot, token_time
 
 COPY_GB_S = 0.5  # the simulator's (snapshot_copy_gb_s): a KV cache copied out of or into the compute side
 STAGE_OF = {"stage0": 0, "attention": 1, "other": 2}  # a stage of each kind (snapshot.of_stage)
@@ -96,16 +101,38 @@ def replayed(n: int, E: int, behind: int = 0) -> int:
     return n if b is None else n - 1 - b
 
 
-def stop_s(n: int, E: int = 0, behind: int = 0, stage: int | None = None, positions: int | None = None) -> float:
-    """a shard with no node left after n steps: seconds until the node sent there, which stores its weights and has its
-    stage's log, has replayed as far. E 0: no snapshots. stage: the shard's (None: the mean of the stages)"""
+def from_another_stage(c: int = facts.SHARDS_PER_NODE) -> float:
+    """the share of those sent to a vacant shard, one that stores it, that come from another stage"""
+    return 1 - (min(facts.layout()[1], c) - 1) / (c - 1) if c > 1 else 1.0
+
+
+def installed_later_s(steps: float, stage: int = 1) -> float:
+    """how much later than the weights alone would be in a node installs a snapshot, its log lacking so many steps up
+    to there"""
+    written = steps * log.on_storage_s(replay.filled_values(stage, installs=True))
+    filled = replay.backfill_s(stage, 1, facts.layout()[1] - 1, installs=True) * steps
+    return max(written, filled - link.load_s())
+
+
+def stop_s(
+    n: int,
+    E: int = 0,
+    behind: int = 0,
+    stage: int | None = None,
+    positions: int | None = None,
+    other_stage: bool = False,
+) -> float:
+    """a shard with no node left after n steps: seconds until the node sent there, which stores its weights, has
+    replayed as far. E 0: no snapshots. stage: the shard's (None: the mean of the stages). other_stage: it comes from
+    another stage, and has none of the log"""
     step = replay.mean_step_s() if stage is None else replay.step_s(stage)
     b = last_snapshot(n, E, behind) if E else None
     if b is None:
         return shard_lost.ready_s() + n * step
     at = positions if positions is not None else b + 1
     size = snapshot.max_bytes(at) if stage is None else snapshot.bytes_at(stage, at)
-    return shard_lost.ready_s() + install_s(size) + (n - 1 - b) * step
+    later = installed_later_s(b + 1, 1 if stage is None else stage) if other_stage else 0
+    return shard_lost.ready_s() + later + install_s(size) + (n - 1 - b) * step
 
 
 def slower_over(c: int, E: int, n: int) -> float:
@@ -116,8 +143,10 @@ def slower_over(c: int, E: int, n: int) -> float:
 
 
 def mean_stop_s(n: int, E: int = 0) -> float:
-    """stop_s on average, the shard lost at any step of a request of n tokens"""
-    return sum(stop_s(made, E) for made in range(1, n + 1)) / n
+    """stop_s on average, the shard lost at any step of a request of n tokens, whoever stores it sent there"""
+    other = from_another_stage()
+    each = lambda made: other * stop_s(made, E, other_stage=True) + (1 - other) * stop_s(made, E)
+    return sum(each(made) for made in range(1, n + 1)) / n
 
 
 def main() -> None:
@@ -153,8 +182,15 @@ def main() -> None:
             f"{mean:.1f},{stop_s(2 * E - 1, E, positions=n):.1f},{stop_s(3 * E - 1, E, 1, positions=n):.1f}",
             "on average; at the most; at the most with the latest copy not come",
         )
+    for made in (232, 1000, n):
+        both = f"{stop_s(made, 128, other_stage=True):.1f},{stop_s(made, 128):.1f}"
+        facts.say(f"stop_e128_after_{made}_s", both, "the node sent there from another stage; from its own")
+    facts.say("installed_later_s", ",".join(f"{installed_later_s(b):.1f}" for b in (128, 896, n)), "of 128, 896, all")
+    filled_out = link.load_s() / (installed_later_s(1e6) / 1e6 - log.on_storage_s(replay.filled_values(1, True)))
+    facts.say("filled_within_load", f"{filled_out:.0f}", "steps: with more the filling is what it waits for")
 
     c = facts.SHARDS_PER_NODE
+    facts.say("from_another_stage", f"{from_another_stage(c) * 100:.0f}%", "of those sent to a vacant shard")
     facts.print_heading(f"{c} shards a node: a snapshot after every step")
     whole = upkeep(c, 1, n)[1]
     facts.say("every_step_whole", f"{whole * 100:.0f}%", "of an uplink, a stage with an attention layer, all positions")

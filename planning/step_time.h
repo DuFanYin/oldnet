@@ -1,6 +1,7 @@
 // How long a step takes on a layout: what a stage reads and computes, what it waits at its all-reduces, and the way to
-// the next stage. Three things follow from it: the conditions that the chosen numbers are held against
-// (planning/numbers.h), whether a family of the model's weights is worth splitting, and which layout is the fastest.
+// the next stage; and how long it takes when it is replayed. Three things follow from the first: the conditions that
+// the chosen numbers are held against (planning/numbers.h), whether a family of the model's weights is worth splitting,
+// and which layout is the fastest.
 #pragma once
 #include <cstdint>
 
@@ -10,6 +11,7 @@
 #include "planning/model_data.h"
 #include "planning/numbers.h"
 #include "planning/speeds.h"
+#include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
 
@@ -37,6 +39,31 @@ struct StageStep {
 };
 StageStep stage_step(const protocol::ModelShape &shape, int stage, double compute_s, int token_count, int P,
 	const device::NetworkSpec &network, const protocol::Settings &settings);
+
+// What a node's core spends on the protocol while it computes.
+struct ProtocolWork {
+	uint64_t answer_instructions = 0;  // an answer of the compute side or the storage
+	uint64_t tick_instructions = 0;
+	double answer_delay_s = 0;  // on average, until an answer of the compute side reaches the protocol
+	uint64_t piece_instructions = 0, sent_piece_instructions = 0;  // a piece of a step's value taken in; one sent
+};
+
+// A step replayed: made again on the node alone, from its log. compute_s: the stage's compute of it, on the last stage
+// with the shard's rows of the head. The protocol is called as each stretch of compute ends and as each value of the
+// step is read. The compute has what the ticks leave of the core, and the asks of the other P - 1 nodes of the stage
+// for what this one has yet to make. The storage is taken to keep up.
+double replay_step_s(const protocol::ModelShape &shape, int stage, int P, double compute_s,
+	const device::CoreCosts &core, const ProtocolWork &work, const protocol::Settings &settings);
+
+// What a step's pieces take of a node's core, one node of a shard sending to one of another. Only what grows with the
+// tokens: without the head's values, the parities and what is said. taken_s: of its all-reduces, and of the stage
+// before's output and handoff. given_in_stage_s: for its all-reduces. given_on_s: its own output and handoff sent, both
+// rounds of a handoff counted with its giver.
+struct StepPiecesCore {
+	double taken_s = 0, given_in_stage_s = 0, given_on_s = 0;
+};
+StepPiecesCore step_pieces_core(const protocol::Graph &graph, int stage, int token_count, const device::CoreCosts &core,
+	const ProtocolWork &work);
 
 // The conditions that the ranges of the chosen numbers follow from (planning/numbers.h). A step and a load are those of
 // the slowest stage on the slowest kind of device among the nodes.

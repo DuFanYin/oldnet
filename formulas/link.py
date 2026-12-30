@@ -274,12 +274,17 @@ def gossip_core_share(N: int) -> float:
     return gossip_traffic(N)[0] * (i + msg * ps / 1e3 + o) / 1e9 / gossip_interval_s()
 
 
+def piece_sent_ms() -> float:
+    """what a piece sent takes of the core: the kernel's and the protocol's work"""
+    return facts.device()["core"][1] / 1e6 + facts.core_ms(facts.profile()["work_bulk_out"])
+
+
 def stream_core_share() -> tuple[float, float]:
     """the core's part that a node's downlink full of pieces takes, and its uplink full of them"""
-    (into, out, *_), p, dev = facts.device()["core"], facts.profile(), facts.device()
+    into, p, dev = facts.device()["core"][0], facts.profile(), facts.device()
     bits = 8 * wire_bytes(fmt()["piece_bytes"])
     taking = (into / 1e9 + facts.core_ms(p["work_bulk_in"]) / 1e3) * dev["link_down_mbit"] * 1e6 / bits
-    giving = (out / 1e9 + facts.core_ms(p["work_bulk_out"]) / 1e3) * dev["link_up_mbit"] * 1e6 / bits
+    giving = piece_sent_ms() / 1e3 * dev["link_up_mbit"] * 1e6 / bits
     return taking, giving
 
 

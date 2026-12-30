@@ -251,6 +251,7 @@ void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	add_access_job(StorageTier::others, bytes, [this, range, bytes] {
+		counts.range_read_ns += device_.spec.storage.duration_ns(1, bytes);
 		const bool is_held = is_snapshot(range) ? snapshots.contains(stored_object_name(range)) : holds(range);
 		std::vector<char> data = is_held && is_snapshot(range)
 			? make_snapshot_range(range, bytes)

@@ -354,10 +354,10 @@ class AsTheSimulatorJudges(unittest.TestCase):
             self.assertEqual(sum(len(found[name]) for name in parts.TIMED), sum(len(run.parts) for run in runs))
             said = list(parts.lines_of(found, found))
             self.assertEqual(len(said), 1 + len(parts.ROWS))
-            self.assertTrue(said[11].startswith("stalled "))
+            self.assertTrue(said[12].startswith("stalled "))
             self.assertRegex(said[0], r"^times due +runs +median +9 in 10 +most   the base: +runs .* the most$")
             self.assertRegex(
-                said[10],
+                said[11],
                 r"^copies +3 +\d\.\d{3} +\d\.\d{3} +\d\.\d{3} +3 .* at \d+\.\d{3} s of run, "
                 r"seed 300\d$",
             )
