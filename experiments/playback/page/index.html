@@ -29,35 +29,17 @@
     <div id="data" hidden><span>DATA</span><b></b></div>
   </aside>
   <div id="centre">
-    <div id="said">
-      <div><span class="k">PROMPT</span><span id="prompt"></span><span id="prompt-tokens"></span></div>
-      <div><span class="k">ANSWER</span><div id="answer"></div></div>
-    </div>
+    <section id="request">
+      <div id="lamp"><i></i><b></b><span></span></div>
+      <div id="said">
+        <div><span class="k">PROMPT</span><span id="prompt"></span><span id="prompt-tokens"></span></div>
+        <div><span class="k">ANSWER</span><div id="answer"></div></div>
+      </div>
+    </section>
     <section id="figure">
       <canvas id="ring"></canvas>
-      <div id="lamp" hidden><i></i><b></b><span></span></div>
       <div id="pop" hidden><b></b><span></span></div>
-      <ul class="legend" id="always">
-        <li class="k-ring">OUTER RING</li>
-        <li>every node, in its own place</li>
-        <li class="k-ring">INNER RING</li>
-        <li>every shard, with its nodes</li>
-        <li class="k-head">A NODE IS</li>
-        <li id="k-ready" class="on"><i class="k-ready"></i>ready</li>
-        <li id="k-computes"><i class="k-computes"></i>computing</li>
-        <li id="k-at-step"><i class="k-at-step"></i><span>at a step, waiting</span></li>
-        <li id="k-coming"><i class="k-coming"></i>getting its weights</li>
-        <li id="k-gone"><i class="k-gone"></i>not running</li>
-        <li id="k-stopped"><i class="k-stopped"></i>stopped for a while</li>
-        <li id="k-cut"><i class="k-cut"></i>a path of its cut</li>
-      </ul>
-      <ul class="legend" id="after">
-        <li class="k-head">AFTER A BLOW</li>
-        <li id="k-none"><i class="k-cell k-none"></i>shard with no node</li>
-        <li id="k-waits"><i class="k-cell k-waits"></i>stage the request stands at</li>
-        <li id="k-moved"><i class="k-line"></i>node moved to another shard</li>
-        <li id="k-left"><i class="k-left"></i>the room it left</li>
-      </ul>
+      <p id="rings"><span><b>OUTER RING</b>every node, in its own place</span><span><b>INNER RING</b>every shard, with its nodes</span></p>
       <div id="tip" hidden></div>
       <div id="note" hidden></div>
     </section>
@@ -68,7 +50,8 @@
       <div><dt>tokens</dt><dd id="c-tokens"></dd></div>
       <div><dt>since the last one</dt><dd id="c-pause"></dd></div>
       <div><dt>longest pause</dt><dd id="c-longest"></dd></div>
-      <div title="the stage its next step has come to and that is not at it: none of its nodes has begun it, or a shard of it has no node"><dt>stands at</dt><dd id="c-waits"></dd></div>
+      <div title="the stage its earliest step has come to; or the next token, which is chosen by a part of every shard"><dt>is at</dt><dd id="c-at"><i></i><span></span></dd></div>
+      <div title="the shards it needs something of there that cannot give it: no node serves them, or those that do have yet to catch up"><dt>waits for</dt><dd id="c-waits"></dd></div>
     </dl>
     <h3>RECOVERY</h3>
     <dl id="parts">
@@ -77,13 +60,22 @@
       <div title="every shard has a node again; those that came compute the steps their stage was through already"><dt>catching up</dt><dd></dd></div>
     </dl>
     <h3>NODES</h3>
-    <dl>
-      <div><dt>running</dt><dd id="c-nodes"></dd></div>
-      <div title="of those running: their cores compute now. The others at a step wait for what other nodes give"><dt>cores computing</dt><dd id="c-cores"></dd></div>
-      <div title="started, or gone to another shard, and its weights not loaded yet"><dt>getting weights</dt><dd id="c-coming"></dd></div>
-      <div title="the shard whose weights the fewest nodes left still store, as the nodes say what their storages hold: at 0, no node could serve it again"><dt>fewest storing a shard</dt><dd id="c-copies"></dd></div>
-      <div title="their processes stopped and not ended: they go on where they were"><dt>stopped for a while</dt><dd id="c-stopped"></dd></div>
-      <div title="cuts of the network now: no datagram arrives between a cut's two sides, or from one to the other"><dt>paths cut</dt><dd id="c-cuts"></dd></div>
+    <dl class="marks">
+      <div class="on"><dt><i class="k-ready"></i>running</dt><dd id="c-nodes"></dd></div>
+      <div><dt><i class="k-gone"></i>not running</dt><dd id="c-gone"></dd></div>
+      <div title="of those running: at a step that their stage is at"><dt><i class="k-works"></i>at a step</dt><dd id="c-works"></dd></div>
+      <div title="of those at a step: they have done their part of it, and wait for a sum that others give a part of"><dt><i class="k-waits"></i>waiting for others</dt><dd id="c-waiting"></dd></div>
+      <div title="started, or gone to another shard, and its weights not loaded yet"><dt><i class="k-coming"></i>getting weights</dt><dd id="c-coming"></dd></div>
+      <div title="their weights are loaded, and they compute the steps that their stage is through already"><dt><i class="k-catches"></i>catching up</dt><dd id="c-catching"></dd></div>
+      <div title="they serve another shard than the one they started on: a line joins a node's two marks"><dt><i class="k-line"></i>on another shard</dt><dd id="c-moved"></dd></div>
+      <div title="their processes stopped and not ended: they go on where they were"><dt><i class="k-stopped"></i>stopped for a while</dt><dd id="c-stopped"></dd></div>
+      <div title="cuts of the network now: no datagram arrives between a cut's two sides, or from one to the other"><dt><i class="k-cut"></i>paths cut</dt><dd id="c-cuts"></dd></div>
+    </dl>
+    <h3>SHARDS</h3>
+    <dl class="marks">
+      <div title="no node serves them, and none is on its way"><dt><i class="k-cell k-none"></i>with no node</dt><dd id="c-none"></dd></div>
+      <div title="a node gets their weights; or it has them, and the request waits until it has caught up"><dt><i class="k-cell k-lacks"></i>node on its way</dt><dd id="c-lacks"></dd></div>
+      <div class="on" title="the shard whose weights the fewest nodes left still store, as the nodes say what their storages hold: at 0, no node could serve it again"><dt><i></i>fewest storing one</dt><dd id="c-copies"></dd></div>
     </dl>
   </aside>
 </main>

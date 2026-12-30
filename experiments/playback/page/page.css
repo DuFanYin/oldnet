@@ -1,7 +1,8 @@
 /* The page's look, all of its colors here: black, neutral greys and one off-white, fine lines, small spaced capitals in a
-   fixed-width face, and two colors, a meaning each (mint: at work, and the tokens that come of it; rose: what is lacking,
+   fixed-width face, and two colors, a meaning each (mint: steps, and the tokens that come of them; rose: what is lacking,
    and what stops for it). figure.js and main.js read the colors from these variables. */
 :root {
+  color-scheme: dark;
   --ground: #0b0b0c;
   --panel: #161617;
   --line: #333335;
@@ -36,13 +37,36 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 /* the state in numbers, on the right of the figure */
 #state { background: var(--panel); border-left: 1px solid var(--line); padding: 14px 16px; overflow-y: auto; }
 #state h3 { margin: 0 0 6px; font-size: 9px; font-weight: 400; letter-spacing: 0.14em; color: var(--dim); }
-#state dl { margin: 0 0 24px; border-top: 1px solid var(--line); }
-#state dl div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#state dl { margin: 0 0 20px; border-top: 1px solid var(--line); }
+#state dl div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 #state dt { color: var(--dim); font-size: 10px; letter-spacing: 0.02em; }
 #state dd { margin: 0; font-size: 14px; letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
-#parts .now dt, #parts .now dd { color: var(--mint); }
+#parts .now dt, #parts .now dd { color: var(--text); }
+#parts .now:last-child dt, #parts .now:last-child dd { color: var(--mint); }
 #parts .now:first-child dt, #parts .now:first-child dd { color: var(--rose); }       /* nobody is at work on it yet */
-@media (max-height: 700px) { #state dl { margin-bottom: 12px; } #state dl div { padding: 2px 0; } #state dd { font-size: 12px; } }
+/* a mark of the ring beside what it is and how many there are: lit while there are any */
+.marks dt { display: flex; align-items: center; gap: 9px; }
+.marks div:not(.on) { opacity: 0.6; }
+.marks .on dt { color: var(--text); }
+.marks i { flex: none; width: 14px; height: 7px; }
+.marks .k-ready { background: color-mix(in srgb, var(--lit) 55%, transparent); }
+.marks .k-coming { border: 1px solid color-mix(in srgb, var(--lit) 55%, transparent); background: linear-gradient(90deg, color-mix(in srgb, var(--lit) 39%, transparent) 55%, color-mix(in srgb, var(--lit) 10%, transparent) 55%); }
+.marks .k-gone { background: var(--off); border: 1px solid var(--line-strong); }
+.marks .k-stopped { border: 1px dashed var(--lit); background: color-mix(in srgb, var(--lit) 15%, transparent); }
+.marks .k-cut { border: 1.5px dashed var(--rose); background: color-mix(in srgb, var(--lit) 55%, transparent); }
+.marks .k-line { background: linear-gradient(var(--lit) 0 0) center / 100% 1px no-repeat; }
+.marks .k-works { background: var(--mint); }
+.marks .k-waits { background: color-mix(in srgb, var(--mint) 40%, color-mix(in srgb, var(--lit) 55%, var(--ground))); }
+.marks .k-catches { border: 1px solid var(--mint); background: linear-gradient(90deg, var(--mint) 55%, color-mix(in srgb, var(--mint) 25%, var(--ground)) 55%); }
+.marks .k-cell { width: 10px; height: 10px; margin: 0 2px; }
+.marks .k-none { background: var(--rose); }
+.marks .k-lacks { border: 1px solid var(--rose); }
+#c-at i { display: inline-block; margin-right: 8px; border: 1.5px solid var(--mint); }
+#c-at i:not(.stage, .circle) { display: none; }
+#c-at .stage { width: 11px; height: 9px; }
+#c-at .circle { width: 10px; height: 10px; border-radius: 50%; }
+#c-at .stalled { border-color: var(--rose); }
+@media (max-height: 800px) { #state dl { margin-bottom: 12px; } #state dl div { padding: 2px 0; } #state dd { font-size: 12px; } }
 
 /* the middle: the choices on the left, the figure */
 #middle { display: grid; grid-template-columns: 236px minmax(0, 1fr) 236px; min-height: 0; }
@@ -93,80 +117,73 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 #data { margin-top: auto; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 12px 0 14px; font-size: 9px; letter-spacing: 0.14em; color: var(--dim); }
 #data b { font-weight: 400; font-size: 10px; padding: 4px 8px; border: 1px solid var(--line-strong); color: var(--text); }
 #data.emulation b { color: var(--ground); background: var(--dim); border-color: var(--dim); }
+@media (max-height: 800px) {
+  #side, #choices, #transport { gap: 10px; }
+  #transport { padding-top: 12px; }
+  #data { padding: 8px 0; }
+}
 /* the one that is filled in its column, and without light or color: those are the state's */
 #play { width: 100%; display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--ground); background: var(--dim); border-color: var(--dim); font-weight: 600; letter-spacing: 0.12em; }
 #play:hover { color: var(--ground); background: var(--lit); border-color: var(--lit); }
 #play i { width: 9px; height: 11px; background: var(--ground); clip-path: polygon(0 0, 100% 50%, 0 100%); }
 #play.playing i { clip-path: polygon(0 0, 34% 0, 34% 100%, 66% 100%, 66% 0, 100% 0, 100% 100%, 0 100%); }
 
-/* between the columns: what the request asked and the answer as it comes, over the figure */
+/* between the columns, over the figure: the request, which all the rest is for. One frame, of the color of the state it is
+   in: its lamp, what it asked, and, largest, the answer as it comes; the token it waits for has a frame of its own */
 #centre { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
-#said { padding: 12px 16px 0; font-size: 12px; letter-spacing: 0.02em; }
-#said { overflow: hidden; }
+#request {
+  --of: var(--line-strong); --size: 19px; display: grid; grid-template-columns: 206px minmax(0, 1fr); margin: 14px 16px 0;
+  border: 1px solid color-mix(in srgb, var(--of) 70%, var(--ground)); background: color-mix(in srgb, var(--of) 5%, var(--ground));
+}
+#request.prefill, #request.decode { --of: var(--mint); }
+#request.stalled { --of: var(--rose); }
+#request.done { --of: var(--lit); }
+#lamp {
+  display: grid; grid-template-columns: auto 1fr; align-content: center; align-items: center; column-gap: 12px; padding: 0 13px;
+  background: color-mix(in srgb, var(--of) 7%, transparent);
+}
+#request[class=""] #lamp > * { visibility: hidden; }
+#lamp i { width: 12px; height: 12px; border-radius: 50%; background: var(--of); box-shadow: 0 0 12px color-mix(in srgb, var(--of) 45%, transparent); }
+.done #lamp i { background: none; border: 2px solid var(--of); box-shadow: none; }
+#lamp b { font-size: 18px; line-height: 1.2; font-weight: 600; letter-spacing: 0.04em; color: var(--of); }
+#lamp span { grid-column: 2; white-space: pre-line; font-size: 11px; color: var(--text); letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+#said { padding: 12px 18px 10px; }
 #said > div { display: flex; align-items: baseline; gap: 14px; min-width: 0; }
-#said .k { flex: none; width: 52px; color: var(--dim); font-size: 9px; letter-spacing: 0.14em; }
-#prompt-tokens { flex: none; margin-left: auto; color: var(--dim); font-size: 9px; letter-spacing: 0.1em; }
-#prompt { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#answer { flex: 1; min-width: 0; white-space: pre-wrap; overflow: hidden; color: var(--faint); line-height: 1.7; height: 3.4em; }
-#answer span.got { color: var(--mint); }
-#answer span.blank { display: inline-block; width: 8px; height: 9px; margin-right: 3px; background: var(--off); }
-#answer span.blank.got { background: var(--mint); }
+#said .k { flex: none; width: 52px; color: var(--dim); font-size: 10px; letter-spacing: 0.14em; }
+#prompt { color: var(--dim); font-size: 13px; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#prompt-tokens { flex: none; margin-left: auto; color: var(--dim); font-size: 10px; letter-spacing: 0.1em; }
+#answer {
+  flex: 1; min-width: 0; height: 2.9em; margin-left: -3px; padding: 0 3px; overflow: hidden; white-space: pre-wrap;
+  font-size: var(--size); line-height: 1.45; letter-spacing: 0; color: var(--line-strong);
+}
+#answer .got { color: var(--mint); }
+#answer .next { color: var(--text); background: color-mix(in srgb, var(--of) 22%, transparent); box-shadow: 0 0 0 1px var(--of); }
+#answer .blank { display: inline-block; width: 0.65em; height: 0.75em; margin-right: 0.25em; background: var(--off); }
+#answer .blank.got { background: var(--mint); }
+@media (max-width: 1450px), (max-height: 800px) {
+  #request { --size: 16px; margin-top: 10px; }
+  #lamp b { font-size: 17px; }
+  #said { padding: 8px 14px 6px; }
+}
 
 #figure {
   position: relative; min-width: 0; min-height: 0;
   background: radial-gradient(circle, #262628 0.7px, transparent 1.1px) 0 0 / 22px 22px;
 }
 #ring { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-#lamp {
-  --of: var(--lit); position: absolute; top: 14px; left: 16px; pointer-events: none;
-  display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 12px;
-  width: 206px; padding: 12px 13px 11px; border: 2px solid var(--of);
-  background: color-mix(in srgb, var(--of) 14%, var(--ground)); box-shadow: 0 0 24px color-mix(in srgb, var(--of) 22%, transparent);
-}
-#lamp.answering { --of: var(--mint); }
-#lamp.recovering { --of: var(--rose); }
-#lamp i { width: 16px; height: 16px; border-radius: 50%; background: var(--of); box-shadow: 0 0 20px 3px color-mix(in srgb, var(--of) 55%, transparent); }
-#lamp.answered i { background: none; border: 2px solid var(--of); box-shadow: none; }
-#lamp b { font-size: 21px; line-height: 1.2; font-weight: 600; letter-spacing: 0.04em; color: var(--of); }
-#lamp span { grid-column: 2; font-size: 12px; color: var(--text); letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
 #pop { position: absolute; top: 14px; right: 16px; max-width: 280px; text-align: right; text-shadow: 0 0 6px var(--ground), 0 0 12px var(--ground); pointer-events: none; z-index: 1; color: var(--rose); }
 #pop b { display: block; font-size: 36px; line-height: 1.2; font-weight: 600; letter-spacing: 0; white-space: nowrap; }
 #pop span { display: block; white-space: pre-line; font-size: 12px; color: var(--text); letter-spacing: 0.02em; }
-/* what the marks are: on the left what is there at any time, on the right what a blow brings. A line is lit while the
-   ring has its mark, so it is there to read when it is asked for, and quiet before */
-.legend { position: absolute; bottom: 12px; margin: 0; padding: 0; list-style: none; color: var(--dim); font-size: 11px; line-height: 1.55; letter-spacing: 0.02em; pointer-events: none; }
-#always { left: 16px; }
-#after { right: 16px; }
-.legend li { display: flex; align-items: center; gap: 9px; }
-#after li { flex-direction: row-reverse; }
-.legend li[id] { opacity: 0.55; }
-.legend li[id].on { opacity: 1; color: var(--text); }
-.legend i { flex: none; width: 14px; height: 7px; }
-.legend .k-ready { background: color-mix(in srgb, var(--lit) 55%, transparent); }
-.legend .k-coming { background: linear-gradient(90deg, var(--mint) 55%, color-mix(in srgb, var(--mint) 30%, var(--ground)) 55%); }
-.legend .k-gone { background: var(--off); border: 1px solid var(--line-strong); }
-.legend .k-stopped { border: 1px dashed var(--lit); background: color-mix(in srgb, var(--lit) 15%, transparent); }
-.legend .k-cut { border: 1.5px dashed var(--rose); background: color-mix(in srgb, var(--lit) 55%, transparent); }
-.legend .k-left { border: 1px solid var(--line-strong); }
-.legend .k-line { height: 1px; background: var(--lit); }
-.legend .k-computes { background: var(--mint); }
-.legend .k-at-step { background: color-mix(in srgb, var(--mint) 40%, color-mix(in srgb, var(--lit) 55%, var(--ground))); }
-.legend .k-cell { width: 10px; height: 10px; margin: 0 2px; }
-.legend .k-none { background: var(--rose); }
-.legend .k-waits { border: 1.5px solid var(--rose); }
-.legend .k-ring { color: var(--text); font-size: 10px; letter-spacing: 0.12em; }
-.legend .k-ring:not(:first-child) { margin-top: 5px; }
-.legend .k-head { font-size: 9px; letter-spacing: 0.14em; }
-#always .k-head { margin-top: 10px; }
+#rings { position: absolute; bottom: 12px; left: 16px; right: 16px; margin: 0; display: flex; justify-content: space-between; color: var(--faint); font-size: 10px; letter-spacing: 0.02em; pointer-events: none; }
+#rings b { margin-right: 9px; font-weight: 400; letter-spacing: 0.12em; color: var(--dim); }
 @media (max-width: 1450px) { #pop b { font-size: 31px; } }
-@media (max-height: 760px) { .legend { line-height: 1.35; } #always .k-head { margin-top: 6px; } }
 #tip {
   position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line-strong);
   padding: 6px 9px; font-size: 10px; letter-spacing: 0.03em; white-space: nowrap; z-index: 2;
 }
 #tip b { font-weight: 400; color: var(--dim); }
 /* with no run to show, the note alone; while another run loads, the one before stands back */
-.no-run #said, .no-run #state > *, .no-run #transport, .no-run #axis, .no-run #figure > :not(#note) { visibility: hidden; }
+.no-run #request, .no-run #state > *, .no-run #transport, .no-run #axis, .no-run #figure > :not(#note) { visibility: hidden; }
 #centre, #state, #bottom { transition: opacity 0.15s; }
 .loading #centre, .loading #state, .loading #bottom { opacity: 0.35; transition-delay: 0.15s; }
 #note { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); text-align: center; padding: 40px; }
@@ -181,4 +198,6 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
   #side { border-right: 0; border-bottom: 1px solid var(--line); }
   #state { border-left: 0; border-top: 1px solid var(--line); order: 3; }
   #figure { height: 92vw; }
+  #request { grid-template-columns: minmax(0, 1fr); }
+  #lamp { padding: 8px 13px; }
 }

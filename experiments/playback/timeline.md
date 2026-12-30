@@ -27,6 +27,7 @@ step), `command`. To these the program adds:
 | key | |
 |---|---|
 | `prompt` | the request's prompt: how many `tokens` it is and, when given (`--said`, a file of `experiments.playback.request_text`'s; `--model`, of a real run's own prompt and reference), its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
+| `allreduces` | the numbers of the all-reduces that are not a stage's own: the `handoff`, of the stage before, and the `head`, of every shard, which chooses the token |
 | `scene` | what the run is of, for the page's choices, worked out of its events: its `name` (`destroyed`: nodes' processes ended and nothing else done to it; `undisturbed`; `faults`: anything else), and for `destroyed` the percent of the nodes, `destroyed`, in how many `blows` (the times) |
 | `recoveries` | the run's recoveries, as `experiments.record.recoveries` tells them of the run's record: each a list of `[t, part]`, the part it is in from `t` on (0: a shard has no node and none is on its way to one that has none; 1: a node is on its way, pulling or loading the weights; 2: every shard has a node, and some catch up with their stage), the last with part -1 if the recovery ended |
 | `title`, `version` | a line for the page's head, and the code's commit, when given |
@@ -54,28 +55,28 @@ A node, from its events:
 | `pulled` | it has so many of so many parts of that shard's weights in its storage |
 | `request_started` | its lane computes that requester's request |
 | `step_started`, `step_done` | it is at that step from `step_started` until `step_done` (or until `dropped`, another `request_started`, `assigned`, `off`: the step was cut short); its KV cache includes the step from `step_done` on |
-| `core` | its core computes for that step (-1: none), its own or another node's |
+| `allreduce_started`, `allreduce_done` | the step has given its partial sum of that all-reduce, and waits until it has the sum, or is over |
+| `installed` | its KV cache was made from a snapshot, and includes the steps up to this one |
 | `dropped` | it has no KV cache of the request that it still computes |
-| `stop`, `cont` (the experiment's) | its process is stopped, and goes on |
+| `stop`, `cont` (the experiment's) | its process is stopped, and serves nobody until it goes on |
 
-Between a node's `step_started` and its `step_done` its core computes, or waits for what the other shards of its stage
-add. Its `core` says which, as it changes; it computes for another step than its own while it makes its rows of the head
-for another node. What it waits for the node says too, in its own output: `allreduce_started` and `allreduce_done`, with
-the step and the all-reduce, from when the step has given its partial sum until it has the sum. Those two the timeline
-leaves out, for the page does not draw them; `experiments.record.steps` reads them of the run's output and says where
-each step's time went.
+What a node's core does, a millisecond at a time (`core`), the timeline leaves out, for the page does not draw it.
 
 The experiment's `on` is a mark of what was done; the node's own `start` is what the fold takes. `cut` and `heal`
 are the cuts of the network that hold now. `request`, `token` and `done` are a requester's.
 
 What follows from these is not in a timeline; the fold derives it:
 
-- a shard has no node when none that runs is ready on it;
-- a stage is through a step once each of its shards has a node whose KV cache includes it, for the request under way
-  (the first asked and not answered);
-- the request stands at a stage when its next step has come there (the stage before is through it) and the stage is
-  not at it: none of its nodes is at a step, or a shard of it has no node. A stage that has waited less than a
-  stage usually takes (a token's usual time, by the stages) is on its way.
+- a node serves its shard when it runs, is ready and is not stopped; a shard with none has no node;
+- a stage is through a step once each of its shards has a node whose KV cache includes it, for the request told of (the
+  first asked and not answered, or the last when all are);
+- a node catches up when it began on its shard with no KV cache after its stage had gone on, until it is level with
+  the stage: it has so many of the steps the stage is through;
+- the request is at the earliest of its steps that has come to a stage and that the stage is not through. There it needs
+  something of some shards: of the stage's own, that they are through the step before; of the stage before, when all
+  the step's nodes wait for its handoff; of every shard, when they wait for the token to be chosen. The request is
+  stalled while one of those shards has no node, or none that is so far; else it is at its prompt (`prefill`) until its
+  first token, and then at its answer (`decode`), until it is `done`. No time says which: a late stage is no stall.
 
 A timeline of another version is refused: it is made again of the run's record.
 
@@ -103,19 +104,18 @@ whole.
 
 `page/figure.js` draws the layout as a ring, a stage a sector, in the order a token goes round; every mark in it is a
 node, drawn twice and the same both times: outside in its place, which never changes, and inside in the shard it is
-on now, a cell a shard, with a line between the two when it went to serve another. Grey is a node that is ready and
-green one at work: bright while its core computes, pale while it is at a step and its core does not (it waits for what
-other nodes give), and while it gets a shard's weights, as much of it as its storage has of them; dark is a node whose process does not run, and a bare outline the room of one that went elsewhere; a node
-whose process is stopped is an outline with a broken edge, and one a cut names has a broken rose frame. A shard no
-node serves is rose, only its edge once a node there is getting the weights. The frame of the stage the request
-stands at is rose while a shard of it has no node, and bright when each has one. The requester is outside, where the
+on now, a cell a shard, with a line between the two when it went to serve another. What a mark shows is said at the top
+of that file: a node's process by its fill and its edge, its weights in grey, its steps in green, what is lacking in
+rose. What lights does so at once, and what goes out fades for one short time; nothing moves but by the run's events,
+and a figure that stands is the state at that moment alone. The requester is outside, where the
 ring closes, on the right.
 
 `page/choices.js` says which run each choice takes: every run given can be come to, and the same scene of the real
-processes and of the simulator one from the other. The greatest share destroyed that is offered, MAX, leaves a node for
-each shard, by the layout. `page/main.js` draws the choices on the left, and after them what plays the run (at the speed a run starts with, a token goes
-round the ring in half a second, whatever run it is), a lamp over the ring with the one state the request is in
-(answering, recovering, answered), a blow said as it falls, the legend under the ring, the same moment in numbers on
-the right (the request, a recovery's three parts, the nodes, the processes stopped and the paths cut), the prompt and
-the answer as it comes, and the time axis (over its line a bar a token, under it the shards with no node); every
+processes and of the simulator one from the other. The greatest share destroyed that is offered, MAX, leaves a node
+for each shard, by the layout. `page/main.js` draws the choices on the left, and after them what plays the run (at the
+speed a run starts with, a token goes round the ring in half a second, whatever run it is), the request over the ring,
+in a frame of the color of the one state it is in (prefill, decode, stalled, done: its lamp, the prompt, and the
+answer as it comes, with the token it waits for framed), a blow said as it falls, the same moment in numbers on the
+right (the request, a recovery's three parts, the nodes and the shards, counted each beside its mark in the ring,
+which is the ring's legend), and the time axis (over its line a bar a token, under it the shards with no node); every
 color is in `page/page.css`.

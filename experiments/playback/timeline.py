@@ -5,13 +5,13 @@ those of one output or of several put in the order of their times, an event a li
   uv run -m experiments.playback.timeline runs/runtime/<run> --model weights/<first file>.gguf > run.timeline
 
 An output is as experiments.record reads it: a file a process wrote, or a real run's directory. The timeline goes to
-stdout. It has every event but those that say where within a step a node is (NOT_FOR_THE_PAGE), which the page does
-not draw; experiments.record.steps reads them of the run's output.
+stdout. It has every event but those the page does not draw (NOT_FOR_THE_PAGE).
 Its first line is the run (the event `run`, which whoever ran the experiment wrote), with what the events come to
-(`scene`, and `recoveries`: experiments.record.recoveries) and what only the one who makes the timeline knows: --title,
---version, and the request's text: --said, a file of experiments.playback.request_text's for a prompt as long as the
-run's; or, of a real run's directory, --model, the model's file, by whose vocabulary the run's own prompt and reference
-are turned into text. experiments.playback.site makes the timelines of many runs at once.
+(`scene`, and `recoveries`: experiments.record.recoveries), the all-reduces that are not a stage's own, and what only
+the one who makes the timeline knows: --title, --version, and the request's text: --said, a file of
+experiments.playback.request_text's for a prompt as long as the run's; or, of a real run's directory, --model, the
+model's file, by whose vocabulary the run's own prompt and reference are turned into text. experiments.playback.site
+makes the timelines of many runs at once.
 
 Whether the run passed is not asked here: experiments.record.verdict says."""
 
@@ -27,9 +27,9 @@ from experiments import playback, record
 from experiments.playback.request_text import text_of
 from experiments.record.recoveries import Recovery, recoveries
 
-# the events that the page does not draw: where within a step a node waits; and what the run says of itself for
-# whoever judges it (experiments/record)
-NOT_FOR_THE_PAGE = ("allreduce_started", "allreduce_done", "expected", "bound", "problem", "part")
+# the events that the page does not draw: a core's, which computes for a millisecond at a time; and what the run says
+# of itself for whoever judges it (experiments/record)
+NOT_FOR_THE_PAGE = ("core", "expected", "bound", "problem", "part")
 
 # what whoever runs the experiment does to a run besides destroying nodes: a run with one of these is of "faults"
 OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "restarts")
@@ -69,6 +69,7 @@ def timeline_of(lines: list[line.Line]) -> tuple[dict[str, Any], list[dict[str, 
         raise ValueError(f"the run's events are of version {run.get('version')}, not {line.VERSION}")
     del run["version"]
     run["prompt"] = {"tokens": run["prompt"]}
+    run["allreduces"] = {"handoff": record.HANDOFF_ALLREDUCE, "head": record.HEAD_ALLREDUCE}
     run["scene"] = scene_of(events, run["nodes"])
     run["recoveries"] = [parts_of(found) for found in recoveries(record.Run(lines))]
     return run, events

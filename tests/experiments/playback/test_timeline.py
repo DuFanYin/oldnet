@@ -67,6 +67,7 @@ class Timeline(unittest.TestCase):
                 "chunk": 8,
                 "seed": 1,
                 "command": "--stages 2 --shards-per-stage 1 --fault kill:3@8",
+                "allreduces": {"handoff": 254, "head": 255},
                 "scene": {"name": "destroyed", "destroyed": 25, "blows": 1},
                 "recoveries": [],
             },

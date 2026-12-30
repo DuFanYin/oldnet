@@ -41,7 +41,7 @@ class Page(unittest.TestCase):
                 "heal",
                 "start",
                 "step_started",
-                "core",
+                "allreduce_started",
                 "step_done",
                 "storage",
                 "token",

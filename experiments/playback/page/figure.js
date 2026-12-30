@@ -1,27 +1,32 @@
 'use strict';
-// The figure. Every mark in it is a node, and a node looks the same wherever it is drawn: grey when it is ready, green
-// at work (bright while its core computes, pale while it is at a step and its core does not, because it waits for what
-// other nodes give; as it gets a shard's weights, as much of it as its storage has of them), dark when its process has
-// ended, an outline with a broken edge while its process is stopped, and in a broken rose frame while a path of its is
-// cut. A color has one meaning, and changes at once when the node does, by the run's events; only what has just computed
-// leaves a short trace while the run plays, for the eye to follow the way the computation goes. Of a run that does not
-// say when its cores compute, a node is bright for all of a step.
+// The figure. Every mark in it is a node, and a node looks the same wherever it is drawn. What it shows of a node is three
+// things that do not depend on each other, each in a way of its own:
+//   its process   a filled mark: it runs; dark: it does not; a broken edge: it is stopped for a while
+//   its weights   grey; in a grey frame while it gets them, as much of it as its storage has, and brighter once loaded
+//   its steps     green, and nothing else is green: it is at a step, paler the longer the step waits for a sum; in a green
+//                 frame, as much of it as it has of the steps its stage is through: it catches up
+// Rose is what is lacking: a shard that no node serves, only its edge once one is on its way or catches up for the
+// request that waits for it; the stage where the request is stalled; and the broken frame of a node whose path is cut.
 //
-// It is drawn twice, in two rings. In the outer one a node is in its place, which never changes: beside those that
+// What lights does so at once, and what goes out fades for one short time, the same for every mark; only a process that
+// ends is dark at once. That is while the run plays. While it stands, or the clock is moved by hand, the figure is the
+// state at that moment and nothing else. Nothing in it moves but by the run's events.
+//
+// A node is drawn twice, in two rings. In the outer one it is in its place, which never changes: beside those that
 // started on the same shard. In the inner one it is in the shard it serves now: a cell is a shard, with room for as
 // many nodes as it started with, so what a shard has left is there to count; the room of one that went to serve another
-// shard is only its outline, and a line joins that node's two marks. A shard no node serves is what stops the request: its
-// cell is rose, only its edge once a node there is getting the weights. The frame of the stage the request stands at
-// (its next step has come to it and none of its nodes is at it) is rose while a shard of it has no node, and bright
-// when each has one.
+// shard is only its outline, and a line joins that node's two marks. The circle inside them is lit while a token is
+// chosen: that takes a part of every shard, whichever stage it is of.
 //
 // A stage is a sector of both rings, and the stages go round clockwise from the right, as a token does (the last
 // stage's token is the first stage's next input). The requester is outside the rings where they close: its prompt goes
 // into the first stage, the last stage gives it each token.
 const Figure = (() => {
 
-  const TAU = Math.PI * 2, REST = 0.55;     // how bright what is there is while it does not compute
-  const WAITS = 0.4;                        // how green a node is that is at a step while its core does not compute
+  const TAU = Math.PI * 2;
+  const LACKS = 0.1, STORED = 0.32, REST = 0.55;      // how bright a node's weights are: not there, in its storage, loaded
+  const WAITS = 0.4;                        // how green a node is whose step has waited for long
+  const FADES = 0.15;                       // s on the wall: how long what goes out fades
   const EDGE = 25;                          // px, over the ring and under it, for the stages' numbers
   const REQUESTER = {w: 112, h: 56, of: 300, apart: 110};         // px, its box beside a ring of that radius (it goes with the
                                             // ring), and how far from the ring at most
@@ -78,46 +83,66 @@ const Figure = (() => {
     ctx.globalAlpha = 1;
   }
 
-  // view: {wall: seconds, speed: run seconds a wall second, playing, hover: {node, shard}, -1 for none}
+  // How bright each mark is, and was in the frame before while the run plays: {p, grey and green: by node, stage, token}
+  let shown = null;
+  function light(p, c, view) {
+    const {N, G, P} = p, {r, front} = view.request ?? {};
+    if (!view.dt || shown?.p !== p) {
+      shown = {p, grey: new Float32Array(N), green: new Float32Array(N), stage: new Float32Array(G), token: 0};
+    }
+    const fade = (was, is) => Math.max(is, was - view.dt / FADES);
+    const passed = t => t > c.t - view.dt * view.speed;           // since the frame before: over already, and to be seen
+    const working = new Uint8Array(G);
+    for (let n = 0; n < N; n++) {
+      if (!c.on[n]) { shown.grey[n] = shown.green[n] = 0; continue; }
+      const catches = c.share(n) !== null, works = !catches && c.serves(n) && (c.atStep[n] || passed(c.throughAt[n]));
+      shown.grey[n] = fade(shown.grey[n], c.ready[n] ? REST : 0);
+      shown.green[n] = fade(shown.green[n], catches ? 1 : works ? 1 - (1 - WAITS) * c.waited(n) : 0);
+      if (works) working[Math.floor(c.shard[n] / P)] = 1;
+    }
+    for (let g = 0; g < G; g++) shown.stage[g] = fade(shown.stage[g], working[g]);
+    shown.token = fade(shown.token, front?.choosing || (r && passed(r.tokenAt)) ? 1 : 0);
+    return shown;
+  }
+
+  // view: {dt: seconds on the wall that the run played since the frame before (0: it stands, or its clock was moved), speed:
+  // run seconds a wall second, request: {r, is, front} (Cursor's current and state; null: none), hover: {node, shard},
+  // -1 for none}
   function draw(ctx, w, h, dpr, p, c, view) {
-    const k = colors(), g = geometry(w, h, p);
-    const wallAge = t => (c.t - t) / view.speed;          // how long ago, in the watcher's seconds
-    // 1 as it happens, 0 after so long, and 0 while the run stands: what is drawn then is the state alone
-    const left = (t, seconds) => view.playing ? Math.max(0, 1 - wallAge(t) / seconds) : 0;
+    const k = colors(), g = geometry(w, h, p), lit = light(p, c, view), {r, is, front} = view.request ?? {};
+    const lacks = new Set(front?.lacks);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.lineWidth = 1;
 
     const fill = (color, alpha) => { ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1; };
-    const edge = (color, width = 1) => { ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); ctx.lineWidth = 1; };
-
-    // the stages: a sector each, its number outside; one with nodes at a step is lit, and leaves a trace of a tenth of
-    // a second. So does a node whose core computed
-    const stands = c.stands(), cut = c.severed(), glow = new Float64Array(p.G);
-    for (let st = 0; st < p.G; st++) glow[st] = c.working[st] ? 1 : 0.6 * left(c.workedAt[st], 0.1);
-    const stopped = p.recorded.cores ? c.coreAt : c.throughAt;                 // when a node last computed
-    const work = n => c.computes(n) ? 1 : Math.max(c.atStep[n] ? WAITS : 0, 0.6 * left(stopped[n], 0.1));
+    const edge = (color, width = 1, alpha = 1) => {
+      ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); ctx.lineWidth = 1; ctx.globalAlpha = 1;
+    };
     const broken = (dash, color, width) => { ctx.setLineDash(dash); edge(color, width); ctx.setLineDash([]); };
+
+    // the stages: a sector each, its number outside; lit while its nodes are at a step, rose while the request is stalled there
+    const cut = c.severed();
     ctx.font = `10px ${k.face}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (let st = 0; st < p.G; st++) {
-      const a0 = g.start(st), a1 = a0 + g.sector - g.gap, am = g.middle(st);
+      const a0 = g.start(st), a1 = a0 + g.sector - g.gap, am = g.middle(st), stalled = is === 'stalled' && st === front.stage;
+      const number = (color, alpha = 1) => {
+        ctx.globalAlpha = alpha; ctx.fillStyle = color;
+        ctx.fillText(String(st).padStart(2, '0'), g.cx + (g.r1 + 14) * Math.cos(am), g.cy + (g.r1 + 14) * Math.sin(am));
+        ctx.globalAlpha = 1;
+      };
       g.path(ctx, [g.r0 - 3, g.r1 + 3, a0, a1]); edge(k.line);
       g.path(ctx, [g.s0 - 3, g.s1 + 3, a0, a1]);
-      if (glow[st] > 0) fill(k.mint, 0.1 * glow[st]);
-      const here = st === stands?.stage, how = !here ? k.line : stands.lacks ? k.rose : k.text;
-      edge(how, here ? 1.5 : 1);
-      const number = color => {
-        ctx.fillStyle = color;
-        ctx.fillText(String(st).padStart(2, '0'), g.cx + (g.r1 + 14) * Math.cos(am), g.cy + (g.r1 + 14) * Math.sin(am));
-      };
-      number(here ? how : k.dim);
-      if (glow[st] > 0 && !here) {         // its frame and its number go out as its nodes do
-        ctx.globalAlpha = glow[st]; edge(k.mint); number(k.text); ctx.globalAlpha = 1;
-      }
+      fill(k.mint, 0.1 * lit.stage[st]);
+      edge(k.line); number(k.dim);
+      if (stalled) { edge(k.rose, 1.5); number(k.rose); } else { edge(k.mint, 1, lit.stage[st]); number(k.text, lit.stage[st]); }
     }
+    ctx.beginPath(); ctx.arc(g.cx, g.cy, g.s0 - 10, 0, TAU);
+    edge(k.line); edge(is === 'stalled' ? k.rose : k.mint, 2, lit.token);
 
     // a node's mark, the same in both rings; of a room its node left for another shard (-1), the outline
     const mark = (box, n) => {
+      const share = n < 0 ? null : c.share(n);
       g.path(ctx, box);
       if (n < 0) {
         edge(k.line);
@@ -126,14 +151,15 @@ const Figure = (() => {
       } else if (c.stopped[n]) {
         fill(k.lit, 0.15); broken([2, 2], k.lit);
       } else if (!c.ready[n]) {
-        // as much of it as its storage has of the weights, when the run says: the last tenth is the load, of which a
-        // run says the end alone
-        fill(k.ground, 1); fill(k.mint, 0.3);
-        g.path(ctx, box, 0.9 * (c.way(n) ?? 0)); fill(k.mint, 1);
+        fill(k.ground, 1); fill(k.lit, Math.max(LACKS, lit.grey[n]));
+        g.path(ctx, box, c.way(n) ?? 1); fill(k.lit, STORED);
+        g.path(ctx, box); edge(k.lit, 1, REST);
+      } else if (share !== null) {
+        fill(k.ground, 1); fill(k.mint, 0.25);
+        g.path(ctx, box, share); fill(k.mint, 1);
+        g.path(ctx, box); edge(k.mint);
       } else {
-        const bright = work(n);
-        fill(k.lit, REST);
-        if (bright > 0) fill(k.mint, bright);
+        fill(k.lit, REST); fill(k.mint, lit.green[n]);
       }
       if (n >= 0 && c.on[n] && cut.has(n)) { g.path(ctx, box); broken([3, 2], k.rose, 1.5); }
     };
@@ -145,36 +171,32 @@ const Figure = (() => {
     };
 
     const hover = view.hover;
-    // the lines, over both rings: a node that serves another shard than it started on, from its place to its room there; a
-    // point goes along one that is not there yet. pointed: only those of what the pointer is on
+    // the lines, over both rings: a node that serves another shard than it started on, from its place to its room there, to
+    // which the line is drawn as the node goes; plainer until it is level with that shard's stage. pointed: only those of
+    // what the pointer is on
     const lines = pointed => {
       for (let n = 0; n < p.N; n++) {
-        const q = c.shard[n];
-        if (!c.on[n] || q < 0 || q === p.home[n]) continue;
-        const [x0, y0] = g.centre(g.node(n)), [x1, y1] = g.centre(inner(n)), going = !c.ready[n];
+        const q = c.shard[n], pointedAt = hover.node === n || hover.shard === q;
+        if (!c.on[n] || q < 0 || q === p.home[n] || (pointed && !pointedAt)) continue;
+        const [x0, y0] = g.centre(g.node(n)), [x1, y1] = g.centre(inner(n)), catches = c.share(n) !== null;
         const bx = g.cx + ((x0 + x1) / 2 - g.cx) * 0.18, by = g.cy + ((y0 + y1) / 2 - g.cy) * 0.18;
-        const shown = hover.node === n || hover.shard === q, bright = work(n);
-        if (pointed && !shown) continue;
-        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(bx, by, x1, y1);
-        ctx.globalAlpha = shown ? 1 : going ? 0.35 : 0.08; edge(going ? k.mint : k.lit);
-        if (!going && bright > 0) { ctx.globalAlpha = 0.45 * bright; edge(k.mint); }
-        ctx.globalAlpha = 1;
-        if (going) {
-          const u = (view.wall * 0.35 + n * 0.618) % 1, v = 1 - u;
-          ctx.fillStyle = k.mint;
-          ctx.fillRect(v * v * x0 + 2 * v * u * bx + u * u * x1 - 1.5, v * v * y0 + 2 * v * u * by + u * u * y1 - 1.5, 3, 3);
-        }
+        const u = view.dt ? Math.min(1, (c.t - c.movedAt[n]) / view.speed / FADES) : 1, v = 1 - u;
+        ctx.beginPath(); ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(v * x0 + u * bx, v * y0 + u * by,
+          v * v * x0 + 2 * v * u * bx + u * u * x1, v * v * y0 + 2 * v * u * by + u * u * y1);
+        edge(catches ? k.mint : k.lit, 1, pointedAt ? 1 : c.ready[n] && !catches ? 0.08 : 0.45);
       }
     };
     for (let n = 0; n < p.N; n++) mark(g.node(n), n);
 
-    // the shards: a cell of the nodes that serve it. With none it is rose; with one getting the weights, only its edge is
+    // the shards: a cell of the nodes that serve it. One that no node serves, and none is on its way to, is rose; only its
+    // edge is once one is, or while the request waits for those there to catch up
     const shard = q => {
-      const cell = g.shard(q), lacks = c.full && !c.count[q], rooms = c.rooms[q];
+      const cell = g.shard(q), none = c.full && !c.count[q], rooms = c.rooms[q];
       g.path(ctx, cell); fill(k.ground, 1);
-      if (lacks && !c.coming[q]) { fill(k.rose, 0.9); return; }
+      if (none && !c.coming[q]) { fill(k.rose, 0.9); return; }
       rooms.forEach((n, i) => mark(g.room(cell, i, rooms.length), n));
-      if (lacks) { g.path(ctx, cell); edge(k.rose); }
+      if (none || lacks.has(q)) { g.path(ctx, cell); edge(k.rose); }
     };
     for (let q = 0; q < p.S; q++) shard(q);
     lines(false);
@@ -203,25 +225,25 @@ const Figure = (() => {
     if (node >= 0 || hover.shard >= 0) lines(true);
 
     // the requester: a box level with the ring's middle, where the ring closes; lit once it has them all. Its
-    // prompt goes to the first stage, under that level, and the last stage's token comes to it over it: that arrow is
-    // green while tokens come
+    // prompt goes to the first stage, under that level, and the last stage's token comes to it over it: each arrow is lit
+    // while the request is at that
     if (p.requester >= 0) {
       const size = Math.max(0.85, Math.min(1.12, g.r1 / REQUESTER.of)), bw = REQUESTER.w * size, bh = REQUESTER.h * size;
       const edge = g.cx + g.r1 + 8, x0 = Math.min(w - 16 - bw, edge + REQUESTER.apart), y0 = g.cy - bh / 2;
       const bx = x0 + bw / 2, by = g.cy, mid = (edge + x0 - 6) / 2, SIDE = 13 * size;
-      const coming = c.tokens > 0 && !c.done && c.recovery().now < 0, asking = c.requested && !c.tokens;
+      const coming = is === 'decode', asking = is === 'prefill';
       arrow(ctx, [edge, by - SIDE], [x0 - 6, by - SIDE], coming ? k.mint : k.dim, coming ? 1 : 0.6);
-      arrow(ctx, [x0 - 6, by + SIDE], [edge, by + SIDE], asking ? k.text : k.dim, asking ? 1 : 0.6);
+      arrow(ctx, [x0 - 6, by + SIDE], [edge, by + SIDE], asking ? k.mint : k.dim, asking ? 1 : 0.6);
       ctx.fillStyle = k.dim; ctx.font = `10px ${k.face}`; ctx.textAlign = 'center';
       ctx.fillText('TOKEN', mid, by - SIDE - 10); ctx.fillText('PROMPT', mid, by + SIDE + 11);
       ctx.fillStyle = k.panel; ctx.fillRect(x0, y0, bw, bh);
-      if (c.done) { ctx.globalAlpha = 0.2; ctx.fillStyle = k.lit; ctx.fillRect(x0, y0, bw, bh); ctx.globalAlpha = 1; }
-      ctx.lineWidth = 1.5; ctx.strokeStyle = c.requested ? k.lit : k.strong; ctx.strokeRect(x0, y0, bw, bh); ctx.lineWidth = 1;
+      if (is === 'done') { ctx.globalAlpha = 0.2; ctx.fillStyle = k.lit; ctx.fillRect(x0, y0, bw, bh); ctx.globalAlpha = 1; }
+      ctx.lineWidth = 1.5; ctx.strokeStyle = r ? k.lit : k.strong; ctx.strokeRect(x0, y0, bw, bh); ctx.lineWidth = 1;
       if (cut.has(p.requester)) { ctx.beginPath(); ctx.rect(x0 - 4, y0 - 4, bw + 8, bh + 8); broken([3, 2], k.rose, 1.5); }
       ctx.textAlign = 'center';
       ctx.fillStyle = k.text; ctx.font = `${11 * size}px ${k.face}`; ctx.fillText('REQUESTER', bx, by - 12 * size);
       ctx.font = `${19 * size}px ${k.face}`;
-      ctx.fillText(p.total ? `${c.tokens} / ${p.total}` : String(c.tokens), bx, by + 10 * size);
+      ctx.fillText(r?.asked ? `${r.tokens} / ${r.asked}` : String(r?.tokens ?? 0), bx, by + 10 * size);
     }
   }
 

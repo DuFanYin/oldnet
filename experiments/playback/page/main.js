@@ -1,13 +1,15 @@
 'use strict';
-// The page: the choices (which run), the clock that plays it, the state's lamp and its numbers, the time axis.
+// The page: the choices (which run), the clock that plays it, the request (its state, its prompt and its answer), the
+// state in numbers, the time axis.
 (() => {
   const $ = s => document.querySelector(s);
   const ring = $('#ring'), axis = $('#axis'), tip = $('#tip'), note = $('#note'), pop = $('#pop');
   let runs = [], chosen = null;             // runs.json's list; the one that plays
   let p = null, c = null;                   // its timeline prepared, and the run at the clock's time
   let t = 0, playing = false, speed = 1, fit = true, axisHover = null;
+  let moved = false;                        // the clock was moved by hand since the last frame
   let pointer = null;                       // where the pointer is on the figure: [x, y]
-  let got = 0;                              // how many of the answer's pieces are lit
+  let said = null, got = null;              // whose request's text is shown; how many of the answer's pieces are lit
   let opensAt = Number(new URLSearchParams(location.hash.slice(1)).get('t'));  // where the address says the first run opens
 
   // --- the choices (choices.js) ---------------------------------------------------------------------------------
@@ -141,7 +143,6 @@
   function load(text) {
     p = Timeline.parse(text);
     c = new Timeline.Cursor(p);
-    fell = {blow: -1, at: -Infinity};
     note.hidden = true;
     document.body.classList.remove('no-run');
     $('#what').textContent = p.run.title || `${p.N} NODES · ${p.G} STAGES × ${p.P} SHARDS`;
@@ -153,21 +154,8 @@
     $('#data b').textContent = name;
     $('#data').title = [what, p.run.version, p.run.command].filter(Boolean).join('\n');
     drawSpeed();
-    // what the request asks, and its answer a token a piece: the text when the run gives it (the answer is known
-    // before the run: a fault changes when a token comes, never which), else a blank each; and of several requests, whose
-    // tokens are of none in particular
-    const prompt = p.run.prompt, words = p.requests > 1 ? undefined : prompt?.answer, answer = $('#answer');
-    $('#prompt').textContent = prompt?.text?.slice(0, 400).replace(/\s+/g, ' ') ?? 'the run does not give its text';
-    $('#prompt-tokens').textContent = prompt?.tokens ? `${prompt.tokens} TOKENS` : '';
-    answer.textContent = '';
-    for (let i = 0; i < (words?.length ?? p.total); i++) {
-      const s = document.createElement('span');
-      if (words) s.textContent = (i ? words[i] : words[i].trimStart()).replace(/\n\s*\n/g, '\n'); else s.className = 'blank';
-      answer.append(s);
-    }
-    got = 0;
-    // what this run did not say is said so, where it would be: when its cores compute, what its storages hold
-    $('#k-at-step span').textContent = 'at a step, waiting' + (p.recorded.cores ? '' : ': ' + UNSAID);
+    said = null;
+    for (const id of ['#c-stopped', '#c-cuts']) $(id).parentElement.hidden = !p.others.length;      // few runs have them
     // a run opens standing still, where the address says or else as its first request is made (its nodes are up by
     // then): PLAY plays it from there
     t = opensAt > 0 ? Math.min(opensAt, p.duration) : p.events.find(e => e.e === 'request')?.t ?? 0;
@@ -262,6 +250,7 @@
   addEventListener('keydown', e => {
     if (!p) return;
     if (e.key === ' ') { toggle(); e.preventDefault(); }
+    moved ||= e.key.startsWith('Arrow');
     if (e.key === 'ArrowRight') t = p.marks.find(m => m > t + 1e-6) ?? p.duration;
     if (e.key === 'ArrowLeft') t = [...p.marks].reverse().find(m => m < t - 1e-6) ?? 0;
   });
@@ -270,59 +259,66 @@
   function text(id, s) { const el = $(id); if (el.textContent !== s) el.textContent = s; }
   const seconds = s => `${s < 100 ? s.toFixed(1) : s.toFixed(0)} s`, of2 = (n, all) => all ? `${n} / ${all}` : String(n);
 
-  // the one state the request is in, beside the ring: a lamp, its word, and what goes with it
-  function drawLamp() {
-    const since = c.recovery().since, lamp = $('#lamp'), is = c.done ? 'answered' : since >= 0 ? 'recovering' : 'answering';
-    lamp.hidden = !c.requested;
-    lamp.className = is;
+  // shards, by name when they are no more than so many
+  const shardsOf = (qs, named) => qs.length > named ? `${qs.length} shards` : `${qs.length > 1 ? 'shards' : 'shard'} ${qs.join(', ')}`;
+
+  // the one state the request is in: a lamp, its word, and what goes with it; its color is the whole frame's
+  function drawLamp(request) {
+    $('#request').className = request?.is ?? '';
+    if (!request) return;
+    const {r, is, front} = request, read = Math.min(r.promptTokens, (r.through[p.G - 1] + 1) * (p.run.chunk ?? 0));
     text('#lamp b', is.toUpperCase());
-    text('#lamp span', is === 'answered' ? `in ${seconds(c.doneAt - c.requestedAt)}`
-      : is === 'recovering' ? `for ${seconds(c.t - since)}` : `token ${of2(c.tokens + 1, p.total)}`);
+    text('#lamp span', is === 'done' ? `in ${seconds(r.doneAt - r.at)}`
+      : is === 'stalled' ? `for ${seconds(c.t - front.since)}\nwaits for ${shardsOf(front.lacks, 1)}`
+      : is === 'decode' ? `token ${of2(r.tokens + 1, r.asked)}` : `prompt ${of2(read, r.promptTokens)}`);
   }
 
-  // the same moment in numbers, in the right column
-  function drawState() {
-    drawLamp();
-    const since = !c.done && c.tokens ? c.t - c.tokenAt : 0, stands = c.stands(), {now, spent} = c.recovery();
-    text('#c-tokens', of2(c.tokens, p.total));
+  // the same moment in numbers, in the right column. The nodes and the shards are counted by their marks in the ring,
+  // each beside its mark: that is the ring's legend, and a line of it is lit while the ring has the mark
+  function drawState(request) {
+    const {r, is, front} = request ?? {}, {now, spent} = c.recovery(), steps = p.recorded.steps;
+    const since = r?.tokens && !r.done ? c.t - r.tokenAt : 0;
+    text('#c-tokens', r ? of2(r.tokens, r.asked) : '–');
     text('#c-pause', since ? seconds(since) : '–');
-    text('#c-longest', c.tokens > 1 ? seconds(Math.max(c.longest, since)) : '–');
-    text('#c-waits', !p.recorded.steps ? UNSAID : stands ? `stage ${String(stands.stage).padStart(2, '0')}` : '–');
+    text('#c-longest', r?.tokens > 1 ? seconds(Math.max(r.longest, since)) : '–');
+    $('#c-at i').className = !front ? '' : `${is} ${front.choosing ? 'circle' : 'stage'}`;             // its frame in the ring
+    text('#c-at span', !steps ? UNSAID : !front ? '–' : front.choosing ? 'next token' : `stage ${String(front.stage).padStart(2, '0')}`);
+    text('#c-waits', !steps ? UNSAID : front?.lacks.length ? shardsOf(front.lacks, 2) : '–');
     [...$('#parts').children].forEach((row, i) => {         // (with no steps said, none is seen to catch up)
       row.className = i === now ? 'now' : '';
-      row.lastElementChild.textContent = i === 2 && !p.recorded.steps ? UNSAID : i === now || spent[i] > 0 ? seconds(spent[i]) : '–';
+      row.lastElementChild.textContent = i === 2 && !steps ? UNSAID : i === now || spent[i] > 0 ? seconds(spent[i]) : '–';
     });
     text('#c-nodes', of2(c.alive, p.N));
-    text('#c-cores', p.recorded.cores ? String(c.on.reduce((sum, on, n) => sum + (on && c.computes(n)), 0)) : UNSAID);
-    text('#c-coming', String(c.alive - c.nReady));
+    const nodes = has => c.shard.reduce((sum, _, n) => sum + has(n), 0);
+    const shards = has => c.full ? c.count.reduce((sum, serve, q) => sum + has(serve, q), 0) : 0;   // (none is lost before)
+    const counts = {
+      gone: p.N - c.alive, works: steps ? nodes(works) : null,
+      waiting: p.recorded.waits ? nodes(n => works(n) && c.waited(n) === 1) : null, coming: c.alive - c.nReady,
+      catching: steps ? nodes(n => c.share(n) !== null) : null,
+      moved: nodes(n => c.on[n] && c.shard[n] >= 0 && c.shard[n] !== p.home[n]),
+      stopped: nodes(n => c.stopped[n]), cuts: c.cuts.size,
+      none: shards((serve, q) => !serve && !c.coming[q]),
+      lacks: shards((serve, q) => serve ? Boolean(front?.lacks.includes(q)) : c.coming[q] > 0)};
+    for (const [id, n] of Object.entries(counts)) {
+      text(`#c-${id}`, n === null ? UNSAID : String(n));
+      $(`#c-${id}`).parentElement.className = n ? 'on' : '';
+    }
     const copies = c.copies();
     text('#c-copies', copies ? String(Math.min(...copies)) : UNSAID);
-    text('#c-stopped', String(c.stopped.reduce((sum, x) => sum + x, 0)));
-    text('#c-cuts', String(c.cuts.size));
     for (const [id, a_second] of [['#at', 1], ['#wall', rate()]]) {             // the run's clock, and the one on the wall
       text(`${id} i`, a_second ? (c.t / a_second).toFixed(1) : '–');           // (at ×0 the wall's clock has no end)
       text(`${id} span`, a_second ? `/ ${(p.duration / a_second).toFixed(1)} s` : '/ – s');
     }
     text('#rate', `×${rate() < 10 ? Number(rate().toFixed(1)) : Math.round(rate())}`);
   }
+  // node n is at a step that its stage is at
+  const works = n => c.atStep[n] && c.serves(n) && c.share(n) === null;
 
-  // the marks the ring has now: their lines of the legend are lit
-  function drawLegend() {
-    const moved = c.shard.some((q, n) => c.on[n] && q >= 0 && q !== p.home[n]), is = {
-      'k-computes': c.core.some((_, n) => c.computes(n)), 'k-at-step': c.atStep.some((is, n) => is && !c.computes(n)),
-      'k-coming': c.nReady < c.alive, 'k-gone': c.alive < p.N,
-      'k-stopped': c.stopped.includes(1), 'k-cut': c.cuts.size > 0,
-      'k-none': c.full && c.empty > 0, 'k-waits': c.stands() !== null, 'k-moved': moved, 'k-left': moved};
-    for (const id in is) $(`#${id}`).classList.toggle('on', is[id]);
-  }
-
-  // a blow, said as it falls: it is there at once, stays, and fades where it is. That is for who watches, so it goes by the
-  // clock on the wall, whatever the run's speed is
-  let fell = {blow: -1, at: -Infinity};     // the last blow passed, and when it was, on the wall
-  function drawBlow(wall) {
+  // the last blow, said as it falls: it is there at once, stays, and fades where it is. That is for who watches, so its
+  // times are on the wall, at the speed the run is watched at
+  function drawBlow() {
     const STAYS = 5, FADES = 0.8, i = p.blows.findLastIndex(b => b.t <= c.t), b = p.blows[i];
-    if (i !== fell.blow) fell = {blow: i, at: i > fell.blow && c.t - b.t < Math.max(1, 0.2 * rate()) ? wall : -Infinity};
-    const age = wall - fell.at;
+    const age = b ? (c.t - b.t) / (rate() || fitRate()) : Infinity;
     pop.hidden = age >= STAYS + FADES;
     if (pop.hidden) return;
     pop.style.opacity = Math.min(1, (STAYS + FADES - age) / FADES);
@@ -331,13 +327,33 @@
       `${Math.round(100 * b.n / p.N)}% of them, at ${b.t.toFixed(0)} s`);
   }
 
-  function drawAnswer() {
-    const pieces = $('#answer').children, n = Math.min(c.tokens, pieces.length);
+  // What the request asks, and its answer a token a piece: the text when the run gives it, as it does of its first
+  // request's (the answer is known before the run: a fault changes when a token comes, never which), else a blank each
+  function drawSaid(r) {
+    const whose = r?.requester ?? p.requester;
+    if (whose === said) return;
+    said = whose;
+    const prompt = whose === p.requester ? p.run.prompt : undefined, tokens = r?.promptTokens || prompt?.tokens, words = prompt?.answer;
+    $('#prompt').textContent = prompt?.text?.slice(0, 400).replace(/\s+/g, ' ') ?? 'the run does not give its text';
+    $('#prompt-tokens').textContent = tokens ? `${tokens} TOKENS` : '';
+    const answer = $('#answer');
+    answer.textContent = '';
+    for (let i = 0; i < (words?.length ?? r?.asked ?? p.run.tokens ?? 0); i++) {
+      const s = document.createElement('span'), [, space, word] = (words?.[i] ?? '').match(/^(\s*)([^]*)$/);
+      if (words) s.textContent = word; else s.className = 'blank';
+      answer.append(i ? space.replace(/\n\s*\n/g, '\n') : '', s);        // (the space before a word is not in its frame)
+    }
+    got = null;
+  }
+
+  function drawAnswer(r) {
+    drawSaid(r);
+    const box = $('#answer'), pieces = [...box.children], n = r ? r.tokens : -1;      // (-1: nothing is asked yet)
     if (n === got) return;
-    for (let i = Math.min(n, got); i < Math.max(n, got); i++) pieces[i].classList.toggle('got', i < n);
     got = n;
-    const last = pieces[n - 1], box = $('#answer');
-    box.scrollTop = last ? Math.max(0, last.offsetTop - box.offsetTop - box.clientHeight + last.offsetHeight * 1.6) : 0;
+    pieces.forEach((s, i) => { s.classList.toggle('got', i < n); s.classList.toggle('next', i === n); });
+    const at = pieces[Math.min(Math.max(n, 0), pieces.length - 1)];                // the one it waits for is in sight
+    if (at) box.scrollTop = Math.max(0, at.offsetTop - box.offsetTop - box.clientHeight + at.offsetHeight * 1.3);
   }
 
   // --- the time axis: the run's whole time as one line. Over it a bar as each token comes, a beat; under it, hanging
@@ -445,8 +461,8 @@
     const r = axis.getBoundingClientRect();
     return Math.min(p.duration, Math.max(0, p.duration * (e.clientX - r.left - LEFT) / (r.width - LEFT - RIGHT)));
   };
-  axis.onpointerdown = e => { if (p) { axis.setPointerCapture(e.pointerId); t = axisTime(e); } };
-  axis.onpointermove = e => { if (p) { axisHover = axisTime(e); if (e.buttons) t = axisHover; } };
+  axis.onpointerdown = e => { if (p) { axis.setPointerCapture(e.pointerId); t = axisTime(e); moved = true; } };
+  axis.onpointermove = e => { if (p) { axisHover = axisTime(e); if (e.buttons) { t = axisHover; moved = true; } } };
   axis.onpointerleave = () => { axisHover = null; };
 
   // --- the figure's pointer: what it is on, as that is now ---------------------------------------------------
@@ -460,15 +476,19 @@
 
   // what node n does now
   function doing(n) {
-    const q = c.shard[n], at = `shard ${q}, stage ${Math.floor(q / p.P)}`, pull = c.pull[n], has = c.has(n, q), own = c.through[n] + 1;
+    const q = c.shard[n], stage = Math.floor(q / p.P), at = `shard ${q}, stage ${stage}`, pull = c.pull[n], has = c.has(n, q);
+    const own = c.through[n] + 1, {handoff, head} = p.run.allreduces ?? {}, waits = c.wait[n];
     if (!c.on[n]) return c.offAt[n] < 0 ? 'not started' : `its process ended at ${c.offAt[n].toFixed(1)} s`;
     if (q < 0) return 'starts';
-    if (c.ready[n]) {
-      if (c.atStep[n]) return `${c.computes(n) ? 'computes' : 'waits in'} step ${own} on ${at}`;
-      return `serves ${at}` + (c.computes(n) ? `, and computes for step ${c.core[n]} of another node` : '');
+    if (!c.ready[n]) {
+      if (pull && pull.shard === q) return `pulls the weights of ${at}: ${pull.done} of ${pull.of} parts`;
+      return `${has ? 'loads' : has === false ? 'is to pull' : 'gets'} the weights of ${at}`;
     }
-    if (pull && pull.shard === q) return `pulls the weights of ${at}: ${pull.done} of ${pull.of} parts`;
-    return `${has ? 'loads' : has === false ? 'is to pull' : 'gets'} the weights of ${at}`;
+    const from = c.installed[n] < 0 ? '' : `, from a snapshot of step ${c.installed[n]}`;
+    if (c.share(n) !== null) return `catches up on ${at}: at step ${own} of ${c.requests.get(c.asks[n]).through[stage] + 1}${from}`;
+    if (!c.atStep[n]) return `serves ${at}`;
+    return `is at step ${own} on ${at}` + (waits < 0 ? '' : waits === handoff ? `, and waits for what stage ${stage - 1} gives`
+      : waits === head ? ', and waits for a part of every shard, to choose the token' : ', and waits for the other shards of the stage');
   }
   function drawTip(hover, w, h) {
     const n = hover.node, line = (name, what) => `<b>${name}</b> ${what}`;
@@ -499,18 +519,21 @@
     const dt = Math.min(0.1, Math.max(0, (now - before) / 1000));
     before = now;
     if (!p) return;
+    const plays = playing && !moved;
+    moved = false;
     if (playing) {
       t += dt * rate();
       if (t >= p.duration) { t = p.duration; playing = false; showPlaying(); }
     }
     c.seek(t);
+    const r = c.current(), request = r && {r, ...c.state(r)};
     const [w, h, dpr] = size(ring), hover = pointer ? Figure.hit(w, h, p, ...pointer) : {node: -1, shard: -1};
-    Figure.draw(ring.getContext('2d'), w, h, dpr, p, c, {wall: now / 1000, speed: rate() || fitRate(), playing, hover});
+    Figure.draw(ring.getContext('2d'), w, h, dpr, p, c, {dt: plays && rate() ? dt : 0, speed: rate(), request, hover});
     drawTip(hover, w, h);
-    drawState();
-    drawBlow(now / 1000);
-    drawLegend();
-    drawAnswer();
+    drawLamp(request);
+    drawState(request);
+    drawBlow();
+    drawAnswer(r);
     drawAxis();
   }
   requestAnimationFrame(function frame(now) { step(now); requestAnimationFrame(frame); });
