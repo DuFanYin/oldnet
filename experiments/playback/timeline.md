@@ -27,7 +27,7 @@ step), `command`. To these the program adds:
 | key | |
 |---|---|
 | `prompt` | the request's prompt: how many `tokens` it is and, when given (`--said`, a file of `experiments.playback.request_text`'s; `--model`, of a real run's own prompt and reference), its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
-| `scene` | what the run is of, for the page's choices, worked out of its events: its `name` (`destroyed`: nodes' processes ended and nothing else done to it; `undisturbed`; `faults`: anything else), and for `destroyed` the percent of the nodes, `destroyed`, in how many `blows` (the times), and `max` when whoever made the timeline says it is as many as the request goes on after (`--most`) |
+| `scene` | what the run is of, for the page's choices, worked out of its events: its `name` (`destroyed`: nodes' processes ended and nothing else done to it; `undisturbed`; `faults`: anything else), and for `destroyed` the percent of the nodes, `destroyed`, in how many `blows` (the times) |
 | `recoveries` | the run's recoveries, as `experiments.record.recoveries` tells them of the run's record: each a list of `[t, part]`, the part it is in from `t` on (0: a shard has no node and none is on its way to one that has none; 1: a node is on its way, pulling or loading the weights; 2: every shard has a node, and some catch up with their stage), the last with part -1 if the recovery ended |
 | `title`, `version` | a line for the page's head, and the code's commit, when given |
 
@@ -53,17 +53,17 @@ A node, from its events:
 | `storage` | its storage holds these shards' weights |
 | `pulled` | it has so many of so many parts of that shard's weights in its storage |
 | `request_started` | its lane computes that requester's request |
-| `step_started`, `step_done` | it is at work on that step from `step_started` until `step_done` (or until `dropped`, another `request_started`, `assigned`, `off`: the step was cut short); its KV cache includes the step from `step_done` on |
+| `step_started`, `step_done` | it is at that step from `step_started` until `step_done` (or until `dropped`, another `request_started`, `assigned`, `off`: the step was cut short); its KV cache includes the step from `step_done` on |
+| `core` | its core computes for that step (-1: none), its own or another node's |
 | `dropped` | it has no KV cache of the request that it still computes |
 | `stop`, `cont` (the experiment's) | its process is stopped, and goes on |
 
-Between a node's `step_started` and its `step_done` its core computes, or waits for what the other shards of its stage add. Its
-`core` says which, as it changes: the step its core computes for (-1: none), which is another than its own while it
-makes its rows of the head for another node. The fold does not take it: a node is drawn at work for all of a step.
-What it waits for the node says too, in its own output: `allreduce_started` and `allreduce_done`, with the step and the
-all-reduce, from when the step has given its partial sum until it has the sum. Those two the timeline leaves out, for
-the page does not draw them; `experiments.record.steps` reads them of the run's output and says where each step's time
-went.
+Between a node's `step_started` and its `step_done` its core computes, or waits for what the other shards of its stage
+add. Its `core` says which, as it changes; it computes for another step than its own while it makes its rows of the head
+for another node. What it waits for the node says too, in its own output: `allreduce_started` and `allreduce_done`, with
+the step and the all-reduce, from when the step has given its partial sum until it has the sum. Those two the timeline
+leaves out, for the page does not draw them; `experiments.record.steps` reads them of the run's output and says where
+each step's time went.
 
 The experiment's `on` is a mark of what was done; the node's own `start` is what the fold takes. `cut` and `heal`
 are the cuts of the network that hold now. `request`, `token` and `done` are a requester's.
@@ -73,8 +73,8 @@ What follows from these is not in a timeline; the fold derives it:
 - a shard has no node when none that runs is ready on it;
 - a stage is through a step once each of its shards has a node whose KV cache includes it, for the request under way
   (the first asked and not answered);
-- the request stands at a stage when its next step has come there (the stage before is through it) and the stage does
-  not compute it: none of its nodes is at work, or a shard of it has no node. A stage that has waited less than a
+- the request stands at a stage when its next step has come there (the stage before is through it) and the stage is
+  not at it: none of its nodes is at a step, or a shard of it has no node. A stage that has waited less than a
   stage usually takes (a token's usual time, by the stages) is on its way.
 
 A timeline of another version is refused: it is made again of the run's record.
@@ -90,24 +90,30 @@ on; `tests/experiments/playback/test_page.py` gives it a simulated run's.
 Plain HTML, CSS and JavaScript, drawn on a canvas; no framework, no build, nothing fetched from outside.
 
     uv run -m experiments.playback.pack run.timeline -o run.html
-    uv run -m experiments.playback.site out/ run.timeline ...
+    uv run -m experiments.playback.site out/ run.events runs/runtime/<run> run.timeline ...
 
 `pack` writes the page and a timeline as one HTML file that opens with no server and no network. `site` writes a
-directory for a file server: the page, the timelines given, and the list of them the page's choices are made of (a
-run is chosen by what it is of, an option at a time).
+directory for a file server: the page, the runs' timelines, and the list of them the page's choices are made of (a
+run is chosen by what it is of, an option at a time). To put other runs in place of those a page offers is the same
+command again, on the same directory, with the runs' own outputs: it makes their timelines, and replaces the directory
+whole.
+
+    uv run -m experiments.playback.site out/ --version $(git rev-parse HEAD) --said request_text.json \
+        --model weights/<model>.gguf -- *.events runs/runtime/<run> ...
 
 `page/figure.js` draws the layout as a ring, a stage a sector, in the order a token goes round; every mark in it is a
 node, drawn twice and the same both times: outside in its place, which never changes, and inside in the shard it is
 on now, a cell a shard, with a line between the two when it went to serve another. Grey is a node that is ready and
-green one at work (all of it while it is at a step; while it gets a shard's weights, as much of it as its storage has
-of them); dark is a node whose process does not run, and a bare outline the room of one that went elsewhere; a node
+green one at work: bright while its core computes, pale while it is at a step and its core does not (it waits for what
+other nodes give), and while it gets a shard's weights, as much of it as its storage has of them; dark is a node whose process does not run, and a bare outline the room of one that went elsewhere; a node
 whose process is stopped is an outline with a broken edge, and one a cut names has a broken rose frame. A shard no
 node serves is rose, only its edge once a node there is getting the weights. The frame of the stage the request
 stands at is rose while a shard of it has no node, and bright when each has one. The requester is outside, where the
 ring closes, on the right.
 
-`page/main.js` is the choices on the left (every run given can be come to; the same scene of the real processes and
-of the simulator, one from the other) and after them what plays the run (at the speed a run starts with, a token goes
+`page/choices.js` says which run each choice takes: every run given can be come to, and the same scene of the real
+processes and of the simulator one from the other. The greatest share destroyed that is offered, MAX, leaves a node for
+each shard, by the layout. `page/main.js` draws the choices on the left, and after them what plays the run (at the speed a run starts with, a token goes
 round the ring in half a second, whatever run it is), a lamp over the ring with the one state the request is in
 (answering, recovering, answered), a blow said as it falls, the legend under the ring, the same moment in numbers on
 the right (the request, a recovery's three parts, the nodes, the processes stopped and the paths cut), the prompt and

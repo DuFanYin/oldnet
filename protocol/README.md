@@ -7,6 +7,9 @@ in `io/` are its only way out. The simulator and the runtime run this same code,
 and storage. A node logs nothing itself. Whoever runs it reads its state after each input, as one value (`Node::state`),
 and compares two such values to learn what happened (`events_between`).
 
+What the rules are and why they are so is told in [`docs/`](../docs/README.md). This is about how the code is divided, and
+where a thing belongs.
+
 There are two kinds of endpoint. A **node** serves one shard of the model and computes requests on it. A **requester**
 submits one request and collects its tokens.
 
@@ -53,7 +56,7 @@ not either, and `node` does not include `requester`.
 
 | Folder | Unit | Kind | What it keeps or concludes |
 |---|---|---|---|
-| `base/` | layout, names, request_steps, bytes, reduce, allreduce_load, settings | value | shards and nodes; a request's id and the names of its values; how tokens are divided into steps; the arithmetic of an all-reduce and what it puts on a node; the times and sizes all nodes go by |
+| `base/` | layout, names, request_steps, bytes, memory, overloaded, reduce, allreduce_load, settings | value | shards and nodes; a request's id and the names of its values; how tokens are divided into steps; shared bytes, and what containers take of the memory; the arithmetic of an all-reduce and what it puts on a node; the times and sizes all nodes go by |
 | | formats | value | the bytes of the three values whose content the protocol reads: a stage output, a token, a request |
 | | cached | mechanism | cached results |
 | | graph | rule | about a request's values, from the layout and the group config alone: who produces one, which shards may hold it, what a step takes and gives, what a node holds by its record |
@@ -125,7 +128,7 @@ One function judges each decision. The step that cannot be taken back happens in
 | drop a snapshot | snapshots | `StoredObjects::drop`, called by `Snapshots::drop_unneeded` |
 | drop a request's logs | request_headers | `Logs::drop_logs_through`, through `Log::drop` |
 | drop a header | request_headers | `RequestHeaders::drop_header` |
-| start over after a storage failure | node | `NodeStorage::wipe_and_restart`, called by `Node::input` |
+| start over after a storage failure | node | `NodeStorage::wipe_and_restart`, called by `Node::take`, which takes an answer of the storage or the compute side |
 | take a number, count a request as accepted, end it | requester | `Requester` |
 
 ## Cached results

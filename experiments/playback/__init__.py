@@ -3,7 +3,8 @@
   timeline      writes the timeline of a run's own output (experiments.record reads it): the events its processes
                 wrote, in the order of their times
   request_text  writes a request's prompt and answer as text, for a timeline
-  pack, site    write the page that plays timelines (page/): as one HTML file, as a directory for a file server
+  pack          writes the page that plays timelines (page/) with one of them, as one HTML file
+  site          writes the page with the runs it offers, of their own outputs, as a directory for a file server
 
 Here: a timeline as a file, and where the page is."""
 

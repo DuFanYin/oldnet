@@ -149,7 +149,8 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 .legend .k-cut { border: 1.5px dashed var(--rose); background: color-mix(in srgb, var(--lit) 55%, transparent); }
 .legend .k-left { border: 1px solid var(--line-strong); }
 .legend .k-line { height: 1px; background: var(--lit); }
-.legend .k-stage { background: var(--mint); }
+.legend .k-computes { background: var(--mint); }
+.legend .k-at-step { background: color-mix(in srgb, var(--mint) 40%, color-mix(in srgb, var(--lit) 55%, var(--ground))); }
 .legend .k-cell { width: 10px; height: 10px; margin: 0 2px; }
 .legend .k-none { background: var(--rose); }
 .legend .k-waits { border: 1.5px solid var(--rose); }
@@ -164,6 +165,10 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
   padding: 6px 9px; font-size: 10px; letter-spacing: 0.03em; white-space: nowrap; z-index: 2;
 }
 #tip b { font-weight: 400; color: var(--dim); }
+/* with no run to show, the note alone; while another run loads, the one before stands back */
+.no-run #said, .no-run #state > *, .no-run #transport, .no-run #axis, .no-run #figure > :not(#note) { visibility: hidden; }
+#centre, #state, #bottom { transition: opacity 0.15s; }
+.loading #centre, .loading #state, .loading #bottom { opacity: 0.35; transition-delay: 0.15s; }
 #note { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); text-align: center; padding: 40px; }
 
 /* the bottom: the run's whole time */

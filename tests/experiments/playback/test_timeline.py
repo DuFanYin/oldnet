@@ -1,17 +1,20 @@
 """experiments.playback.timeline: a run's timeline of the events its processes wrote, one output or several; what the
 run is of (its scene) by its events; and its recoveries, as experiments.record.recoveries tells them.
+experiments.playback.site: the page's directory made of runs' outputs, and made again of others.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
 
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from common import line
-from experiments import playback, record
+from experiments import ROOT, playback, record
 from experiments.playback import timeline
 
 # what a simulator's run printed with --verbose: events, counts, and lines that are neither
@@ -91,13 +94,12 @@ class Timeline(unittest.TestCase):
             timeline.timeline_of(lines_of("     0.000 run: run version=1 nodes=4 prompt=7\n"))
 
     def test_scene(self):
-        def scene(*events, most=False):
-            return timeline.scene_of([{"t": t, "e": e, **k} for t, e, k in events], 8, most)
+        def scene(*events):
+            return timeline.scene_of([{"t": t, "e": e, **k} for t, e, k in events], 8)
 
         self.assertEqual(scene((1.0, "ready", {"node": 1})), {"name": "undisturbed"})
         blows = [(5.0, "off", {"node": 1}), (5.0, "off", {"node": 2}), (9.0, "off", {"node": 3})]
         self.assertEqual(scene(*blows), {"name": "destroyed", "destroyed": 38, "blows": 2})
-        self.assertEqual(scene(*blows, most=True), {"name": "destroyed", "destroyed": 38, "blows": 2, "max": True})
         for other in (
             (6.0, "on", {"node": 1, "wiped": 0}),
             (6.0, "stop", {"node": 4, "frozen": 0}),
@@ -151,6 +153,46 @@ class Timeline(unittest.TestCase):
             [(e["t"], e["e"]) for e in events],
             [(1.0, "ready"), (2.0, "request"), (8.0, "stop"), (8.0, "token"), (9.0, "end"), (11.0, "ready")],
         )
+
+
+class Site(unittest.TestCase):
+    def make(self, *args):
+        command = [sys.executable, "-m", "experiments.playback.site", *map(str, args)]
+        return subprocess.run(command, capture_output=True, text=True, cwd=ROOT)
+
+    def test_the_runs_of_a_page_replaced_by_others(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for name in ("a.events", "b.events"):
+                (d / name).write_text(PRINTED)
+            said = {"tokens": 7, "text": "What?", "answer": ["one", "two", "three"]}
+            (d / "said.json").write_text(json.dumps(said))
+            (d / "other.json").write_text(json.dumps({**said, "tokens": 8}))
+            texts = ("--said", d / "other.json", d / "said.json")
+            made = self.make(d / "page", d / "a.events", "--version", "c0de", *texts)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            made = self.make(d / "page", d / "b.events", d / "page" / "runs" / "a.timeline")
+            self.assertEqual(made.returncode, 0, made.stderr)
+            self.assertEqual({p.name for p in d.iterdir() if p.is_dir()}, {"page"})
+            for f in playback.PAGE.iterdir():
+                self.assertEqual((d / "page" / f.name).read_bytes(), f.read_bytes())
+            runs = json.loads((d / "page" / "runs.json").read_text())["runs"]
+            self.assertEqual([run["file"] for run in runs], ["runs/b.timeline", "runs/a.timeline"])
+            self.assertEqual([run["prompt"] for run in runs], [{"tokens": 7}, {"tokens": 7}])
+            first = [json.loads((d / "page" / run["file"]).read_text().splitlines()[0]) for run in runs]
+            self.assertEqual(first[0]["prompt"], {"tokens": 7})
+            self.assertEqual((first[1]["prompt"]["answer"], first[1]["version"]), (["one", "two"], "c0de"))
+
+    def test_what_it_leaves_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "a.events").write_text(PRINTED)
+            (d / "work").mkdir()
+            (d / "work" / "notes").write_text("kept")
+            self.assertIn("no runs.json", self.make(d / "work", d / "a.events").stderr)
+            self.assertEqual((d / "work" / "notes").read_text(), "kept")
+            self.assertIn("several runs of one name", self.make(d / "page", d / "a.events", d / "a.events").stderr)
+            self.assertFalse((d / "page").exists())
 
 
 class Recoveries(unittest.TestCase):

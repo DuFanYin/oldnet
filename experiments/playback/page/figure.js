@@ -1,17 +1,18 @@
 'use strict';
 // The figure. Every mark in it is a node, and a node looks the same wherever it is drawn: grey when it is ready, green
-// at work (all of it from when it begins a step until it is through it; as it gets a shard's weights, as much of it as
-// its storage has of them), dark when its process has ended, an outline with a broken edge while its process is
-// stopped, and in a broken rose frame while a path of its is cut. A color has one meaning, and changes at once when
-// the node does, by the run's events; only what has just computed leaves a short trace, for the eye to follow the way
-// the computation goes.
+// at work (bright while its core computes, pale while it is at a step and its core does not, because it waits for what
+// other nodes give; as it gets a shard's weights, as much of it as its storage has of them), dark when its process has
+// ended, an outline with a broken edge while its process is stopped, and in a broken rose frame while a path of its is
+// cut. A color has one meaning, and changes at once when the node does, by the run's events; only what has just computed
+// leaves a short trace while the run plays, for the eye to follow the way the computation goes. Of a run that does not
+// say when its cores compute, a node is bright for all of a step.
 //
 // It is drawn twice, in two rings. In the outer one a node is in its place, which never changes: beside those that
 // started on the same shard. In the inner one it is in the shard it serves now: a cell is a shard, with room for as
 // many nodes as it started with, so what a shard has left is there to count; the room of one that went to serve another
 // shard is only its outline, and a line joins that node's two marks. A shard no node serves is what stops the request: its
 // cell is rose, only its edge once a node there is getting the weights. The frame of the stage the request stands at
-// (its next step has come to it and none of its nodes computes it) is rose while a shard of it has no node, and bright
+// (its next step has come to it and none of its nodes is at it) is rose while a shard of it has no node, and bright
 // when each has one.
 //
 // A stage is a sector of both rings, and the stages go round clockwise from the right, as a token does (the last
@@ -20,11 +21,11 @@
 const Figure = (() => {
 
   const TAU = Math.PI * 2, REST = 0.55;     // how bright what is there is while it does not compute
+  const WAITS = 0.4;                        // how green a node is that is at a step while its core does not compute
   const EDGE = 25;                          // px, over the ring and under it, for the stages' numbers
   const REQUESTER = {w: 112, h: 56, of: 300, apart: 110};         // px, its box beside a ring of that radius (it goes with the
                                             // ring), and how far from the ring at most
   const BESIDE = 202;                       // px, on each side of the ring: the requester is on the right
-  let drawn = null;                         // the last drawing: its geometry and its run (hit)
 
   function colors() {
     const s = getComputedStyle(document.documentElement);
@@ -77,24 +78,25 @@ const Figure = (() => {
     ctx.globalAlpha = 1;
   }
 
-  // view: {wall: seconds, speed: run seconds a wall second, hover: {node, shard}, -1 for none}
+  // view: {wall: seconds, speed: run seconds a wall second, playing, hover: {node, shard}, -1 for none}
   function draw(ctx, w, h, dpr, p, c, view) {
     const k = colors(), g = geometry(w, h, p);
     const wallAge = t => (c.t - t) / view.speed;          // how long ago, in the watcher's seconds
-    const left = (t, seconds) => Math.max(0, 1 - wallAge(t) / seconds);       // 1 as it happens, 0 after so long
+    // 1 as it happens, 0 after so long, and 0 while the run stands: what is drawn then is the state alone
+    const left = (t, seconds) => view.playing ? Math.max(0, 1 - wallAge(t) / seconds) : 0;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.lineWidth = 1;
 
-    drawn = {g, p};
     const fill = (color, alpha) => { ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1; };
     const edge = (color, width = 1) => { ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(); ctx.lineWidth = 1; };
 
-    // the stages: a sector each, its number outside; one whose nodes compute is lit, and leaves a trace of a tenth of
-    // a second. So does a node: at work from when it begins a step until it is through it
+    // the stages: a sector each, its number outside; one with nodes at a step is lit, and leaves a trace of a tenth of
+    // a second. So does a node whose core computed
     const stands = c.stands(), cut = c.severed(), glow = new Float64Array(p.G);
     for (let st = 0; st < p.G; st++) glow[st] = c.working[st] ? 1 : 0.6 * left(c.workedAt[st], 0.1);
-    const work = n => c.computing[n] ? 1 : 0.6 * left(c.throughAt[n], 0.1);
+    const stopped = p.recorded.cores ? c.coreAt : c.throughAt;                 // when a node last computed
+    const work = n => c.computes(n) ? 1 : Math.max(c.atStep[n] ? WAITS : 0, 0.6 * left(stopped[n], 0.1));
     const broken = (dash, color, width) => { ctx.setLineDash(dash); edge(color, width); ctx.setLineDash([]); };
     ctx.font = `10px ${k.face}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (let st = 0; st < p.G; st++) {
@@ -223,11 +225,10 @@ const Figure = (() => {
     }
   }
 
-  // the node or the shard (x, y) is on: {node, shard}, -1 for none
-  function hit(x, y) {
+  // the node or the shard that (x, y) is on in run p's figure of w by h: {node, shard}, -1 for none
+  function hit(w, h, p, x, y) {
     const none = {node: -1, shard: -1};
-    if (!drawn) return none;
-    const {g, p} = drawn, dx = x - g.cx, dy = y - g.cy, r = Math.hypot(dx, dy);
+    const g = geometry(w, h, p), dx = x - g.cx, dy = y - g.cy, r = Math.hypot(dx, dy);
     const a = (Math.atan2(dy, dx) + TAU) % TAU;
     const first = Math.min(p.G - 1, Math.floor(a / g.sector)) * p.P;
     const on = ([inner, outer, a0, a1]) => r >= inner - 1.5 && r <= outer + 1.5 && a >= a0 && a <= a1;

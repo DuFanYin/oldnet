@@ -23,9 +23,10 @@ const Timeline = (() => {
 
     const kinds = new Set(events.map(e => e.e));
     const p = {run, events, G, P, S, N, home, housed, place};
-    // what this run says, of what not every run does: when its nodes begin each step and are through it; what their
-    // storages hold
-    p.recorded = {steps: kinds.has('step_started') && kinds.has('step_done'), stores: kinds.has('storage')};
+    // what this run says, of what not every run does: when its nodes begin each step and are through it; when their
+    // cores compute; what their storages hold
+    p.recorded = {steps: kinds.has('step_started') && kinds.has('step_done'), cores: kinds.has('core'),
+                  stores: kinds.has('storage')};
     p.duration = events.length ? events[events.length - 1].t : 0;
     const asked = events.filter(e => e.e === 'request');
     p.requester = asked[0]?.requester ?? -1;
@@ -97,8 +98,10 @@ const Timeline = (() => {
       this.pull = new Array(N).fill(null);       // the weights it pulls into its storage: {shard, done, of}, in ranges
       this.asks = new Int32Array(N).fill(-1);    // the requester whose request its lane computes (-1: none)
       this.through = new Int32Array(N).fill(-1); // the step of that request its KV cache includes
-      this.computing = new Uint8Array(N);        // it has begun a step and is not through it
+      this.atStep = new Uint8Array(N);           // it has begun a step and is not through it
       this.throughAt = new Float64Array(N).fill(-1e9);    // when it was last through one
+      this.core = new Int32Array(N).fill(-1);    // the step its core computes for, its own or another node's (-1: none)
+      this.coreAt = new Float64Array(N).fill(-1e9);       // when its core last stopped computing
       this.readyAt = new Float64Array(N).fill(-1e9);
       this.offAt = new Float64Array(N).fill(-1e9);
       // a shard's cell, by room: the node there, dark once its process ended, until another takes the room; -1: it went
@@ -111,8 +114,8 @@ const Timeline = (() => {
       this.empty = S;                            // ... of all the stages
       this.full = false;                         // every shard has had a node: the run's start is over
       this.alive = 0; this.nReady = 0;
-      this.working = new Int32Array(G);          // a stage's nodes that compute
-      this.idleAt = new Float64Array(G).fill(-1e9);       // since when none of them does
+      this.working = new Int32Array(G);          // a stage's nodes that are at a step
+      this.idleAt = new Float64Array(G).fill(-1e9);       // since when none of them is
       this.workedAt = new Float64Array(G).fill(-1e9);     // when one of them was last through a step
       // The requests, by requester: {requester, at: when it was asked, prompt: the steps of its prompt, steps: all
       // its steps, tokens: those its requester has, done, through: by stage the step the stage is through, throughAt:
@@ -178,6 +181,9 @@ const Timeline = (() => {
       return found;
     }
 
+    // node n's core computes; when the run does not say what the cores do, all the time that the node is at a step
+    computes(n) { return !this.stopped[n] && (this.p.recorded.cores ? this.core[n] >= 0 : this.atStep[n] === 1); }
+
     // node n's storage holds shard q's weights; null when the run does not say what the storages hold
     has(n, q) { return this.p.recorded.stores ? this.stored[n].includes(q) : null; }
 
@@ -239,11 +245,11 @@ const Timeline = (() => {
       to[i] = n; this.room[n] = i; this.shard[n] = q;
     }
 
-    // node n computes no more, if it did
+    // node n is at no step any more, if it was
     rest(n, t) {
-      if (!this.computing[n]) return;
+      if (!this.atStep[n]) return;
       const g = Math.floor(this.shard[n] / this.p.P);
-      this.computing[n] = 0;
+      this.atStep[n] = 0;
       if (--this.working[g] === 0) this.idleAt[g] = t;
     }
 
@@ -254,12 +260,13 @@ const Timeline = (() => {
           this.rest(n, e.t);
           this.change(n, () => { this.vacate(n); this.ready[n] = 0; this.alive += !this.on[n]; this.on[n] = 1; });
           this.stopped[n] = 0; this.stored[n] = []; this.pull[n] = null; this.asks[n] = -1; this.through[n] = -1;
+          this.core[n] = -1;
           break;
         case 'off':                              // (a requester's is not drawn. `on` is the experiment's mark only:
           if (n === undefined || !this.on[n]) break;                    // the node's own `start` follows it)
           this.rest(n, e.t);
           this.change(n, () => { this.on[n] = 0; this.ready[n] = 0; });
-          this.alive--; this.offAt[n] = e.t; this.stopped[n] = 0; this.pull[n] = null;
+          this.alive--; this.offAt[n] = e.t; this.stopped[n] = 0; this.pull[n] = null; this.core[n] = -1;
           break;
         case 'assigned':
           this.rest(n, e.t);
@@ -277,8 +284,12 @@ const Timeline = (() => {
         case 'request_started': this.rest(n, e.t); this.asks[n] = e.requester; this.through[n] = -1; break;
         case 'dropped': this.rest(n, e.t); this.through[n] = -1; break;
         case 'step_started':
-          if (this.computing[n] || this.shard[n] < 0) break;
-          this.computing[n] = 1; this.working[Math.floor(this.shard[n] / P)]++;
+          if (this.atStep[n] || this.shard[n] < 0) break;
+          this.atStep[n] = 1; this.working[Math.floor(this.shard[n] / P)]++;
+          break;
+        case 'core':
+          if (this.core[n] >= 0 && e.step < 0) this.coreAt[n] = e.t;
+          this.core[n] = e.step;
           break;
         case 'installed':
         case 'step_done': {

@@ -6,7 +6,7 @@
 <title>Playback</title>
 <link rel="stylesheet" href="page.css">
 </head>
-<body>
+<body class="no-run">
 
 <header id="top">
   <div id="name"><b>PLAYBACK</b><span id="what"></span></div>
@@ -44,7 +44,8 @@
         <li>every shard, with its nodes</li>
         <li class="k-head">A NODE IS</li>
         <li id="k-ready" class="on"><i class="k-ready"></i>ready</li>
-        <li id="k-stage"><i class="k-stage"></i><span>computing</span></li>
+        <li id="k-computes"><i class="k-computes"></i>computing</li>
+        <li id="k-at-step"><i class="k-at-step"></i><span>at a step, waiting</span></li>
         <li id="k-coming"><i class="k-coming"></i>getting its weights</li>
         <li id="k-gone"><i class="k-gone"></i>not running</li>
         <li id="k-stopped"><i class="k-stopped"></i>stopped for a while</li>
@@ -67,7 +68,7 @@
       <div><dt>tokens</dt><dd id="c-tokens"></dd></div>
       <div><dt>since the last one</dt><dd id="c-pause"></dd></div>
       <div><dt>longest pause</dt><dd id="c-longest"></dd></div>
-      <div title="the stage its next step has come to and that does not compute it: none of its nodes computes, or a shard of it has no node"><dt>stands at</dt><dd id="c-waits"></dd></div>
+      <div title="the stage its next step has come to and that is not at it: none of its nodes has begun it, or a shard of it has no node"><dt>stands at</dt><dd id="c-waits"></dd></div>
     </dl>
     <h3>RECOVERY</h3>
     <dl id="parts">
@@ -78,6 +79,7 @@
     <h3>NODES</h3>
     <dl>
       <div><dt>running</dt><dd id="c-nodes"></dd></div>
+      <div title="of those running: their cores compute now. The others at a step wait for what other nodes give"><dt>cores computing</dt><dd id="c-cores"></dd></div>
       <div title="started, or gone to another shard, and its weights not loaded yet"><dt>getting weights</dt><dd id="c-coming"></dd></div>
       <div title="the shard whose weights the fewest nodes left still store, as the nodes say what their storages hold: at 0, no node could serve it again"><dt>fewest storing a shard</dt><dd id="c-copies"></dd></div>
       <div title="their processes stopped and not ended: they go on where they were"><dt>stopped for a while</dt><dd id="c-stopped"></dd></div>
@@ -92,6 +94,7 @@
 
 <script src="timeline.js"></script>
 <script src="figure.js"></script>
+<script src="choices.js"></script>
 <script src="main.js"></script>
 </body>
 </html>

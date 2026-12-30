@@ -228,10 +228,10 @@ inline bool can_be_sliced(const ValueName &name)
 // the ask and not with the name, because one node's step may wait for a sum that another node only backfills into its
 // log.
 // - step: a step waits for the value. It is an input of the current step or of the next ones, an input of a value
-//   produced for another node, or the request being computed.
-// - background: no step waits for it yet: what the logs and headers lack, and the first copy of the weights of the
-//   shard the node is on.
-// - extra_copy: any other copy of weights, and tables.
+//   produced for another node, or what the headers lack: requests and tokens.
+// - background: no step waits for it yet: what the logs lack, and the first copy of what the node's own shard needs:
+//   its weights and a snapshot.
+// - extra_copy: any other copy of weights and snapshots, and tables.
 enum class Priority : uint8_t { step, background, extra_copy };
 constexpr std::array all_priorities{ Priority::step, Priority::background, Priority::extra_copy };
 template <class T> using ByPriority = common::EnumArray<Priority, T, all_priorities.size()>;

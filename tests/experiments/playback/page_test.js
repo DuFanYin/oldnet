@@ -1,5 +1,6 @@
 'use strict';
 // The page's fold of a timeline (experiments/playback/page/timeline.js): a run's state at a time, of its events alone.
+// The run that each of its choices takes (choices.js).
 // And the whole page run over a timeline with nothing to draw on, which shows that no frame of it fails.
 //
 //   node tests/experiments/playback/page_test.js [a.timeline ...]     (test_page.py runs it, with a simulated run's)
@@ -9,7 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const PAGE = path.join(__dirname, '..', '..', '..', 'experiments', 'playback', 'page');
-const Timeline = require(path.join(PAGE, 'timeline.js'));
+const Timeline = require(path.join(PAGE, 'timeline.js')), Choices = require(path.join(PAGE, 'choices.js'));
 
 // two stages of two shards, two nodes a shard: node n starts on shard n mod 4; the requester is endpoint 8. A prompt of
 // one step and three more tokens: steps 0 to 3
@@ -43,21 +44,64 @@ const tests = {
     assert.deepEqual([...c.count], [2, 2, 2, 2]);
     assert.deepEqual([...c.copies()], [2, 2, 2, 2]);
     assert.deepEqual([c.has(5, 1), c.has(5, 2)], [true, false]);
-    assert.deepEqual(p.recorded, {steps: false, stores: true});
+    assert.deepEqual(p.recorded, {steps: false, cores: false, stores: true});
     assert.equal(c.stands(), null);
   },
 
-  'a node computes from when it begins a step until it is through it, and its stage with it'() {
+  'a node is at a step from when it begins it until it is through it, and its stage with it'() {
     const events = [...up(), ...asked(), ...step(0, 0, 2.1, 2.5), ...step(1, 0, 2.6, 3.0), token(3.0, 1)];
     let [c] = at(events, 2.3);
-    assert.deepEqual([...c.computing], [1, 1, 0, 0, 1, 1, 0, 0]);
+    assert.deepEqual([...c.atStep], [1, 1, 0, 0, 1, 1, 0, 0]);
     assert.deepEqual([...c.working], [4, 0]);
     assert.equal(c.stands(), null);
     [c] = at(events, 2.55);
-    assert.deepEqual([[...c.computing].includes(1), [...c.working], c.workedAt[0]], [false, [0, 0], 2.5]);
+    assert.deepEqual([[...c.atStep].includes(1), [...c.working], c.workedAt[0]], [false, [0, 0], 2.5]);
     assert.deepEqual([...c.requests.get(8).through], [0, -1]);
     [c] = at(events, 3.0);
     assert.deepEqual([[...c.requests.get(8).through], c.tokens, c.requests.get(8).steps], [[0, 0], 1, 4]);
+  },
+
+  'a node computes while its core does, which it says; of a run that does not say, while it is at a step'() {
+    const step0 = [...up(), ...asked(), ...step(0, 0, 2.1, 2.5)], computing = c => NODES.filter(n => c.computes(n));
+    assert.deepEqual(computing(at(step0, 2.3)[0]), [0, 1, 4, 5]);
+    // node 0's core computes, waits, and computes again; node 6's, on another stage, for its rows of the head
+    const events = [...step0, ev(2.1, 'core', {node: 0, step: 0}), ev(2.2, 'core', {node: 0, step: -1}),
+                    ev(2.25, 'core', {node: 6, step: 3}), ev(2.4, 'core', {node: 0, step: 0}), ev(2.45, 'off', {node: 0}),
+                    ev(2.5, 'stop', {node: 6})];
+    const [c, p] = at(events, 2.15);
+    assert.equal(p.recorded.cores, true);
+    assert.deepEqual(computing(c), [0]);
+    assert.deepEqual([computing(c.seek(2.3)), c.atStep[0], c.coreAt[0], c.core[6]], [[6], 1, 2.2, 3]);
+    assert.deepEqual(computing(c.seek(2.42)), [0, 6]);
+    assert.deepEqual(computing(c.seek(2.47)), [6]);         // its process ended
+    assert.deepEqual(computing(c.seek(2.6)), []);           // stopped
+  },
+
+  'every run can be come to from every other, by the choices alone'() {
+    let seed = 1;
+    const below = n => (seed = seed * 48271 % 2147483647) % n;       // the same lists each time
+    for (let list = 0; list < 200; list++) {
+      const runs = Array.from({length: 2 + below(12)}, (_, i) => {
+        const [stages, shards_per_stage] = [[2, 2], [4, 1]][below(2)], nodes = 4 * (2 + below(3));
+        const name = ['destroyed', 'destroyed', 'undisturbed', 'faults'][below(4)];
+        const scene = name === 'destroyed' ? {name, destroyed: [25, 50, Choices.most({nodes, stages, shards_per_stage}), 90][below(4)],
+                                              blows: 1 + below(2)} : {name};
+        return {file: `${i}`, stages, shards_per_stage, nodes, scene, source: ['simulator', 'processes'][below(2)],
+                prompt: {tokens: [7, 31][below(2)]}, tokens: 20};
+      });
+      for (const from of runs) {
+        const seen = new Set([from]);
+        for (const r of seen) {
+          for (const {key, now, options} of Choices.groups(runs, r)) {
+            const here = options.find(x => x.v === now)?.run;
+            assert.ok(here && Choices.alikes(runs, r).includes(here), `the choice ${key} as it is takes a run as this one`);
+            for (const x of options) if (x.run) seen.add(x.run);
+          }
+          for (const other of Choices.alikes(runs, r)) seen.add(other);
+        }
+        assert.equal(seen.size, runs.length, `list ${list}, from run ${from.file}`);
+      }
+    }
   },
 
   'a stage is through a step once each of its shards has a node through it'() {
@@ -114,7 +158,7 @@ const tests = {
     c.seek(7.6);
     assert.deepEqual([c.way(4), [...c.copies()]], [1, [2, 2, 1, 2]]);
     c.seek(8.1);
-    assert.deepEqual([c.empty, c.recovery().now, c.computing[4]], [0, 2, 1]);
+    assert.deepEqual([c.empty, c.recovery().now, c.atStep[4]], [0, 2, 1]);
     assert.equal(c.stands(), null);                         // its stage computes: the steps it was through
     c.seek(8.45);
     assert.deepEqual([c.recovery().since, c.recovery().now], [-1, -1]);
@@ -184,14 +228,14 @@ const tests = {
 function ofARun(file) {
   const text = fs.readFileSync(file, 'utf8'), p = Timeline.parse(text), c = new Timeline.Cursor(p).seek(p.duration);
   const end = p.events.findLast(e => e.e === 'end');
-  assert.deepEqual(p.recorded, {steps: true, stores: true}, file);
+  assert.deepEqual(p.recorded, {steps: true, cores: true, stores: true}, file);
   if (end?.alive !== undefined) assert.equal(c.alive, Number(end.alive), `${file}: the nodes that run`);
   if (end?.done !== undefined) assert.equal(c.done, end.done === '1', `${file}: every request answered`);
   assert.equal(c.tokens, p.tokens.length, `${file}: the tokens`);
   return `${p.events.length} events, the page played it in ${frames(text)} frames`;
 }
 
-// index.html's three scripts run as in a browser, the timeline packed in the page, with a document and a canvas that
+// index.html's scripts run as in a browser, the timeline packed in the page, with a document and a canvas that
 // take anything and hold nothing: how many frames were drawn, from PLAY pressed, until the run was played to its end
 function frames(text) {
   const anything = () => new Proxy(function () {}, {
@@ -207,7 +251,7 @@ function frames(text) {
   const page = vm.createContext({document, getComputedStyle: anything(), addEventListener() {}, visualViewport: undefined,
                                  requestAnimationFrame: f => { frame = f; }, performance: {now: () => 0},
                                  location: {hash: ''}, URLSearchParams, devicePixelRatio: 1, console});
-  for (const f of ['timeline.js', 'figure.js', 'main.js']) {
+  for (const f of ['timeline.js', 'figure.js', 'choices.js', 'main.js']) {
     vm.runInContext(fs.readFileSync(path.join(PAGE, f), 'utf8'), page, {filename: path.join(PAGE, f)});
   }
   // the page opens standing still: PLAY is pressed, and it plays until it stands again, at the run's end
