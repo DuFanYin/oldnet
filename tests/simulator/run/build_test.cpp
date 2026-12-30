@@ -151,11 +151,14 @@ TEST(build_refuses_a_layout_of_one_shard)
 	CHECK_EQ(build(options, 1)->env.layout.N, 2);
 }
 
-// If nothing is lost on the way, the times that both have are the same.
+// If nothing is lost on the way and no parity is sent, which the plan leaves out, the times that both have are the
+// same.
 TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 {
 	SimulateOptions options = small_layout(16);
 	options.network.loss = options.network.late_probability = 0;
+	const RecoveryRates with_parities = rates_of(RunFacts(options));
+	options.settings.parity = 0;
 	const RunFacts facts(options);
 	const Settings &settings = facts.settings;
 	const planning::Conditions &conditions = facts.conditions;
@@ -167,9 +170,13 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 	CHECK(same(rates.timeout_s, settings.failure_timeout_ms / 1e3));
 	CHECK(same(rates.spread_s, numbers.gossip_spread_s));
 	CHECK(same(rates.first_answer_s, numbers.retry_interval_s));
-	CHECK(same(rates.shard_bytes / rates.uplink_bytes_per_s, numbers.pull_s),
+	// The last piece of a range is not full.
+	CHECK(std::fabs(rates.shard_bytes / rates.uplink_bytes_per_s - numbers.pull_s) <= 1e-3 * numbers.pull_s,
 		std::format("a shard pulled in {:.3f} s, by the plan {:.3f}",
 			rates.shard_bytes / rates.uplink_bytes_per_s, numbers.pull_s));
+	CHECK(with_parities.shard_bytes > rates.shard_bytes && with_parities.shard_bytes < 1.05 * rates.shard_bytes);
+	CHECK(same(with_parities.core_work.sent_per_weights_piece,
+		with_parities.shard_bytes / rates.shard_bytes * rates.core_work.sent_per_weights_piece));
 	CHECK(same(rates.storage_by_device_kind[0].load_s, conditions.load_s),
 		std::format("loaded in {:.3f} s, by the plan {:.3f}", rates.storage_by_device_kind[0].load_s,
 			conditions.load_s));
@@ -188,7 +195,8 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 // - the last one: those two of the stage before, the sums of its two all-reduces, the head's sum and the head's input.
 TEST(build_reckons_a_steps_log_with_each_value_that_is_logged)
 {
-	const SimulateOptions options = small_layout(16);
+	SimulateOptions options = small_layout(16);
+	options.device.storage.latency_ms = 0;
 	const RunFacts facts(options);
 	const RecoveryRates rates = rates_of(facts);
 	const double bytes_per_s = rates.storage_by_device_kind[0].bytes_per_s;
@@ -212,8 +220,9 @@ TEST(build_has_as_many_providers_at_once_as_the_settings_say)
 	CHECK_EQ(rates_of(RunFacts(options)).max_providers, 2);
 }
 
-// Bursts of loss make the wait at the end of a range shorter only for what is lost, and never shorter than what is late
-// takes by itself: a range has 586 pieces, and some 58 of them are late if a tenth is.
+// The wait at the end of a range is shorter if as much is lost in bursts, which few ranges meet, and never shorter than
+// what is late takes by itself: a range has 586 pieces, and some 58 of them are late if a tenth is. So does its window
+// wait for lost pieces, mostly for one if there are many, and hardly ever if there are few.
 TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
 {
 	const auto wait_s = [](double loss, double burst_ms, double late_probability) {
@@ -221,17 +230,43 @@ TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
 		options.network.loss = loss;
 		options.network.burst_ms = burst_ms;
 		options.network.late_probability = late_probability;
-		return rates_of(RunFacts(options)).range_retry_s;
+		const RecoveryRates rates = rates_of(RunFacts(options));
+		return std::pair(rates.range_retry_s, rates.window_stall_share);
 	};
-	const double lost = wait_s(0.05, 0, 0), lost_in_bursts = wait_s(0.05, 62, 0), late = wait_s(0, 0, 0.1);
-	const double both = wait_s(0.05, 0, 0.1), both_in_bursts = wait_s(0.05, 62, 0.1);
-	const std::string text =
-		std::format("lost {:.3f} s, in bursts {:.3f}, late {:.3f}, both {:.3f}, in bursts {:.3f}", lost,
-			lost_in_bursts, late, both, both_in_bursts);
-	CHECK_EQ(wait_s(0, 62, 0), 0, text);
-	CHECK(lost_in_bursts > 0 && lost_in_bursts < lost / 4, text);
-	CHECK_EQ(late, wait_s(0, 62, 0.1), text);
-	CHECK(both_in_bursts > late && both_in_bursts < both, text);
+	const auto [lost, stalled] = wait_s(0.05, 0, 0);
+	const double lost_in_bursts = wait_s(0.05, 62, 0).first, late = wait_s(0, 0, 0.1).first;
+	const double both_in_bursts = wait_s(0.05, 62, 0.1).first;
+	const std::string text = std::format("lost {:.3f} s, in bursts {:.3f}, late {:.3f}, late and in bursts {:.3f}",
+		lost, lost_in_bursts, late, both_in_bursts);
+	CHECK_EQ(wait_s(0, 62, 0).first, 0, text);
+	CHECK(lost_in_bursts > 0 && lost_in_bursts < lost / 2, text);
+	CHECK_EQ(late, wait_s(0, 62, 0.1).first, text);
+	CHECK(both_in_bursts > late, text);
+	CHECK(stalled > 0.19 && stalled <= 0.2, std::format("{}", stalled));
+	CHECK(wait_s(0.001, 0, 0).second < 0.01 && wait_s(0, 0, 0).second == 0);
+}
+
+// What the network brings twice costs the core twice. The head waits for its input to reach every shard: without a loss
+// for the ask alone, and with a twentieth lost in bursts of 35 ms, which about one step in four meets, for a quarter of
+// a burst and a retry interval of 75 ms more.
+TEST(build_reckons_what_arrives_twice_and_what_the_heads_input_loses)
+{
+	SimulateOptions options = small_layout(16);
+	options.network.loss = 0;
+	const RecoveryRates rates = rates_of(RunFacts(options));
+	options.network.duplicate_probability = 0.5;
+	const RecoveryRates twice = rates_of(RunFacts(options));
+	const auto same = [](double a, double b) { return std::abs(a - b) < 1e-12; };
+	const auto taken_s = [](const RecoveryRates &of) { return of.token_step.stages[1].pieces_core.taken_s; };
+	CHECK(same(taken_s(twice), 1.5 * taken_s(rates)));
+	CHECK(same(twice.core_work.value_piece_taken_s, 1.5 * rates.core_work.value_piece_taken_s));
+	CHECK(same(twice.core_work.piece_given_s, rates.core_work.piece_given_s));
+	options.network.duplicate_probability = 0;
+	options.network.loss = 0.05;
+	options.network.burst_ms = 35;
+	const RecoveryRates in_bursts = rates_of(RunFacts(options));
+	const double longer_s = in_bursts.token_step.head_waits_s - rates.token_step.head_waits_s;
+	CHECK(longer_s > 0.02 && longer_s < 0.04, std::format("{:.3f} s", longer_s));
 }
 
 // For the target layout.
@@ -262,11 +297,12 @@ TEST(build_plans_the_allreduces_and_the_snapshots_of_the_profile)
 }
 
 // The model of the target layout and the oracle's rates, as formulas/cited.tsv cites them, give the same times: a
-// replayed step (formulas/replay.py), and what a step's pieces take of the core (formulas/token_time.py).
-TEST(build_gives_a_step_replayed_and_its_pieces_the_times_of_the_model)
+// replayed step and one that a node fills its log with (formulas/replay.py), a log written (formulas/log.py), the table
+// rows read and what a step's pieces take of the core (formulas/token_time.py).
+TEST(build_gives_a_step_and_its_log_the_times_of_the_model)
 {
 	const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path() / "../../..";
-	const SimulateOptions options = with_arguments({},
+	SimulateOptions options = with_arguments({},
 		{ "--stages", "20", "--shards-per-stage", "16", "--replication", "1", "--extra-nodes", "0",
 			"--shards-per-node", "8", "--profile",
 			(root / "simulator/profiles/qwen4-20x16.txt").string() });
@@ -276,7 +312,8 @@ TEST(build_gives_a_step_replayed_and_its_pieces_the_times_of_the_model)
 	for (std::string line; std::getline(lines, line);) {
 		std::istringstream words(line);
 		std::string section, key, value;
-		if (words >> section >> key >> value && (section == "replay" || section == "token_time"))
+		if (words >> section >> key >> value &&
+			(section == "replay" || section == "token_time" || section == "log"))
 			cited[key] = value;
 	}
 	const auto check_stage = [&](const std::string &key, int stage) {
@@ -287,13 +324,26 @@ TEST(build_gives_a_step_replayed_and_its_pieces_the_times_of_the_model)
 	check_stage("replay_last_ms", 19);
 	const auto pieces_core_ms = [](const RecoveryRates::Step &step) {
 		const auto total_ms = [&](int stage) {
-			const RecoveryRates::Step::Stage::PiecesCore &pieces = step.stages[stage].pieces_core;
+			const RecoveryRates::Step::Stage::ValuesCore &pieces = step.stages[stage].pieces_core;
 			return (pieces.taken_s + pieces.given_in_stage_s + pieces.given_on_s) * 1e3;
 		};
 		return std::format("{:.1f},{:.1f},{:.1f}", total_ms(0), total_ms(1), total_ms(19));
 	};
 	CHECK_EQ(pieces_core_ms(rates.token_step), cited["token_pieces_core_ms"]);
 	CHECK_EQ(pieces_core_ms(rates.chunk_step), cited["chunk_pieces_core_ms"]);
+
+	// Each value written, and each row read, is an access of the storage.
+	const auto in_ms = [](double seconds) { return std::format("{:.1f}", seconds * 1e3); };
+	CHECK_EQ(in_ms(rates.token_step.stages[0].rows_s), cited["rows_ms"]);
+	CHECK_EQ(in_ms(rates.token_step.stages[0].log_s), cited["written_stage0_ms"]);
+	CHECK_EQ(in_ms(rates.token_step.stages[1].log_s), cited["written_middle_ms"]);
+	CHECK_EQ(in_ms(rates.token_step.stages[19].log_s), cited["written_last_ms"]);
+	// A step of the log filled where nothing is lost, and the same if only the links bound it.
+	options.network.loss = 0;
+	const RecoveryRates::Step::Stage filled = rates_of(RunFacts(options)).token_step.stages[1];
+	CHECK_EQ(in_ms(filled.fill_round_s / rates.max_providers) + "," +
+			in_ms((filled.input_bytes + filled.sum_bytes) / rates.downlink_bytes_per_s),
+		cited["fill_step_ms"]);
 }
 
 TEST(build_gives_each_request_the_prompt_written_down)

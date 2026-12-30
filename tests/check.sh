@@ -25,7 +25,10 @@
 #             others class by class, must fail. The same tests and the simulator built with
 #             broken_snapshot_log.patch, the tests with broken_snapshot_partial_sums.patch: the test of each half of
 #             what a node waits for before it installs a snapshot must fail, and where every node of a stage is
-#             killed (the suite's s5) the oracle must say that a KV cache includes a step its log is not whole through
+#             killed (the suite's s5) the oracle must say that a KV cache includes a step its log is not whole through.
+#             The simulator built with broken_storage_order.patch, broken_extra_copies.patch and
+#             broken_first_class.patch, each by itself: where a shard's nodes are wiped, the oracle must say that they
+#             loaded, or pulled, its weights too slowly
 #   tidy      the C++'s static checks (.clang-tidy, and tests/.clang-tidy for the tests), by clang-tidy over every
 #             source file: none reports (a few minutes)
 #   tsan      the runtime's unit tests built with ThreadSanitizer (-DSANITIZE=thread, in runs/check/<name>/tsan): they
@@ -270,8 +273,24 @@ else
 		grep -q "^FAILED lane_installs_no_snapshot_past_its_partial_sums_of_the_handoff\$" "$O/mutant-snapshot-partial-sums.out" ||
 			missed="$missed lane_installs_no_snapshot_past_its_partial_sums_of_the_handoff"
 	fi
+	# four of a shard's nodes wiped at once, and two others left with its weights
+	left_with_two="--stages 2 --shards-per-stage 2 --replication 4 --extra-nodes 0 --shards-per-node 2 --n-gen 40 --fault kill:2,6,10,3,7,11@10 --fault wipe:1,5,9,13@12-13"
+	# what is less urgent served before what is more: the oracle must say which part of the recovery took too long
+	while read -r name part options; do
+		if ! mutant "mutant-$name" "tests/mutations/broken_$name.patch" simulate; then
+			missed="$missed $name-not-built"
+			continue
+		fi
+		# shellcheck disable=SC2086
+		"$O/mutant-$name/bin/simulate" $options > "$O/mutant-$name.out" 2>&1
+		grep -qE "times, [0-9.]+ at the most \\($part\\)" "$O/mutant-$name.out" || missed="$missed $name"
+	done <<- END
+		storage_order loaded --stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --shards-per-node 3 --n-gen 40 --storage-mbs 4 --fault wipe:4,13@10-11
+		extra_copies pulled $left_with_two
+		first_class pulled $left_with_two
+	END
 	if [ -z "$missed" ]; then
-		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places, a datagram filled past its room, what is read for others with one room or one copy for every class, and a snapshot installed past the log, reported"
+		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places, a datagram filled past its room, what is read for others with one room or one copy for every class, a snapshot installed past the log, and a load or a first copy behind what is less urgent, reported"
 	else
 		say mutants FAIL "not reported:$missed ($O/mutant-*.out)"
 	fi

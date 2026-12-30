@@ -82,7 +82,8 @@ struct FakeStorage : protocol::NodeStorage {
 	struct Counts {
 		// How often the process asked for that write; the longest that a logged value was only in memory.
 		uint64_t written_incarnation_count = 0, max_log_unwritten_ns = 0;
-		uint64_t range_read_ns = 0;  // the storage's time that the ranges read for others took
+		uint64_t range_read_ns = 0;      // the storage's time that the ranges read for others took
+		uint64_t range_bytes_taken = 0;  // of the ranges taken from others, each once
 	};
 	Counts counts;
 

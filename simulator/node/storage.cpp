@@ -269,6 +269,7 @@ void FakeStorage::write_range(
 	const ValueName &range, uint64_t, std::vector<char> &&data, uint64_t pull, Priority priority)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
+	counts.range_bytes_taken += data.size();
 	if (is_snapshot(range))
 		take_snapshot_range(range, data);
 	unwritten_ranges_[{ range, pull }] = add_access_job(priority, data.size(), [this, range, pull] {

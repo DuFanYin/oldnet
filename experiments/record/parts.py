@@ -13,10 +13,12 @@ all the runs, a line a part.
                               record/recoveries.py), over the most that the run's `bound` gives it: what the rule
                               `recoveries` holds to 1 (experiments/record/verdict.py)
 
-Of each: how many, the median, nine in ten, the most, and where the most was."""
+Of each: how many, the median, nine in ten, the most, and where the most was. Then, of each part, how many the oracle
+did not judge, and why (the runs' `unjudged` events)."""
 
 import argparse
 import sys
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -41,6 +43,7 @@ ROWS = (*TIMED, "copies", "stalled")
 
 
 type Table = dict[str, list[tuple[float, float, str, int]]]  # by row: (ratio, when, file, seed)
+type Unjudged = Counter[tuple[str, str]]  # by part and reason
 
 
 def copies_of(run: record.Run) -> float | None:
@@ -85,6 +88,13 @@ def ratios_in(path: Path) -> list[tuple[str, float, float, str, int]]:
     ]
 
 
+def unjudged_in(path: Path) -> Unjudged:
+    found: Unjudged = Counter()
+    for run in record.runs_of(path):
+        found.update(run.unjudged)
+    return found
+
+
 def table_of(directory: str | Path, workers: int) -> Table:
     """{row: [(ratio, when, file, seed)], from the least}, of every *.events in the directory"""
     files = sorted(Path(directory).glob("*.events"))
@@ -94,6 +104,12 @@ def table_of(directory: str | Path, workers: int) -> Table:
             for row, ratio, when, file, seed in found:
                 table.setdefault(row, []).append((ratio, when, file, seed))
     return {row: sorted(found) for row, found in table.items()}
+
+
+def unjudged_of(directory: str | Path, workers: int) -> Unjudged:
+    """of every *.events in the directory"""
+    with ProcessPoolExecutor(workers) as pool:
+        return sum(pool.map(unjudged_in, sorted(Path(directory).glob("*.events"))), Counter())
 
 
 def numbers(found: Sequence[tuple[float, float, str, int]]) -> str:
@@ -126,6 +142,8 @@ def main() -> None:
     base = table_of(args.base, args.P) if args.base else None
     for said in lines_of(table_of(args.directory, args.P), base):
         print(said)
+    for (part, reason), count in sorted(unjudged_of(args.directory, args.P).items()):
+        print(f"not judged {count:5d}  {part}: {reason}")
     sys.stdout.flush()
 
 

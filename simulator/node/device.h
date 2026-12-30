@@ -122,6 +122,7 @@ struct SimulatedDevice {
 		std::function<void()> done, int32_t step = 0);
 	void cancel_storage_job(uint64_t id);
 	void drop_storage_jobs();
+	bool has_storage_job(protocol::Priority priority) const;  // waiting, or in the midst of its turns
 
 	// ---- counted for the report, over all power epochs
 
@@ -157,6 +158,7 @@ private:
 	device::StorageQueue storage_;
 	Time storage_free_at_;  // a turn under way ends then, even if its process goes
 	struct StorageCalls {
+		protocol::Priority priority = protocol::Priority::step;
 		std::function<uint64_t()> start;
 		std::function<void()> done;
 	};

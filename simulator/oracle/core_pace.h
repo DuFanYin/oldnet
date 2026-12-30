@@ -1,17 +1,26 @@
-// Times what the work of the protocol and the kernel would take of a nominal core, while a request should make
-// progress. The limits are for how much work the protocol makes, so the time that a slower device's core takes over it
-// is counted as the nominal core's. It is the share of the time that was looked at, on the node where it is largest:
-// - core_steady: while the request goes on with nothing lost. A step of a prompt has several tokens, and the pieces of
-//   its values grow with them. What the further tokens' pieces are due to take (RecoveryRates' pieces_core, a chunk's
-//   less a token's) does not count: the limit is for the work of a token's step, and for all that a prompt takes beyond
-//   that. Every node takes a step's pieces once, however far behind it is, and not again when it replays the step. It
-//   is given them by the nodes of the other shards, and where a shard has fewer nodes each of them gives more.
-// - core_recovery: while something is lost, or the node's own storage lacks something.
+// Times the work of the protocol and the kernel on each node's core while a request should make progress, against what
+// the node had to do. All of it counts as the time that the nominal device's core would take, so that a slower device
+// is held to the same amount of work. Due, by RecoveryRates:
+// - what goes on all the time: its ticks and its gossip; on a shard, the asks that it repeats and those that the nodes
+//   of its stage and of the next repeat, each more often while it waits for a value; on the first and the last stage,
+//   which have the tokens, those of every requester that waits for one; and for each pull that it takes part in, the
+//   ask repeated;
+// - the steps that it makes: the answers of its compute side, and for each value the ask, the answer and the pieces,
+//   there and at the node that gives it. Not when it replays the step. A row of steady seconds may end in the middle of
+//   a step, whose pieces came in it.
+// While a node lacks something, the pieces are due by what the nodes have gained instead: every piece that a node had
+// asked for and lacked, once; and at the nodes that sent them as many as that takes, with the parities and what is
+// lost. So one that came for nothing is due neither where it arrives nor where it was sent from.
+//
+// The node counts whose core worked the longest beyond what was due, apart for the seconds in which the request goes on
+// and no node lacks or takes in anything, a snapshot either (core_steady), and the others (core_recovery). In both, it
+// may take in the ranges that were asked of another node meanwhile, once.
 #pragma once
 #include <cstdint>
 #include <map>
 #include <utility>
 
+#include "common/indexed_vector.h"
 #include "simulator/oracle/recovery_facts.h"
 #include "simulator/oracle/recovery_part.h"
 
@@ -27,36 +36,70 @@ public:
 
 	void on_kv_cache_step_changed(int node);
 	// The second since the last call, for each node that ran all through it. The facts are still those of its
-	// start. is_recovering: something was lost.
-	void count_second(bool is_recovering);
+	// start. is_recovering: something was lost. is_waiting: a request waits for it.
+	void count_second(bool is_recovering, bool is_waiting);
 	void on_run_end();
 
 private:
-	struct CoreShare {
-		double seconds = 0;
-		double busy_s = 0;  // with the work that counts, as a nominal core's time
+	// Of a nominal core.
+	struct CoreTime {
+		double seconds = 0;  // looked at
+		double busy_s = 0, due_s = 0;
 
-		double busy_share() const { return busy_s / seconds; }
+		double beyond_due_share() const { return (busy_s - due_s) / seconds; }
+	};
+	struct StepsDue {
+		double without_pieces_s = 0, pieces_s = 0;
+	};
+	struct Counted {  // by a node since its start
+		uint64_t power_epoch = 0;
+		uint64_t core_charged_ns = 0, range_bytes_taken = 0, pieces_used = 0, bytes_given = 0;
 	};
 	struct CoreUse {
-		uint64_t power_epoch = 0;  // as of the last second
-		uint64_t last_charged_ns = 0;
+		Counted counted;                                                    // as of the last second
 		uint64_t power_epoch_of_steps = 0;                                  // as of the last step made
 		uint32_t incarnation = 0;                                           // the same
 		std::map<std::pair<uint32_t, int>, int32_t> last_steps_taken = {};  // by request and stage
-		double further_pieces_s = 0;                                        // due since the last second
-		CoreShare steady;
-		CoreShare recovering;
+		StepsDue steps;                                                     // since the last second
+		double pieces_under_way_s = 0;  // of the step after them, in a steady second
+		double charged_s = 0;           // in the last second
+		CoreTime steady;
+		CoreTime recovering;
 	};
 	void forget_steps_if_wiped(int node);
-	// The further tokens' pieces of a step that the node has made.
-	void add_further_pieces(int node, int shard, uint32_t request, int32_t step);
-	void add_busiest_core(RecoveryPart part, CoreShare CoreUse::*share);
-	double core_slowdown(int node) const;  // how many times longer its core takes than the nominal device's
+	void add_step(int node, int shard, uint32_t request, int32_t step);
+	void add_given(int node, int shard, const RecoveryRates::Step &rates);
+	void add_given_to_head(int shard, double given_s);
+	Counted count(int node) const;
+	// The pieces that the nodes gained in a second, and those that they gave.
+	struct Pieces {
+		double weights = 0, values = 0, given = 0;
+	};
+	std::map<int, Pieces> take_pieces();  // since the last call, by node that ran all along
+	// Of the pieces given, how many were of use where they went. A piece given at the end of one second arrives in
+	// the next, so it is looked at over two.
+	double useful_share(const std::map<int, Pieces> &pieces);
+	// How many times as often as one that waits for nothing the nodes on a shard repeat their asks.
+	struct Askers {
+		struct OnShard {
+			int nodes = 0;
+			double times = 0;  // all together
+		};
+		common::IndexedVector<OnShard> by_shard;
+		std::map<int, double> times_by_node = {};
+	};
+	bool is_waiting_for_values(int node) const;
+	Askers find_askers(bool is_waiting) const;
+	double asks_due_share(int node, const Askers &askers) const;
+	int count_waiting_requesters() const;
+	double pieces_under_way_s(int node) const;
+	double late_ranges_s() const;
+	void add_busiest_core(RecoveryPart part, CoreTime CoreUse::*time);
 
 	const RecoveryFacts &facts_;
 	MeasuredParts &measured_;
-	std::map<int, CoreUse> core_uses_;  // by node
+	double due_before_ = 0, given_before_ = 0;  // pieces of all nodes, in the last second
+	std::map<int, CoreUse> core_uses_;          // by node
 };
 
 }  // namespace simulator

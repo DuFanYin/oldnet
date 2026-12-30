@@ -1,18 +1,19 @@
 // Times how a request goes on, from step to step:
 // - caught_up: from when every shard has a node that computes until each has one at the last step made. It also begins
 //   when a request goes on although all nodes of a shard are behind by more than the current step. Due: catch_up_s
-//   (expected_catch_up.h).
-// - resumed: from then until the last stage has made one more step. Due: a step through every stage and the head; after
-//   a catch-up, the log writes that the step waits for (max_unwritten_steps steps); and with kept asks off, half a
+//   (expected_catch_up.h); and before it, if nodes compute a later request, the time until they go over to this one.
+// - resumed: from then until the last stage has made one more step. Due: a step through every stage and the head, by
+//   its schedule, which after a catch-up waits for a log that is still to be written; and with kept asks off, half a
 //   round of asking on every stage (RecoveryRates::lone_value_delay_s), which is an allowance, not the exact wait.
 //   Either begins again when a node is lost: it is due what the nodes that are left take.
-// - steady: the steps of one token after that, until something is lost or the request ends. Due: each a step through
-//   every stage and the head, and more while storages take in copies.
+//   In both, a step that meets an outage of a link may take longest_outage_s more, and so may a row of steps below.
+// - steady: the steps of one token after that or after the prompt, until something is lost or the request ends. Due:
+//   by their schedule (step_schedule.h), and more while storages take in copies.
 // - prompt: the chunks of the prompt, until something is lost or the last one is made, which gives the first token.
-//   They go through the stages one behind the other, so each is due a step on the slowest stage. They count from the
-//   request's start, or from the end of a catch-up, and the first is due a step through every stage; at the start, the
-//   request's way to the nodes too. If a node is lost and no shard with it, nobody can say when the others have
-//   noticed. Then they count from the first one that no stage had begun before.
+//   They are due by their schedule too. They count from the request's start, or from the end of a catch-up; at the
+//   start, the request's way to the nodes is due too. If a node is lost and no shard with it, nobody can say when the
+//   others have noticed. Then they count from the first one that no stage had begun before.
+// If the step after the last one of a row takes too long, up to the loss or the end of the run, the row counts with it.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -23,6 +24,7 @@
 #include "protocol/base/names.h"
 #include "simulator/oracle/recovery_facts.h"
 #include "simulator/oracle/recovery_part.h"
+#include "simulator/oracle/step_schedule.h"
 
 namespace simulator {
 
@@ -37,7 +39,7 @@ public:
 	}
 
 	void on_kv_cache_step_changed(int node);
-	void on_nodes_failed();
+	void on_nodes_failed(Time failed);  // the last of them
 	void on_run_end();
 	// While some shard has no node that computes, every request waits. Once each has one, they begin to catch up.
 	void update_loaded_shards();
@@ -63,10 +65,13 @@ private:
 	bool is_behind(uint32_t request) const;
 	void start_catching_up_if_behind(uint32_t request);
 	void start_catching_up(uint32_t request, RecoveringRequest &recovering);
+	double asked_in_vain_s() const;
+	double later_request_kept_s(uint32_t request) const;
 	void start_step(uint32_t request, RecoveringRequest &recovering);
+	void cut_short(uint32_t request, RecoveringRequest &recovering, Time until, const std::string &reason);
 	bool has_ended(uint32_t request, const RecoveringRequest &recovering) const;
 	void record_recovery_step(int node, uint32_t request, RecoveringRequest &recovering);
-	MeasuredPart measured_so_far(uint32_t request, const RecoveringRequest &recovering) const;
+	MeasuredPart measured_until(Time until, uint32_t request, const RecoveringRequest &recovering) const;
 
 	// ---- a request that goes on with nothing lost: its steps in a row, the prompt's or those of one token
 	struct StepsInARow {
@@ -76,13 +81,16 @@ private:
 		int32_t first_step = protocol::no_step;  // the last one made at `since`
 		int32_t last_step = protocol::no_step;
 		double expected_s = 0;
-		int min_count = 1;  // fewer say too little about the pace
+		StepSchedule schedule;  // through last_step
+		int min_count = 1;      // fewer say too little about the pace
 	};
 	void start_request(uint32_t request);
 	void start_row_after(uint32_t request, int32_t step);
 	void go_on_after_recovery(uint32_t request, const RecoveringRequest &recovering);
 	void record_step(uint32_t request, int32_t last_step);
-	void end_row(uint32_t request);
+	// until: as long as its next step may have been under way.
+	void end_row(uint32_t request, Time until);
+	MeasuredPart measured_until(Time until, uint32_t request, const StepsInARow &row) const;
 
 	const RecoveryFacts &facts_;
 	const GroundTruth &truth_;

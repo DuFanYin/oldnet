@@ -1,0 +1,17 @@
+# A node's storage broken on purpose: what nothing waits for goes first, and what a step waits for last. tests/check.sh
+# wipes the two nodes of a shard on slow storages: each loads its weights behind the further copies that it writes, and
+# the oracle must say that they loaded them too slowly.
+diff --git a/device/storage.h b/device/storage.h
+--- a/device/storage.h
++++ b/device/storage.h
+@@ -111,8 +111,8 @@
+ 		bool has_begun = false;
+ 		bool goes_before(const Job &other) const
+ 		{
+-			return std::tie(priority, step, queue_order) <
+-				std::tie(other.priority, other.step, other.queue_order);
++			return std::tie(other.priority, step, queue_order) <  // broken: what nothing waits for goes first
++				std::tie(priority, other.step, other.queue_order);
+ 		}
+ 	};
+ 	const uint64_t max_turn_ns_;

@@ -152,6 +152,7 @@ add_executable(simulator-tests
                simulator/cluster/faults_test.cpp
                simulator/cluster/simulated_cluster_test.cpp
                simulator/oracle/ground_truth_test.cpp
+               simulator/oracle/resource_shares_test.cpp
                simulator/oracle/recovery_pace_test.cpp
                simulator/oracle/oracle_test.cpp
                simulator/run/options_test.cpp

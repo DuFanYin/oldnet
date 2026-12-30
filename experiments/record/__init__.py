@@ -134,7 +134,8 @@ class Run:
     bound          the values of the event `bound`: how long the parts of a recovery may take ({}: none)
     problems       [(time, kind, text)]: what the run's judges found wrong
     wrong          [(time, speaker, text)]: the checks that a process said failed
-    parts          [(time, values)]: the parts of its recoveries that the simulator timed"""
+    parts          [(time, values)]: the parts of its recoveries that the simulator timed
+    unjudged       {(part, reason): count}: those that it did not judge"""
 
     def __init__(self, lines: list[line.Line]) -> None:
         self.lines = lines
@@ -158,6 +159,7 @@ class Run:
         self.problems: list[tuple[float, str, str]] = []
         self.wrong: list[tuple[float, str, str]] = []
         self.parts: list[tuple[float, Values]] = []
+        self.unjudged: dict[tuple[str, str], int] = {}
         reader = _Reader(self)
         for x in lines:
             reader.read(x)
@@ -241,6 +243,9 @@ class _Reader:
 
     def _part(self, x: line.Line) -> None:
         self.run.parts.append((x.time, x.values))
+
+    def _unjudged(self, x: line.Line) -> None:
+        self.run.unjudged[x.values["name"], x.values["reason"]] = x.values["count"]
 
     def _fault(self, x: line.Line) -> None:
         self.run.faults.append((x.time, x.kind, x.values))
@@ -341,6 +346,7 @@ class _Reader:
         "bound": _bound,
         "problem": _problem,
         "part": _part,
+        "unjudged": _unjudged,
     }
     OF_A_REQUESTER = {"request": _asked, "token": _token, "done": _done}
     OF_A_NODE = {

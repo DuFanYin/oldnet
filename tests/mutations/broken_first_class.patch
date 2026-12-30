@@ -1,0 +1,21 @@
+# The protocol broken on purpose: what a node reads for others has one room for all the classes, and the least urgent
+# goes in first, so that what a step waits for has no place of its own. Where a shard's nodes are wiped at once
+# (tests/check.sh) the first copy waits behind the further ones, and the oracle must say that it was pulled too slowly.
+diff --git a/protocol/exchange/reads_for_peers.h b/protocol/exchange/reads_for_peers.h
+--- a/protocol/exchange/reads_for_peers.h
++++ b/protocol/exchange/reads_for_peers.h
+@@ -67,8 +67,12 @@
+ 	// wait long for the storage. Whichever comes first serves all.
+ 	template <class Read> void start_reads_that_fit(Read &&read)
+ 	{
+-		for (Priority priority : all_priorities)
+-			while (has_room(priority)) {
++		for (Priority priority : { Priority::extra_copy, Priority::background, Priority::unpaired_step,
++			     Priority::step })  // broken: and the least urgent first
++			while (used_bytes_[Priority::step] + used_bytes_[Priority::unpaired_step] +
++					used_bytes_[Priority::background] + used_bytes_[Priority::extra_copy] +
++					bytes_while_read(priority) <=
++				max_bytes(max_value_bytes_[priority])) {  // broken: one room for all the classes
+ 				const auto first = by_order_.lower_bound({ priority, 0 });
+ 				if (first == by_order_.end() || first->first.first != priority)
+ 					break;

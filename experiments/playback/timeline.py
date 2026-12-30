@@ -29,7 +29,7 @@ from experiments.record.recoveries import Recovery, recoveries
 
 # the events that the page does not draw: a core's, which computes for a millisecond at a time; and what the run says
 # of itself for whoever judges it (experiments/record)
-NOT_FOR_THE_PAGE = ("core", "expected", "bound", "problem", "part")
+NOT_FOR_THE_PAGE = ("core", "expected", "bound", "problem", "part", "unjudged")
 
 # what whoever runs the experiment does to a run besides destroying nodes: a run with one of these is of "faults"
 OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "restarts")

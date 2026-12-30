@@ -5,9 +5,11 @@
 // - The logs of other nodes have it: the node takes it from them. The next steps (fetch_ahead_steps) it makes as any
 //   step, waiting for each value. The log of those behind them is filled meanwhile, so they are replayed, no sooner
 //   than their values come.
-// - No log has it: the whole stage makes the step again, at the pace of the slowest stage. Where several stages do
-//   that, they work as a pipeline, which one more step for each after the first has to fill.
-// A node may go on from a snapshot instead, its own or another node's, once its log is whole through that step.
+// - No log has it: the whole stage makes the step again, at the pace of the slowest stage. If the stage before is
+//   behind too, its last output comes only once that one is at the last step, and one more step follows.
+// Where its storage lacks the stage's tables, the rows for the first step come from another node, asked for first.
+// A node may go on from a snapshot instead, its own or another node's, once its log is whole through that step, and the
+// step done that it makes meanwhile.
 #pragma once
 #include <cstdint>
 

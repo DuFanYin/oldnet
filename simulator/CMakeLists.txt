@@ -17,9 +17,12 @@ add_library(simulator STATIC
             cluster/faults.cpp
             oracle/ground_truth.cpp
             oracle/recovery_rates.cpp
+            oracle/recovery_facts.cpp
+            oracle/stage_logs.cpp
+            oracle/resource_shares.cpp
             oracle/recovery_part.cpp
-            oracle/copies_under_way.cpp
             oracle/expected_step_time.cpp
+            oracle/step_schedule.cpp
             oracle/expected_catch_up.cpp
             oracle/copy_pace.cpp
             oracle/step_pace.cpp

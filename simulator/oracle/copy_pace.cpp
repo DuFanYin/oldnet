@@ -1,12 +1,11 @@
 #include "simulator/oracle/copy_pace.h"
 
 #include <algorithm>
-#include <functional>
 #include <ranges>
+#include <utility>
 
 #include "common/numbers.h"
 #include "common/time.h"
-#include "protocol/exchange/reads_for_peers.h"
 #include "protocol/serving/hosted_shard.h"
 
 using namespace protocol;
@@ -22,7 +21,18 @@ MeasuredPart CopyPace::measured_so_far(const Pull &pull) const
 		.shard = pull.shard,
 		.ended_at_s = facts_.now_s(),
 		.took_s = pull.took_s,
-		.expected_s = pull.weights.total_expected_s(rates_.first_answer_s) };
+		.expected_s = pull.weights.total_expected_s(rates_.first_answer_s),
+		.besides_s = rates_.longest_outage_s };
+}
+
+MeasuredPart CopyPace::measured_so_far(int node, const Load &load) const
+{
+	return { .part = RecoveryPart::loaded,
+		.node = node,
+		.shard = load.shard,
+		.ended_at_s = facts_.now_s(),
+		.took_s = load.took_s,
+		.expected_s = load.read.total_expected_s(0) };
 }
 
 MeasuredPart CopyPace::measured_so_far(int node, const Refill &refill) const
@@ -32,7 +42,8 @@ MeasuredPart CopyPace::measured_so_far(int node, const Refill &refill) const
 		.shard = truth_.current_shard(node),
 		.ended_at_s = facts_.now_s(),
 		.took_s = refill.took_s,
-		.expected_s = refill.copies.total_expected_s(rates_.first_answer_s) };
+		.expected_s = refill.copies.total_expected_s(rates_.first_answer_s),
+		.besides_s = rates_.longest_outage_s };
 }
 
 std::vector<std::string> CopyPace::find_slow_parts() const
@@ -48,187 +59,132 @@ std::vector<std::string> CopyPace::find_slow_parts() const
 		if (pull.is_timed && pull.weights.is_due() && part.is_slow())
 			slow.push_back(describe(part) + ", and has not all");
 	}
+	for (const auto &[node, load] : loads_) {
+		const MeasuredPart part = measured_so_far(node, load);
+		if (load.read.is_due() && part.is_slow())
+			slow.push_back(describe(part) + ", and has not all");
+	}
 	return slow;
 }
 
 // ---- what the links and storages carry
 
-void CopyPace::ExpectedTransfer::advance(double arrived_bytes, double seconds)
+void CopyPace::ExpectedTransfer::advance(double arrived, double seconds, double last_ones_s)
 {
-	expected_s += arrived_bytes >= bytes_not_expected ? seconds * bytes_not_expected / arrived_bytes : seconds;
-	bytes_not_expected = std::max(0.0, bytes_not_expected - arrived_bytes);
+	expected_s += arrived >= not_expected ? seconds * not_expected / arrived : seconds;
+	const double expected_now = std::min(arrived, not_expected);
+	last_ones_sum += last_ones_s * expected_now;
+	not_expected -= expected_now;
 }
 
-// 0: none could come. If the bytes were there sooner than they could come, the storage held some before, and the rate
-// until then counts for all of them.
+// 0: none could come. If it was there sooner than it could come, the storage held some before, and the rate until then
+// counts for all of it.
 double CopyPace::ExpectedTransfer::total_expected_s(double answer_s) const
 {
-	const double arrived_bytes = total_bytes - bytes_not_expected;
-	return arrived_bytes > 0 ? expected_s * total_bytes / arrived_bytes + answer_s : 0;
+	const double arrived = total - not_expected;
+	if (arrived <= 0)
+		return 0;
+	return expected_s * total / arrived + objects * (answer_s + last_ones_sum / arrived);
 }
 
-void CopyPace::on_sent_ahead_of_weights(int from, size_t bytes)
-{
-	queued_uplink_bytes_[from] += static_cast<double>(bytes);
-}
-
-void CopyPace::on_value_sent_to(int to)
-{
-	const Time now = cluster_.env.queue.now;
-	ValuesUnderWay &values = values_under_way_[to];
-	const double since_last_s = values.last_sent_at.is_set() ? common::ns_to_s((now - values.last_sent_at).ns())
-								 : rates_.first_answer_s;
-	values.uncounted_s += std::min(since_last_s, rates_.first_answer_s);
-	values.last_sent_at = now;
-}
-
-// A provider divides what it can send among the nodes that pull a first copy from it, and if there are none, among
-// those that refill from it.
 void CopyPace::advance()
 {
 	const Time now = cluster_.env.queue.now;
-	double seconds = common::ns_to_s((now - advanced_until_).ns());
-	advanced_until_ = now;
-	// Part by part: each up to the moment at which the next node has heard who is on its shard.
+	at_ = std::exchange(advanced_until_, now);
+	double seconds = common::ns_to_s((now - at_).ns());
+	if (seconds <= 0 || (pulls_.empty() && loads_.empty() && refills_.empty()))
+		return;
+	const ResourceShares shares(facts_);
+	for (Pull &pull : pulls_)
+		pull.misses_others_at = misses_others_on_shard_at(facts_, pull.node);
+	// Part by part: each up to the moment at which the next node has heard, or missed, who is on its shard.
 	while (seconds > 0) {
 		double part = seconds;
-		for (const Pull &pull : pulls_)
+		for (const Pull &pull : pulls_) {
 			if (pull.unheard_s > 0)
 				part = std::min(part, pull.unheard_s);
-		advance_by(part);
+			if (is_taken_for_further(pull))
+				part = std::min(part, common::ns_to_s((pull.misses_others_at - at_).ns()));
+		}
+		advance_by(shares, part);
 		for (Pull &pull : pulls_)
 			pull.unheard_s = std::max(pull.unheard_s - part, 0.0);
 		seconds -= part;
+		at_ += Duration::from_s(part);
 	}
 }
 
-void CopyPace::advance_by(double seconds)
+void CopyPace::advance_by(const ResourceShares &shares, double seconds)
 {
 	for (Pull &pull : pulls_)
 		pull.is_first_copy = is_first_copy(pull);
-	BytesByProvider bytes_for_pulls;
-	BytesByProvider bytes_for_refills;
-	values_under_way_s_.assign(cluster_.nodes.size(), 0);
-	for (const SimulatedNode &simulated_node : cluster_.nodes) {
-		const int provider = simulated_node.device.id;
-		values_under_way_s_[provider] = take_value_seconds(provider, seconds);
-		const double uplink_left = take_unused_uplink_bytes(provider, seconds);
-		if (const int pulling = count_pulls_from(provider))
-			bytes_for_pulls[provider] = bytes_for_each_taker(provider, pulling, uplink_left, seconds);
-		else if (const int refilling = count_refills_from(provider))
-			bytes_for_refills[provider] = bytes_for_each_taker(provider, refilling, uplink_left, seconds);
-	}
 	for (auto &[node, refill] : refills_)
-		advance_refill(node, refill, bytes_for_refills, seconds);
-	for (Pull &pull : pulls_)
-		advance_pull(pull, bytes_for_pulls, seconds);
-}
-
-double CopyPace::take_unused_uplink_bytes(int node, double seconds)
-{
-	double &queued_bytes = queued_uplink_bytes_[node];
-	const double unused_bytes = std::max(0.0, rates_.uplink_bytes_per_s * seconds - queued_bytes);
-	queued_bytes = std::max(0.0, queued_bytes - rates_.uplink_bytes_per_s * seconds);
-	return unused_bytes;
-}
-
-double CopyPace::take_value_seconds(int node, double seconds)
-{
-	double &uncounted_s = values_under_way_[node].uncounted_s;
-	const double under_way_s = std::min(seconds, uncounted_s);
-	uncounted_s -= under_way_s;
-	return under_way_s;
-}
-
-// Its storage reads the weights of its own shard.
-bool CopyPace::is_loading(int node) const
-{
-	const SimulatedNode &simulated_node = cluster_.nodes[node];
-	return simulated_node.compute.is_loading &&
-		simulated_node.storage.shards.contains(simulated_node.compute.shard);
-}
-
-// The provider's storage has to read the bytes. While it loads its own node's shard, it takes turns between that load
-// and the ranges it reads for others, a few at a time (ReadsForPeers). At the end of each range lost pieces are asked
-// for again, and meanwhile the taker's other range is sent (StoredObjects::ranges_per_provider).
-//
-// The provider holds only a few ranges that it read for others at a time (ReadsForPeers::values_per_priority): each
-// for as long as ReadsForPeers::range_held_s says, and longer while its lost pieces are asked for again. So no more
-// than those few leave it in the time one is held, however many nodes take them. An answer comes a retry interval after
-// its ask, so first_answer_s is that interval.
-double CopyPace::bytes_for_each_taker(int provider, int takers, double uplink_left, double seconds) const
-{
-	constexpr double ranges_held = ReadsForPeers::values_per_priority;
-	const double share_for_others = is_loading(provider) ? ranges_held / (ranges_held + 1) : 1;
-	const double rate = facts_.storage_rates_of(provider).bytes_per_s;
-	const double readable = rate * seconds * share_for_others;
-	const double each = (rate > 0 ? std::min(uplink_left, readable) : uplink_left) / takers;
-	if (each <= 0)
-		return 0;
-	const double range_s = seconds * rates_.range_bytes / each;
-	const double retried_range_s = (range_s + rates_.range_retry_s) / protocol::StoredObjects::ranges_per_provider;
-	const double for_a_taker = seconds * rates_.range_bytes / std::max(range_s, retried_range_s);
-	const double read_s = rate > 0 ? seconds * rates_.range_bytes / readable : 0;
-	const double sent_s = seconds * rates_.range_bytes / uplink_left;
-	const double held_s = ReadsForPeers::range_held_s(read_s, sent_s, rates_.first_answer_s, rates_.tick_s) +
-		rates_.range_retry_s;
-	return std::min(for_a_taker, seconds * ranges_held * rates_.range_bytes / held_s / takers);
-}
-
-// The bytes that arrive at a node to which these are offered. The max_providers largest offers count, up to what its
-// downlink carries and its storage writes.
-double CopyPace::arriving_bytes(int node, std::vector<double> offers, size_t max_providers, double seconds) const
-{
-	std::ranges::sort(offers, std::ranges::greater{});
-	double arrived_bytes = 0;
-	for (const double bytes : offers | std::views::take(max_providers))
-		arrived_bytes += bytes;
-	arrived_bytes = std::min(arrived_bytes, rates_.downlink_bytes_per_s * seconds);
-	if (const double rate = facts_.storage_rates_of(node).bytes_per_s; rate > 0)
-		arrived_bytes = std::min(arrived_bytes, rate * seconds);
-	return arrived_bytes;
-}
-
-void CopyPace::advance_pull(Pull &pull, const BytesByProvider &bytes_by_provider, double seconds)
-{
-	if (!pull.is_first_copy)
-		return;
-	bool has_provider = false;
-	std::vector<double> offers;
-	for (const SimulatedNode &simulated_node : cluster_.nodes) {
-		const int provider = simulated_node.device.id;
-		if (!can_provide(provider, pull))
+		advance_refill(shares, node, refill, seconds);
+	std::vector<std::vector<double>> offers;  // to each pull
+	for (const Pull &pull : pulls_)
+		offers.push_back(offers_to(shares, pull));
+	for (auto &&[pull, offered] : std::views::zip(pulls_, offers)) {
+		if (!pull.is_first_copy || offered.empty() || !cluster_.is_running(pull.node))
 			continue;
-		has_provider = true;
-		if (const auto it = bytes_by_provider.find(provider); it != bytes_by_provider.end())
-			offers.push_back(it->second);
+		pull.took_s += seconds;
+		if (pull.weights.is_due())
+			continue;
+		// What a node writes of a further copy, it writes behind all else, and it starts no range of one while
+		// its log lacks something.
+		const bool is_further = is_taken_for_further(pull);
+		const ResourceShares::TakenRanges taken = is_further && shares.lacked_log_of(pull.node)
+			? ResourceShares::TakenRanges{}
+			: shares.taken_ranges(pull.node, is_further ? Priority::extra_copy : Priority::background,
+				  offered, offered.size());
+		pull.weights.advance(seconds * taken.bytes_per_s, seconds, taken.last_ones_s);
 	}
-	if (!has_provider)
-		return;
-	pull.took_s += seconds;
-	if (!pull.weights.is_due())
-		pull.weights.advance(arriving_bytes(pull.node, offers, offers.size(), seconds), seconds);
+	for (auto &[node, load] : loads_)
+		if (cluster_.is_running(node))
+			advance_load(shares, node, load, seconds);
 }
 
-void CopyPace::advance_refill(int node, Refill &refill, const BytesByProvider &bytes_by_provider, double seconds)
+// Bytes a second, of each node that can provide it.
+std::vector<double> CopyPace::offers_to(const ResourceShares &shares, const Pull &pull) const
+{
+	std::vector<double> offers;
+	for (const SimulatedNode &simulated_node : cluster_.nodes)
+		if (const int provider = simulated_node.device.id; can_provide(provider, pull))
+			offers.push_back(is_taken_for_further(pull)
+					? shares.range_bytes_per_s(provider, Priority::extra_copy,
+						  count_refills_from(provider, pull.node) + 1)
+					: shares.range_bytes_per_s(
+						  provider, Priority::step, std::max(count_pulls_from(provider), 1)));
+	return offers;
+}
+
+void CopyPace::advance_load(const ResourceShares &shares, int node, Load &load, double seconds)
+{
+	load.took_s += seconds;
+	if (!load.read.is_due())
+		load.read.advance(seconds * shares.storage_share(node, Work::load, Priority::background), seconds);
+}
+
+void CopyPace::advance_refill(const ResourceShares &shares, int node, Refill &refill, double seconds)
 {
 	const bool has_provider = std::ranges::any_of(cluster_.nodes, [&](const SimulatedNode &simulated_node) {
 		return can_provide(simulated_node.device.id, node, refill.missing.front());
 	});
 	if (!has_provider)
 		return;
-	const bool fetches_in_background = truth_.loaded_shard(node) == no_shard || is_catching_up(node);
-	const double free_s = fetches_in_background ? seconds - values_under_way_s_[node] : seconds;
+	const bool lacks_log = shares.lacked_log_of(node) != nullptr;
+	const bool lacked_log = std::exchange(refill.lacked_log, lacks_log);
+	const double free_s = seconds * (2 - lacked_log - lacks_log) / 2;
 	refill.took_s += free_s;
 	if (refill.copies.is_due() || free_s <= 0)
 		return;
 	std::vector<double> offers;
-	for (const auto &[provider, bytes] : bytes_by_provider)
-		if (can_refill(provider, node))
-			offers.push_back(bytes);
-	const double arrived_bytes =
-		arriving_bytes(node, offers, common::narrow<size_t>(rates_.max_providers), seconds);
-	refill.copies.advance(arrived_bytes * free_s / seconds, free_s);
+	for (const SimulatedNode &simulated_node : cluster_.nodes)
+		if (const int provider = simulated_node.device.id; can_refill(provider, node))
+			offers.push_back(shares.range_bytes_per_s(
+				provider, Priority::extra_copy, std::max(count_refills_from(provider), 1)));
+	const ResourceShares::TakenRanges taken = shares.taken_ranges(
+		node, Priority::extra_copy, std::move(offers), common::narrow<size_t>(rates_.max_providers));
+	refill.copies.advance(free_s * taken.bytes_per_s, free_s, taken.last_ones_s);
 }
 
 // ---- what happens to a node
@@ -236,42 +192,82 @@ void CopyPace::advance_refill(int node, Refill &refill, const BytesByProvider &b
 void CopyPace::on_node_arrived(int node)
 {
 	advance();
-	drop_pulls_of(node);
+	cut_short(node, "its node came to another shard, or started again");
 }
 
 void CopyPace::on_node_failed(int node)
 {
-	drop_pulls_of(node);
-	refills_.erase(node);
+	advance();
+	cut_short(node, "its node was lost");
+	if (const auto it = refills_.find(node); it != refills_.end()) {
+		measured_.leave_unjudged(RecoveryPart::refilled, "its node was lost");
+		refills_.erase(it);
+	}
 }
 
 void CopyPace::start_pull(int node, int shard)
 {
 	pulls_.push_back({ .node = node,
 		.shard = shard,
-		.weights = { .total_bytes = rates_.shard_bytes, .bytes_not_expected = rates_.shard_bytes },
+		.weights = { .total = rates_.shard_bytes },
 		.unheard_s = rates_.spread_s,
+		.misses_others_at = misses_others_on_shard_at(facts_, node),
 		.is_timed = facts_.is_measuring() });
 }
 
 void CopyPace::on_weights_stored(int node)
 {
 	advance();
-	for (const Pull &pull : pulls_) {
-		if (pull.node != node || !pull.is_timed)
-			continue;
-		const bool is_comparable = pull.is_first_copy || pull.weights.is_due();
-		if (is_comparable)
-			measured_.add(measured_so_far(pull));
+	if (const Pull *pull = pull_of(node); pull && pull->is_timed) {
+		if (pull->is_first_copy || pull->weights.is_due())
+			measured_.add(measured_so_far(*pull));
+		else
+			measured_.leave_unjudged(RecoveryPart::pulled, "another node on the shard had them first");
 	}
-	drop_pulls_of(node);
+	std::erase_if(pulls_, [&](const Pull &pull) { return pull.node == node; });
+}
+
+void CopyPace::start_load(int node, int shard, bool has_just_started)
+{
+	advance();
+	const double read_first_s = has_just_started ? requests_read_s(node) : 0;
+	loads_[node] = { .shard = shard, .read = { .total = facts_.storage_rates_of(node).load_s + read_first_s } };
+}
+
+double CopyPace::requests_read_s(int node) const
+{
+	uint64_t values = 0, bytes = 0;
+	for (const auto &[log, by_name] : cluster_.nodes[node].storage.logs) {
+		if (!is_header_log(log) || !truth_.is_open_on(node, cluster_.env.number_in_run(log.request)))
+			continue;
+		values += by_name.size();
+		for (const auto &[name, value] : by_name)
+			bytes += value->size();
+	}
+	return values > 0 ? common::ns_to_s(cluster_.env.devices.at(node).storage.duration_ns(values, bytes)) : 0;
+}
+
+void CopyPace::on_loaded(int node)
+{
+	advance();
+	if (const auto it = loads_.find(node); it != loads_.end()) {
+		measured_.add(measured_so_far(node, it->second));
+		loads_.erase(it);
+	}
 }
 
 void CopyPace::stop_measuring()
 {
+	const std::string reason = "the nodes no longer all reach each other, or cannot compute a request";
 	std::erase_if(pulls_, [&](const Pull &pull) { return !cluster_.is_running(pull.node); });
 	for (Pull &pull : pulls_)
-		pull.is_timed = false;
+		if (std::exchange(pull.is_timed, false))
+			measured_.leave_unjudged(RecoveryPart::pulled, reason);
+	for ([[maybe_unused]] const auto &load : loads_)
+		measured_.leave_unjudged(RecoveryPart::loaded, reason);
+	loads_.clear();
+	for ([[maybe_unused]] const auto &refill : refills_)
+		measured_.leave_unjudged(RecoveryPart::refilled, reason);
 	refills_.clear();
 }
 
@@ -281,17 +277,6 @@ bool CopyPace::can_provide(int node, const Pull &pull) const
 {
 	return node != pull.node && cluster_.is_running(node) &&
 		cluster_.nodes[node].storage.shards.contains(pull.shard);
-}
-
-// No other running node on the shard has the weights in its storage, and none has a lower id, which would make it the
-// one to pull first.
-bool CopyPace::is_first_copy(const Pull &pull) const
-{
-	return std::ranges::none_of(cluster_.nodes, [&](const SimulatedNode &simulated_node) {
-		const int other = simulated_node.device.id;
-		return other != pull.node && cluster_.is_running(other) && truth_.current_shard(other) == pull.shard &&
-			(other < pull.node || simulated_node.storage.shards.contains(pull.shard));
-	});
 }
 
 int CopyPace::count_pulls_from(int provider) const
@@ -306,6 +291,8 @@ int CopyPace::count_pulls_from(int provider) const
 // goes by what a node has heard): the two share what a provider holds and sends for a first copy.
 bool CopyPace::asks_as_first_copy(const Pull &pull) const
 {
+	if (is_taken_for_further(pull))
+		return false;
 	if (pull.is_first_copy || pull.unheard_s <= 0)
 		return pull.is_first_copy;
 	return std::ranges::none_of(cluster_.nodes, [&](const SimulatedNode &simulated_node) {
@@ -321,9 +308,15 @@ const CopyPace::Pull *CopyPace::pull_of(int node) const
 	return it != pulls_.end() ? &*it : nullptr;
 }
 
-void CopyPace::drop_pulls_of(int node)
+void CopyPace::cut_short(int node, const std::string &reason)
 {
+	if (const Pull *pull = pull_of(node); pull && pull->is_timed)
+		measured_.cut_short(measured_so_far(*pull), reason);
 	std::erase_if(pulls_, [&](const Pull &pull) { return pull.node == node; });
+	if (const auto it = loads_.find(node); it != loads_.end()) {
+		measured_.cut_short(measured_so_far(node, it->second), reason);
+		loads_.erase(it);
+	}
 }
 
 // ---- a storage being refilled
@@ -345,6 +338,7 @@ void CopyPace::end_refill_if_over(int node, const std::vector<ValueName> &missin
 {
 	Refill &refill = refills_.at(node);
 	if (refill.power_epoch != cluster_.nodes[node].device.power_epoch || !cluster_.is_running(node)) {
+		measured_.leave_unjudged(RecoveryPart::refilled, "its node was lost");
 		refills_.erase(node);
 		return;
 	}
@@ -359,6 +353,8 @@ void CopyPace::end_refill_if_over(int node, const std::vector<ValueName> &missin
 	}
 	if (missing.empty() || refill.copies.is_due())
 		measured_.add(measured_so_far(node, refill));
+	else
+		measured_.leave_unjudged(RecoveryPart::refilled, "it got more to pull, before it could have had all");
 	refills_.erase(node);
 }
 
@@ -373,7 +369,8 @@ void CopyPace::start_refill(int node, const std::vector<ValueName> &objects)
 	refills_[node] = { .power_epoch = cluster_.nodes[node].device.power_epoch,
 		.objects = objects,
 		.missing = objects,
-		.copies = { .total_bytes = bytes, .bytes_not_expected = bytes } };
+		.copies = { .total = bytes, .objects = common::narrow<int>(objects.size()) },
+		.lacked_log = ResourceShares(facts_).lacked_log_of(node) != nullptr };
 }
 
 // What a node still has to pull, in the order of HostedShard::start_pull.
@@ -405,7 +402,7 @@ double CopyPace::bytes_of(const ValueName &object) const
 // If all had come as fast as it could. If the node has that one already, the next that it lacks.
 const ValueName &CopyPace::object_expected_now(const Refill &refill) const
 {
-	double arrived_bytes = refill.copies.total_bytes - refill.copies.bytes_not_expected;
+	double arrived_bytes = refill.copies.total - refill.copies.not_expected;
 	for (const ValueName &object : refill.objects) {
 		arrived_bytes -= bytes_of(object);
 		if (arrived_bytes < 0 && std::ranges::contains(refill.missing, object))
@@ -424,23 +421,12 @@ bool CopyPace::can_refill(int provider, int taker) const
 	return can_provide(provider, taker, object_expected_now(refills_.at(taker)));
 }
 
-int CopyPace::count_refills_from(int provider) const
+int CopyPace::count_refills_from(int provider, int besides) const
 {
 	return common::narrow<int>(std::ranges::count_if(refills_, [&](const auto &entry) {
 		const auto &[node, refill] = entry;
-		return !refill.copies.is_due() && can_refill(provider, node);
+		return node != besides && !refill.copies.is_due() && can_refill(provider, node);
 	}));
-}
-
-// Its KV cache is more than one step behind a request that should make progress.
-bool CopyPace::is_catching_up(int node) const
-{
-	if (truth_.loaded_shard(node) == no_shard)
-		return false;
-	return std::ranges::any_of(facts_.requests_to_progress, [&](uint32_t request) {
-		return truth_.kv_cache_step(node, request) + 1 <
-			truth_.last_produced_step(request, facts_.connected_nodes);
-	});
 }
 
 }  // namespace simulator

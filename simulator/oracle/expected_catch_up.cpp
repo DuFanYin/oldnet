@@ -12,8 +12,9 @@
 #include "protocol/base/graph.h"
 #include "protocol/serving/log.h"
 #include "protocol/serving/stored_objects.h"
-#include "simulator/oracle/copies_under_way.h"
 #include "simulator/oracle/expected_step_time.h"
+#include "simulator/oracle/resource_shares.h"
+#include "simulator/oracle/stage_logs.h"
 
 using common::IndexedVector;
 using namespace protocol;
@@ -22,39 +23,10 @@ namespace simulator {
 
 namespace {
 
-// Of a stage, the steps of a request from the first that a node lacks to the last: whose logs, written or being
-// written, have what each takes.
-class StageLogs {
-public:
-	StageLogs(
-		const RecoveryFacts &facts, const RequestId &request, int stage, int32_t first_step, int32_t last_step);
-
-	struct Held {               // of one step
-		bool input = true;  // the output of the stage before
-		bool sums = true;
-		bool all() const { return input && sums; }
-	};
-	Held held_by(int node, int32_t step) const
-	{
-		const auto it = held_by_node_.find(node);
-		return it != held_by_node_.end() ? it->second[step - first_step_] : Held{ false, false };
-	}
-	// What the other nodes that have a step's values send of them a second, all together.
-	struct Offered {
-		double input_bytes_per_s = 0;  // by the nodes with the input or the sums
-		double sum_bytes_per_s = 0;
-	};
-	std::optional<Offered> offered_to(int node, int32_t step) const;  // nullopt: they lack some of it
-
-private:
-	const RecoveryFacts &facts_;
-	int32_t first_step_;
-	std::map<int, IndexedVector<Held>> held_by_node_;  // by step after first_step_
-};
-
 class StageCatchUp {
 public:
-	StageCatchUp(const RecoveryFacts &facts, uint32_t request, const RequestId &id, int stage, int32_t last_step);
+	StageCatchUp(const RecoveryFacts &facts, const ResourceShares &shares, uint32_t request, const RequestId &id,
+		int stage, int32_t last_step);
 
 	struct Due {
 		double seconds = 0;
@@ -72,15 +44,25 @@ private:
 	static int32_t first_step_of(const std::vector<NodeBehind> &behind, int32_t last_step);
 	Due due_of(const NodeBehind &behind) const;
 	Due steps_from(const NodeBehind &behind, int32_t first_step) const;
+	double first_read_waits_s(int node, int32_t step, double turns) const;
+	double step_under_way_s(const NodeBehind &behind) const;
 	struct PulledSnapshots {  // that the node's storage has not
 		int count = 0;
 		double bytes = 0;
 	};
 	double snapshot_s(const NodeBehind &behind, const ValueName &snapshot, const PulledSnapshots &pulled) const;
+	int takers_of_snapshots_from(int holder) const;
 	double install_s(int node, uint64_t bytes) const;
 	std::map<ValueName, uint64_t> find_snapshots(const NodeBehind &behind) const;
-	double taken_from_logs_s(int node, int32_t step) const;
-	double bytes_taken_per_s(double offered_per_s, int takers) const;
+	// What the other nodes that have a step's values send of them a second, all together.
+	struct Offered {
+		double input_bytes_per_s = 0;  // by the nodes with the input or the sums
+		double sum_bytes_per_s = 0;
+		double output_bytes_per_s = 0;
+	};
+	std::optional<Offered> offered_to(int node, int32_t step) const;  // nullopt: they lack some input
+	enum class Taken : uint8_t { inputs, inputs_and_output };
+	double taken_from_logs_s(int node, int32_t step, Taken taken) const;
 
 	const RecoveryFacts &facts_;
 	const uint32_t request_;
@@ -89,95 +71,16 @@ private:
 	const int32_t last_step_;
 	const std::vector<NodeBehind> behind_;
 	const StageLogs logs_;
-	const CopiesUnderWay copies_;
+	const ResourceShares &shares_;
+	const CopiesUnderWay &copies_;
 };
 
 }  // namespace
 
-// What a node sends of its log: no more than its uplink carries and its storage reads.
-static double sent_bytes_per_s(const RecoveryFacts &facts, int node)
-{
-	const double read_per_s = facts.storage_rates_of(node).bytes_per_s;
-	const double uplink_per_s = facts.rates.uplink_bytes_per_s;
-	return read_per_s > 0 ? std::min(uplink_per_s, read_per_s) : uplink_per_s;
-}
-
-// ---- the logs
-
-// Without the table rows: a backfilled log has none, and the node asks for them steps ahead.
-static std::vector<ValueName> values_taken(
-	const SimulationEnvironment &env, uint32_t request, const RequestId &id, int stage, int32_t step)
-{
-	const int shard = env.layout.shard(stage, 0);  // a stage's shards take the same
-	StepInputsOutputs inputs = env.graph.step_inputs_outputs(
-		id, env.references.at(request).steps, shard, env.layout.home_node(shard, 0), {}, step);
-	inputs.table_rows.reset();
-	inputs.outputs.clear();
-	return logged_values(env.layout, shard, inputs);
-}
-
-StageLogs::StageLogs(
-	const RecoveryFacts &facts, const RequestId &request, int stage, int32_t first_step, int32_t last_step)
-	: facts_(facts),
-	  first_step_(first_step)
-{
-	const SimulatedCluster &cluster = facts.truth.cluster;
-	std::vector<std::vector<ValueName>> taken_by_step;
-	for (int32_t step = first_step; step <= last_step; step++)
-		taken_by_step.push_back(
-			values_taken(cluster.env, cluster.env.number_in_run(request), request, stage, step));
-	for (int node : facts.connected_nodes) {
-		const FakeStorage &storage = cluster.nodes[node].storage;
-		// A node logs a value with the stage it was on then: the one before, which gave its output, or the one
-		// after, which took it, too.
-		const auto is_near = [&](const LogId &log) {
-			return log.request == request && std::abs(log.stage - stage) <= 1;
-		};
-		const auto has = [&](const auto &logs, const ValueName &name) {
-			return std::ranges::any_of(
-				logs, [&](const auto &log) { return is_near(log.first) && log.second.contains(name); });
-		};
-		const auto has_log = [&](const auto &logs) {
-			return std::ranges::any_of(logs, [&](const auto &log) { return is_near(log.first); });
-		};
-		if (!has_log(storage.logs) && !has_log(storage.unwritten_logs))
-			continue;
-		IndexedVector<Held> &held_by_step = held_by_node_[node];
-		for (const std::vector<ValueName> &names : taken_by_step) {
-			Held held;
-			for (const ValueName &name : names) {
-				bool &is_held = name.kind == ValueKind::stage_output ? held.input : held.sums;
-				is_held = is_held && (has(storage.logs, name) || has(storage.unwritten_logs, name));
-			}
-			held_by_step.push_back(held);
-		}
-	}
-}
-
-std::optional<StageLogs::Offered> StageLogs::offered_to(int node, int32_t step) const
-{
-	Offered offered;
-	bool has_input = false;
-	for (const auto &[holder, held_by_step] : held_by_node_) {
-		const Held &held = held_by_step[step - first_step_];
-		if (holder == node)
-			continue;
-		has_input = has_input || held.input;
-		if (held.input || held.sums)
-			offered.input_bytes_per_s += sent_bytes_per_s(facts_, holder);
-		if (held.sums)
-			offered.sum_bytes_per_s += sent_bytes_per_s(facts_, holder);
-	}
-	const Held own = held_by(node, step);
-	if ((!own.input && !has_input) || (!own.sums && offered.sum_bytes_per_s <= 0))
-		return std::nullopt;
-	return offered;
-}
-
 // ---- a stage
 
-StageCatchUp::StageCatchUp(
-	const RecoveryFacts &facts, uint32_t request, const RequestId &id, int stage, int32_t last_step)
+StageCatchUp::StageCatchUp(const RecoveryFacts &facts, const ResourceShares &shares, uint32_t request,
+	const RequestId &id, int stage, int32_t last_step)
 	: facts_(facts),
 	  request_(request),
 	  id_(id),
@@ -185,7 +88,8 @@ StageCatchUp::StageCatchUp(
 	  last_step_(last_step),
 	  behind_(find_nodes_behind(facts, request, stage, last_step)),
 	  logs_(facts, id, stage, first_step_of(behind_, last_step), last_step),
-	  copies_(facts.truth)
+	  shares_(shares),
+	  copies_(shares.copies())
 {
 }
 
@@ -232,6 +136,7 @@ StageCatchUp::Due StageCatchUp::last_shard() const
 StageCatchUp::Due StageCatchUp::due_of(const NodeBehind &behind) const
 {
 	Due soonest = steps_from(behind, behind.next_step);
+	soonest.seconds += first_read_waits_s(behind.node, behind.next_step, 0.5);
 	const FakeStorage &storage = facts_.truth.cluster.nodes[behind.node].storage;
 	PulledSnapshots pulled;
 	for (const auto &[snapshot, bytes] : find_snapshots(behind)) {
@@ -240,72 +145,120 @@ StageCatchUp::Due StageCatchUp::due_of(const NodeBehind &behind) const
 			pulled.bytes += static_cast<double>(bytes) * facts_.rates.sent_per_byte;
 		}
 		Due due = steps_from(behind, snapshot.step + 1);
-		due.seconds += snapshot_s(behind, snapshot, pulled) + install_s(behind.node, bytes);
+		const double lacking_s = snapshot_s(behind, snapshot, pulled);
+		due.seconds += lacking_s + (lacking_s > 0 ? step_under_way_s(behind) : 0) +
+			install_s(behind.node, bytes) + first_read_waits_s(behind.node, snapshot.step + 1, 1);
 		if (due.seconds < soonest.seconds)
 			soonest = due;
 	}
 	return soonest;
 }
 
+// While it lacks something of a snapshot, the node makes its steps as any other, and it installs one between two steps
+// (RequestRun::install_snapshot). Half of a step is left on average.
+double StageCatchUp::step_under_way_s(const NodeBehind &behind) const
+{
+	const int device_kind = facts_.truth.cluster.env.devices.kind_or_nominal(behind.node);
+	return step_rates(facts_, request_, behind.next_step).stages[stage_].step_s(device_kind) / 2;
+}
+
+// To replay from this step on, the node reads its log, behind the turn of a copy that is under way: half of one is left
+// on average. Behind an install it is a whole one, which began as the install ended.
+double StageCatchUp::first_read_waits_s(int node, int32_t step, double turns) const
+{
+	const bool reads_log = step <= last_step_ && logs_.held_by(node, step).all();
+	return reads_log && copies_.use_storage_of(node) ? turns * facts_.rates.max_storage_turn_s : 0;
+}
+
 StageCatchUp::Due StageCatchUp::steps_from(const NodeBehind &behind, int32_t first_step) const
 {
 	const RecoveryRates &rates = facts_.rates;
-	const int device_kind = facts_.truth.cluster.env.devices.kind_or_nominal(behind.node);
+	const SimulatedCluster &cluster = facts_.truth.cluster;
+	const int device_kind = cluster.env.devices.kind_or_nominal(behind.node);
 	Due due;
+	if (cluster.env.layout.reads_tables(stage_) && !cluster.nodes[behind.node].storage.tables.contains(stage_) &&
+		first_step <= last_step_)
+		due.seconds += rates.first_answer_s;
 	for (int32_t step = first_step; step <= last_step_; step++) {
 		const RecoveryRates::Step &step_time = step_rates(facts_, request_, step);
 		const RecoveryRates::Step::Stage &on_stage = step_time.stages[stage_];
-		const bool is_own = logs_.held_by(behind.node, step).all();
-		if (!is_own && !logs_.offered_to(behind.node, step)) {
+		const StageLogs::Held own = logs_.held_by(behind.node, step);
+		const bool is_own = own.all();
+		if (!is_own && !offered_to(behind.node, step)) {
+			// The next ones' input is asked for steps ahead.
+			if (!due.makes_steps_again && !own.input)
+				due.seconds += on_stage.fill_round_s;
 			due.seconds += step_made_again_s(facts_, step_time);
 			due.makes_steps_again = true;
 			continue;
 		}
+		const double replay_s =
+			on_stage.replay_s[device_kind] / shares_.core_share_for_compute(behind.node, due.seconds);
 		const bool waits_for_others = !is_own && step < first_step + fetch_ahead_steps;
 		double step_s = waits_for_others ? on_stage.compute_s[device_kind] + on_stage.wait_for_others_s
-						 : std::max(on_stage.replay_s[device_kind], on_stage.read_s);
+						 : std::max(replay_s, on_stage.read_s);
 		step_s = on_stage.rows_s + std::max(step_s, on_stage.log_s);
 		if (!is_own)
-			step_s = std::max(step_s, taken_from_logs_s(behind.node, step));
+			step_s = std::max(step_s, taken_from_logs_s(behind.node, step, Taken::inputs));
 		if (copies_.use_storage_of(behind.node))
 			step_s = std::max(step_s, copies_.min_step_s(rates, on_stage.log_s, max_unwritten_steps));
-		due.seconds += with_requests_taking_turns_s(facts_, step_s);
+		due.seconds += step_s;
 	}
 	return due;
 }
 
-// The nodes that lack the step share what the others send. A node takes no more than its downlink carries, and from so
-// many at once.
-double StageCatchUp::bytes_taken_per_s(double offered_per_s, int takers) const
+std::optional<StageCatchUp::Offered> StageCatchUp::offered_to(int node, int32_t step) const
 {
-	const RecoveryRates &rates = facts_.rates;
-	return std::min(
-		{ offered_per_s / takers, rates.downlink_bytes_per_s, rates.max_providers * rates.uplink_bytes_per_s });
+	Offered offered;
+	bool has_input = false;
+	for (int holder : logs_.holders()) {
+		const StageLogs::Held held = logs_.held_by(holder, step);
+		if (holder == node || (!held.input && !held.sums && !held.output))
+			continue;
+		has_input = has_input || held.input;
+		// The request waits for the nodes that lack it.
+		const double given_per_s = shares_.given_bytes_per_s(holder, Work::log, Priority::step, 1);
+		if (held.input || held.sums)
+			offered.input_bytes_per_s += given_per_s;
+		if (held.sums)
+			offered.sum_bytes_per_s += given_per_s;
+		if (held.output)
+			offered.output_bytes_per_s += given_per_s;
+	}
+	const StageLogs::Held own = logs_.held_by(node, step);
+	if ((!own.input && !has_input) || (!own.sums && offered.sum_bytes_per_s <= 0))
+		return std::nullopt;
+	return offered;
 }
 
 // The stage's nodes have the sums; those of the stage before have the input too. The node asks for as many steps at
 // once as it takes from nodes, and for the next one when one has come. Its storage writes them all, a turn of a copy
 // between two times as many.
-double StageCatchUp::taken_from_logs_s(int node, int32_t step) const
+double StageCatchUp::taken_from_logs_s(int node, int32_t step, Taken taken) const
 {
-	const std::optional<StageLogs::Offered> offered = logs_.offered_to(node, step);
+	const std::optional<Offered> offered = offered_to(node, step);
 	const StageLogs::Held own = logs_.held_by(node, step);
-	if (own.all() || !offered)
-		return 0;
 	const RecoveryRates &rates = facts_.rates;
-	const RecoveryRates::Step::Stage &on_stage = step_rates(facts_, request_, step).stages[stage_];
+	const RecoveryRates::Step &step_time = step_rates(facts_, request_, step);
+	const RecoveryRates::Step::Stage &on_stage = step_time.stages[stage_];
+	const bool takes_output = taken == Taken::inputs_and_output && !own.output && step_time.stages.has(stage_ + 1);
+	if ((own.all() && !takes_output) || !offered)
+		return 0;
 	const double sum_bytes = own.sums ? 0 : on_stage.sum_bytes;
 	const double input_bytes = own.input ? 0 : on_stage.input_bytes;
-	const auto takers = common::narrow<int>(std::ranges::count_if(behind_, [&](const NodeBehind &behind) {
+	const double output_bytes = takes_output ? step_time.stages[stage_ + 1].input_bytes : 0;
+	const auto lacking = common::narrow<int>(std::ranges::count_if(behind_, [&](const NodeBehind &behind) {
 		return behind.next_step <= step && !logs_.held_by(behind.node, step).all();
 	}));
+	const int takers = std::max(lacking, 1);
 	const auto taken_s = [&](double bytes, double offered_per_s) {
-		return bytes > 0 ? bytes / bytes_taken_per_s(offered_per_s, takers) : 0;
+		return bytes > 0 ? bytes / shares_.log_bytes_taken_per_s(offered_per_s, takers) : 0;
 	};
 	const double turn_s = copies_.use_storage_of(node) ? rates.max_storage_turn_s : 0;
 	return std::max({ taken_s(sum_bytes, offered->sum_bytes_per_s),
 		taken_s(sum_bytes + input_bytes, offered->input_bytes_per_s),
-		on_stage.fill_round_s / rates.max_providers, on_stage.log_s + turn_s / rates.max_providers });
+		taken_s(output_bytes, offered->output_bytes_per_s), on_stage.fill_round_s / rates.max_providers,
+		on_stage.log_s + turn_s / rates.max_providers });
 }
 
 // ---- a snapshot
@@ -322,17 +275,28 @@ std::map<ValueName, uint64_t> StageCatchUp::find_snapshots(const NodeBehind &beh
 	return found;
 }
 
-// Until the node can install it: its log is whole through that step, and its storage has it. pulled: this one and those
-// before it, which come first, each behind the shard's partial sums up to it.
+// The nodes behind that lack a snapshot of their shard that this one has.
+int StageCatchUp::takers_of_snapshots_from(int holder) const
+{
+	const auto &held = facts_.truth.cluster.nodes[holder].storage.snapshots;
+	return common::narrow<int>(std::ranges::count_if(behind_, [&](const NodeBehind &behind) {
+		const auto &own = facts_.truth.cluster.nodes[behind.node].storage.snapshots;
+		return std::ranges::any_of(find_snapshots(behind),
+			[&](const auto &found) { return held.contains(found.first) && !own.contains(found.first); });
+	}));
+}
+
+// Until the node can install it: its log is whole through that step, with the stage's output, and its storage has it.
+// pulled: this one and those before it, which come first, each behind the shard's partial sums up to it.
 double StageCatchUp::snapshot_s(
 	const NodeBehind &behind, const ValueName &snapshot, const PulledSnapshots &pulled) const
 {
 	double logs_s = 0;
 	double partial_sum_bytes = 0;
 	for (int32_t step = behind.next_step; step <= snapshot.step; step++) {
-		if (!logs_.held_by(behind.node, step).all() && !logs_.offered_to(behind.node, step))
+		if (!logs_.held_by(behind.node, step).all() && !offered_to(behind.node, step))
 			return std::numeric_limits<double>::infinity();
-		logs_s += taken_from_logs_s(behind.node, step);
+		logs_s += taken_from_logs_s(behind.node, step, Taken::inputs_and_output);
 		partial_sum_bytes += step_rates(facts_, request_, step).stages[stage_].partial_sum_bytes;
 	}
 	if (pulled.count == 0)
@@ -342,7 +306,8 @@ double StageCatchUp::snapshot_s(
 	double offered_per_s = 0;
 	for (int node : facts_.connected_nodes)
 		if (facts_.truth.cluster.nodes[node].storage.snapshots.contains(snapshot))
-			offered_per_s += sent_bytes_per_s(facts_, node);
+			offered_per_s += shares_.given_bytes_per_s(
+				node, Work::copy, Priority::step, takers_of_snapshots_from(node));
 	const double taken_bytes = pulled.bytes + partial_sum_bytes;
 	const double written_per_s = facts_.storage_rates_of(behind.node).bytes_per_s;
 	// So many partial sums are asked for at once.
@@ -350,7 +315,7 @@ double StageCatchUp::snapshot_s(
 	const int asked = partial_sum_bytes > 0 ? snapshot.step + 1 - behind.next_step : 0;
 	const int parts = pulled.count * (partial_sum_bytes > 0 ? 2 : 1);  // one after another
 	return logs_s + parts * (rates.first_answer_s + rates.range_retry_s) +
-		std::max({ taken_bytes / bytes_taken_per_s(offered_per_s, 1),
+		std::max({ taken_bytes / shares_.log_bytes_taken_per_s(offered_per_s, 1),
 			asked * rates.first_answer_s / asked_at_once,
 			written_per_s > 0 ? taken_bytes / written_per_s : 0 });
 }
@@ -365,28 +330,20 @@ double StageCatchUp::install_s(int node, uint64_t bytes) const
 
 // ---- the request
 
-static RequestId id_of(const SimulationEnvironment &env, uint32_t request)
-{
-	RequestId latest;
-	for (const auto &[id, number] : env.numbers_in_run)
-		if (number == request)
-			latest = id;
-	return latest;
-}
-
 double catch_up_s(const RecoveryFacts &facts, uint32_t request, int32_t last_step)
 {
 	const SimulationEnvironment &env = facts.truth.cluster.env;
+	const ResourceShares shares(facts);
+	const double step_s = step_made_again_s(facts, step_rates(facts, request, last_step));
 	double longest_s = 0;
-	int stages_made_again = 0;
+	double stage_before_s = 0;
 	for (int stage = 0; stage < env.layout.G; stage++) {
 		const StageCatchUp::Due due =
-			StageCatchUp(facts, request, id_of(env, request), stage, last_step).last_shard();
-		longest_s = std::max(longest_s, due.seconds);
-		stages_made_again += due.makes_steps_again;
+			StageCatchUp(facts, shares, request, latest_id_of(env, request), stage, last_step).last_shard();
+		const bool waits_for_input = due.makes_steps_again && stage_before_s > 0;
+		stage_before_s = waits_for_input ? std::max(due.seconds, stage_before_s + step_s) : due.seconds;
+		longest_s = std::max(longest_s, stage_before_s);
 	}
-	if (stages_made_again > 1)
-		longest_s += (stages_made_again - 1) * step_made_again_s(facts, step_rates(facts, request, last_step));
 	return longest_s;
 }
 

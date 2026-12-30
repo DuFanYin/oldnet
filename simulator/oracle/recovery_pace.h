@@ -5,15 +5,16 @@
 //
 // The copies that nodes pull, the steps of a request and the use of the cores are timed each by itself (copy_pace.h,
 // step_pace.h, core_pace.h). Here it is followed which nodes run, on which shards, and which shards have none:
-// - replaced: from when a shard loses its last node until a node moves to it. Due: a failure timeout; the time in which
-//   a node's news reaches all, twice, because two nodes may move to the same shard; and the ask for the word that a
-//   node needs before it leaves its shard. The timeout counts from the last failure, or from when a node last ran
-//   again: that node may be the one to move, and it has to listen as long.
-// - loaded: from when a node's storage has the weights of its shard until its compute side has them. Due: the
-//   read, and what the storage reads meanwhile for the nodes that pull from it.
+// - replaced: from when a shard loses its last node until a node moves to it. Due, and at the most: a failure timeout,
+//   by which every node misses the lost ones; the time in which a node's news reaches all, twice, for the moves that
+//   nodes made before that and then for those that they made before they knew of the first ones; and the ask for the
+//   word that a node needs before it leaves its shard. No move leaves a shard vacant (decide_move). The timeout counts
+//   from the last failure, or from when a node last ran again: that node may be the one to move, and it has to listen
+//   as long.
 //
-// Nothing is timed while the running nodes do not all reach each other or cannot compute a request. A part is dropped
-// if its node is stopped or fails. A node that restarts on the shard it had left is no replacement.
+// Nothing is timed while the running nodes do not all reach each other or cannot compute a request. A part that
+// something cuts short, such as a loss of its node, counts only if it had been too slow by then (MeasuredParts), as one
+// under way when the run ends does. A node that restarts on the shard it had left is no replacement.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -50,12 +51,10 @@ public:
 	// feasible: the connected nodes can compute a request. requests_to_progress: those that should make progress.
 	void on_second(
 		const std::vector<int> &connected_nodes, bool feasible, const std::set<uint32_t> &requests_to_progress);
-	// Everything that a node sends except weights and tables.
-	void on_sent_ahead_of_weights(int from, size_t bytes) { copies_.on_sent_ahead_of_weights(from, bytes); }
-	void on_value_sent_to(int to) { copies_.on_value_sent_to(to); }
 	void on_run_end();
 
 	const std::vector<MeasuredPart> &measured_parts() const { return measured_.all(); }
+	const auto &unjudged_parts() const { return measured_.unjudged(); }  // by part and reason: how many
 	std::vector<std::string> find_slow_parts() const;  // a line for each slow part, those under way included
 
 private:
@@ -63,8 +62,6 @@ private:
 	enum class NodeActivity { none, pulling, loading };
 	struct WatchedNode {  // as last looked at
 		uint64_t power_epoch = 0;
-		Time since;                  // it came to its shard; after a pull: it began to load
-		uint64_t range_read_ns = 0;  // FakeStorage::Counts::range_read_ns as of then
 		int shard = protocol::no_shard;
 		NodeActivity activity = NodeActivity::none;
 		bool is_down = false;  // it failed or was stopped, and has not run since
@@ -82,6 +79,7 @@ private:
 	void record_vacant_shard(int shard, Time since);
 	Time replacement_due_at(Time failed) const;
 	void postpone_replacements(Time failed);
+	MeasuredPart measured_until(Time until, int shard, const VacantShard &vacant_shard) const;
 	std::vector<std::string> find_late_replacements() const;
 
 	// ---- every second
@@ -96,7 +94,8 @@ private:
 	StepPace steps_;
 	CorePace cores_;
 
-	std::set<int> running_;  // as of the last second, and those that came since
+	Time looked_at_;         // the last second
+	std::set<int> running_;  // as of then, and those that came since
 	std::map<int, WatchedNode> watched_nodes_;
 	std::map<int, VacantShard> vacant_shards_;  // by shard
 };

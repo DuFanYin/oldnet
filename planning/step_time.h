@@ -55,15 +55,36 @@ struct ProtocolWork {
 double replay_step_s(const protocol::ModelShape &shape, int stage, int P, double compute_s,
 	const device::CoreCosts &core, const ProtocolWork &work, const protocol::Settings &settings);
 
-// What a step's pieces take of a node's core, one node of a shard sending to one of another. Only what grows with the
-// tokens: without the head's values, the parities and what is said. taken_s: of its all-reduces, and of the stage
-// before's output and handoff. given_in_stage_s: for its all-reduces. given_on_s: its own output and handoff sent, both
-// rounds of a handoff counted with its giver.
+// What the answers of the compute side and of the storage take of a node's core in a step that makes a token, and in
+// its replay.
+struct StepCallsCore {
+	double step_s = 0, replay_s = 0;
+};
+StepCallsCore step_calls_core(
+	const protocol::ModelShape &shape, int stage, const device::CoreCosts &core, const ProtocolWork &work);
+
+// What a step's pieces take of a node's core, one node of a shard giving to one of another: without the head's values
+// and the parities. taken_s: of its all-reduces, and of the stage before's output and handoff. given_in_stage_s: for
+// its all-reduces. given_on_s: its own output and handoff given, both rounds of a handoff counted with its giver.
 struct StepPiecesCore {
 	double taken_s = 0, given_in_stage_s = 0, given_on_s = 0;
 };
 StepPiecesCore step_pieces_core(const protocol::Graph &graph, int stage, int token_count, const device::CoreCosts &core,
 	const ProtocolWork &work);
+
+// What the values of a step take of a node's core, one node of a shard giving to one of another, besides their pieces:
+// each is asked for once and answered. taken_s: of its all-reduces, and of the stage before's output and handoff, with
+// a parity for every max_parity_group of their pieces (0: none). given_in_stage_s: for its all-reduces. given_on_s: for
+// its own output and handoff. head_taken_s, head_given_s: for the head of a step that makes a token, by a node that
+// takes part in it, and by all those together that give to it, with the pieces of its values. Every shard takes the
+// head's input of the last stage, whose nodes take a partial sum of every other shard. No producer keeps an ask for one
+// of those, so it goes out head_asks times until the sum is there.
+struct StepAsksCore {
+	double taken_s = 0, given_in_stage_s = 0, given_on_s = 0;
+	double head_taken_s = 0, head_given_s = 0;
+};
+StepAsksCore step_asks_core(const protocol::Graph &graph, int stage, int token_count, const device::CoreCosts &core,
+	const ProtocolWork &work, int max_parity_group, int head_asks);
 
 // The conditions that the ranges of the chosen numbers follow from (planning/numbers.h). A step and a load are those of
 // the slowest stage on the slowest kind of device among the nodes.

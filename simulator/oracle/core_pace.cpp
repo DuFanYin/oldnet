@@ -1,10 +1,13 @@
 #include "simulator/oracle/core_pace.h"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #include "common/numbers.h"
+#include "protocol/serving/stored_objects.h"
 #include "simulator/oracle/expected_step_time.h"
+#include "simulator/oracle/resource_shares.h"
 
 using namespace protocol;
 
@@ -22,8 +25,11 @@ void CorePace::on_kv_cache_step_changed(int node)
 		int32_t &last_taken = core_uses_[node]
 					      .last_steps_taken.try_emplace({ request, stage }, before_first_step)
 					      .first->second;
+		const RecoveryRates::Step::Stage &rates = step_rates(facts_, request, step).stages[stage];
 		if (step == last_taken + 1)
-			add_further_pieces(node, shard, request, step);
+			add_step(node, shard, request, step);
+		else if (step > before_first_step && step <= last_taken)
+			core_uses_[node].steps.without_pieces_s += rates.replay_calls_core_s;
 		last_taken = std::max(last_taken, step);
 	}
 }
@@ -39,65 +45,223 @@ void CorePace::forget_steps_if_wiped(int node)
 	core.incarnation = device.incarnation;
 }
 
-void CorePace::add_further_pieces(int node, int shard, uint32_t request, int32_t step)
+void CorePace::add_step(int node, int shard, uint32_t request, int32_t step)
 {
-	using PiecesCore = RecoveryRates::Step::Stage::PiecesCore;
-	const RecoveryRates::Step &rates = step_rates(facts_, request, step);
-	const RecoveryRates::Step &token_step = facts_.rates.token_step;
-	if (&rates == &token_step)
-		return;
-	const auto further_s = [&](int stage, double PiecesCore::*part) {
-		return rates.stages[stage].pieces_core.*part - token_step.stages[stage].pieces_core.*part;
-	};
+	const int stage = facts_.truth.cluster.env.layout.stage(shard);
+	const RecoveryRates::Step::Stage &rates = step_rates(facts_, request, step).stages[stage];
+	StepsDue &due = core_uses_[node].steps;
+	due.without_pieces_s += rates.calls_core_s + rates.asks_core.taken_s;
+	due.pieces_s += rates.pieces_core.taken_s;
+	add_given(node, shard, step_rates(facts_, request, step));
+	const RequestSteps &steps = facts_.truth.cluster.env.references.at(request).steps;
+	const bool makes_token = step + 1 >= steps.prompt_step_count();
+	const bool is_behind = step + 1 < facts_.truth.last_produced_step(request, facts_.connected_nodes);
+	if (makes_token && !is_behind) {
+		due.without_pieces_s += rates.head_taken_core_s;
+		add_given_to_head(shard, rates.head_given_core_s);
+	}
+}
+
+// By the node paired with it on each shard that the step's values come from (RecoveryRates::Step::pacing_device_kinds).
+void CorePace::add_given(int node, int shard, const RecoveryRates::Step &rates)
+{
 	const Layout &layout = facts_.truth.cluster.env.layout;
 	const int stage = layout.stage(shard);
-	core_uses_[node].further_pieces_s += further_s(stage, &PiecesCore::taken_s);
-
-	std::map<int, std::vector<int>> givers;  // by shard: the nodes that make the step or have made it
-	for (const auto &[other, of_shard] : facts_.truth.nodes_with_loaded_shard()) {
+	const NodesByShard<int> nodes = nodes_in_pairing_order(facts_);
+	const auto place = common::narrow<int>(std::ranges::find(nodes[shard], node) - nodes[shard].begin());
+	for (int of_shard = 0; of_shard < layout.S; of_shard++) {
 		const int of_stage = layout.stage(of_shard);
-		const bool can_give = of_shard != shard && (of_stage == stage || of_stage == stage - 1);
-		if (can_give && facts_.truth.kv_cache_step(other, request) >= step - 1)
-			givers[of_shard].push_back(other);
-	}
-	for (const auto &[of_shard, nodes] : givers) {
-		const bool is_own_stage = layout.stage(of_shard) == stage;
-		const double given_s = is_own_stage ? further_s(stage, &PiecesCore::given_in_stage_s) / (layout.P - 1)
-						    : further_s(stage - 1, &PiecesCore::given_on_s) / layout.P;
-		for (int giver : nodes)
-			core_uses_[giver].further_pieces_s += given_s / static_cast<double>(nodes.size());
+		if (of_shard == shard || nodes[of_shard].empty() || (of_stage != stage && of_stage != stage - 1))
+			continue;
+		using ValuesCore = RecoveryRates::Step::Stage::ValuesCore;
+		const auto of_shard_s = [&](const ValuesCore &core) {
+			return of_stage == stage ? core.given_in_stage_s / (layout.P - 1) : core.given_on_s / layout.P;
+		};
+		StepsDue &giver = core_uses_[nodes[of_shard][place % nodes[of_shard].size()]].steps;
+		giver.without_pieces_s += of_shard_s(rates.stages[of_stage].asks_core);
+		giver.pieces_s += of_shard_s(rates.stages[of_stage].pieces_core);
 	}
 }
 
-void CorePace::count_second(bool is_recovering)
+// A last-stage shard is given to by every other shard, and any other shard by the last stage.
+void CorePace::add_given_to_head(int shard, double given_s)
+{
+	const Layout &layout = facts_.truth.cluster.env.layout;
+	const bool is_last = layout.is_last_stage(shard);
+	std::vector<int> givers;
+	for (const auto &[node, of_shard] : facts_.truth.nodes_with_loaded_shard())
+		if (is_last ? of_shard != shard : layout.is_last_stage(of_shard))
+			givers.push_back(node);
+	for (int giver : givers)
+		core_uses_[giver].steps.without_pieces_s += given_s / static_cast<double>(givers.size());
+}
+
+CorePace::Counted CorePace::count(int node) const
+{
+	const SimulatedNode &simulated_node = facts_.truth.cluster.nodes[node];
+	const SimulatedDevice &device = simulated_node.device;
+	const Node::Counts counts = device.node ? device.node->counts() : Node::Counts{};
+	return { .power_epoch = device.power_epoch,
+		.core_charged_ns = device.core_charged_ns,
+		.range_bytes_taken = simulated_node.storage.counts.range_bytes_taken,
+		.pieces_used = counts.pieces_in - counts.pieces_unused,
+		.bytes_given = counts.step_piece_bytes_out + counts.background_piece_bytes_out +
+			counts.extra_copy_piece_bytes_out };
+}
+
+// A node waits for a value while the request does, until its shard is loaded, and while others of its shard are ahead.
+bool CorePace::is_waiting_for_values(int node) const
+{
+	const int shard = facts_.truth.current_shard(node);
+	if (facts_.truth.loaded_shard(node) != shard)
+		return true;
+	return std::ranges::any_of(facts_.requests_to_progress, [&](uint32_t request) {
+		return facts_.truth.kv_cache_step(node, request) + 1 <
+			facts_.truth.farthest_step_by_shard(request)[shard];
+	});
+}
+
+CorePace::Askers CorePace::find_askers(bool is_waiting) const
 {
 	const SimulatedCluster &cluster = facts_.truth.cluster;
-	const bool is_counted = !facts_.requests_to_progress.empty() && facts_.is_measuring();
+	Askers askers{ .by_shard{ cluster.env.layout.S } };
 	for (const SimulatedNode &simulated_node : cluster.nodes) {
-		const SimulatedDevice &device = simulated_node.device;
-		CoreUse &core = core_uses_[device.id];
-		const bool ran_all_along = core.power_epoch == device.power_epoch && cluster.is_running(device.id);
-		if (is_counted && ran_all_along) {
-			const bool lacks_something = !facts_.truth.missing_objects(device.id).empty();
-			const bool is_steady = !is_recovering && !lacks_something;
-			CoreShare &share = is_steady ? core.steady : core.recovering;
-			share.seconds++;
-			share.busy_s += common::ns_to_s(device.core_charged_ns - core.last_charged_ns) /
-				core_slowdown(device.id);
-			if (is_steady)
-				share.busy_s -= core.further_pieces_s;
-		}
-		core.further_pieces_s = 0;
-		core.power_epoch = device.power_epoch;
-		core.last_charged_ns = device.core_charged_ns;
+		const int node = simulated_node.device.id;
+		const int shard = cluster.is_running(node) ? facts_.truth.current_shard(node) : no_shard;
+		if (shard == no_shard)
+			continue;
+		const double times =
+			is_waiting || is_waiting_for_values(node) ? facts_.rates.core_work.asks_while_waiting : 1;
+		askers.times_by_node[node] = times;
+		askers.by_shard[shard].nodes++;
+		askers.by_shard[shard].times += times;
 	}
+	return askers;
 }
 
-double CorePace::core_slowdown(int node) const
+double CorePace::asks_due_share(int node, const Askers &askers) const
 {
-	const device::Devices &devices = facts_.truth.cluster.env.devices;
-	const uint64_t nominal_ps = devices.nominal().core.instruction_ps;
-	return nominal_ps ? common::ratio(devices.at(node).core.instruction_ps, nominal_ps) : 1;
+	const auto asks = askers.times_by_node.find(node);
+	if (asks == askers.times_by_node.end())
+		return 0;
+	const Layout &layout = facts_.truth.cluster.env.layout;
+	const int shard = facts_.truth.current_shard(node);
+	const int stage = layout.stage(shard);
+	const RecoveryRates::CoreWork &work = facts_.rates.core_work;
+	int shards = 0;
+	double times = 0;  // of the nodes that ask this shard's: of its stage, and of the next
+	for (int other = 0; other < layout.S; other++) {
+		const int of_stage = layout.stage(other);
+		if (other == shard || (of_stage != stage && of_stage != (stage + 1) % layout.G))
+			continue;
+		shards++;
+		times += askers.by_shard[other].times;
+	}
+	// Any node there may be the one that they all ask.
+	const double requesters_s =
+		stage == 0 || layout.is_last_stage(shard) ? count_waiting_requesters() * work.requester_asks_share : 0;
+	return requesters_s + asks->second * work.asks_share[stage] +
+		work.asked_share[stage] * times / std::max(shards, 1) / askers.by_shard[shard].nodes;
+}
+
+// Those whose requests wait for their turn ask too.
+int CorePace::count_waiting_requesters() const
+{
+	const SimulatedCluster &cluster = facts_.truth.cluster;
+	return common::narrow<int>(std::ranges::count_if(cluster.env.references, [&](const auto &entry) {
+		const Requester *requester = cluster.process_of_request(entry.first);
+		return requester && requester->has_started() && !requester->has_all_tokens() &&
+			!requester->is_superseded();
+	}));
+}
+
+double CorePace::pieces_under_way_s(int node) const
+{
+	const int shard = facts_.truth.loaded_shard(node);
+	if (shard == no_shard)
+		return 0;
+	const uint32_t request = *facts_.requests_to_progress.begin();
+	const int32_t step = facts_.truth.kv_cache_step(node, request) + 1;
+	if (step >= facts_.truth.cluster.env.references.at(request).steps.step_count())
+		return 0;
+	const int stage = facts_.truth.cluster.env.layout.stage(shard);
+	const RecoveryRates::Step::Stage::ValuesCore &pieces =
+		step_rates(facts_, request, step).stages[stage].pieces_core;
+	return pieces.taken_s + pieces.given_in_stage_s + pieces.given_on_s;
+}
+
+std::map<int, CorePace::Pieces> CorePace::take_pieces()
+{
+	const SimulatedCluster &cluster = facts_.truth.cluster;
+	const auto count_of = [](uint64_t bytes) { return common::ratio(bytes, piece_bytes); };
+	std::map<int, Pieces> pieces;
+	// A range is written when its last piece has come, so the values of one second may count below 0, and as much
+	// more in others.
+	for (const SimulatedNode &simulated_node : cluster.nodes) {
+		const int node = simulated_node.device.id;
+		const Counted now = count(node);
+		CoreUse &core = core_uses_[node];
+		const Counted before = std::exchange(core.counted, now);
+		core.charged_s = common::ns_to_s(now.core_charged_ns - before.core_charged_ns);
+		if (before.power_epoch != now.power_epoch || !cluster.is_running(node))
+			continue;
+		const double weights = count_of(now.range_bytes_taken - before.range_bytes_taken);
+		pieces[node] = { .weights = weights,
+			.values = static_cast<double>(now.pieces_used - before.pieces_used) - weights,
+			.given = count_of(now.bytes_given - before.bytes_given) };
+	}
+	return pieces;
+}
+
+double CorePace::useful_share(const std::map<int, Pieces> &pieces)
+{
+	const RecoveryRates::CoreWork &work = facts_.rates.core_work;
+	double due = 0, given = 0;
+	for (const auto &[node, of_node] : pieces) {
+		due += of_node.weights * work.sent_per_weights_piece + of_node.values * work.sent_per_value_piece;
+		given += of_node.given;
+	}
+	const double due_in_both = due + std::exchange(due_before_, due);
+	const double given_in_both = given + std::exchange(given_before_, given);
+	return given_in_both > 0 ? std::min(due_in_both / given_in_both, 1.0) : 1;
+}
+
+void CorePace::count_second(bool is_recovering, bool is_waiting)
+{
+	const SimulatedCluster &cluster = facts_.truth.cluster;
+	const RecoveryRates::CoreWork &work = facts_.rates.core_work;
+	const std::map<int, Pieces> pieces_by_node = take_pieces();
+	const double useful = useful_share(pieces_by_node);
+	const bool is_counted = !facts_.requests_to_progress.empty() && facts_.is_measuring();
+	const CopiesUnderWay copies(facts_.truth);
+	const Askers askers = is_counted ? find_askers(is_waiting) : Askers{};
+	const bool is_steady = !is_recovering && std::ranges::none_of(pieces_by_node, [&](const auto &entry) {
+		return entry.second.weights > 0 || copies.is_taking(entry.first) || is_waiting_for_values(entry.first);
+	});
+	for (const SimulatedNode &simulated_node : cluster.nodes) {
+		const int node = simulated_node.device.id;
+		CoreUse &core = core_uses_[node];
+		const StepsDue steps = std::exchange(core.steps, {});
+		const double left_under_way_s = std::exchange(core.pieces_under_way_s, 0);
+		const auto it = pieces_by_node.find(node);
+		const bool goes_on = is_counted && it != pieces_by_node.end();
+		if (goes_on && is_steady)
+			core.pieces_under_way_s = pieces_under_way_s(node);
+		else
+			core.steady.due_s += left_under_way_s;
+		if (!goes_on)
+			continue;
+		const Pieces &pieces = it->second;
+		CoreTime &time = is_steady ? core.steady : core.recovering;
+		time.seconds++;
+		time.busy_s += core.charged_s / facts_.core_slowdown_of(node);
+		const int pulls = copies.takers_from(node) + (pieces.weights > 0 ? facts_.rates.max_providers : 0);
+		time.due_s += work.always_share + asks_due_share(node, askers) + pulls * work.pull_asks_share +
+			steps.without_pieces_s;
+		time.due_s += is_steady ? steps.pieces_s
+					: pieces.weights * work.weights_piece_taken_s +
+				pieces.values * work.value_piece_taken_s + pieces.given * useful * work.piece_given_s;
+	}
 }
 
 void CorePace::on_run_end()
@@ -106,29 +270,43 @@ void CorePace::on_run_end()
 	add_busiest_core(RecoveryPart::core_recovery, &CoreUse::recovering);
 }
 
-void CorePace::add_busiest_core(RecoveryPart part, CoreShare CoreUse::*share)
+// A node that has asked another one for a range instead may still get it from the first, and when it has all of an
+// object, up to as many ranges as it asks for at once come for nothing.
+double CorePace::late_ranges_s() const
 {
-	// Work counts when it is charged, not when it is done, so a short look can be off by what waits. Chosen by
-	// hand.
+	const RecoveryRates &rates = facts_.rates;
+	const int ranges = rates.max_providers * StoredObjects::ranges_per_provider;
+	return ranges * rates.range_bytes / rates.sent_per_byte / piece_bytes * rates.core_work.weights_piece_taken_s;
+}
+
+void CorePace::add_busiest_core(RecoveryPart part, CoreTime CoreUse::*time)
+{
+	// Work counts when it is charged, not when it is done or due, so a short look can be off by what waits. Chosen
+	// by hand.
 	constexpr double min_core_seconds = 5;
 	int busiest = no_node;
-	double max_share = 0;
+	double most_beyond_due = 0;  // a share of the time looked at, below 0 if every core worked less than was due
 	for (const auto &[node, core] : core_uses_) {
-		const CoreShare &of_node = core.*share;
-		if (of_node.seconds >= min_core_seconds && of_node.busy_share() > max_share) {
-			max_share = of_node.busy_share();
+		const CoreTime &of_node = core.*time;
+		if (of_node.seconds < min_core_seconds)
+			continue;
+		if (busiest == no_node || of_node.beyond_due_share() > most_beyond_due) {
+			most_beyond_due = of_node.beyond_due_share();
 			busiest = node;
 		}
 	}
-	if (busiest == no_node)
+	if (busiest == no_node) {
+		measured_.leave_unjudged(part, "no core was looked at for long enough");
 		return;
-	const CoreShare &of_busiest = core_uses_[busiest].*share;
+	}
+	const CoreTime &of_busiest = core_uses_[busiest].*time;
 	measured_.add({ .part = part,
 		.node = busiest,
 		.shard = facts_.truth.current_shard(busiest),
 		.ended_at_s = facts_.now_s(),
 		.took_s = of_busiest.busy_s,
-		.expected_s = of_busiest.seconds });
+		.expected_s = of_busiest.due_s,
+		.besides_s = late_ranges_s() });
 }
 
 }  // namespace simulator

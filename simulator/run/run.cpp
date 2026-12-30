@@ -147,23 +147,6 @@ static std::vector<UnsuitableSetting> unsuitable_settings_or_throw(const RunFact
 	return unsuitable;
 }
 
-static void report_bytes_ahead_of_weights(SimulatedCluster &cluster, RecoveryPace &pace)
-{
-	cluster.network.on_send = [&pace, group_id = cluster.env.model.group_id,
-					  then = std::move(cluster.network.on_send)](
-					  int from, int to, const std::vector<char> &datagram) {
-		const std::optional<ValueKind> piece = find_piece_kind(datagram, group_id);
-		const bool is_weights = piece == ValueKind::weights || piece == ValueKind::tables;
-		const size_t bytes = datagram.size() + device::ip_udp_header_bytes;
-		if (!is_weights)
-			pace.on_sent_ahead_of_weights(from, bytes);
-		if (piece && !is_weights)
-			pace.on_value_sent_to(to);
-		if (then)
-			then(from, to, datagram);
-	};
-}
-
 // ---- as it runs
 
 namespace {
@@ -385,8 +368,9 @@ struct RunEnd {
 
 }  // namespace
 
-// The parts of the run's recoveries, each an event of the time it ended: how long it took and was due to take.
-static void write_part_events(RunRecord &record, const RecoveryPace &pace)
+// The parts of the run's recoveries, each an event of the time it ended: how long it took and was due to take. Then, at
+// the run's end, how many parts were not judged, and why.
+static void write_part_events(RunRecord &record, const RecoveryPace &pace, Time at)
 {
 	if (!record.has_reader())
 		return;
@@ -399,6 +383,12 @@ static void write_part_events(RunRecord &record, const RecoveryPace &pace)
 				.put("node", part.node)
 				.put("shard", part.shard)
 				.put("request", part.request));
+	for (const auto &[part_and_reason, count] : pace.unjudged_parts())
+		record.write_event_at(at, "run",
+			common::Line("unjudged")
+				.put("name", name_of(part_and_reason.first))
+				.put("reason", part_and_reason.second)
+				.put("count", count));
 }
 
 // The run's last events: each problem that its judges found, then the result line, how often a KV cache went back,
@@ -467,7 +457,6 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, Ou
 		cluster.env.counters = &device::thread_counters();
 	Oracle oracle(cluster, bound, rates);
 	cluster.watcher = &oracle;
-	report_bytes_ahead_of_weights(cluster, oracle.pace);
 
 	Samples samples;
 	result.is_done = run_to_its_end(cluster, facts, oracle, samples);
@@ -475,7 +464,7 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, Ou
 		print_where_nodes_stand(cluster);
 	oracle.pace.on_run_end();
 	judge(result, cluster, oracle, options);
-	write_part_events(cluster.env.record, oracle.pace);
+	write_part_events(cluster.env.record, oracle.pace, cluster.env.queue.now);
 	fill_counts(result, cluster, oracle);
 	fill_times(result, cluster, oracle);
 	RunEnd run_end{ .at = cluster.env.queue.now,

@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 from common import line
@@ -352,6 +353,9 @@ class AsTheSimulatorJudges(unittest.TestCase):
             found = parts.table_of(d, 1)
             self.assertEqual(len(found["copies"]), 3)
             self.assertEqual(sum(len(found[name]) for name in parts.TIMED), sum(len(run.parts) for run in runs))
+            unjudged = sum((Counter(run.unjudged) for run in runs), Counter())
+            self.assertGreater(unjudged.total(), 0)
+            self.assertEqual(parts.unjudged_of(d, 1), unjudged)
             said = list(parts.lines_of(found, found))
             self.assertEqual(len(said), 1 + len(parts.ROWS))
             self.assertTrue(said[12].startswith("stalled "))

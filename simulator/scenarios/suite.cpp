@@ -228,6 +228,15 @@ static std::vector<Scenario> scenarios()
 				"--prompt", "150", "--n-gen", "4", "--seconds", "600", "--fault",
 				"kill:1,2,17,3,18,33,4,19,34,49,6,7,22,8,23,38,9,24,39,54,11,12,27,13,28,43,14,29,44,59@2" },
 			"the prompt is read in time", { .move_count = 0 } },
+		// As b15, but node 17 is wiped in the midst of the prompt, and nobody else is on shard 1. Its weights
+		// come from nodes whose uplinks the prompt may fill, before the shard that it only stores.
+		{ "b18 as b15, and the one node left is wiped as the prompt is read",
+			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "5", "--extra-nodes", "0",
+				"--shards-per-node", "2", "--allreduces", "40", "--step-ms", "40", "--up-mbit", "20",
+				"--down-mbit", "100", "--shard-mb", "30", "--start", "10", "--prompt", "300", "--n-gen",
+				"12", "--seconds", "600", "--fault", "kill:1,5,9,13@2", "--fault", "wipe:17@40-41" },
+			"no move: node 17 pulls the weights of shard 1, and then the request goes on",
+			{ .move_count = 0, .has_remote_rows = true, .is_blocked_by_storage = true } },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" },
 			"one move onto shard 4 (a node that stores it: 3, 12, 5 or 14), of shard 4's stage: it replays that stage's log in its "
 			"own storage",

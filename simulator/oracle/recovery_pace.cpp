@@ -5,7 +5,6 @@
 
 #include "common/numbers.h"
 #include "common/time.h"
-#include "protocol/exchange/reads_for_peers.h"
 
 using namespace protocol;
 
@@ -45,7 +44,8 @@ void RecoveryPace::on_second(
 	const std::vector<int> &connected_nodes, bool feasible, const std::set<uint32_t> &requests_to_progress)
 {
 	copies_.advance();
-	cores_.count_second(!vacant_shards_.empty() || copies_.is_pulling() || steps_.is_recovering());
+	const bool is_waiting = !vacant_shards_.empty() || steps_.is_recovering();
+	cores_.count_second(is_waiting || copies_.is_pulling(), is_waiting);
 	const std::set<int> running = running_nodes();
 	if (!feasible || connected_nodes.size() != running.size()) {
 		stop_measuring(running);
@@ -62,7 +62,8 @@ void RecoveryPace::on_second(
 			record_vacant_shard(shard, since);
 	// A node that was stopped and runs again fills its shard itself.
 	for (int node : running)
-		vacant_shards_.erase(facts_.truth.current_shard(node));
+		if (vacant_shards_.erase(facts_.truth.current_shard(node)) > 0)
+			measured_.leave_unjudged(RecoveryPart::replaced, "a node that had left the shard runs again");
 	if (!shards_of_failed.empty() || !was_measuring || !steps_.is_every_shard_loaded())
 		steps_.update_loaded_shards();
 	steps_.start_catching_up_if_behind();
@@ -82,6 +83,10 @@ std::set<int> RecoveryPace::running_nodes() const
 
 void RecoveryPace::stop_measuring(const std::set<int> &running)
 {
+	const Time now = cluster_.env.queue.now;
+	for (const auto &[shard, vacant_shard] : vacant_shards_)
+		measured_.cut_short(measured_until(now, shard, vacant_shard),
+			"the nodes no longer all reach each other, or cannot compute a request");
 	facts_.connected_nodes.clear();
 	vacant_shards_.clear();
 	copies_.stop_measuring();
@@ -90,16 +95,17 @@ void RecoveryPace::stop_measuring(const std::set<int> &running)
 		if (state.activity == NodeActivity::loading)
 			state.activity = NodeActivity::none;
 	running_ = running;
+	looked_at_ = now;
 }
 
-// Of the nodes that failed or were stopped since the last second. Returns the shards they were on, each with the time
-// the last of them left it.
+// Of the nodes that failed or were stopped since the last second, whether they run again or not. Returns the shards
+// they were on, each with the time the last of them left it.
 std::map<int, Time> RecoveryPace::record_failures(const std::set<int> &running)
 {
 	Time last_failed;  // no_time: none did
 	std::map<int, Time> shards_of_failed;
 	for (int node : running_) {
-		if (running.contains(node))
+		if (running.contains(node) && !(cluster_.stopped_at[node] > looked_at_))
 			continue;
 		const Time failed = std::max(cluster_.died_at[node], cluster_.stopped_at[node]);
 		last_failed = std::max(last_failed, failed);
@@ -107,12 +113,13 @@ std::map<int, Time> RecoveryPace::record_failures(const std::set<int> &running)
 		if (state.shard != no_shard)
 			shards_of_failed[state.shard] = std::max(shards_of_failed[state.shard], failed);
 		copies_.on_node_failed(node);
-		state = { .power_epoch = state.power_epoch, .since = cluster_.env.queue.now, .is_down = true };
+		state = { .power_epoch = state.power_epoch, .is_down = true };
 	}
 	running_ = running;
+	looked_at_ = cluster_.env.queue.now;
 	if (last_failed.is_set()) {
 		postpone_replacements(last_failed);
-		steps_.on_nodes_failed();
+		steps_.on_nodes_failed(last_failed);
 	}
 	return shards_of_failed;
 }
@@ -148,23 +155,21 @@ void RecoveryPace::record_arrival(int node, WatchedNode &state)
 	const bool is_same_power_epoch = before.power_epoch == simulated_node.device.power_epoch;
 	const bool has_moved = is_same_power_epoch && !before.is_down;
 	const bool has_started_again = !is_same_power_epoch && simulated_node.device.power_epoch > 1;
-	state = { .power_epoch = simulated_node.device.power_epoch,
-		.since = now,
-		.range_read_ns = simulated_node.storage.counts.range_read_ns,
-		.shard = facts_.truth.current_shard(node) };
+	state = { .power_epoch = simulated_node.device.power_epoch, .shard = facts_.truth.current_shard(node) };
+	if (state.shard != no_shard)
+		facts_.last_shards[node] = state.shard;
 	running_.insert(node);
 	if (!has_moved)
 		postpone_replacements(now);
 	copies_.on_node_arrived(node);
 	if (const auto it = vacant_shards_.find(state.shard); it != vacant_shards_.end()) {
 		const VacantShard &vacant_shard = it->second;
-		if (has_moved)
-			measured_.add({ .part = RecoveryPart::replaced,
-				.node = node,
-				.shard = state.shard,
-				.ended_at_s = facts_.now_s(),
-				.took_s = common::ns_to_s((now - vacant_shard.since).ns()),
-				.expected_s = common::ns_to_s((vacant_shard.due_at - vacant_shard.since).ns()) });
+		if (has_moved) {
+			MeasuredPart replaced = measured_until(now, state.shard, vacant_shard);
+			replaced.node = node;
+			measured_.add(replaced);
+		} else
+			measured_.leave_unjudged(RecoveryPart::replaced, "a node that had left the shard runs again");
 		vacant_shards_.erase(it);
 	}
 	if (has_moved && before.shard != no_shard && facts_.is_measuring())
@@ -177,31 +182,22 @@ void RecoveryPace::record_arrival(int node, WatchedNode &state)
 	if (!simulated_node.storage.shards.contains(state.shard)) {
 		state.activity = NodeActivity::pulling;
 		copies_.start_pull(node, state.shard);
-	} else if (facts_.is_measuring())
+	} else if (facts_.is_measuring()) {
 		state.activity = NodeActivity::loading;
+		copies_.start_load(node, state.shard, has_started_again);
+	}
 }
 
 void RecoveryPace::record_pulled(int node, WatchedNode &state)
 {
 	copies_.on_weights_stored(node);
+	copies_.start_load(node, state.shard, false);
 	state.activity = NodeActivity::loading;
-	state.since = cluster_.env.queue.now;
-	state.range_read_ns = cluster_.nodes[node].storage.counts.range_read_ns;
 }
 
-// The storage takes turns between the load and the few ranges that it reads for others at a time.
 void RecoveryPace::record_loaded(int node, WatchedNode &state)
 {
-	const double load_s = facts_.storage_rates_of(node).load_s;
-	const double read_for_others_s =
-		common::ns_to_s(cluster_.nodes[node].storage.counts.range_read_ns - state.range_read_ns);
-	const double lent_s = std::min(read_for_others_s, ReadsForPeers::values_per_priority * load_s);
-	measured_.add({ .part = RecoveryPart::loaded,
-		.node = node,
-		.shard = state.shard,
-		.ended_at_s = facts_.now_s(),
-		.took_s = common::ns_to_s((cluster_.env.queue.now - state.since).ns()),
-		.expected_s = load_s > 0 ? load_s + lent_s : 0 });
+	copies_.on_loaded(node);
 	state.activity = NodeActivity::none;
 }
 
@@ -225,11 +221,26 @@ Time RecoveryPace::replacement_due_at(Time failed) const
 	return failed + Duration::from_s(due_s);
 }
 
-// The timeout counts from this failure, or start of a node, too.
+// The timeout counts from this failure, or start of a node, too. One that is late already stays late.
 void RecoveryPace::postpone_replacements(Time failed)
 {
+	std::erase_if(vacant_shards_, [&](const auto &entry) {
+		const MeasuredPart so_far = measured_until(failed, entry.first, entry.second);
+		if (so_far.is_slow())
+			measured_.add(so_far);
+		return so_far.is_slow();
+	});
 	for (auto &[shard, vacant_shard] : vacant_shards_)
 		vacant_shard.due_at = std::max(vacant_shard.due_at, replacement_due_at(failed));
+}
+
+MeasuredPart RecoveryPace::measured_until(Time until, int shard, const VacantShard &vacant_shard) const
+{
+	return { .part = RecoveryPart::replaced,
+		.shard = shard,
+		.ended_at_s = facts_.now_s(),
+		.took_s = common::ns_to_s((std::max(until, vacant_shard.since) - vacant_shard.since).ns()),
+		.expected_s = common::ns_to_s((vacant_shard.due_at - vacant_shard.since).ns()) };
 }
 
 std::vector<std::string> RecoveryPace::find_late_replacements() const
@@ -237,13 +248,13 @@ std::vector<std::string> RecoveryPace::find_late_replacements() const
 	std::vector<std::string> late;
 	const double max_ratio = max_ratio_of(RecoveryPart::replaced);
 	for (const auto &[shard, vacant_shard] : vacant_shards_) {
-		const double vacant_s = common::ns_to_s((cluster_.env.queue.now - vacant_shard.since).ns());
-		const double expected_s = common::ns_to_s((vacant_shard.due_at - vacant_shard.since).ns());
-		if (vacant_s > max_ratio * expected_s)
+		const MeasuredPart so_far = measured_until(cluster_.env.queue.now, shard, vacant_shard);
+		if (so_far.is_slow())
 			late.push_back(
 				std::format("at {:.3f} shard {} has had no node for {:.1f} s, one was to come in "
 					    "{:.1f} s: {:.2f} times, {:.2f} at the most (replaced)",
-					facts_.now_s(), shard, vacant_s, expected_s, vacant_s / expected_s, max_ratio));
+					facts_.now_s(), shard, so_far.took_s, so_far.expected_s,
+					so_far.ratio_to_expected(), max_ratio));
 	}
 	return late;
 }

@@ -59,7 +59,7 @@ uint64_t SimulatedDevice::add_storage_job(
 		});
 		return job;
 	}
-	storage_calls_[job] = StorageCalls{ .start = std::move(start), .done = std::move(done) };
+	storage_calls_[job] = StorageCalls{ .priority = priority, .start = std::move(start), .done = std::move(done) };
 	start_storage_turn();
 	return job;
 }
@@ -76,6 +76,11 @@ void SimulatedDevice::drop_storage_jobs()
 	storage_calls_.clear();
 	is_storage_running_ = false;
 	storage_wakeup_at_.reset();
+}
+
+bool SimulatedDevice::has_storage_job(Priority priority) const
+{
+	return std::ranges::any_of(storage_calls_, [&](const auto &job) { return job.second.priority == priority; });
 }
 
 void SimulatedDevice::start_storage_turn()
