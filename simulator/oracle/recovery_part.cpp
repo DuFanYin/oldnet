@@ -16,16 +16,17 @@ struct PartInfo {
 };
 
 // By RecoveryPart. No formula gives max_ratio: each is some way above the largest ratio of the small runs with nothing
-// wrong (tests/sim_small.sh).
+// wrong (tests/sim_small.sh). For pulled and refilled that way is a fifth, taken by hand: the largest were 1.43 and
+// 1.84.
 constexpr PartInfo part_infos[] = {
 	{ .name = "replaced", .description = "was sent there", .max_ratio = 1.25 },
-	{ .name = "pulled", .description = "pulled its weights", .max_ratio = 3.5 },
+	{ .name = "pulled", .description = "pulled its weights", .max_ratio = 1.7 },
 	{ .name = "loaded", .description = "loaded them", .max_ratio = 2.1 },
 	{ .name = "caught-up", .description = "caught up last", .max_ratio = 2.5 },
 	{ .name = "resumed", .description = "went a step on", .max_ratio = 2 },
 	{ .name = "steady", .description = "went on", .max_ratio = 2 },
 	// The rules only bound it by as many times as nodes are taken from at once, which is looser.
-	{ .name = "refilled", .description = "took its storage's shards in again", .max_ratio = 2.75 },
+	{ .name = "refilled", .description = "took its storage's shards in again", .max_ratio = 2.2 },
 	{ .name = "core-steady", .description = "in which a request went on", .max_ratio = 0.15 },
 	{ .name = "core-recovery", .description = "in which one recovered", .max_ratio = 0.53 },
 };

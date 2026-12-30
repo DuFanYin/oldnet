@@ -163,10 +163,10 @@ link	meetings_nodes_most_core	7168
 link	meetings_link_10000	3.7%
 link	pull_m22_j10_first_heard_s	16.4,22.1,26.0
 link	pull_m22_j10_s	20.9
-link	request_told_1600_s	0.51
-link	request_told_320_s	0.34
-link	request_told_640_half_gone_s	0.45
-link	request_told_640_s	0.46
+link	request_told_1600_s	0.35
+link	request_told_320_s	0.25
+link	request_told_640_half_gone_s	0.30
+link	request_told_640_s	0.30
 link	silent_ms	300
 absence	q	0.002
 absence	asked_again_ms	0,73,219,511,1095,2263

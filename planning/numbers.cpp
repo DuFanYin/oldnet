@@ -9,6 +9,7 @@
 #include "common/numbers.h"
 #include "device/network.h"
 #include "protocol/base/settings.h"
+#include "protocol/exchange/reads_for_peers.h"
 
 namespace planning {
 
@@ -16,6 +17,34 @@ double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_
 {
 	const double count = std::max(node_count, 3);
 	return (std::log(count) / std::log(3.0) + std::log(std::log(count))) * (gossip_interval_s + one_way_delay_s);
+}
+
+double weights_pull_s(
+	double bytes, double range_bytes, double range_read_s, const Conditions &conditions, double scan_late_s)
+{
+	const double range = std::min(bytes, range_bytes);
+	if (range <= 0)
+		return 0;
+	const double sent_s = pull_s(range, conditions.up_mbit);
+	const double retry_interval_s = 2 * conditions.one_way_delay_s + conditions.tick_s;
+	const double held_s =
+		protocol::ReadsForPeers::range_held_s(range_read_s, sent_s, retry_interval_s, conditions.tick_s);
+	const double late_held_s = conditions.tick_s > 0 ? held_s * (1 + scan_late_s / conditions.tick_s) : held_s;
+	const double range_s =
+		std::max({ sent_s, range_read_s, late_held_s / protocol::ReadsForPeers::values_per_priority });
+	return bytes / range * range_s;
+}
+
+double rounds_asked_again(double losses, double lost_share)
+{
+	const double unanswered = unanswered_share(lost_share);
+	if (unanswered >= 1)
+		return losses > 0 ? std::numeric_limits<double>::infinity() : 0;
+	constexpr double negligible = 1e-12;
+	double rounds = 0;
+	for (double missing = losses; missing > negligible; missing *= unanswered)
+		rounds += 1 - std::exp(-missing);
+	return rounds;
 }
 
 Chosen chosen_in(const protocol::Settings &settings)

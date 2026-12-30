@@ -79,8 +79,13 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 	const std::map<int, std::vector<int>> kinds = devices.nodes_by_kind(layout.N);
 	for (int stage = 0; stage < layout.G; stage++) {
 		const ModelShape::StageShape &stage_shape = demands.shape.stages[stage];
+		const uint64_t range_bytes =
+			std::min(stage_shape.weights_bytes, static_cast<uint64_t>(settings.range_kb) * 1024);
+		double range_read_s = 0;  // on the slowest storage
 		for (const auto &[kind, nodes] : kinds) {
 			const device::DeviceSpec &device = devices.kinds[kind].spec;
+			range_read_s =
+				std::max(range_read_s, common::ns_to_s(device.storage.duration_ns(1, range_bytes)));
 			device::NetworkSpec own_network = network;
 			own_network.core = device.core;
 			const device::DeviceSlowdown device_slowdown = devices.slowdown_of(kind);
@@ -99,8 +104,13 @@ Conditions conditions(const Demands &demands, const Layout &layout, const device
 			result.load_s = std::max(result.load_s,
 				common::ns_to_s(device.storage.duration_ns(1, stage_shape.weights_bytes)));
 		}
-		result.pull_s = std::max(
-			result.pull_s, pull_s(static_cast<double>(stage_shape.weights_bytes), network.up_mbit));
+		const auto shard_bytes = static_cast<double>(stage_shape.weights_bytes);
+		const double scan_late_s = common::ns_to_s(protocol::Timing{}.max_wakeup_delay.ns());
+		result.pull_s = std::max(result.pull_s,
+			weights_pull_s(shard_bytes, static_cast<double>(range_bytes), range_read_s, result, 0));
+		result.longest_pull_s = std::max(result.longest_pull_s,
+			weights_pull_s(
+				shard_bytes, static_cast<double>(range_bytes), range_read_s, result, scan_late_s));
 		if (takes_snapshots) {
 			result.snapshot_s = std::max(result.snapshot_s,
 				pull_s(static_cast<double>(stage_shape.snapshot_bytes_at(settings.n_ctx)),

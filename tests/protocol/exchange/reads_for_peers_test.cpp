@@ -1,5 +1,6 @@
 // Tests of what a node reads from its storage for others (protocol/exchange/reads_for_peers.h).
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <memory>
@@ -35,6 +36,34 @@ struct StartedReads {
 		});
 	}
 };
+
+// For how many ms a node holds a range of weights, from the scan that starts its read to the scan that lets go of it.
+// The storage reads it for read_ms. Then its pieces are provided and wait on the uplink for sent_ms, sharing its
+// bytes. The node scans once a tick.
+uint64_t held_ms(uint64_t read_ms, uint64_t sent_ms, const Timing &timing, const Link &link)
+{
+	constexpr uint64_t ms = 1'000'000, start = 1000 * ms;
+	const uint64_t read_end = read_ms * ms, sent_end = (read_ms + sent_ms) * ms;
+	std::vector<ValueName> arrived;
+	ReadsForPeers reads_for_peers(max_value_bytes, arrived);
+	reads_for_peers.queue_read(range_name(0), Priority::background, at(start));
+	SharedBytes on_uplink;
+	bool has_arrived = false;
+	for (uint64_t now = 0;; now += timing.tick_interval.ns()) {
+		// what happened since the scan before, which started the read at the earliest
+		if (now > 0 && !has_arrived && read_end <= now) {
+			reads_for_peers.finish_read(range_name(0), make_bytes(max_value_bytes), at(start + read_end));
+			reads_for_peers.record_provided(range_name(0), Priority::background, at(start + read_end));
+			on_uplink = reads_for_peers.find_bytes(range_name(0), Priority::background);
+			has_arrived = true;
+		}
+		if (sent_end <= now)
+			on_uplink = nullptr;
+		reads_for_peers.start_reads(at(start + now), timing, link, [](const ValueName &) { return true; });
+		if (has_arrived && !reads_for_peers.has_bytes(range_name(0)))
+			return now / ms;
+	}
+}
 
 }  // namespace
 
@@ -234,4 +263,32 @@ TEST(reads_for_peers_holds_a_value_for_a_while_after_its_last_piece_left)
 	CHECK(reads_for_peers.find_bytes(range_name(0), Priority::background));
 	reads_for_peers.drop_unused(at(2000 + retention + 50), ns(retention), ns(25));
 	CHECK(!reads_for_peers.find_bytes(range_name(0), Priority::background));
+}
+
+// range_held_s is what planning and the simulation's oracle take a node to do. With a tick of 25 ms, a retry interval
+// is 25 ms on a link without delay and 73 ms with 24 ms one way:
+// - read at once and sent within the tick: held for 75 ms from the read, which a scan at 75 finds not yet over;
+// - on the slow link, the scan at 250 is the last to find a piece waiting, and 171 ms later is 421;
+// - the last piece leaves at the scan at 50, so the scan at 25 is the last to find one, and 75 ms later is a scan;
+// - a read of 60 ms that is sent between two scans: 75 ms from the read's end is 135;
+// - a read that ends at the scan at 50, which finds the pieces waiting, and 75 ms later is a scan.
+TEST(reads_for_peers_holds_a_range_as_long_as_range_held_s_says)
+{
+	struct Range {
+		uint64_t read_ms, sent_ms, one_way_ms, held_ms;
+	};
+	const Timing timing;
+	CHECK_EQ(timing.tick_interval.ns(), 25'000'000u);
+	for (const Range &range : { Range{ 0, 7, 0, 100 }, Range{ 27, 230, 24, 425 }, Range{ 10, 40, 0, 125 },
+		     Range{ 60, 5, 0, 150 }, Range{ 50, 10, 0, 150 } }) {
+		Link link;
+		link.one_way_delay = ns(range.one_way_ms * 1'000'000);
+		const uint64_t held = held_ms(range.read_ms, range.sent_ms, timing, link);
+		const double retry_interval_s = static_cast<double>(timing.retry_interval(link).ns()) / 1e9;
+		const double held_s = ReadsForPeers::range_held_s(static_cast<double>(range.read_ms) / 1e3,
+			static_cast<double>(range.sent_ms) / 1e3, retry_interval_s, 0.025);
+		CHECK(held == range.held_ms && std::llround(held_s * 1e3) == static_cast<long long>(held),
+			std::format("read {} ms, sent {} ms: held {} ms, range_held_s {} s", range.read_ms,
+				range.sent_ms, held, held_s));
+	}
 }

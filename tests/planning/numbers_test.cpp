@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "planning/numbers.h"
+#include "protocol/exchange/reads_for_peers.h"
 #include "tests/check.h"
 
 using namespace planning;
@@ -45,6 +46,43 @@ double timeout_ms_with(const Conditions &conditions, double refresh_interval_ms,
 }
 
 }  // namespace
+
+// A node holds three ranges at a time. Read at once and sent within a tick, a range is held for two retry intervals
+// and a tick, and let go at the next scan: with no delay, 4 ticks after its read began. On a slow link the uplink sets
+// the pace, on a slow storage the read does.
+// Nothing lost, nothing asked for again. Losses that are never lost twice take one round if there is any: 1 -
+// e^-losses. A range of 512 KB is 585 pieces: with one in a thousand lost, 0.585 are on average, and it takes 0.444
+// rounds.
+TEST(rounds_asked_again_are_the_mean_of_the_most_that_a_lost_piece_takes)
+{
+	CHECK_EQ(rounds_asked_again(0, 0.5), 0);
+	CHECK(is_near(rounds_asked_again(2, 0), 1 - std::exp(-2.0), 1e-12));
+	CHECK(is_near(rounds_asked_again(512 * 1024 / 896.0 * 0.001, 0.001), 0.444145, 1e-6));
+	// Half of the asks unanswered: after k rounds, ln 2 / 2^k pieces are missing on average.
+	double rounds = 0;
+	for (int k = 0; k < 60; k++)
+		rounds += 1 - std::pow(0.5, std::pow(0.5, k));
+	CHECK(is_near(rounds_asked_again(std::log(2.0), 1 - std::sqrt(0.5)), rounds, 1e-9));
+	CHECK(rounds_asked_again(30, 0.05) > rounds_asked_again(3, 0.05));
+}
+
+TEST(weights_are_pulled_no_faster_than_the_provider_lets_go_of_ranges)
+{
+	const double tick_s = 0.025, range = 512 * 1024, bytes = 10260 * range;
+	Conditions fast_link;
+	fast_link.up_mbit = 700, fast_link.one_way_delay_s = 0, fast_link.tick_s = tick_s;
+	Conditions slow_link = fast_link;
+	slow_link.up_mbit = 20, slow_link.one_way_delay_s = 0.024;
+	CHECK(is_near(protocol::ReadsForPeers::range_held_s(0, 0.0066, tick_s, tick_s), 0.1, 1e-9));
+	CHECK(is_near(weights_pull_s(bytes, range, 0, fast_link, 0), 10260 * 0.1 / 3, 1e-6));
+	CHECK(is_near(weights_pull_s(bytes, range, 0.0267, slow_link, 0), pull_s(bytes, 20), 1e-6));
+	CHECK(is_near(weights_pull_s(bytes, range, 0.3, fast_link, 0), 10260 * 0.3, 1e-6));
+	// Each of the 4 ticks 1 ms late: 104 ms a range held, 355.68 s. Where the uplink sets the pace, nothing
+	// changes.
+	CHECK(is_near(weights_pull_s(bytes, range, 0, fast_link, 0.001), 10260 * 0.104 / 3, 1e-6));
+	CHECK(is_near(weights_pull_s(bytes, range, 0.0267, slow_link, 0.001), pull_s(bytes, 20), 1e-6));
+	CHECK(is_near(protocol::ReadsForPeers::range_held_s(0.3, 0.23, 0.073, 0), 0.3 + 0.23 + 2 * 0.073, 1e-9));
+}
 
 TEST(numbers_bound_the_failure_timeout_and_the_refresh_interval)
 {

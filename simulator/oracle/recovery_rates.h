@@ -49,6 +49,7 @@ struct RecoveryRates {
 	double range_bytes = 0;    // the same
 	double table_bytes = 0;    // one stage's tables
 	double range_retry_s = 0;  // at the end of a range: asking again until its last piece has come
+	double tick_s = 0;  // a node scans the ranges that it holds for others this often (ReadsForPeers::range_held_s)
 
 	double uplink_bytes_per_s = 0;
 	double downlink_bytes_per_s = 0;

@@ -28,6 +28,12 @@ public:
 	// three of these: one is being sent, the next is read and waits, and the one before is held for its lost
 	// pieces. Of shorter values there are as many as fit in the same bytes.
 	static constexpr uint64_t values_per_priority = 3;
+	// What drop_unused comes to for a range of weights: how many seconds it is held, from when its read starts.
+	// While it is read; until the last scan that finds a piece of it waiting for the uplink, which the range leaves
+	// sent_s after the read; and from then, or from the read's end if no scan finds one, for two retry intervals
+	// and a tick, until the first scan after that. Scans are a tick apart and the read starts at one (tick_s 0:
+	// there are no scans, and it is held just that long).
+	static double range_held_s(double read_s, double sent_s, double retry_interval_s, double tick_s);
 	// arrived_values: the name of each value read is appended here.
 	ReadsForPeers(uint64_t max_value_bytes, std::vector<ValueName> &arrived_values)
 		: max_value_bytes_(max_value_bytes + value_overhead_bytes),

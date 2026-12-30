@@ -211,6 +211,17 @@ class Pulled(unittest.TestCase):
         self.assertLess(abs(long - 1.87), 0.05)
 
 
+class RangeAfterRange(unittest.TestCase):
+    def test_a_range_follows_the_one_before_as_the_giver_lets_go_of_ranges(self):
+        """With 700 Mbit links, no delay and a storage with no limit a range leaves each third of four ticks, 33.3 ms
+        (33.8 ms measured with real processes); at the example's link the uplink sets the pace."""
+        tick = link.tick_s()
+        self.assertAlmostEqual(link.range_s(700e6, 0, tick, tick), 4 * tick / 3)
+        at_the_example = link.range_s(link.uplink_bps(), link.range_read_s(), link.retry_interval_s(), tick)
+        self.assertAlmostEqual(at_the_example, link.on_link_s(link.range_bytes()))
+        self.assertAlmostEqual(link.pull_s(1), link.on_link_s(link.shard_bytes()))
+
+
 class RequestTold(unittest.TestCase):
     def test_more_nodes_take_longer_and_all_have_it_within_a_second(self):
         S = facts.layout()[2]
@@ -218,6 +229,25 @@ class RequestTold(unittest.TestCase):
         self.assertEqual(told, sorted(told))
         self.assertLess(told[-1], 1.0)
         self.assertLess(told[-1], link.gossip_spread_s(S * 5))
+
+    def test_the_last_ring_has_it_two_hops_after_one_of_it_was_told(self):
+        """A hop: the word, the ask for the request and the request, and the request and its mark written. Where
+        the first nodes do not reach every ring within two hops, the rings they reached tell the rest: two more."""
+        hop = 3 * link.mean_one_way_s() + 2 * facts.device()["storage_ms"] / 1e3
+        S = facts.layout()[2]
+        self.assertGreater(link.request_told_s(S), 2 * hop)
+        self.assertGreater(link.request_told_s(S * 5), 4 * hop)
+        self.assertLess(link.request_told_s(S * 5), 6 * hop)
+
+
+class LogOfAStep(unittest.TestCase):
+    def test_the_plan_keeps_no_less_storage_for_a_token_than_a_step_logs(self):
+        """The plan's is a bound: the values a step may hold in memory, each with its overhead, on a stage taken to
+        have every one of them."""
+        cells = [sum(log.inputs(stage)) + sum(log.produced(stage)) for stage in range(facts.layout()[0])]
+        kept = facts.plan().numbers["logs_token_bytes"]
+        self.assertGreaterEqual(kept, max(cells))
+        self.assertLess(kept, 1.25 * max(cells))
 
 
 class LossInRuns(unittest.TestCase):

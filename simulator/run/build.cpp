@@ -12,6 +12,7 @@
 #include "common/time.h"
 #include "device/kinds.h"
 #include "planning/step_time.h"
+#include "protocol/base/reduce.h"
 #include "simulator/cluster/faults.h"
 
 using namespace protocol;
@@ -140,11 +141,7 @@ double RunFacts::lost_share() const
 	return std::min(max_lost_share, options.network.loss + options.network.late_probability);
 }
 
-double RunFacts::lost_ask_share() const
-{
-	const double lost = lost_share();
-	return 1 - (1 - lost) * (1 - lost);
-}
+double RunFacts::lost_ask_share() const { return planning::unanswered_share(lost_share()); }
 
 // As a real node's plan is made (planning/budget.h). The memory (--mem-mb) and the socket limits that are not given,
 // and the limit on the graphs, are the compute node's (device/spec.h).
@@ -193,7 +190,8 @@ template <class TimeOn> static double max_over_device_kinds(const device::Device
 }
 
 // What a step with this many tokens adds to a node's log (protocol::is_logged), without its table rows, which are
-// small.
+// small. The last stage's is of a step that yields a token: with the head's sum and the last token's output, which is
+// the head's input.
 static double logged_bytes(const ModelOnLayout &model, int stage, int tokens)
 {
 	const common::IndexedVector<ModelShape::StageShape> &stages = model.shape.stages;
@@ -210,6 +208,8 @@ static double logged_bytes(const ModelOnLayout &model, int stage, int tokens)
 			stage_output_bytes + (model.waits_for_handoff(stage) ? bytes_of(stages[stage - 1].handoff) : 0);
 	if (stage < model.layout.G - 1)
 		bytes += stage_output_bytes + (model.has_handoff(stage) ? bytes_of(stages[stage].handoff) : 0);
+	else
+		bytes += static_cast<double>(local_argmax_bytes + stages[stage].output_bytes_per_token);
 	return bytes;
 }
 
@@ -313,8 +313,8 @@ static double range_retry_s(const RunFacts &facts, double range_bytes)
 	const double pieces = range_bytes / piece_bytes;
 	const double burst_bytes = facts.network.up_mbit * 1e3 / 8 * network.burst_ms;
 	const double bursts = range_bytes / std::max<double>(piece_bytes, burst_bytes);
-	const double none_missing = std::pow(1 - network.loss, bursts) * std::pow(1 - network.late_probability, pieces);
-	return asking_again_s(facts, 1 - none_missing, bursts * network.loss + pieces * network.late_probability);
+	const double losses = bursts * network.loss + pieces * network.late_probability;
+	return planning::rounds_asked_again(losses, facts.lost_share()) * retry_interval_ms(facts.settings) / 1e3;
 }
 
 // By kind of device.
@@ -378,6 +378,7 @@ RecoveryRates rates_of(const RunFacts &facts)
 	rates.range_bytes = range_bytes * sent_per_byte;
 	rates.table_bytes = model.tables_mb * 1e6 * sent_per_byte;
 	rates.range_retry_s = range_retry_s(facts, range_bytes);
+	rates.tick_s = facts.conditions.tick_s;
 	rates.uplink_bytes_per_s = facts.network.up_mbit * 1e6 / 8;
 	rates.downlink_bytes_per_s = facts.network.down_mbit * 1e6 / 8;
 	rates.storage_by_device_kind = storage_rates(facts);

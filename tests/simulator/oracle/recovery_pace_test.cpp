@@ -76,6 +76,9 @@ struct TimedRun {
 	{
 		rates.uplink_bytes_per_s *= watching.links_faster;
 		rates.downlink_bytes_per_s *= watching.links_faster;
+		// An answer comes that much sooner too, and with it a provider lets go of the ranges it holds.
+		rates.first_answer_s /= watching.links_faster;
+		rates.tick_s /= watching.links_faster;
 		for (RecoveryRates::Storage &storage : rates.storage_by_device_kind)
 			storage.bytes_per_s *= watching.links_faster;
 		for (RecoveryRates::Step *step : { &rates.token_step, &rates.chunk_step }) {
@@ -637,6 +640,15 @@ TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 	pulled_after(asked_again, 20);
 	CHECK(asked_again.measured_once(RecoveryPart::pulled, 20, 20.5), asked_again.str());
 
+	// The provider holds three ranges at a time. It scans them every 4 s: a range is sent within 1 s, before any
+	// scan, and held for two retry intervals of 0.5 s and a tick after its read, which is 5 s, so until the scan
+	// at 8 s. 30 bytes leave it in 8 s.
+	RecoveryRates scanned_seldom = round_rates();
+	scanned_seldom.tick_s = 4;
+	HandSetCluster few_held(scanned_seldom);
+	pulled_after(few_held, 27);
+	CHECK(few_held.measured_once(RecoveryPart::pulled, 27, 100 / 3.75 + 0.5), few_held.str());
+
 	// A storage that reads 8 bytes a second, and three quarters of that for others while it loads its own node's
 	// shard.
 	RecoveryRates slow_storage = round_rates();
@@ -679,7 +691,9 @@ TEST(recovery_pace_times_two_pulls_from_one_provider)
 	one_shard.stores(4, { 4 });
 	one_shard.pass(5);
 	one_shard.stores(13, { 4 });
-	CHECK(one_shard.measured_once(RecoveryPart::pulled, 10, 10.5) &&
+	// For the first second, in which node 13 has not heard of node 4, the two share the provider: 9.5 of the 10 s
+	// of bytes could have come.
+	CHECK(one_shard.measured_once(RecoveryPart::pulled, 10, 10 / 0.95 + 0.5) &&
 			one_shard.measured(RecoveryPart::pulled)[0].node == 4,
 		one_shard.str());
 }
@@ -712,17 +726,17 @@ TEST(recovery_pace_allows_a_load_more_time_for_what_the_others_take_in)
 	check_load(25, true, 8, 46);
 }
 
-// A pull under way is slow after 3.5 times the time due, once all its bytes could have come. Five nodes have shard 4,
+// A pull under way is slow after 1.7 times the time due, once all its bytes could have come. Five nodes have shard 4,
 // so the limit is the puller's downlink, 25 bytes a second.
 TEST(recovery_pace_reports_a_slow_pull_under_way)
 {
 	HandSetCluster cluster;
 	cluster.kill({ 13 });
 	cluster.restart_wiped(4);
-	cluster.pass(15);
+	cluster.pass(7);
 	CHECK(cluster.pace.find_slow_parts().empty(), cluster.str());
 	cluster.pass(1);
-	CHECK(cluster.only_slow_is("node 4, on shard 4, pulled its weights in 16.0 s, to take 4.5 s"), cluster.str());
+	CHECK(cluster.only_slow_is("node 4, on shard 4, pulled its weights in 8.0 s, to take 4.5 s"), cluster.str());
 	CHECK(cluster.only_slow_is("(pulled), and has not all"), cluster.str());
 }
 
@@ -782,10 +796,10 @@ TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 
 	HandSetCluster late;
 	late.stores(4, {});
-	late.pass(42);
+	late.pass(34);
 	CHECK(late.pace.find_slow_parts().empty(), late.str());
 	late.pass(1);
-	CHECK(late.only_slow_is("node 4, on shard 4, took its storage's shards in again in 43.0 s"), late.str());
+	CHECK(late.only_slow_is("node 4, on shard 4, took its storage's shards in again in 35.0 s"), late.str());
 	CHECK(late.only_slow_is("to take 15.5 s"), late.str());
 	CHECK(late.only_slow_is("(refilled), and lacks some still"), late.str());
 }

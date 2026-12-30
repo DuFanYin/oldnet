@@ -5,6 +5,7 @@ inputs     the output of the stage before, its handoff's sum, the sums of the st
 produced   the stage output (the same on all its nodes), and the node's own partial sum of that handoff; of the last
            stage, at a step that yields a token, the head's sum and the stage's output, which is the head's input.
            Not its partial sums of the other all-reduces: their sums are there
+left out   the table rows that a stage reading tables logs with each step: 3 KB a token on such a stage
 written    n e + b / R beside the compute (e an access of the storage, R its rate)
 """
 

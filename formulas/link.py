@@ -134,9 +134,35 @@ def on_link_s(shard_bytes: float) -> float:
     return wire_bytes(shard_bytes) * 8 / uplink_bps()
 
 
+HELD_RANGES = 3  # the ranges read for others that a node holds at a time (ReadsForPeers::values_per_priority)
+
+
+def range_held_s(read_s: float, sent_s: float, retry_s: float, tick: float) -> float:
+    """How long a node holds a range that it read for others, from the read's start: until the last scan that finds a
+    piece of it waiting for the uplink, or the read's end if none does; then two retry intervals and a tick, until the
+    first scan after that. Scans are a tick apart, and the read starts at one (ReadsForPeers::range_held_s)."""
+    last_scan_while_sent = math.ceil((read_s + sent_s) / tick - 1) * tick
+    in_use_until = max(read_s, last_scan_while_sent)
+    return (math.floor((in_use_until + 2 * retry_s + tick) / tick + 1e-9) + 1) * tick
+
+
+def range_read_s() -> float:
+    dev = facts.device()
+    return dev["storage_ms"] / 1e3 + range_bytes() / dev["storage_mbs"] / 1e6
+
+
+def range_s(up_bps: float, read_s: float, retry_s: float, tick: float) -> float:
+    """From one range of weights to the next, of one node that gives them: no sooner than the uplink carries it, than
+    the storage reads it, and than the node lets go of one of the few that it holds."""
+    sent_s = wire_bytes(range_bytes()) * 8 / up_bps
+    return max(sent_s, read_s, range_held_s(read_s, sent_s, retry_s, tick) / HELD_RANGES)
+
+
 def pull_s(m: int, askers: int = 1, shard: float | None = None) -> float:
     """D(m, j)"""
-    return on_link_s(shard or shard_bytes()) * askers / min(m, MAX_PROVIDERS * askers)
+    ranges = (shard or shard_bytes()) / range_bytes()
+    of_one = ranges * range_s(uplink_bps(), range_read_s(), retry_interval_s(), tick_s())
+    return of_one * askers / min(m, MAX_PROVIDERS * askers)
 
 
 def pulled_s(givers_of: Sequence[Collection[int]], own: float = 0.0) -> list[float]:
@@ -270,16 +296,19 @@ def mean_one_way_s() -> float:
 
 def request_told_s(N: int, gone: float = 0.0) -> float:
     """From the first nodes having a request to every node there having it, of N nodes a share `gone` not there: the
-    requester's first are fewer by it, and a gossip with one gone is followed by the next a later."""
+    requester's first are fewer by it, and a gossip with one gone is followed by the next a later.
+
+    A node that hears of the request, in a gossip or in an ask of one that has it, asks for the request itself at once.
+    So a hop is the same either way: the word, the ask for the request and the request, each one way, and the request
+    and its mark written."""
     P = facts.layout()[1]
     there = N * (1 - gone)
     M = min(REQUIRED_WRITERS, facts.layout()[2]) * (1 - gone)
-    by_gossip = 3 * mean_one_way_s() + facts.device()["storage_ms"] / 1e3
-    by_ask = by_gossip + retry_interval_s() + tick_s() / 2
+    hop = 3 * mean_one_way_s() + 2 * facts.device()["storage_ms"] / 1e3
     gossips = 2 / gossip_round_s(gone)  # of a node a second: one it asks, one asked
     rings = (there - M) / P
     reached = M * gossips * 2 * P / there  # of a ring a second, by those that have it of the requester
-    whole = by_gossip + by_ask
+    whole = 2 * hop  # a node of a ring told in a gossip, then its ring by what it asks
     left = math.log(rings) - reached * whole
     if left <= 0:
         return math.log(rings) / reached + whole

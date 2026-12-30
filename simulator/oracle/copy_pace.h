@@ -1,7 +1,9 @@
 // Times the copies of weights and tables that nodes pull from each other:
 // - pulled: from when a node is on a shard whose weights no node on the shard has, until it has them. Due: their bytes
 //   over what the nodes that have them can send: each one's uplink, less what it sends ahead of weights, and its
-//   storage's reads, shared among the nodes that pull from it. The puller's downlink and storage are a limit too. Once
+//   storage's reads, shared among the nodes that pull from it, and no more than the few ranges that it holds for others
+//   at a time (ReadsForPeers). The puller's downlink and storage are a limit too. A second node that comes to such a
+//   shard asks as the first does until it has heard of it (RecoveryRates::spread_s), and shares these with it. Once
 //   another node on the shard has the weights, all of the copy belongs to `refilled`.
 // - refilled: a node pulls anything else, until its storage has it all: a further copy of its shard's weights, and the
 //   shards and tables that the layout assigns to it. It begins when the node has no first copy to pull, and again if it
@@ -74,6 +76,9 @@ private:
 		int shard = protocol::no_shard;
 		ExpectedTransfer weights;
 		double took_s = 0;  // the time in which a node could provide them
+		// How long its node may yet take to hear which nodes are on its shard: RecoveryRates::spread_s from its
+		// start.
+		double unheard_s = 0;
 		// Its shard waits for this copy, as last looked at. The time only runs while that is so.
 		bool is_first_copy = false;
 		// False if timing was stopped while it was under way. It still takes its share of the storages.
@@ -100,6 +105,7 @@ private:
 		int provider;
 		double bytes;
 	};
+	void advance_by(double seconds);
 	double take_unused_uplink_bytes(int node, double seconds);
 	// How much of this time the values sent to the node were under way, at an uplink's rate.
 	double take_value_seconds(int node, double seconds);
@@ -112,6 +118,7 @@ private:
 	// ---- a pull
 	bool can_provide(int node, const Pull &pull) const;
 	bool is_first_copy(const Pull &pull) const;
+	bool asks_as_first_copy(const Pull &pull) const;
 	const Pull *pull_of(int node) const;  // nullptr: none
 	int count_pulls_from(int provider) const;
 	void drop_pulls_of(int node);

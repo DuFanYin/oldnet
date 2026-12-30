@@ -39,10 +39,11 @@ struct RecoveryCosts {
 };
 
 // Bounds, not estimates:
-// - detect_s: a shard is found lost a failure timeout after its nodes were last heard, and the node that moves to it
-//   needs another node's word. It may leave its own shard with no node, and another has to follow. An unrelated node
-//   may fail meanwhile, and every node has to be heard again. The numbers of timeouts and refresh intervals are taken
-//   to cover all of this. They are chosen by hand.
+// - detect_s: the longest chain by which one loss is found and answered. Every node takes the lost nodes as failed
+//   within a failure timeout of the loss. The node that moves to the shard says so, and its word reaches all in the
+//   time a word spreads by gossip (gossip_spread_s). It may leave its own shard with no node: another follows once it
+//   has heard, and its word spreads as long again. A further loss meanwhile is not counted here: the oracle counts a
+//   stall from the last loss.
 // - pull_and_write_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written as
 // fast
 //   as it is read.
@@ -50,9 +51,10 @@ struct RecoveryCosts {
 RecoveryBound recovery_bound(
 	const Conditions &conditions, const Chosen &chosen, int shards_per_node, const RecoveryCosts &costs);
 
-// A plan's, of its model's demands alone. Each is taken too long rather than too short: no datagram counts as late; a
-// range's last piece is asked for again once, whatever the loss; and a step is sent again to each node of the shard
-// that takes it for as long as the whole step lasts.
+// A plan's, of its model's demands alone. No datagram counts as late. The pieces of a range are lost each by itself, as
+// often as the conditions say, and asked for again a retry interval apart (rounds_asked_again): no loss, no asking
+// again. A step is taken too long rather than too short: sent again to each node of the shard that takes it, for as
+// long as the whole step lasts.
 RecoveryCosts plan_recovery_costs(
 	const Demands &demands, const Conditions &conditions, const protocol::Settings &settings);
 

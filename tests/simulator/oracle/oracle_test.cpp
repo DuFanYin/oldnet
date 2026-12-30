@@ -159,7 +159,7 @@ TEST(oracle_reports_a_stalled_request_whatever_happens_beside_it)
 		const RecoveryBound recovery = recovery_bound_of(facts, rates_of(facts));
 		// At most a few steps have to be produced again, and one storage filled.
 		const double max_stall_s = recovery.longest_s(watched.sim->env.references.at(1).steps, 12, 12, 1);
-		watched.run_to(20);
+		watched.run_to(15);
 		CHECK(watched.oracle.stalled_requests.empty(), name);
 		watched.run_to(12 + max_stall_s);
 		CHECK(watched.oracle.stalled_requests.size() == 1 &&
@@ -178,12 +178,12 @@ TEST(oracle_reports_a_stalled_request_whatever_happens_beside_it)
 TEST(oracle_counts_a_stall_from_the_last_progress_or_loss)
 {
 	const int alone = stalled_at({});
-	CHECK(alone > 30 && alone < 45, std::format("at {} s", alone));
-	CHECK_EQ(stalled_at({ "kill:8@20" }), alone);
-	CHECK_EQ(stalled_at({ "restart:17@20-21" }), alone);
-	CHECK(stalled_at({ "restart:17@20-21", "kill:8@21.5" }) > alone + 10);
-	CHECK(stalled_at({ "kill:8,17@20" }) > alone + 10);
-	CHECK(stalled_at({ "stop:r0@9-30" }) > alone + 10);
+	CHECK(alone > 15 && alone < 25, std::format("at {} s", alone));
+	CHECK_EQ(stalled_at({ "kill:8@14" }), alone);
+	CHECK_EQ(stalled_at({ "restart:17@14-15" }), alone);
+	CHECK(stalled_at({ "restart:17@14-15", "kill:8@15.5" }) > alone + 3);
+	CHECK(stalled_at({ "kill:8,17@14" }) > alone + 3);
+	CHECK(stalled_at({ "stop:r0@9-16" }) > alone + 3);
 }
 
 // Even if that work is done by now. Shard 5's nodes restart without KV caches and produce eight steps again. While

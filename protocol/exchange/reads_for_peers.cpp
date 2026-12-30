@@ -1,8 +1,23 @@
 #include "protocol/exchange/reads_for_peers.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 namespace protocol {
+
+double ReadsForPeers::range_held_s(double read_s, double sent_s, double retry_interval_s, double tick_s)
+{
+	const double kept_s = 2 * retry_interval_s + tick_s;
+	if (tick_s <= 0)
+		return read_s + sent_s + kept_s;
+	// A scan at the moment the last piece leaves finds none waiting, and one at the moment the time is up finds
+	// it not yet over.
+	const double last_scan_while_sent_s = std::ceil((read_s + sent_s) / tick_s - 1) * tick_s;
+	const double in_use_until_s = std::max(read_s, last_scan_while_sent_s);
+	constexpr double rounding = 1e-9;
+	return (std::floor((in_use_until_s + kept_s) / tick_s + rounding) + 1) * tick_s;
+}
 
 void ReadsForPeers::queue_read(const ValueName &name, Priority priority, Time now)
 {

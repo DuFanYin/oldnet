@@ -15,6 +15,7 @@
 #include "common/time.h"
 #include "planning/budget.h"
 #include "planning/step_time.h"
+#include "protocol/base/reduce.h"
 #include "simulator/run/build.h"
 #include "simulator/run/run.h"
 #include "tests/check.h"
@@ -175,6 +176,33 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 	CHECK(same(stage.compute_s[0] + stage.wait_for_others_s, conditions.step_s),
 		std::format("a step in {:.4f} s, by the plan {:.4f}", stage.compute_s[0] + stage.wait_for_others_s,
 			conditions.step_s));
+}
+
+// A step's log is reckoned value by value as the protocol logs them (is_logged): what the stage takes of the one
+// before, the sums of its own all-reduces, and what it produces, which on the last stage is the head's sum and the
+// head's input.
+TEST(build_reckons_a_steps_log_with_each_value_that_is_logged)
+{
+	const RunFacts facts(small_layout(16));
+	const RecoveryRates rates = rates_of(facts);
+	const double bytes_per_s = rates.storage_by_device_kind[0].bytes_per_s;
+	CHECK(bytes_per_s > 0 && facts.layout.G > 2);
+	const IndexedVector<ModelShape::StageShape> &stages = facts.model.shape.stages;
+	const auto sum_bytes = [](const AllreduceBytes &allreduce) { return allreduce.own + allreduce.added; };
+	for (int stage = 0; stage < facts.layout.G; stage++) {
+		uint64_t bytes = 0;
+		for (const AllreduceBytes &allreduce : stages[stage].allreduces)
+			bytes += sum_bytes(allreduce);
+		if (stage > 0)
+			bytes += stages[stage - 1].output_bytes_per_token + sum_bytes(stages[stage - 1].handoff);
+		if (stage < facts.layout.G - 1)
+			bytes += stages[stage].output_bytes_per_token + sum_bytes(stages[stage].handoff);
+		else
+			bytes += local_argmax_bytes + stages[stage].output_bytes_per_token;
+		const double logged = rates.token_step.stages[stage].log_s * bytes_per_s;
+		CHECK(std::fabs(logged - static_cast<double>(bytes)) < 0.5,
+			std::format("stage {}: {:.0f} bytes logged a token, {} by its values", stage, logged, bytes));
+	}
 }
 
 // As many nodes at once as the protocol asks, which goes by its settings and not by the links as they are.

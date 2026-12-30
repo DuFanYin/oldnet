@@ -78,10 +78,23 @@ void CopyPace::on_value_sent_to(int to, size_t bytes) { queued_value_bytes_[to] 
 void CopyPace::advance()
 {
 	const Time now = cluster_.env.queue.now;
-	const double seconds = common::ns_to_s((now - advanced_until_).ns());
+	double seconds = common::ns_to_s((now - advanced_until_).ns());
 	advanced_until_ = now;
-	if (seconds <= 0)
-		return;
+	// Part by part: each up to the moment at which the next node has heard who is on its shard.
+	while (seconds > 0) {
+		double part = seconds;
+		for (const Pull &pull : pulls_)
+			if (pull.unheard_s > 0)
+				part = std::min(part, pull.unheard_s);
+		advance_by(part);
+		for (Pull &pull : pulls_)
+			pull.unheard_s = std::max(pull.unheard_s - part, 0.0);
+		seconds -= part;
+	}
+}
+
+void CopyPace::advance_by(double seconds)
+{
 	for (Pull &pull : pulls_)
 		pull.is_first_copy = is_first_copy(pull);
 	BytesByProvider bytes_for_pulls;
@@ -133,10 +146,15 @@ bool CopyPace::is_loading(int node) const
 // The provider's storage has to read the bytes. While it loads its own node's shard, it takes turns between that load
 // and the ranges it reads for others, a few at a time (ReadsForPeers). At the end of each range lost pieces are asked
 // for again, and meanwhile the taker's other range is sent (StoredObjects::ranges_per_provider).
+//
+// The provider holds only a few ranges that it read for others at a time (ReadsForPeers::values_per_priority): each
+// for as long as ReadsForPeers::range_held_s says, and longer while its lost pieces are asked for again. So no more
+// than those few leave it in the time one is held, however many nodes take them. An answer comes a retry interval after
+// its ask, so first_answer_s is that interval.
 double CopyPace::bytes_for_each_taker(int provider, int takers, double uplink_left, double seconds) const
 {
-	constexpr double ranges_a_turn = ReadsForPeers::values_per_priority;
-	const double share_for_others = is_loading(provider) ? ranges_a_turn / (ranges_a_turn + 1) : 1;
+	constexpr double ranges_held = ReadsForPeers::values_per_priority;
+	const double share_for_others = is_loading(provider) ? ranges_held / (ranges_held + 1) : 1;
 	const double rate = facts_.storage_rates_of(provider).bytes_per_s;
 	const double readable = rate * seconds * share_for_others;
 	const double each = (rate > 0 ? std::min(uplink_left, readable) : uplink_left) / takers;
@@ -144,7 +162,12 @@ double CopyPace::bytes_for_each_taker(int provider, int takers, double uplink_le
 		return 0;
 	const double range_s = seconds * rates_.range_bytes / each;
 	const double retried_range_s = (range_s + rates_.range_retry_s) / protocol::StoredObjects::ranges_per_provider;
-	return seconds * rates_.range_bytes / std::max(range_s, retried_range_s);
+	const double for_a_taker = seconds * rates_.range_bytes / std::max(range_s, retried_range_s);
+	const double read_s = rate > 0 ? seconds * rates_.range_bytes / readable : 0;
+	const double sent_s = seconds * rates_.range_bytes / uplink_left;
+	const double held_s = ReadsForPeers::range_held_s(read_s, sent_s, rates_.first_answer_s, rates_.tick_s) +
+		rates_.range_retry_s;
+	return std::min(for_a_taker, seconds * ranges_held * rates_.range_bytes / held_s / takers);
 }
 
 // The bytes that arrive at a node to which these are offered. The max_providers largest offers count, up to what its
@@ -246,6 +269,7 @@ void CopyPace::start_pull(int node, int shard)
 	pulls_.push_back({ .node = node,
 		.shard = shard,
 		.weights = { .total_bytes = rates_.shard_bytes, .bytes_not_expected = rates_.shard_bytes },
+		.unheard_s = rates_.spread_s,
 		.is_timed = facts_.is_measuring() });
 }
 
@@ -293,8 +317,22 @@ bool CopyPace::is_first_copy(const Pull &pull) const
 int CopyPace::count_pulls_from(int provider) const
 {
 	return common::narrow<int>(std::ranges::count_if(pulls_, [&](const Pull &pull) {
-		return pull.is_first_copy && !pull.weights.is_due() && can_provide(provider, pull);
+		return asks_as_first_copy(pull) && !pull.weights.is_due() && can_provide(provider, pull);
 	}));
+}
+
+// The node whose copy its shard waits for does. So does another that pulls the weights of a shard on which no running
+// node has them in its storage, for as long as it may not have heard of that node (ShardPeers::should_pull_first_copy
+// goes by what a node has heard): the two share what a provider holds and sends for a first copy.
+bool CopyPace::asks_as_first_copy(const Pull &pull) const
+{
+	if (pull.is_first_copy || pull.unheard_s <= 0)
+		return pull.is_first_copy;
+	return std::ranges::none_of(cluster_.nodes, [&](const SimulatedNode &simulated_node) {
+		const int other = simulated_node.device.id;
+		return other != pull.node && cluster_.is_running(other) && truth_.current_shard(other) == pull.shard &&
+			simulated_node.storage.shards.contains(pull.shard);
+	});
 }
 
 const CopyPace::Pull *CopyPace::pull_of(int node) const

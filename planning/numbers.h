@@ -32,7 +32,9 @@ struct Conditions {
 	double loss = 0.001;  // fraction of datagrams lost
 	// ---- the model on the layout
 	double load_s = 0;  // a shard's weights read from storage
-	double pull_s = 0;  // ... pulled first, by a node whose storage has none (pull_s)
+	double pull_s = 0;  // ... pulled first, by a node whose storage has none (weights_pull_s)
+	// ... at the longest: with each scan of the node that provides them as late as a node may be called
+	double longest_pull_s = 0;
 	// One step of one token on the slowest stage: its compute and its waits. The stages work as a pipeline, which
 	// goes no faster than this.
 	double step_s = 0;
@@ -103,14 +105,32 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen);
 // more (Karp et al., Randomized rumor spreading, 2000; measured to hold here with 321 to 1601 nodes).
 double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_delay_s);
 
-// Seconds to pull `bytes` bytes of weights from the only node left that stores them: a piece a datagram, headers
-// included, on an uplink that is never idle (the provider reads the next range while it sends one).
+// Seconds that `bytes` bytes take on an uplink that is never idle: a piece a datagram, headers included.
 inline double pull_s(double bytes, double up_mbit)
 {
 	return bytes / protocol::piece_bytes *
 		(protocol::piece_bytes + protocol::piece_header_bytes + device::ip_udp_header_bytes) * 8.0 /
 		(up_mbit * 1e6);
 }
+
+// Seconds to pull `bytes` bytes of weights from the only node left that stores them, in ranges of range_bytes, over the
+// conditions' link. A range follows the one before no sooner than the uplink carries it, than the storage reads it
+// (range_read_s), and than the node lets go of one of the few that it holds at a time
+// (ReadsForPeers::values_per_priority, range_held_s). scan_late_s: how much later than its tick each scan of that node
+// comes. Late scans let go of a range after as many scans as scans on time, or fewer: so with the latest a node may be
+// called (Timing::max_wakeup_delay) these seconds are the longest, and with 0 they are what is expected.
+double weights_pull_s(
+	double bytes, double range_bytes, double range_read_s, const Conditions &conditions, double scan_late_s);
+
+// Of the asks: those that bring no answer, because the ask is lost or its answer.
+inline double unanswered_share(double lost_share) { return 1 - (1 - lost_share) * (1 - lost_share); }
+
+// How many times the missing pieces of a value are asked for again until the last has come, on average. `losses`: how
+// many of its pieces are lost when it is first sent, on average, each by itself. A piece asked for again is missing
+// once more unanswered_share(lost_share) of the time, so it takes a geometric count of rounds. This is the mean of
+// the largest count among a Poisson number of pieces: the sum, over k, of the chance that one is missing after k
+// rounds.
+double rounds_asked_again(double losses, double lost_share);
 
 // The settings that a run goes by under its conditions: the given ones, but a failure timeout that no one set by hand
 // is made as long as the conditions need, in whole ms.
