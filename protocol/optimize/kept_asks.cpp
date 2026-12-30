@@ -129,10 +129,12 @@ KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_to_leave_ask_with(
 	return preference_by_record(node, missing_value.name, now);
 }
 
-// The node asked now or the counterpart, if it will produce the value soon. Else, for a value that every node of a
-// stage logs, the first node that will produce it soon, going round the producing stage from this node's own place, and
-// if there is none nearby, the producer whose log is closest behind the value (Holders::visit_producers). Else the best
-// of the nearby candidates.
+// The counterpart or the node asked now, if it will produce the value soon. The counterpart comes first: an ask that
+// went elsewhere, say because the counterpart had not heard of the request yet, goes back to it while nothing was sent.
+// The other node gives the value late to an asker that it is not the counterpart of, and its own shard may be behind.
+// Else, for a value that every node of a stage logs, the first node that will produce it soon, going round the
+// producing stage from this node's own place, and if there is none nearby, the producer whose log is closest behind the
+// value (Holders::visit_producers). Else the best of the nearby candidates.
 KeptAskFetcher::PreferredProducer KeptAskFetcher::find_producer(
 	const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
@@ -146,8 +148,8 @@ KeptAskFetcher::PreferredProducer KeptAskFetcher::find_producer(
 		if (preference > best.preference)
 			best = PreferredProducer{ .node = node, .preference = preference };
 	};
-	consider(fetch.asked_node());
 	consider(fetch.counterpart());
+	consider(fetch.asked_node());
 	if (best.preference == ProducerPreference::soon)
 		return best;
 	// Going round, only a node that will produce the value soon ends the search. Among the lagging logs that
@@ -305,8 +307,7 @@ std::vector<Ask> KeptAskFetcher::take_asks_to_repeat(LocalPlace local_place, con
 		repeated_asks.push_back(Ask{ .name = name,
 			.offset = other->window_offset(),
 			.length = other->window_length(),
-			.priority = other->priority(),
-			.is_after_paired = other->is_after_paired(node) });
+			.priority = other->priority() });
 		// The refresh interval starts again, as if the node had answered now.
 		states.at(name).kept_answer.echo = now;
 	}
@@ -431,11 +432,11 @@ bool will_produce_token(const Graph &graph, int32_t node, const PeerRecord &peer
 
 KeptAskProvider::KeptAskProvider(const Env &env, const Verifier &verify, const LocalValues &local_values)
 	: local_values_(local_values),
-	  asks_(env, verify, local_values, LocalPlace::run, max_count(env.layout, env.config))
+	  asks_(env, verify, local_values, LocalPlace::run, max_counts(env.layout, env.config))
 {
 }
 
-size_t KeptAskProvider::max_count(const Layout &layout, const GroupConfig &group_config)
+ByPriority<size_t> KeptAskProvider::max_counts(const Layout &layout, const GroupConfig &group_config)
 {
 	size_t allreduce_count = 1;  // of a step: those of its stage, and one more, the handoff or the head
 	for (const ModelShape::StageShape &stage_shape : group_config.model.stages)
@@ -448,7 +449,9 @@ size_t KeptAskProvider::max_count(const Layout &layout, const GroupConfig &group
 	constexpr size_t values_of_a_next_stage_step = 2;  // the stage output and the partial sum of the handoff
 	const size_t of_stage = (P - 1) * values_per_allreduce * allreduce_count * steps_asked_at_once;
 	const size_t of_next_stage = P * values_of_a_next_stage_step * (1 + static_cast<size_t>(fetch_ahead_steps));
-	return askers_per_shard * (of_stage + of_next_stage);
+	const size_t of_one_a_shard = of_stage + of_next_stage;
+	// An ask of the other two priorities is only for what is held (needs_slot), and is never kept here.
+	return { { of_one_a_shard, (askers_per_shard - 1) * of_one_a_shard, 0, 0 } };
 }
 
 bool KeptAskProvider::try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now)
@@ -494,8 +497,7 @@ ProvideHook::RefreshResult KeptAskProvider::check_refresh(const KeptAskRefresh &
 			result.repeated_asks.push_back(Ask{ .name = name,
 				.offset = range.offset,
 				.length = range.length,
-				.priority = kept_ask.priority,
-				.is_after_paired = kept_ask.is_after_paired });
+				.priority = kept_ask.priority });
 	}
 	return result;
 }

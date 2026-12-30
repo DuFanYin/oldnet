@@ -203,8 +203,8 @@ TEST(held_memory_of_the_kept_asks)
 	constexpr size_t asks = 200;
 	const provider_fixture::OneProvider fixture;
 	check_bound("KeptAskTable", KeptAskTable::max_memory_bytes(asks), 0.95, [&] {
-		auto table = std::make_unique<KeptAskTable>(
-			fixture.env, fixture.verify, fixture.local_values, LocalPlace::run, asks);
+		auto table = std::make_unique<KeptAskTable>(fixture.env, fixture.verify, fixture.local_values,
+			LocalPlace::run, ByPriority<size_t>{ { asks, 0, 0, 0 } });
 		for (int32_t step = 0; step < static_cast<int32_t>(asks); step++)
 			for (uint32_t range = 0; range < PieceAssembly::max_missing_ranges; range++)
 				table->add(Ask{ stage_output_name(fixture.request, 0, step), 2 * range * piece_bytes,

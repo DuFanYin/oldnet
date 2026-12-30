@@ -61,6 +61,9 @@ struct Prediction {
 	// time and must fall after that request is made.
 	double first_request_by_s = 0;
 	double min_pause_s = 0;  // RunResult::max_pause_s is at least this
+	// The first token takes at most this many times as long as in the same run without its faults (0: not
+	// predicted).
+	double max_first_token_ratio = 0;
 	std::optional<int> min_replayed_steps = std::nullopt;
 	std::optional<int> max_replayed_steps = std::nullopt;
 	// Some node's KV cache is made from a snapshot (false: none is; nullopt: not predicted).
@@ -427,6 +430,20 @@ static std::vector<Scenario> scenarios()
 				"kill:3@14" },
 			"one move; its KV cache is made from a snapshot in its own storage, and fewer than 8 steps are replayed",
 			{ .move_count = 1, .max_replayed_steps = 7, .is_snapshot_installed = true } },
+		// Long before the request, shards 0 to 3 lose nodes unevenly: shard 1 is left with one, and three nodes
+		// of each other shard ask it for its values. The first node of every shard, on whom the tokens wait,
+		// asks only first nodes, and is given its values before all that the others ask for. So each of a
+		// step's 40 all-reduces is later only by what the link was already given when the partial sums are
+		// queued, and when the sums are: 2 ms each time (Uplink::send_ready_pieces). That makes 0.16 s of the
+		// 1.42 s that a step takes a stage, 12%.
+		{ "t1 shards left with one node to three, then a long prompt: the first token is hardly later",
+			{ "--stages", "2", "--shards-per-stage", "2", "--shards-per-node", "1", "--replication", "3",
+				"--extra-nodes", "0", "--allreduces", "40", "--step-ms", "40", "--up-mbit", "20",
+				"--down-mbit", "100", "--delay-ms", "0", "--jitter-ms", "0", "--loss", "0", "--set",
+				"snapshot_every=0", "--start", "10", "--prompt", "150", "--n-gen", "4", "--seconds",
+				"600", "--fault", "kill:1,5@2" },
+			"no move; the first token takes at most a fifth longer than with nobody killed",
+			{ .move_count = 0, .max_first_token_ratio = 1.2 } },
 	};
 	all.push_back(with_target_shard_count());
 	return all;
@@ -657,11 +674,20 @@ static bool run_scenario(const SimulateOptions &base, const Scenario &scenario, 
 		? derive_deadlines(options, predicted)
 		: Deadlines{ .last_token_by_s = predicted.last_token_by_s };
 	std::vector<SeedRun> runs;
+	SimulateOptions without_faults = options;
+	without_faults.faults.clear();
 	for (int index = 0; index < predicted.seed_count; index++) {
 		const uint64_t seed = options.seed + common::narrow<uint64_t>(index);
 		RunResult result = run(options, seed);
 		settings.print_new(result);
 		std::vector<std::string> misses = misses_of(predicted, deadlines, result);
+		if (predicted.max_first_token_ratio > 0) {
+			const double unharmed_s = run(without_faults, seed).max_first_token_s;
+			if (result.max_first_token_s > predicted.max_first_token_ratio * unharmed_s)
+				misses.push_back(
+					std::format("the first token took {:.2f} s, and {:.2f} s with no fault",
+						result.max_first_token_s, unharmed_s));
+		}
 		runs.push_back({ .seed = seed, .result = std::move(result), .missed_predictions = std::move(misses) });
 	}
 	const bool is_one_seed = predicted.seed_count == 1;

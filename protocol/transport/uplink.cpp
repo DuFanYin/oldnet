@@ -117,8 +117,8 @@ bool Uplink::is_preparing_ahead_of_queue(Priority priority) const
 
 // ---- the places
 
-// The place of what `asker` asks for: the one it has, or a new one where its ask puts it (order_of_new_place). A place
-// that another ask put elsewhere moves there.
+// The place of what `asker` asks for: the one it has, or a new one at the end of the priority's queue. A place that it
+// has at another priority moves there.
 Uplink::QueuePlace &Uplink::find_or_add_place(int32_t asker, const Ask &ask, uint64_t size, Time asked_at)
 {
 	const PlaceKey key{ asker, ask.name };
@@ -128,24 +128,21 @@ Uplink::QueuePlace &Uplink::find_or_add_place(int32_t asker, const Ask &ask, uin
 		PieceQueue &queue = queue_of(ask.priority);
 		place.sent_through = ask.offset;
 		place.priority = ask.priority;
-		place.is_after_paired = ask.is_after_paired;
-		place.queue_order = order_of_new_place(queue, ask.is_after_paired);
-		queue.next_order++;
-	} else if (place.priority != ask.priority || place.is_after_paired != ask.is_after_paired)
-		move_place(place, key, ask);
+		place.queue_order = queue.next_order++;
+	} else if (place.priority != ask.priority)
+		move_place(place, key, ask.priority);
 	place.size = size;
 	place.last_used_at = std::max(place.last_used_at, asked_at);
 	place.last_asked_at = std::max(place.last_asked_at, asked_at);
 	return place;
 }
 
-void Uplink::move_place(QueuePlace &place, const PlaceKey &key, const Ask &ask)
+void Uplink::move_place(QueuePlace &place, const PlaceKey &key, Priority priority)
 {
 	const auto &[asker, name] = key;
 	PieceQueue &from = queue_of(place.priority);
-	PieceQueue &into = queue_of(ask.priority);
-	const uint64_t queue_order = order_of_new_place(into, ask.is_after_paired);
-	into.next_order++;
+	PieceQueue &into = queue_of(priority);
+	const uint64_t queue_order = into.next_order++;
 	uint32_t remaining = place.queued_count;
 	for (auto queued = sequence_by_piece_.lower_bound({ asker, name, 0 }); remaining > 0; ++queued, remaining--) {
 		auto entry = from.entries.extract({ place.queue_order, queued->second });
@@ -154,8 +151,7 @@ void Uplink::move_place(QueuePlace &place, const PlaceKey &key, const Ask &ask)
 		into.entries.insert(std::move(entry));
 	}
 	from.owed.erase({ place.queue_order, 0 });
-	place.priority = ask.priority;
-	place.is_after_paired = ask.is_after_paired;
+	place.priority = priority;
 	place.queue_order = queue_order;
 }
 
@@ -274,30 +270,30 @@ void Uplink::record_sent(const QueuedPiece &piece, QueuePlace *place)
 
 // Adds a piece that leaves now to the open parity group, or opens one. The group ends at max_parity_group_ pieces, or
 // when the piece after this one is not queued.
-void Uplink::extend_parity_group(const QueuedPiece &piece, PieceQueue &queue, const QueueKey &key)
+void Uplink::extend_parity_group(const QueuedPiece &piece, Priority priority, const QueueKey &key)
 {
 	const PlaceKey place_key{ piece.asker, piece.name };
 	ParityGroup &group = parity_groups_.try_emplace(place_key, ParityGroup{ .offset = piece.offset }).first->second;
 	// The piece does not follow the group's last one: that group ends, and a new one begins.
 	if (group.offset + group.count * piece_bytes != piece.offset) {
-		queue_parity(piece, group, queue, key);
+		queue_parity(piece, group, priority, key);
 		group = { .offset = piece.offset };
 	}
 	group.count++;
 	const bool is_next_queued =
 		sequence_by_piece_.contains({ piece.asker, piece.name, piece.offset + piece_bytes });
 	if (group.count == max_parity_group_ || !is_next_queued) {
-		queue_parity(piece, group, queue, key);
+		queue_parity(piece, group, priority, key);
 		parity_groups_.erase(place_key);
 	}
 }
 
-// Queues a group's parity behind what is queued of the value. At priority step it goes behind everything queued: some
-// step waits for each of those, and a parity only repairs a possible loss. piece, key: the piece that leaves, and its
-// key.
-void Uplink::queue_parity(const QueuedPiece &piece, const ParityGroup &group, PieceQueue &queue, const QueueKey &key)
+// Queues a group's parity behind what is queued of the value. If steps wait for what the queue holds, it goes behind
+// all of that: a parity only repairs a possible loss. piece, key: the piece that leaves, and its key.
+void Uplink::queue_parity(const QueuedPiece &piece, const ParityGroup &group, Priority priority, const QueueKey &key)
 {
-	const bool is_behind_all = is_step_queue(queue) && !queue.entries.empty();
+	PieceQueue &queue = queue_of(priority);
+	const bool is_behind_all = is_for_step(priority) && !queue.entries.empty();
 	const auto &[queue_order, sequence] = is_behind_all ? queue.entries.rbegin()->first : key;
 	const QueueKey behind{ queue_order, ++queue.last_sequence };
 	queue.owed[behind].bytes = queued_size(*piece.bytes, group.offset);

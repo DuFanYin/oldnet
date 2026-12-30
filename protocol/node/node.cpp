@@ -45,7 +45,8 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	  request_headers_(logs_, storage_, env.config.n_ctx, changes_.new_header_values),
 	  request_reporter_(layout.N),
 	  lane_(env, verifier_, hosted_shard_, compute_, storage_, logs_, request_headers_, stored_objects_, changes_),
-	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, stored_objects_, storage_, changes_),
+	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, stored_objects_, storage_,
+		  max_step_value_bytes(env.config.model, settings.chunk_len), changes_),
 	  provider_(env, verifier_, uplink_, local_values_),
 	  fetcher_(env, verifier_, membership_.peer_records(), membership_.placement(), membership_.liveness(),
 		  stored_objects_, hosted_shard_, storage_, request_headers_, logs_, lane_),
@@ -471,7 +472,8 @@ Node::Counts Node::counts() const
 	counts.pieces_left_in_flight = duplicate_counts.left_in_flight;
 	counts.duplicate_pieces_after_switch = duplicate_counts.after_switch;
 	counts.duplicate_pieces_from_search = duplicate_counts.from_search;
-	counts.step_piece_bytes_out = uplink_.sent_piece_bytes(Priority::step);
+	counts.step_piece_bytes_out =
+		uplink_.sent_piece_bytes(Priority::step) + uplink_.sent_piece_bytes(Priority::unpaired_step);
 	counts.background_piece_bytes_out = uplink_.sent_piece_bytes(Priority::background);
 	counts.extra_copy_piece_bytes_out = uplink_.sent_piece_bytes(Priority::extra_copy);
 	return counts;

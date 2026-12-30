@@ -106,7 +106,7 @@ class Layouts(unittest.TestCase):
     def test_known(self):
         """every node holds each layer's hyper-connection mixes and router whole (the network's spec splits only the PLE
         layer's products: planning/step_time.h), so a stage of three layers takes a little over 200 MiB: 14 x 16 needs
-        210.57 MiB, 24 x 8 216.14 and 13 x 16 256.91 (its stage of four layers), a memory given or none. The network
+        210.57 MiB, 24 x 8 216.14 and 13 x 16 256.92 (its stage of four layers), a memory given or none. The network
         item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in datagrams, what the link carries each way
         in two ticks of 25 ms (488 at 100 Mbit/s down, 97 at 20 up), one more, and the messages of that time
         (max_messages_at_once: 241 on 14 x 16 of a node a shard, whatever the nodes), the datagrams going out twice
@@ -121,7 +121,7 @@ class Layouts(unittest.TestCase):
         max_peak_mib = {k: max(s["peak"] for s in self.layout[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
         self.assertAlmostEqual(max_peak_mib[14, 16], 210.57, places=2)
         self.assertAlmostEqual(max_peak_mib[24, 8], 216.14, places=2)
-        self.assertAlmostEqual(max_peak_mib[13, 16], 256.91, places=2)
+        self.assertAlmostEqual(max_peak_mib[13, 16], 256.92, places=2)
         self.assertEqual(self.layout[14, 16][0]["network"], ((488 + 1 + 241) + 2 * (97 + 1 + 241)) * DATAGRAM)
         a_range = 512 << 10
         max_ranges = max(-(-s[k] // a_range) for s in self.layout[14, 16] for k in ("weights", "tables"))  # 23004
@@ -245,7 +245,7 @@ class Refused(unittest.TestCase):
     def test_same_with_less(self):
         """20 x 16 storing five shards: what a node takes is the same whatever its memory, down to the least it fits;
         with less it is refused"""
-        for mem, says in ((203, "171.22 MiB of 203.00: fits by 31.78"), (172, "171.22 MiB of 172.00: fits by 0.78")):
+        for mem, says in ((203, "171.23 MiB of 203.00: fits by 31.77"), (172, "171.23 MiB of 172.00: fits by 0.77")):
             refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn(says, budget)
@@ -255,7 +255,7 @@ class Refused(unittest.TestCase):
                 mem,
             )
         refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", "171")
-        self.why(refused, budget, "the plan's heaviest node takes 171.22 MiB, more than its memory, 171.00 MiB")
+        self.why(refused, budget, "the plan's heaviest node takes 171.23 MiB, more than its memory, 171.00 MiB")
 
     def test_refused(self):
         """9 x 16, a stage of five layers, does not fit, by 116.08 MiB"""

@@ -40,10 +40,11 @@ bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, co
 
 class LocalValues {
 public:
-	// changes: the node's change list, which gets the name of each value read from storage for others.
+	// max_step_value_bytes: the longest value that it reads for a step (protocol::max_step_value_bytes). changes:
+	// the node's change list, which gets the name of each value read from storage for others.
 	LocalValues(const Env &env, const Lane &lane, RequestHeaders &headers, Logs &logs,
 		const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage,
-		ChangeList &changes);
+		uint64_t max_step_value_bytes, ChangeList &changes);
 	// The lane's run was replaced (nullptr: it ended).
 	void on_run_changed(OnDemandValues *on_demand_values) { on_demand_values_ = on_demand_values; }
 
@@ -76,6 +77,9 @@ public:
 	};
 	WillHoldKey make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const;
 
+	// Whether a stored value asked for at this priority cannot be read before others read for it have left.
+	bool is_waiting_for_room(LocalPlace local_place, const ValueName &name, Priority priority) const;
+
 	// Node `asker` asks for a value that is not in memory. A stored value is queued to be read. A value the run
 	// produces on demand becomes a job, and so do table rows that lack a token (OnDemandValues::record_ask).
 	void record_ask(LocalPlace local_place, const ValueName &name, int32_t asker, Priority priority, Time now);
@@ -95,7 +99,7 @@ public:
 	// Memory budget (max_memory_bytes) of what is read for others. A slice cut from such a value is not counted
 	// here: it lives only while its pieces are on the uplink, and is counted there
 	// (Uplink::max_queue_bytes_per_asker).
-	static uint64_t max_read_bytes(const GroupConfig &group_config);
+	static uint64_t max_read_bytes(uint64_t range_bytes, uint64_t max_step_value_bytes);
 
 private:
 	SharedBytes find_run_bytes(const ValueName &name) const;

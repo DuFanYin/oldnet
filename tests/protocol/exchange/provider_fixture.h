@@ -49,7 +49,8 @@ struct OneProvider : lane_fixture::OneLane {
 		uint64_t max_value_bytes = 100 * piece_size, Layout used_layout = make_block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(used_config), std::move(used_layout)),
 		  uplink(env.timing, env.config.link, 0, max_value_bytes),
-		  local_values(env, lane, headers, logs, hosted_shard, stored_objects, storage, changes),
+		  local_values(env, lane, headers, logs, hosted_shard, stored_objects, storage, env.config.range_bytes,
+			  changes),
 		  provider(env, verify, uplink, local_values),
 		  kept_ask_provider(env, verify, local_values)
 	{

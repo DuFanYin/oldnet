@@ -24,9 +24,9 @@ namespace protocol {
 // lost piece can be sent again without another read.
 class ReadsForPeers {
 public:
-	// max_value_bytes: the bytes of the longest value it reads, a range of weights. The quota of a priority is
-	// three of these: one is being sent, the next is read and waits, and the one before is held for its lost
-	// pieces. Of shorter values there are as many as fit in the same bytes.
+	// max_value_bytes: the bytes of the longest value it reads for each priority. The quota of a priority is three
+	// of these: one is being sent, the next is read and waits, and the one before is held for its lost pieces. Of
+	// shorter values there are as many as fit in the same bytes.
 	static constexpr uint64_t values_per_priority = 3;
 	// What drop_unused comes to for a range of weights: how many seconds it is held, from when its read starts.
 	// While it is read; until the last scan that finds a piece of it waiting for the uplink, which the range leaves
@@ -35,12 +35,16 @@ public:
 	// there are no scans, and it is held just that long).
 	static double range_held_s(double read_s, double sent_s, double retry_interval_s, double tick_s);
 	// arrived_values: the name of each value read is appended here.
-	ReadsForPeers(uint64_t max_value_bytes, std::vector<ValueName> &arrived_values)
-		: max_value_bytes_(max_value_bytes + value_overhead_bytes),
+	ReadsForPeers(const ByPriority<uint64_t> &max_value_bytes, std::vector<ValueName> &arrived_values)
+		: max_value_bytes_(max_value_bytes),
 		  arrived_values_(arrived_values)
 	{
 	}
-	uint64_t max_bytes() const { return values_per_priority * max_value_bytes_; }
+	// The quota of a priority whose longest value has this many bytes.
+	static uint64_t max_bytes(uint64_t max_value_bytes)
+	{
+		return values_per_priority * (max_value_bytes + value_overhead_bytes);
+	}
 
 	// Queues a read for this priority, unless the value is already being read or held for it. If it is queued
 	// already, this is its last ask.
@@ -57,14 +61,14 @@ public:
 	}
 	// Starts the reads that fit the quotas. While a read of a higher priority waits, none of a lower one starts.
 	// read(name, priority, last_asked_at) hands one to the storage. It returns false if the value is not to be
-	// read, and the read is forgotten. A value being read counts as the longest one until it arrives. One that is
-	// already being read for another priority is not read again: the one read serves both.
+	// read, and the read is forgotten. A value being read counts as the priority's longest one until it arrives.
+	// One that is already being read for another priority is not read again: the one read serves both.
 	template <class Read> void start_reads_that_fit(Read &&read)
 	{
 		while (!by_order_.empty()) {
 			const auto [priority_and_order, name] = *by_order_.begin();
 			const Priority priority = priority_and_order.first;
-			if (used_bytes_[priority] + max_value_bytes_ > max_bytes())
+			if (!has_room(priority))
 				return;
 			const Time last_asked_at = queued_.at({ priority, name }).last_asked_at;
 			by_order_.erase(by_order_.begin());
@@ -73,7 +77,7 @@ public:
 			if (!is_on_its_way && !read(name, priority, last_asked_at))
 				continue;
 			started_[{ priority, name }];
-			used_bytes_[priority] += max_value_bytes_;
+			used_bytes_[priority] += bytes_while_read(priority);
 		}
 	}
 	// The storage read the value: it is held for each priority it was being read for, and its name is appended to
@@ -82,6 +86,9 @@ public:
 	void fail_read(const ValueName &name);                                   // the storage could not read it
 	SharedBytes find_bytes(const ValueName &name, Priority priority) const;  // nullptr: not held for this priority
 	bool has_bytes(const ValueName &name) const;                             // for any priority
+	// Whether a read of this priority waits for values that were read before it to leave: the quota has no room,
+	// and nothing in it is still being read.
+	bool is_waiting_for_room(Priority priority) const;
 	void record_provided(const ValueName &name, Priority priority, Time now);  // pieces of it were provided
 	// Drops the values no piece of which waits on the uplink: at once if nothing of them was provided, else
 	// `retention` + `interval` after the last use. A piece waits as long as somebody else shares the bytes. This
@@ -113,10 +120,16 @@ private:
 		// from them. For as long they stay in memory, whoever has them, and count in the quota.
 		bool is_shared() const { return is_held_by_others(bytes); }
 	};
+	// What a value takes of its priority's quota until it arrives.
+	uint64_t bytes_while_read(Priority priority) const { return max_value_bytes_[priority] + value_overhead_bytes; }
+	bool has_room(Priority priority) const
+	{
+		return used_bytes_[priority] + bytes_while_read(priority) <= max_bytes(max_value_bytes_[priority]);
+	}
 	// The entries of this name that are being read, at most one per priority.
 	std::vector<std::map<ReadKey, StartedRead>::iterator> unfinished_reads_of(const ValueName &name);
 
-	const uint64_t max_value_bytes_;  // includes value_overhead_bytes
+	const ByPriority<uint64_t> max_value_bytes_;
 	std::map<ReadKey, QueuedRead> queued_;
 	std::map<std::pair<Priority, uint64_t>, ValueName> by_order_;  // the queue: by priority, first asked first
 	std::map<ReadKey, StartedRead> started_;

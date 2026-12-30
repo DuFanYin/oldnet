@@ -26,7 +26,7 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 		FetchTable table;
 		table.replace_all({ with_priority(priority, name) });
 		FetchState &fetch = *table.find(name);
-		ByPriority<Duration> min_gaps{ { ns(1), ns(1), ns(1) } };
+		ByPriority<Duration> min_gaps{ { ns(1), ns(1), ns(1), ns(1) } };
 		min_gaps[priority] = ns(min_gap);
 		const auto answers = [&](int32_t node, uint64_t time, bool is_held, uint32_t bytes_ahead = 0,
 					     uint32_t incarnation = 1) {
@@ -345,21 +345,21 @@ TEST(fetch_table_starts_an_attempt_by_skipping_a_stalled_node)
 	for (uint64_t time : std::initializer_list<uint64_t>{ 10, 20 })
 		table.record_answer(
 			Answer{ name, true, 5 }, 3, Stamp{ Incarnation{ 1, 3 }, at(time) }, { ns(1), ns(1), ns(1) });
-	fetch.start_attempt(5, true, false, at(100));
+	fetch.start_attempt(5, Pairing::counterpart, false, at(100));
 	CHECK(fetch.take_lost_pieces(at(100)).sender == no_node && fetch.missing_since() == at(100) &&
 		fetch.is_skipped(3) && fetch.counterpart() == 5 && !fetch.is_counterpart_unresponsive());
-	fetch.start_attempt(5, true, true, at(200));
+	fetch.start_attempt(5, Pairing::counterpart, true, at(200));
 	CHECK(fetch.missing_since() == at(100) && fetch.is_counterpart_unresponsive());
-	fetch.start_attempt(5, true, false, at(300));
+	fetch.start_attempt(5, Pairing::counterpart, false, at(300));
 	CHECK(fetch.is_counterpart_unresponsive());
-	fetch.start_attempt(6, true, true, at(400));  // the counterpart before it did not answer
+	fetch.start_attempt(6, Pairing::counterpart, true, at(400));  // the counterpart before it did not answer
 	CHECK(!fetch.is_counterpart_unresponsive() && fetch.counterpart() == 6);
-	fetch.start_attempt(6, true, true, at(500));
+	fetch.start_attempt(6, Pairing::counterpart, true, at(500));
 	fetch.set_cursor(Placement::CandidateCursor{ true, false, 2, 4 });
 	CHECK(fetch.is_counterpart_unresponsive() && fetch.cursor().is_started);
 	fetch.start_new_round();
 	CHECK(skipped_nodes(fetch).empty() && !fetch.cursor().is_started && !fetch.is_counterpart_unresponsive());
-	fetch.start_attempt(6, true, false, at(600));
+	fetch.start_attempt(6, Pairing::counterpart, false, at(600));
 	CHECK(skipped_nodes(fetch).empty());  // it was skipped once for those answers
 }
 
@@ -460,26 +460,31 @@ TEST(fetch_table_records_the_role_of_the_node_asked)
 	CHECK(!skips_known_holder(fetch));
 }
 
-// An ask says whether the node asked is the one the pairing gives this node for itself: only then are its pieces among
-// the first that node sends.
-TEST(fetch_table_ask_says_whether_the_node_asked_is_paired_with_the_asker)
+// A step's value is asked for at Priority::step only of the node that is to give it. At another priority it does not
+// matter whom an ask goes to.
+TEST(fetch_table_asks_at_priority_step_only_of_the_node_that_is_to_give_the_value)
 {
 	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
 	FetchTable table;
 	table.replace_all({ MissingValue{ name } });
 	FetchState &fetch = *table.find(name);
-	const auto is_after_paired = [&](int32_t node) {
+	const auto priority_of_ask_to = [&](int32_t node) {
 		table.set_asked_node(fetch, node, TargetRole::holder, at(100));
-		return table.prepare_asks(fetch, piece_bytes, {}).front().is_after_paired;
+		const Priority priority = table.prepare_asks(fetch, piece_bytes, {}).front().priority;
+		CHECK(priority == fetch.priority());
+		return priority;
 	};
-	// no counterpart: nothing to come after
-	CHECK(!is_after_paired(3));
+	// Nobody produces it: whoever is asked is to give it.
+	fetch.start_attempt(no_node, Pairing::any, false, at(100));
+	CHECK(priority_of_ask_to(3) == Priority::step);
 	// its own counterpart; another node, which only holds the value
-	fetch.start_attempt(5, true, false, at(100));
-	CHECK(!is_after_paired(5) && is_after_paired(3) && !fetch.is_after_paired(5) && fetch.is_after_paired(3));
-	// a counterpart it shares: its index wrapped onto it
-	fetch.start_attempt(5, false, false, at(200));
-	CHECK(is_after_paired(5) && is_after_paired(3));
+	fetch.start_attempt(5, Pairing::counterpart, false, at(100));
+	CHECK(priority_of_ask_to(5) == Priority::step && priority_of_ask_to(3) == Priority::unpaired_step);
+	// a counterpart it shares, its index wrapped onto it; a whole sum, which it adds up itself
+	fetch.start_attempt(5, Pairing::nobody_asked, false, at(200));
+	CHECK(priority_of_ask_to(5) == Priority::unpaired_step && priority_of_ask_to(3) == Priority::unpaired_step);
+	table.replace_all({ with_priority(Priority::background, name) });
+	CHECK(priority_of_ask_to(5) == Priority::background);
 }
 
 // A loss is returned once. A deadline for a value that is not being fetched has no effect. take_ended returns each
@@ -551,7 +556,7 @@ TEST(fetch_table_counts_the_duplicates_from_switching_providers)
 {
 	const ValueName name = weights_name(1, 0), second_name = weights_name(1, 1);
 	const uint32_t one_piece = piece_bytes;
-	const ByPriority<Duration> min_gaps{ { ns(1), ns(1), ns(1) } };
+	const ByPriority<Duration> min_gaps{ { ns(1), ns(1), ns(1), ns(1) } };
 	FetchTable table;
 	table.replace_all(
 		{ with_priority(Priority::background, name), with_priority(Priority::background, second_name) });

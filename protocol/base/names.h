@@ -227,14 +227,22 @@ inline bool can_be_sliced(const ValueName &name)
 // What an ask is for. An uplink sends a lower class only when nothing of a higher one is queued. The class goes with
 // the ask and not with the name, because one node's step may wait for a sum that another node only backfills into its
 // log.
-// - step: a step waits for the value. It is an input of the current step or of the next ones, an input of a value
-//   produced for another node, or what the headers lack: requests and tokens.
+// - step: a step waits for the value, and the node asked is the one to give it to the asker (Holders::pairing). It is
+//   an input of the current step or of the next ones, an input of a value produced for another node, or what the
+//   headers lack: requests and tokens.
+// - unpaired_step: a step waits for it too, but the node asked only holds it: another node is to give it, or the asker
+//   adds it up itself. A whole stage may wait for what a node gives at step, so nothing of this class stands before it.
 // - background: no step waits for it yet: what the logs lack, and the first copy of what the node's own shard needs:
 //   its weights and a snapshot.
 // - extra_copy: any other copy of weights and snapshots, and tables.
-enum class Priority : uint8_t { step, background, extra_copy };
-constexpr std::array all_priorities{ Priority::step, Priority::background, Priority::extra_copy };
+enum class Priority : uint8_t { step, unpaired_step, background, extra_copy };
+constexpr std::array all_priorities{ Priority::step, Priority::unpaired_step, Priority::background,
+	Priority::extra_copy };
 template <class T> using ByPriority = common::EnumArray<Priority, T, all_priorities.size()>;
+constexpr bool is_for_step(Priority priority)
+{
+	return priority == Priority::step || priority == Priority::unpaired_step;
+}
 // What a number that came over the wire is (nullopt: nothing).
 constexpr std::optional<Priority> priority_of(uint32_t number)
 {

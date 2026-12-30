@@ -49,7 +49,7 @@ TEST(kept_asks_a_stand_in_comes_after_any_answering_producer_until_it_answers)
 		const auto choose = [&] {
 			fixture.prepare_asks();
 			fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value),
-				fixture.fetcher.holders().is_paired_first(missing_value), false, at(fixture.now));
+				fixture.fetcher.holders().pairing(missing_value), false, at(fixture.now));
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
 				LocalPlace::run, missing_value, fetch, at(fixture.now));
 			return std::pair{ choice.node, choice.is_soon };
@@ -87,7 +87,7 @@ TEST(kept_asks_a_stand_in_counts_as_the_counterpart_a_failure_timeout_after_the_
 	const auto choose = [&] {
 		fixture.prepare_asks();
 		fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value),
-			fixture.fetcher.holders().is_paired_first(missing_value), false, at(fixture.now));
+			fixture.fetcher.holders().pairing(missing_value), false, at(fixture.now));
 		const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
 			LocalPlace::run, missing_value, fetch, at(fixture.now));
 		return std::pair{ choice.node, choice.is_soon };
@@ -129,7 +129,8 @@ TEST(kept_asks_what_the_counterpart_said_before_the_value_went_missing_is_not_he
 	receive_from(2, true);
 	fixture.now += common::ms_to_ns(1);
 	FetchState fetch;
-	fetch.start_attempt(0, true, false, at(fixture.now));  // the value counts as missing since this moment
+	fetch.start_attempt(
+		0, Pairing::counterpart, false, at(fixture.now));  // the value counts as missing since this moment
 	const auto choose = [&] {
 		fixture.prepare_asks();
 		const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
@@ -142,9 +143,39 @@ TEST(kept_asks_what_the_counterpart_said_before_the_value_went_missing_is_not_he
 	CHECK(choose() == std::pair(2, true));
 }
 
-// This is so for the head's partial sum and for table rows. Only what a node said since the value went missing counts:
-// it may have switched since an earlier record. A node that computes nothing may still take the request up. A stage's
-// output is different: whatever request the node computes, it will produce that when it comes to this one.
+// Node 0, its counterpart, has not loaded its weights when it is first asked, so the ask goes to node 2. Whoever waits
+// for this node would wait for node 2 as well, step after step, if the ask stayed there.
+TEST(kept_asks_an_ask_goes_back_to_the_counterpart_once_that_will_produce_the_value_soon)
+{
+	OneFetcher fixture;
+	fixture.start_run();
+	const MissingValue missing_value{ stage_output_name(fixture.request, 0, 0) };
+	FetchTable table;
+	table.replace_all({ missing_value });
+	FetchState &fetch = *table.find(missing_value.name);
+	fetch.start_attempt(0, Pairing::counterpart, false, at(fixture.now));
+	const auto choose_when_loaded = [&](const std::map<int32_t, bool> &is_loaded) {
+		fixture.now += common::ms_to_ns(1);
+		for (const auto &[node, loaded] : is_loaded) {
+			Datagram datagram = fixture.make_datagram(node);
+			datagram.node_record.shard = 0;
+			datagram.node_record.is_loaded = loaded;
+			fixture.membership.record_datagram(datagram, at(fixture.now));
+		}
+		fixture.prepare_asks();
+		return fixture.kept_ask_fetcher.choose_producer(LocalPlace::run, missing_value, fetch, at(fixture.now))
+			.node;
+	};
+	CHECK(choose_when_loaded({ { 0, false }, { 2, true } }) == 2);
+	table.set_asked_node(fetch, 2, TargetRole::soon_producer, at(fixture.now));
+	CHECK(choose_when_loaded({ { 0, false }, { 2, true } }) == 2);
+	CHECK(choose_when_loaded({ { 0, true }, { 2, true } }) == 0);
+}
+
+// What a node computes counts for the head's partial sum and for table rows. Only what a node said since the value went
+// missing counts: it may have switched since an earlier record. A node that computes nothing may still take the request
+// up. A stage's output is different: whatever request the node computes, it will produce that when it comes to this
+// one.
 TEST(kept_asks_what_a_node_provides_for_its_own_request_alone_is_not_left_with_one_computing_another)
 {
 	const RequestId other_request{ 6, 1 };
@@ -172,8 +203,8 @@ TEST(kept_asks_what_a_node_provides_for_its_own_request_alone_is_not_left_with_o
 			// table rows have no counterpart: node 0 comes first among the nodes that store the tables
 			CHECK(fixture.fetcher.holders().counterpart(missing_value) ==
 				(kind == ValueKind::table_rows ? no_node : 0));
-			fetch.start_attempt(
-				0, true, false, at(fixture.now));  // the value counts as missing since this moment
+			fetch.start_attempt(0, Pairing::counterpart, false,
+				at(fixture.now));  // the value counts as missing since this moment
 			fixture.now += common::ms_to_ns(1);
 			if (record != Record::before)
 				receive_from_0(record == Record::since ? other_request : RequestId{});
@@ -410,7 +441,7 @@ TEST(kept_asks_a_value_that_needs_a_slot_is_asked_of_one_node_at_a_time)
 			fixture.receive_record(15, 2, 2);
 			std::map<ValueName, int> ask_counts;
 			for (const OutgoingAsks::OutgoingAsk &outgoing_ask : fixture.prepare_asks().all)
-				if (outgoing_ask.ask && outgoing_ask.ask->priority != Priority::step) {
+				if (outgoing_ask.ask && !is_for_step(outgoing_ask.ask->priority)) {
 					ask_counts[outgoing_ask.ask->name]++;
 					nodes_by_name[outgoing_ask.ask->name].insert(outgoing_ask.node);
 					fixture.receive_answer(outgoing_ask.node, outgoing_ask.ask->name, false);
@@ -425,8 +456,9 @@ TEST(kept_asks_a_value_that_needs_a_slot_is_asked_of_one_node_at_a_time)
 }
 
 // While the node that keeps the ask will produce the value soon, a node whose log should have the value is not asked:
-// the value is on its way. Once nothing fresh is known of the first node, the ask moves to the other. It is then
-// repeated at the first until that node says again that it keeps it.
+// the value is on its way. Once nothing fresh is known of the first node, the ask moves to the other, and so
+// does the one for the next value, which the other will produce. Once the first is heard again, both go back to it, its
+// asker's counterpart, and are repeated there until it says again that it keeps them.
 TEST(kept_asks_an_ask_moved_to_another_node_is_not_kept_by_the_first)
 {
 	OneFetcher fixture;
@@ -452,8 +484,9 @@ TEST(kept_asks_an_ask_moved_to_another_node_is_not_kept_by_the_first)
 	CHECK(intervals > 0 && intervals < 100, std::format("node 2 asked after {} retry intervals", intervals));
 	fixture.receive_answer(2, first, false);
 	for (int k = 0; k < 3; k++)
-		CHECK(names_asked_of(advance(), 0) == std::set<ValueName>{ first }, std::to_string(k));
-	fixture.receive_answer(0, first, false, true);
+		CHECK((names_asked_of(advance(), 0) == std::set<ValueName>{ first, next }), std::to_string(k));
+	for (const ValueName &name : { first, next })
+		fixture.receive_answer(0, name, false, true);
 	CHECK(names_asked_of(advance(), 0).empty());
 }
 
@@ -545,8 +578,8 @@ TEST(kept_asks_a_new_request_starts_with_nothing_computed)
 
 // ---- the providing side
 
-// The quota for what the run will produce is KeptAskProvider::max_count. These asks do not crowd out the asks for table
-// rows, nor the other way round, and for an ask beyond its quota nothing is read.
+// The quotas for what the run will produce are KeptAskProvider::max_counts. These asks do not crowd out the asks for
+// table rows, nor the other way round, and for an ask beyond its quota nothing is read.
 TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 {
 	OneProvider fixture(make_config(GroupConfig{}.range_bytes, 0, 0.5));
@@ -554,10 +587,11 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 	fixture.stored_objects.restore({}, { 0, 1 });
 	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
 	const Env &env = fixture.env;
-	const int32_t max_run_asks = static_cast<int32_t>(KeptAskProvider::max_count(env.layout, env.config));
-	const int32_t max_stored_asks =
-		static_cast<int32_t>(KeptAskTable::max_count_for_uplink(env.own_link, env.retry_interval()));
-	CHECK(max_run_asks >= 3 && max_run_asks <= 25 && max_stored_asks >= 1 && max_stored_asks <= 15,
+	const int32_t max_run_asks =
+		static_cast<int32_t>(KeptAskProvider::max_counts(env.layout, env.config)[Priority::step]);
+	const int32_t max_stored_asks = static_cast<int32_t>(
+		KeptAskTable::max_counts_for_uplink(env.own_link, env.retry_interval())[Priority::step]);
+	CHECK(max_run_asks >= 3 && max_run_asks <= 12 && max_stored_asks >= 1 && max_stored_asks <= 15,
 		std::format("{} {}", max_run_asks, max_stored_asks));
 	const ValueName produced = stage_output_name(fixture.request, 0, 3),
 			next = stage_output_name(fixture.request, 0, 4),

@@ -17,7 +17,9 @@ namespace {
 
 const RequestId request{ 9, 1 };
 constexpr size_t max_value_bytes = 10000;  // the bytes of the longest value read
-constexpr uint64_t retention = 100;        // how long a value is held after its last piece left
+constexpr ByPriority<uint64_t> max_value_bytes_of{ { max_value_bytes, max_value_bytes, max_value_bytes,
+	max_value_bytes } };
+constexpr uint64_t retention = 100;  // how long a value is held after its last piece left
 
 ValueName value_name(int32_t k) { return stage_output_name(request, 0, k); }
 ValueName range_name(int32_t k) { return weights_name(1, k); }
@@ -45,7 +47,7 @@ uint64_t held_ms(uint64_t read_ms, uint64_t sent_ms, const Timing &timing, const
 	constexpr uint64_t ms = 1'000'000, start = 1000 * ms;
 	const uint64_t read_end = read_ms * ms, sent_end = (read_ms + sent_ms) * ms;
 	std::vector<ValueName> arrived;
-	ReadsForPeers reads_for_peers(max_value_bytes, arrived);
+	ReadsForPeers reads_for_peers(max_value_bytes_of, arrived);
 	reads_for_peers.queue_read(range_name(0), Priority::background, at(start));
 	SharedBytes on_uplink;
 	bool has_arrived = false;
@@ -72,7 +74,7 @@ uint64_t held_ms(uint64_t read_ms, uint64_t sent_ms, const Timing &timing, const
 TEST(reads_for_peers_reads_three_of_the_longest_values_at_once_first_asked_first)
 {
 	std::vector<ValueName> arrived;
-	ReadsForPeers reads_for_peers(max_value_bytes, arrived);
+	ReadsForPeers reads_for_peers(max_value_bytes_of, arrived);
 	StartedReads started;
 	for (int32_t k : { 5, 3, 7, 9, 1 })
 		reads_for_peers.queue_read(value_name(k), Priority::step, at(10));
@@ -103,7 +105,7 @@ TEST(reads_for_peers_reads_three_of_the_longest_values_at_once_first_asked_first
 TEST(reads_for_peers_fills_the_quota_with_short_values)
 {
 	std::vector<ValueName> arrived;
-	ReadsForPeers reads_for_peers(max_value_bytes, arrived);
+	ReadsForPeers reads_for_peers(max_value_bytes_of, arrived);
 	for (int32_t k = 0; k < 100; k++)
 		reads_for_peers.queue_read(value_name(k), Priority::background, at(10));
 	const size_t size = 800, room = 3 * (max_value_bytes + value_overhead_bytes);
@@ -139,7 +141,7 @@ TEST(reads_for_peers_fills_the_quota_with_short_values)
 TEST(reads_for_peers_reads_an_extra_copy_only_when_nothing_else_waits)
 {
 	std::vector<ValueName> arrived;
-	ReadsForPeers reads_for_peers(max_value_bytes, arrived);
+	ReadsForPeers reads_for_peers(max_value_bytes_of, arrived);
 	StartedReads started;
 	for (int32_t k : { 5, 6, 7, 8 })
 		reads_for_peers.queue_read(range_name(k), Priority::extra_copy, at(10));
@@ -169,7 +171,7 @@ TEST(reads_for_peers_reads_an_extra_copy_only_when_nothing_else_waits)
 TEST(reads_for_peers_a_full_quota_does_not_block_another_priority)
 {
 	std::vector<ValueName> arrived;
-	ReadsForPeers reads_for_peers(max_value_bytes, arrived);
+	ReadsForPeers reads_for_peers(max_value_bytes_of, arrived);
 	StartedReads started;
 	for (int32_t k = 0; k < 5; k++)
 		reads_for_peers.queue_read(range_name(k), Priority::background, at(10));
@@ -181,12 +183,42 @@ TEST(reads_for_peers_a_full_quota_does_not_block_another_priority)
 	CHECK(started.names == (std::vector<ValueName>{ value_name(0), value_name(1), value_name(2) }));
 }
 
+// What a node only holds, asked for by many, fills the quota of its priority and waits long for the uplink. A value
+// that the node is to give is read all the same, also if it is one of those, and counts in a quota of its own length.
+TEST(reads_for_peers_reads_what_it_is_to_give_while_what_it_only_holds_fills_its_quota)
+{
+	std::vector<ValueName> arrived;
+	constexpr size_t max_step_bytes = 4000;
+	ReadsForPeers reads_for_peers(
+		ByPriority<uint64_t>{ { max_step_bytes, max_step_bytes, max_value_bytes, max_value_bytes } }, arrived);
+	StartedReads started;
+	for (int32_t k = 0; k < 5; k++)
+		reads_for_peers.queue_read(value_name(k), Priority::unpaired_step, at(10));
+	started.update(reads_for_peers);
+	CHECK(started.names == (std::vector<ValueName>{ value_name(0), value_name(1), value_name(2) }));
+	CHECK(!reads_for_peers.is_waiting_for_room(Priority::unpaired_step));  // they are being read
+	std::vector<SharedBytes> on_uplink;
+	for (int32_t k = 0; k < 3; k++) {
+		reads_for_peers.finish_read(value_name(k), make_bytes(max_step_bytes), at(20));
+		on_uplink.push_back(reads_for_peers.find_bytes(value_name(k), Priority::unpaired_step));
+		reads_for_peers.record_provided(value_name(k), Priority::unpaired_step, at(20));
+	}
+	reads_for_peers.drop_unused(at(30), ns(retention), ns(0));
+	started.update(reads_for_peers);
+	CHECK(started.names.empty() && reads_for_peers.is_waiting_for_room(Priority::unpaired_step) &&
+		!reads_for_peers.is_waiting_for_room(Priority::step));
+	for (int32_t k : { 0, 7 })
+		reads_for_peers.queue_read(value_name(k), Priority::step, at(40));
+	started.update(reads_for_peers);
+	CHECK(started.names == (std::vector<ValueName>{ value_name(0), value_name(7) }));
+}
+
 // An extra copy whose pieces still wait on the uplink does not take the room of the same value read for another
 // priority.
 TEST(reads_for_peers_holds_a_value_for_each_priority_apart)
 {
 	std::vector<ValueName> arrived;
-	ReadsForPeers reads_for_peers(max_value_bytes, arrived);
+	ReadsForPeers reads_for_peers(max_value_bytes_of, arrived);
 	StartedReads started;
 	for (int32_t k : { 0, 1, 2, 3 })
 		reads_for_peers.queue_read(range_name(k), Priority::background, at(10));
@@ -211,7 +243,7 @@ TEST(reads_for_peers_holds_a_value_for_each_priority_apart)
 		!reads_for_peers.find_bytes(range_name(0), Priority::background));
 	// The same when one read serves both: the extra copy is still held while its pieces wait on the uplink.
 	std::vector<ValueName> arrived_together;
-	ReadsForPeers served_together(max_value_bytes, arrived_together);
+	ReadsForPeers served_together(max_value_bytes_of, arrived_together);
 	for (Priority priority : { Priority::background, Priority::extra_copy })
 		served_together.queue_read(range_name(8), priority, at(0));
 	started.update(served_together);
@@ -230,7 +262,7 @@ TEST(reads_for_peers_holds_a_value_for_each_priority_apart)
 TEST(reads_for_peers_holds_a_value_for_a_while_after_its_last_piece_left)
 {
 	std::vector<ValueName> arrived;
-	ReadsForPeers reads_for_peers(max_value_bytes, arrived);
+	ReadsForPeers reads_for_peers(max_value_bytes_of, arrived);
 	StartedReads started;
 	reads_for_peers.queue_read(range_name(0), Priority::background, at(0));
 	started.update(reads_for_peers);

@@ -36,7 +36,7 @@ inline bool skips_known_holder(FetchState fetch)
 {
 	const int32_t known_holder = fetch.known_holder();
 	const bool was_skipped = fetch.is_skipped(known_holder);
-	fetch.start_attempt(fetch.counterpart(), true, false, at(1));
+	fetch.start_attempt(fetch.counterpart(), Pairing::counterpart, false, at(1));
 	return !was_skipped && fetch.is_skipped(known_holder);
 }
 // Whether the fetch, the only one of its table and not suspended, is due one retry interval after `start`, no sooner.

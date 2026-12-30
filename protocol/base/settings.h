@@ -203,8 +203,8 @@ struct Timing {
 	Duration gossip_interval = Duration::from_ms(Settings{}.gossip_interval_ms);
 	// ns: a node is woken at most this long after the time it asked for
 	Duration max_wakeup_delay = Duration::from_ms(1);
-	// ns: how long the values of one step occupy an uplink at the busiest stage (max_step_uplink_bytes); a lower
-	// Priority may wait this long behind them
+	// ns: how long what a node gives of one step at Priority::step occupies its uplink at the busiest stage
+	// (max_step_uplink_bytes); a lower priority may wait this long behind it
 	Duration step_uplink_time{};
 
 	// ---- how long an ask lasts, and when it is repeated
@@ -278,5 +278,7 @@ Timing make_timing(const Settings &settings, int P, const GroupConfig &group_con
 double step_uplink_bytes(int P, const GroupConfig &group_config, int32_t stage, int tokens);
 // The maximum over the stages.
 double max_step_uplink_bytes(int P, const GroupConfig &group_config, int tokens);
+// The bytes of the longest value of a step of `tokens` tokens: a stage output, with its tokens, or a whole partial sum.
+uint64_t max_step_value_bytes(const ModelShape &model, int tokens);
 
 }  // namespace protocol

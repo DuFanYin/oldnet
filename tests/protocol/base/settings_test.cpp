@@ -167,9 +167,10 @@ TEST(settings_count_how_long_a_step_occupies_the_uplink)
 	CHECK(timing.peer_read_retention(link) == 2 * timing.retry_interval(link));
 	CHECK(timing.ask_expires_after(link) == plain.ask_expires_after(link));
 	const Duration step_sent = timing.min_answer_comparison_gap(link, Priority::step);
+	const Duration unpaired_sent = timing.min_answer_comparison_gap(link, Priority::unpaired_step);
 	const Duration bulk_sent = timing.min_answer_comparison_gap(link, Priority::background);
 	CHECK(step_sent == plain.min_answer_comparison_gap(link, Priority::step));
 	CHECK(step_sent < timing.retry_interval(link) - link.one_way_delay);
-	CHECK(bulk_sent == step_sent + timing.step_uplink_time);
+	CHECK(unpaired_sent == step_sent + timing.step_uplink_time && bulk_sent == unpaired_sent);
 	CHECK(timing.min_answer_comparison_gap(link, Priority::extra_copy) == bulk_sent);
 }

@@ -9,7 +9,7 @@ static KeptAskTable make_table(
 	const Env &env, const Verifier &verify, const LocalValues &local_values, LocalPlace local_place)
 {
 	return KeptAskTable(env, verify, local_values, local_place,
-		KeptAskTable::max_count_for_uplink(env.own_link, env.retry_interval()));
+		KeptAskTable::max_counts_for_uplink(env.own_link, env.retry_interval()));
 }
 
 Provider::Provider(const Env &env, const Verifier &verify, Uplink &uplink, LocalValues &local_values)
@@ -81,10 +81,22 @@ Answer Provider::answer_held(LocalPlace local_place, const Ask &ask, int32_t ask
 {
 	local_values_.record_provided(local_place, ask.name, asker, ask.priority, now);
 	const uint32_t bytes_ahead = uplink_.enqueue_pieces(asker, ask, bytes, now, env_.config.link);
-	const bool is_waiting_for_value = bytes_ahead > 0 && uplink_.is_preparing_ahead_of_queue(ask.priority);
-	if (is_waiting_for_value)
+	if (bytes_ahead == 0)
+		return Answer{ .name = ask.name, .is_held = true };
+	return held_answer(local_place, ask, bytes_ahead);
+}
+
+// "Being read" is said only of what is on its way from the storage, or is produced: that comes to an end by itself. A
+// read that waits for room waits for this node's uplink, and the asker is to see whether that moves. The bytes are then
+// at least 1, though all that is ahead may have left: 0 says that the value leaves next, which the asker must see as
+// progress (FetchState::update_stalled).
+Answer Provider::held_answer(LocalPlace local_place, const Ask &ask, uint32_t bytes_ahead) const
+{
+	if (!uplink_.is_preparing_ahead_of_queue(ask.priority))
+		return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = bytes_ahead };
+	if (!local_values_.is_waiting_for_room(local_place, ask.name, ask.priority))
 		return Answer{ .name = ask.name, .is_held = true, .is_preparing = true };
-	return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = bytes_ahead };
+	return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = std::max(bytes_ahead, 1u) };
 }
 
 // The ask takes its place on the uplink before the value is here, so what is asked for later goes behind it.
@@ -94,9 +106,8 @@ Answer Provider::answer_held(LocalPlace local_place, const Ask &ask, int32_t ask
 Answer Provider::answer_later(LocalPlace local_place, const Ask &ask, int32_t asker, Time now)
 {
 	if (!promised_asks_[local_place].add(ask, asker, now)) {
-		// At least 1, though nothing may be queued. Once the ask is kept and next to leave the answer is 0,
-		// which the asker must see as progress (FetchState::update_stalled).
-		const uint32_t bytes_ahead = std::max(uplink_.queued_bytes(ask.priority, ask.is_after_paired), 1u);
+		// At least 1, though nothing may be queued: as in held_answer.
+		const uint32_t bytes_ahead = std::max(uplink_.queued_bytes(ask.priority), 1u);
 		return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = bytes_ahead };
 	}
 	// An ask is kept in one table only.
@@ -104,9 +115,7 @@ Answer Provider::answer_later(LocalPlace local_place, const Ask &ask, int32_t as
 		hook->drop_ask(ask.name, asker);
 	local_values_.record_ask(local_place, ask.name, asker, ask.priority, now);
 	uplink_.reserve_place(asker, ask, now);
-	if (uplink_.is_preparing_ahead_of_queue(ask.priority))
-		return Answer{ .name = ask.name, .is_held = true, .is_preparing = true };
-	return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = uplink_.bytes_ahead_of(asker, ask.name) };
+	return held_answer(local_place, ask, uplink_.bytes_ahead_of(asker, ask.name));
 }
 
 // The answer is "not held". The hook may keep the ask if the run has yet to produce the value. record_ask makes a job
@@ -173,8 +182,7 @@ std::set<int32_t> Provider::answer_kept_asks(
 			const Ask ask_for_range{ .name = ended_ask.name,
 				.offset = range.offset,
 				.length = range.length,
-				.priority = ask.priority,
-				.is_after_paired = ask.is_after_paired };
+				.priority = ask.priority };
 			uplink_.enqueue_pieces(
 				ended_ask.asker, ask_for_range, bytes, ask.last_asked_at, env_.config.link);
 		}

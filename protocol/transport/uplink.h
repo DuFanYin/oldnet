@@ -19,15 +19,12 @@ namespace protocol {
 
 // There is one queue per priority. In it each asker has one place for each value it asks for. Places leave in the order
 // they were taken, so a value leaves whole before one asked for later: its later windows, and pieces of it that were
-// lost, leave from its place. While a place has nothing to send, the ones behind it leave. The places of the askers
-// that the pairing gives this node come first, in that order, and behind them all those of the others
-// (Ask::is_after_paired): a node paired with this one waits for nothing that this node gives besides.
+// lost, leave from its place. While a place has nothing to send, the ones behind it leave.
 //
 // The bytes ahead of a value (what the earlier places of its priority have yet to send) only shrink, except that each
-// parity queued among them may add up to one piece, and that a place of a paired asker goes ahead of those of the
-// others. A value among them that must be read from storage again does not add to them: its place keeps the size that
-// it had. The node reports them to the asker (Answer::bytes_ahead), and the asker stays with the node because they
-// shrink.
+// parity queued among them may add up to one piece. A value among them that must be read from storage again does not
+// add to them: its place keeps the size that it had. The node reports them to the asker (Answer::bytes_ahead), and the
+// asker stays with the node because they shrink.
 class Uplink {
 public:
 	// A value's bytes are shared with whoever holds the value, not copied (SharedBytes). They stay alive until
@@ -53,8 +50,8 @@ public:
 	//
 	// Not queued are pieces that are queued already, and pieces that may still be in flight: they left less than
 	// Timing::in_flight_time before asked_at, and the ask does not say that they were lost
-	// (Ask::is_for_lost_bytes). An ask with another priority than before, or one that says otherwise whether the
-	// asker is paired with this node, moves the place, with its queued pieces, to where a new place would go.
+	// (Ask::is_for_lost_bytes). An ask with another priority than before moves the place, with its queued
+	// pieces, to the end of that queue.
 	//
 	// Returns the bytes ahead of the value (0: it is next, or a piece asked for is in flight).
 	uint32_t enqueue_pieces(
@@ -64,11 +61,10 @@ public:
 
 	// The bytes ahead of the value that `asker` asked for (0: it is next). Requires that it has a place.
 	uint32_t bytes_ahead_of(int32_t asker, const ValueName &name) const;
-	// The bytes queued at this priority that a value asked for now would have ahead of it. is_after_paired: as the
-	// ask says.
-	uint32_t queued_bytes(Priority priority, bool is_after_paired) const
+	// The bytes queued at this priority: a value asked for now would have them ahead of it.
+	uint32_t queued_bytes(Priority priority) const
 	{
-		return bytes_ahead_of(queue_of(priority), order_of_new_place(queue_of(priority), is_after_paired));
+		return bytes_ahead_of(queue_of(priority), queue_of(priority).next_order);
 	}
 	// Whether a value still being read or produced is ahead of everything queued at this priority.
 	bool is_preparing_ahead_of_queue(Priority priority) const;
@@ -94,16 +90,15 @@ public:
 			const std::optional<Priority> priority = first_waiting_priority();
 			if (!priority)
 				break;
-			PieceQueue &queue = queues_[*priority];
-			const LeavingPiece next = take_first(queue);
+			const LeavingPiece next = take_first(queue_of(*priority));
 			const QueuedPiece &piece = next.piece;
-			const bool is_awaited = *priority == Priority::step || is_still_asked(piece, now);
+			const bool is_awaited = is_for_step(*priority) || is_still_asked(piece, now);
 			if (is_unreachable(piece.asker) || !is_awaited) {
 				parity_groups_.erase({ piece.asker, piece.name });
 				continue;
 			}
 			if (next.place && max_parity_group_ > 0)
-				extend_parity_group(piece, queue, next.key);
+				extend_parity_group(piece, *priority, next.key);
 			Piece cut = cut_piece(piece);
 			sent_piece_bytes_[*priority] += cut.bytes.size();
 			send(piece.asker, std::move(cut));
@@ -167,14 +162,13 @@ private:
 	// The place in a queue of one value asked for by one node, from its first ask until the asker stops asking.
 	struct QueuePlace {
 		Priority priority = Priority::step;
-		bool is_after_paired = false;  // as its ask says
-		uint64_t queue_order = 0;      // order within the priority: the lowest leaves first
-		uint64_t size = 0;             // the value's size (while is_preparing: the size assumed)
-		uint64_t sent_through = 0;     // the end of the furthest piece sent (at first: the first ask's offset)
-		Time last_used_at;             // when it was last asked for, or a piece of it left
-		Time last_asked_at;            // when it was last asked for
-		uint32_t queued_count = 0;     // how many of its pieces are queued
-		bool is_preparing = false;     // the value is still being read from storage, or produced
+		uint64_t queue_order = 0;   // order within the priority: the lowest leaves first
+		uint64_t size = 0;          // the value's size (while is_preparing: the size assumed)
+		uint64_t sent_through = 0;  // the end of the furthest piece sent (at first: the first ask's offset)
+		Time last_used_at;          // when it was last asked for, or a piece of it left
+		Time last_asked_at;         // when it was last asked for
+		uint32_t queued_count = 0;  // how many of its pieces are queued
+		bool is_preparing = false;  // the value is still being read from storage, or produced
 	};
 	using PlaceKey = std::pair<int32_t, ValueName>;  // the asker, the value
 	using Places = std::map<PlaceKey, QueuePlace>;
@@ -200,7 +194,7 @@ private:
 		};
 		// what has yet to leave: of each place (under sequence number 0), and of each queued parity
 		std::map<QueueKey, OwedBytes> owed;
-		// the next place's queue_order, of an asker paired with this node (order_of_new_place)
+		// the next place's queue_order
 		uint64_t next_order = 0;
 		// the last sequence number used
 		uint64_t last_sequence = 0;
@@ -221,18 +215,10 @@ private:
 
 	PieceQueue &queue_of(Priority priority) { return queues_[priority]; }
 	const PieceQueue &queue_of(Priority priority) const { return queues_[priority]; }
-	bool is_step_queue(const PieceQueue &queue) const { return &queue == &queues_[Priority::step]; }
-	// The queue_order a place taken now would have: after the places taken before it, and one of an asker that is
-	// not paired with this node after every place of one that is, whenever taken.
-	static constexpr uint64_t after_paired_order = uint64_t{ 1 } << 63;
-	static uint64_t order_of_new_place(const PieceQueue &queue, bool is_after_paired)
-	{
-		return queue.next_order | (is_after_paired ? after_paired_order : 0);
-	}
 
 	// ---- the places
 	QueuePlace &find_or_add_place(int32_t asker, const Ask &ask, uint64_t size, Time asked_at);
-	void move_place(QueuePlace &place, const PlaceKey &key, const Ask &ask);
+	void move_place(QueuePlace &place, const PlaceKey &key, Priority priority);
 	void queue_piece(QueuePlace &place, const PlaceKey &key, uint32_t offset, const SharedBytes &bytes);
 	void update_owed(const QueuePlace &place);
 	Places::iterator erase_place(Places::iterator place);
@@ -244,8 +230,8 @@ private:
 	bool is_still_asked(const QueuedPiece &piece, Time now) const;
 	static Piece cut_piece(const QueuedPiece &piece);
 	void record_sent(const QueuedPiece &piece, QueuePlace *place);
-	void extend_parity_group(const QueuedPiece &piece, PieceQueue &queue, const QueueKey &key);
-	void queue_parity(const QueuedPiece &piece, const ParityGroup &group, PieceQueue &queue, const QueueKey &key);
+	void extend_parity_group(const QueuedPiece &piece, Priority priority, const QueueKey &key);
+	void queue_parity(const QueuedPiece &piece, const ParityGroup &group, Priority priority, const QueueKey &key);
 
 	const Timing timing_;
 	const Link link_;

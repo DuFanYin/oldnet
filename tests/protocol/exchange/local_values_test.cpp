@@ -22,7 +22,8 @@ SharedBytes make_bytes(size_t n) { return share(std::vector<char>(n, 'v')); }
 
 // Node 0 of the lane fixture, with what it holds for others.
 struct LocalValuesNode : OneLane {
-	LocalValues local_values{ env, lane, headers, logs, hosted_shard, stored_objects, storage, changes };
+	LocalValues local_values{ env, lane, headers, logs, hosted_shard, stored_objects, storage,
+		env.config.range_bytes, changes };
 	explicit LocalValuesNode(GroupConfig used_config = make_group_config(make_block_layout(2, 1, 5, 1)),
 		Layout used_layout = make_block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(used_config), std::move(used_layout))

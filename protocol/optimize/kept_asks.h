@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <vector>
@@ -158,12 +159,14 @@ public:
 	// As many asks as this node gets if it is the only one left on its shard, so that every node of a shard that
 	// takes its values has it as counterpart. The other shards of its stage ask for its partial sum and its slice
 	// of the sum, for each all-reduce of two steps. The next stage's shards ask for its stage output and its
-	// partial sum of the handoff, for the step they compute and the fetch_ahead_steps after it.
-	static size_t max_count(const Layout &layout, const GroupConfig &group_config);
+	// partial sum of the handoff, for the step they compute and the fetch_ahead_steps after it. One node of each
+	// shard asks at Priority::step, the one it is the counterpart of alone, and the others at unpaired_step.
+	static ByPriority<size_t> max_counts(const Layout &layout, const GroupConfig &group_config);
 	// Memory budget: each ask, its name once more in names_by_asker_, and as many askers as there are asks at most.
 	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
 	{
-		const uint64_t asks = max_count(layout, group_config);
+		const ByPriority<size_t> counts = max_counts(layout, group_config);
+		const uint64_t asks = std::accumulate(counts.items.begin(), counts.items.end(), uint64_t{ 0 });
 		const uint64_t askers = std::min<uint64_t>(
 			asks, static_cast<uint64_t>(layout.N) + static_cast<uint64_t>(group_config.max_requesters));
 		return KeptAskTable::max_memory_bytes(asks) + asks * tree_entry_bytes<ValueName> +

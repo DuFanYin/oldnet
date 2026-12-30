@@ -49,7 +49,7 @@ void ReadsForPeers::finish_read(const ValueName &name, const SharedBytes &bytes,
 	for (const auto &entry : reads) {
 		auto &[key, read] = *entry;
 		uint64_t &used_bytes = used_bytes_[key.first];
-		used_bytes = used_bytes - max_value_bytes_ + bytes->size() + value_overhead_bytes;
+		used_bytes = used_bytes - bytes_while_read(key.first) + bytes->size() + value_overhead_bytes;
 		read.bytes = share_with_own_count(bytes);
 		read.last_used_at = now;
 	}
@@ -61,7 +61,7 @@ void ReadsForPeers::fail_read(const ValueName &name)
 {
 	for (const auto &entry : unfinished_reads_of(name)) {
 		const auto &[key, read] = *entry;
-		used_bytes_[key.first] -= max_value_bytes_;
+		used_bytes_[key.first] -= bytes_while_read(key.first);
 		started_.erase(entry);
 	}
 }
@@ -76,6 +76,14 @@ bool ReadsForPeers::has_bytes(const ValueName &name) const
 {
 	return std::ranges::any_of(
 		all_priorities, [&](Priority priority) { return find_bytes(name, priority) != nullptr; });
+}
+
+bool ReadsForPeers::is_waiting_for_room(Priority priority) const
+{
+	return !has_room(priority) && std::ranges::all_of(started_, [&](const auto &entry) {
+		const auto &[key, read] = entry;
+		return key.first != priority || read.bytes;
+	});
 }
 
 void ReadsForPeers::record_provided(const ValueName &name, Priority priority, Time now)

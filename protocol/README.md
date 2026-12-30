@@ -64,7 +64,7 @@ not either, and `node` does not include `requester`.
 | `io/` | network, compute, storage, request_marks | interface | what the protocol asks of each, and what each answers |
 | `transport/` | datagram | value | the two kinds of datagram and their bytes; whether what one says is within the layout |
 | | pieces | value | how a value is cut into pieces and put together again, with a parity |
-| | uplink | state | the pieces a node has queued to send, in three priorities |
+| | uplink | state | the pieces a node has queued to send, a queue for each priority |
 | `membership/` | candidate_choice | rule | picks one of several candidates that are alike |
 | | peer_records | state | for each endpoint: its stamp and echo, what it said of itself and of its lane, the asks it has not answered. Also this endpoint's own incarnation and stamp |
 | | liveness | state | when each node was last known alive, and which nodes are failed |

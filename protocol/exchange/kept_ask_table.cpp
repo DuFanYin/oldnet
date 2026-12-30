@@ -10,12 +10,12 @@
 namespace protocol {
 
 KeptAskTable::KeptAskTable(const Env &env, const Verifier &verify, const LocalValues &local_values,
-	LocalPlace local_place, size_t max_count)
+	LocalPlace local_place, const ByPriority<size_t> &max_counts)
 	: env_(env),
 	  verify_(verify),
 	  local_values_(local_values),
 	  local_place_(local_place),
-	  max_count_(max_count)
+	  max_counts_(max_counts)
 {
 }
 
@@ -27,28 +27,30 @@ const KeptAsk *KeptAskTable::find(const ValueName &name, int32_t asker) const
 
 bool KeptAskTable::add(const Ask &ask, int32_t asker, Time at)
 {
-	const bool is_new = !find(ask.name, asker);
-	if (is_new && count_ >= max_count_)
+	const KeptAsk *before = find(ask.name, asker);
+	if (before)
+		counts_[before->priority]--;
+	else if (counts_[ask.priority] >= max_counts_[ask.priority])
 		return false;
+	counts_[ask.priority]++;
 	KeptAsk &kept_ask = asks_[ask.name][asker];
-	if (is_new)
-		count_++;
 	if (kept_ask.last_asked_at != at)
 		kept_ask.ranges.clear();
 	kept_ask.ranges.push_back({ .offset = ask.offset, .length = ask.length });
 	kept_ask.last_asked_at = at;
 	kept_ask.priority = ask.priority;
-	kept_ask.is_after_paired = ask.is_after_paired;
 	earliest_asked_at_.add(at);
 	return true;
 }
 
 void KeptAskTable::drop_ask(const ValueName &name, int32_t asker)
 {
-	const auto by_asker = asks_.find(name);
-	if (by_asker == asks_.end() || by_asker->second.erase(asker) == 0)
+	const KeptAsk *kept_ask = find(name, asker);
+	if (!kept_ask)
 		return;
-	count_--;
+	counts_[kept_ask->priority]--;
+	const auto by_asker = asks_.find(name);
+	by_asker->second.erase(asker);
 	if (by_asker->second.empty())
 		asks_.erase(by_asker);
 }
@@ -97,10 +99,10 @@ KeptAskTable::ByName::iterator KeptAskTable::take_ended_for(
 			++ask_entry;
 			continue;
 		}
+		counts_[ask.priority]--;
 		ended.push_back(
 			EndedAsk{ .name = name, .asker = asker, .kept_ask = std::move(ask), .outcome = outcome });
 		ask_entry = by_asker.erase(ask_entry);
-		count_--;
 	}
 	return by_asker.empty() ? asks_.erase(entry) : std::next(entry);
 }
@@ -180,7 +182,7 @@ std::vector<std::pair<int32_t, ValueName>> KeptAskTable::clear()
 		for (const auto &[asker, ask] : by_asker)
 			dropped.emplace_back(asker, name);
 	asks_.clear();
-	count_ = 0;
+	counts_ = {};
 	earliest_asked_at_ = {};
 	will_hold_key_ = {};
 	return dropped;

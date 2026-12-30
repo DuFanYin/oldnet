@@ -81,7 +81,8 @@ public:
 	bool can_known_holder_provide(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 	// The counterpart of the fetch computes the value's request and will produce the value soon
 	// (Graph::will_produce_soon), and this round has not passed over it. Waiting tells the counterpart nothing, so
-	// one that does not compute the request yet does not count.
+	// one that does not compute the request yet does not count. Nor does one that holds the value, which its log
+	// may have before the step that produced it is done: it is asked as a holder.
 	bool will_counterpart_produce_soon(const MissingValue &missing_value, const FetchState &fetch, Time now) const;
 
 	// ---- the value's candidates; for the log backfill, the nodes that may store this stage's log
@@ -97,8 +98,10 @@ public:
 	// The producer that this node asks first for the value (Placement::counterpart). no_node: there is none, or
 	// none comes first, as for the log backfill.
 	int32_t counterpart(const MissingValue &missing_value) const;
-	// Whether that counterpart is this node's for itself (Placement::is_paired_first). False if there is none.
-	bool is_paired_first(const MissingValue &missing_value) const;
+	// Which node is to give this node the value. Its counterpart, if the pairing gives it that one for itself
+	// (Placement::is_paired_first). Any, for what no step produces (requests, table rows) and what is asked only of
+	// the node that said it has it.
+	Pairing pairing(const MissingValue &missing_value) const;
 	// Whether the counterpart stands in for another: with failed nodes counted in, the counterpart would be another
 	// node, and one of those left out failed less than a failure timeout ago. Later every asker has taken it as
 	// failed and pairs alike, so the counterpart counts as the layout's own does.

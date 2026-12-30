@@ -16,7 +16,7 @@ FetchState::LostPieces FetchState::take_lost_pieces(Time now)
 	return std::exchange(lost_pieces_, {});
 }
 
-void FetchState::start_attempt(int32_t counterpart, bool is_paired_first, bool is_counterpart_silent, Time now)
+void FetchState::start_attempt(int32_t counterpart, Pairing pairing, bool is_counterpart_silent, Time now)
 {
 	if (!missing_since_.is_set())
 		missing_since_ = now;
@@ -27,7 +27,7 @@ void FetchState::start_attempt(int32_t counterpart, bool is_paired_first, bool i
 	is_counterpart_unresponsive_ =
 		(is_counterpart_unresponsive_ || is_counterpart_silent) && counterpart == counterpart_;
 	counterpart_ = counterpart;
-	is_paired_first_ = is_paired_first;
+	pairing_ = pairing;
 }
 
 void FetchState::start_new_round()
@@ -282,7 +282,7 @@ void FetchTable::erase(std::map<ValueName, FetchState>::iterator entry)
 
 void FetchTable::count_asked(const FetchState &fetch, int delta)
 {
-	if (slots_ && fetch.asked_node_ != no_node && fetch.priority_ != Priority::step)
+	if (slots_ && fetch.asked_node_ != no_node && !is_for_step(fetch.priority_))
 		slots_->add_asked_count(fetch.asked_node_, delta);
 }
 
@@ -365,7 +365,7 @@ void FetchTable::set_asked_node(FetchState &fetch, int32_t node, TargetRole role
 		record_switch(fetch, node);
 	fetch.asked_node_ = node;
 	fetch.role_ = role;
-	fetch.priority_ = missing_value(fetch).priority;
+	fetch.priority_ = fetch.priority_for(missing_value(fetch), node);
 	count_asked(fetch, 1);
 	fetch.last_asked_at_ = now;
 }
@@ -396,9 +396,8 @@ std::vector<Ask> FetchTable::prepare_asks(FetchState &fetch, uint32_t window, co
 			.offset = common::narrow<uint32_t>(range.offset),
 			.length = common::narrow<uint32_t>(range.size),
 			.only_if_held = needs_slot(missing),
-			.priority = missing.priority,
-			.is_for_lost_bytes = is_for_lost_bytes,
-			.is_after_paired = fetch.is_after_paired(fetch.asked_node_) });
+			.priority = fetch.priority_,
+			.is_for_lost_bytes = is_for_lost_bytes });
 	return asks;
 }
 

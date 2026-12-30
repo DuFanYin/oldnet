@@ -118,6 +118,8 @@ ModelShape shape_of(const ModelData &data, const common::IndexedVector<int> &fir
 			set_snapshot_sizes(stage_shape, cost);
 		for (int layer = first[stage]; layer < first[stage + 1]; layer++)
 			stage_shape.allreduces.append_range(data.layer[layer].allreduces);
+		stage_shape.output_bytes_per_token =
+			stage + 2 < first.size() ? data.stage_output_bytes_per_token : data.embd_bytes_per_token;
 	}
 	return shape;
 }

@@ -32,7 +32,7 @@ diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for
  {
 -	const auto found = started_.find({ priority, name });
 -	return found != started_.end() ? found->second.bytes : nullptr;
-+	for (Priority any : { priority, Priority::step, Priority::background,
++	for (Priority any : { priority, Priority::step, Priority::unpaired_step, Priority::background,
 +		     Priority::extra_copy })  // broken: what was read for another class is given too
 +		if (const auto found = started_.find({ any, name }); found != started_.end() && found->second.bytes)
 +			return found->second.bytes;
@@ -43,14 +43,15 @@ diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for
 diff --git a/protocol/exchange/reads_for_peers.h b/protocol/exchange/reads_for_peers.h
 --- a/protocol/exchange/reads_for_peers.h
 +++ b/protocol/exchange/reads_for_peers.h
-@@ -58,7 +58,9 @@
+@@ -58,7 +58,10 @@
  		while (!by_order_.empty()) {
  			const auto [priority_and_order, name] = *by_order_.begin();
  			const Priority priority = priority_and_order.first;
--			if (used_bytes_[priority] + max_value_bytes_ > max_bytes())
-+			if (used_bytes_[Priority::step] + used_bytes_[Priority::background] +
-+					used_bytes_[Priority::extra_copy] + max_value_bytes_ >
-+				max_bytes())  // broken: one room for all the classes
+-			if (!has_room(priority))
++			if (used_bytes_[Priority::step] + used_bytes_[Priority::unpaired_step] +
++					used_bytes_[Priority::background] + used_bytes_[Priority::extra_copy] +
++					bytes_while_read(priority) >
++				max_bytes(max_value_bytes_[priority]))  // broken: one room for all the classes
  				return;
  			const Time last_asked_at = queued_.at({ priority, name }).last_asked_at;
  			by_order_.erase(by_order_.begin());

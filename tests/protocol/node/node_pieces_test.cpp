@@ -315,8 +315,8 @@ WordCounts count_words(const OneNode &fixture)
 		counted.refresh_answers += datagram.kept_ask_refresh_answer.has_value();
 		for (const Ask &ask : datagram.asks) {
 			counted.lost_marks += ask.is_for_lost_bytes;
-			counted.only_if_held_asks += ask.only_if_held && ask.priority == Priority::step;
-			counted.slot_asks += ask.only_if_held && ask.priority != Priority::step;
+			counted.only_if_held_asks += ask.only_if_held && is_for_step(ask.priority);
+			counted.slot_asks += ask.only_if_held && !is_for_step(ask.priority);
 		}
 		for (const Answer &answer : datagram.answers)
 			counted.kept_answers += answer.is_ask_kept;

@@ -56,8 +56,8 @@ Datagram full_datagram()
 	datagram.asks = { Ask{ partial_sum_name(r1, 300, 41, 12), 896, 65536 },
 		Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 }, Ask{ token_name(r1, 8), 1792, 0 },
 		Ask{ stage_output_name(r1, 2, 12), 0, 262144, true, Priority::background },
-		Ask{ weights_name(3, 7), 0, (1u << 27) - 1, false, Priority::extra_copy, true },
-		Ask{ stage_output_name(r1, 3, 12), 0, 0, true, Priority::step, false, true } };
+		Ask{ weights_name(3, 7), 0, (1u << 28) - 1, false, Priority::extra_copy, true },
+		Ask{ stage_output_name(r1, 3, 12), 0, 0, true, Priority::unpaired_step } };
 	return datagram;
 }
 
@@ -460,13 +460,13 @@ TEST(datagram_with_every_part_is_these_bytes)
 		"bb02000007000000" "ffffffff"
 		"8a02000002000000" "00000000"
 		"3412" "0300" "0100ff"  // the ages: the first node, their count
-		"06"                    // six asks: name, offset, length with the four fields in its top bits
+		"06"                    // six asks: name, offset, length with the three fields in its top bits
 		"800200000700000004292c0100000c000000ffff" "80030000" "00000100"
 		"80020000070000000507120000000c0000000f00" "00000000" "00000000"
 		"800200000700000002000000000008000000ffff" "00070000" "00000000"
-		"80020000070000000300020000000c000000ffff" "00000000" "000004a0"
-		"ffffffff0000000006000300000007000000ffff" "00000000" "ffffff57"
-		"80020000070000000300030000000c000000ffff" "00000000" "00000088"
+		"80020000070000000300020000000c000000ffff" "00000000" "000004c0"
+		"ffffffff0000000006000300000007000000ffff" "00000000" "ffffff7f"
+		"80020000070000000300030000000c000000ffff" "00000000" "000000a0"
 		"04"  // four answers: name, bytes ahead or what stands for them
 		"800200000700000004292c0100000c000000ffff" "ffffffff"
 		"80020000070000000507120000000c0000000f00" "40e20100"

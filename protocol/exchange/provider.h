@@ -53,6 +53,8 @@ private:
 	// The three cases: the value is in memory; it is in storage or produced on demand; neither.
 	Answer answer_held(LocalPlace local_place, const Ask &ask, int32_t asker, const SharedBytes &bytes, Time now);
 	Answer answer_later(LocalPlace local_place, const Ask &ask, int32_t asker, Time now);
+	// What it answers of a value that it holds or will hold, with this many bytes ahead of it on the uplink.
+	Answer held_answer(LocalPlace local_place, const Ask &ask, uint32_t bytes_ahead) const;
 	Answer answer_missing(
 		LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, Time now);
 	// The hook that keeps asks for what this local place has yet to produce (nullptr: nothing does).

@@ -92,9 +92,11 @@ TEST(memory_counts_the_values_of_the_request_computed)
 TEST(memory_counts_what_is_held_for_other_nodes)
 {
 	// What it reads from its storage for others: six ranges of weights (three for a first copy, three for an extra
-	// copy), and as many bytes again from its logs (three for what a step waits for, three for a backfill).
-	const uint64_t reads = 12 * (range + value_overhead_bytes);
-	CHECK(LocalValues::max_read_bytes(make_group_config({}, {})) == reads);
+	// copy), as many bytes as three more from its logs for a backfill, and six of the longest values of a step
+	// (three that it is to give, three that it only holds).
+	const uint64_t step_value = max_step_value_bytes(make_group_config({}, {}).model, chunk);
+	const uint64_t reads = 9 * (range + value_overhead_bytes) + 6 * (step_value + value_overhead_bytes);
+	CHECK(LocalValues::max_read_bytes(range, step_value) == reads);
 	// That, and the windows that wait for its uplink.
 	const uint64_t for_peers = budget().for_peers;
 	CHECK(for_peers > reads + 9 * window);

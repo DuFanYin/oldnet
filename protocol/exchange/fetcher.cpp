@@ -195,14 +195,14 @@ void Fetcher::ask_value(const Attempt &attempt)
 	const MissingValue &missing_value = attempt.missing_value;
 	const Time now = attempt.now;
 	const FetchState::LostPieces lost = fetch.take_lost_pieces(now);
-	fetch.start_attempt(holders_.counterpart(missing_value), holders_.is_paired_first(missing_value),
+	fetch.start_attempt(holders_.counterpart(missing_value), holders_.pairing(missing_value),
 		holders_.is_counterpart_silent(fetch, now), now);
 	const FetchTarget target = take_target(attempt);
 
 	// Whether there is something the node asked has not been told: another priority, that pieces have arrived, or
 	// that pieces were lost. Read before set_asked_node, which overwrites the priority.
 	const bool loss_covers_all_missing = lost.covers_all_missing && lost.sender == target.node;
-	const bool says_something_new = fetch.priority() != missing_value.priority ||
+	const bool says_something_new = fetch.priority() != fetch.priority_for(missing_value, target.node) ||
 		fetch_table.find_assembly(missing_value.name) || loss_covers_all_missing;
 	fetch_table.set_asked_node(fetch, target.node, target.role, now);
 	probe_other_nodes(attempt, target.node);
@@ -317,8 +317,7 @@ void Fetcher::ask_extra_nodes(const Attempt &attempt, uint32_t window_offset, ui
 			.offset = window_offset,
 			.length = window_length,
 			.only_if_held = true,
-			.priority = missing_value.priority,
-			.is_after_paired = fetch.is_after_paired(node) };
+			.priority = fetch.priority_for(missing_value, node) };
 	};
 	if (!hook_->is_extra_search_due(attempt.local_place, missing_value, fetch, now))
 		return;

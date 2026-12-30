@@ -6,8 +6,16 @@
 
 namespace protocol {
 
+// By priority: the longest value read. Ranges are asked for at the two priorities that no step waits for, so a longest
+// step value matters only to the logs.
+static ByPriority<uint64_t> max_value_bytes(uint64_t range_bytes, uint64_t max_step_value_bytes)
+{
+	return { { max_step_value_bytes, max_step_value_bytes, range_bytes, range_bytes } };
+}
+
 LocalValues::LocalValues(const Env &env, const Lane &lane, RequestHeaders &headers, Logs &logs,
-	const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage, ChangeList &changes)
+	const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage,
+	uint64_t max_step_value_bytes, ChangeList &changes)
 	: env_(env),
 	  lane_(lane),
 	  request_headers_(headers),
@@ -15,8 +23,8 @@ LocalValues::LocalValues(const Env &env, const Lane &lane, RequestHeaders &heade
 	  hosted_shard_(hosted_shard),
 	  stored_objects_(stored_objects),
 	  storage_(storage),
-	  range_reads_(env.config.range_bytes, changes.ranges_read_for_peers),
-	  log_reads_(env.config.range_bytes, changes.logs_read_for_peers)
+	  range_reads_(max_value_bytes(env.config.range_bytes, env.config.range_bytes), changes.ranges_read_for_peers),
+	  log_reads_(max_value_bytes(env.config.range_bytes, max_step_value_bytes), changes.logs_read_for_peers)
 {
 }
 
@@ -128,6 +136,12 @@ bool LocalValues::will_hold(LocalPlace local_place, const NodeRecord &node_recor
 			env_.graph.will_produce(env_.id, node_record, lane_.record(), name));
 }
 
+bool LocalValues::is_waiting_for_room(LocalPlace local_place, const ValueName &name, Priority priority) const
+{
+	const ReadsForPeers &reads = local_place == LocalPlace::stored_objects ? range_reads_ : log_reads_;
+	return is_in_storage(local_place, name) && reads.is_waiting_for_room(priority);
+}
+
 LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const
 {
 	switch (local_place) {
@@ -233,13 +247,14 @@ void LocalValues::finish_rows_read(const ValueName &rows, std::vector<char> &&da
 
 // ---- memory budget
 
-uint64_t LocalValues::max_read_bytes(const GroupConfig &group_config)
+uint64_t LocalValues::max_read_bytes(uint64_t range_bytes, uint64_t max_step_value_bytes)
 {
-	constexpr uint64_t tables = 2;  // weights, logs
-	// weights: background and extra_copy; logs and table rows: step and background
-	constexpr uint64_t priorities_used = 2;
-	return tables * priorities_used * ReadsForPeers::values_per_priority *
-		(group_config.range_bytes + value_overhead_bytes);
+	// ranges: background and extra_copy; logs: background
+	constexpr uint64_t quotas_of_ranges = 3;
+	// logs and table rows: step and unpaired_step
+	constexpr uint64_t quotas_of_step_values = 2;
+	return quotas_of_ranges * ReadsForPeers::max_bytes(range_bytes) +
+		quotas_of_step_values * ReadsForPeers::max_bytes(max_step_value_bytes);
 }
 
 }  // namespace protocol

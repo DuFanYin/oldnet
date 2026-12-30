@@ -353,13 +353,14 @@ TEST(fetch_target_is_one_of_as_many_nodes_as_the_downlink_takes)
 // The counterpart does not have the value yet, and the other nodes of its stage do. While the counterpart will produce
 // the value within fetch_ahead_steps, none of the others is asked: the value is on its way, and every node that knows
 // a node ahead of the others would ask that one. If the counterpart is further behind, a node that has the value is
-// asked at once. A node that the value is already asked from as a holder stays the node asked.
+// asked at once. So is the counterpart itself if its log has the value already, though its step is not done. A node
+// that the value is already asked from as a holder stays the node asked.
 TEST(fetch_target_is_no_other_holder_while_the_counterpart_will_produce_the_value_soon)
 {
 	const int shards_per_stage = 4, nodes = 16;  // two nodes a shard, eight a stage
 	const Layout layout = make_block_layout(2, shards_per_stage, nodes, 1);
 	const int32_t asker = shards_per_stage, step = 3;  // the first node of stage 1
-	const auto choose = [&](int32_t counterpart_step, int32_t node_asked_as_holder) {
+	const auto choose = [&](int32_t counterpart_step, int32_t node_asked_as_holder, int32_t steps_only_logged = 0) {
 		World world(nodes, shards_per_stage, asker);
 		const MissingValue missing_value{ stage_output_name(world.request, 0, step) };
 		const int32_t counterpart =
@@ -368,8 +369,9 @@ TEST(fetch_target_is_no_other_holder_while_the_counterpart_will_produce_the_valu
 		for (int32_t node = 0; node < nodes; node++) {
 			if (node == asker)
 				continue;
-			world.log_step = node == counterpart ? counterpart_step : step;
-			world.receive_record(node, layout.home_shard(node), world.log_step, 150, 200);
+			const int32_t kv_cache_step = node == counterpart ? counterpart_step : step;
+			world.log_step = kv_cache_step + (node == counterpart ? steps_only_logged : 0);
+			world.receive_record(node, layout.home_shard(node), kv_cache_step, 150, 200);
 		}
 		FetchTable table;
 		table.replace_all({ missing_value });
@@ -391,4 +393,5 @@ TEST(fetch_target_is_no_other_holder_while_the_counterpart_will_produce_the_valu
 		std::format("counterpart far behind: node {} is asked", target.node));
 	const int32_t other = counterpart == 0 ? 1 : 0;
 	CHECK(choose(step - 1, other).first == target_at(other, TargetRole::holder));
+	CHECK(choose(step - 1, no_node, 1).first == target_at(counterpart, TargetRole::holder));
 }

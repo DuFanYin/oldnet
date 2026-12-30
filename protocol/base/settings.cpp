@@ -187,4 +187,17 @@ double max_step_uplink_bytes(int P, const GroupConfig &group_config, int tokens)
 	return max_bytes;
 }
 
+uint64_t max_step_value_bytes(const ModelShape &model, int tokens)
+{
+	uint64_t bytes_per_token = 0;
+	for (const ModelShape::StageShape &stage_shape : model.stages) {
+		bytes_per_token = std::max(bytes_per_token, stage_shape.output_bytes_per_token);
+		bytes_per_token = std::max(bytes_per_token, stage_shape.handoff.own + stage_shape.handoff.added);
+		for (const AllreduceBytes &allreduce : stage_shape.allreduces)
+			bytes_per_token = std::max(bytes_per_token, allreduce.own + allreduce.added);
+	}
+	constexpr uint64_t token_bytes = sizeof(int32_t);  // a stage output starts with the tokens and their number
+	return token_bytes + (token_bytes + bytes_per_token) * static_cast<uint64_t>(tokens);
+}
+
 }  // namespace protocol

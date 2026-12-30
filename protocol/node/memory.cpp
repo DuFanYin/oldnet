@@ -1,5 +1,7 @@
 #include "protocol/node/memory.h"
 
+#include <numeric>
+
 #include "protocol/exchange/fetcher.h"
 #include "protocol/exchange/kept_ask_table.h"
 #include "protocol/exchange/local_values.h"
@@ -31,7 +33,8 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	budget.for_peers = OnDemandValues::max_memory_bytes(layout);
 	budget.for_peers +=
 		askers * Uplink::max_queue_bytes_per_asker(timing, group_config.link, KeptAskTable::names_per_asker);
-	budget.for_peers += LocalValues::max_read_bytes(group_config);
+	budget.for_peers +=
+		LocalValues::max_read_bytes(group_config.range_bytes, max_step_value_bytes(group_config.model, tokens));
 
 	budget.bookkeeping = layout.memory_bytes();
 	budget.bookkeeping += Membership::max_memory_bytes(layout, group_config);
@@ -43,8 +46,10 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	const uint64_t asked_names = Fetcher::max_asked_names(layout, group_config, tokens, snapshot_names);
 	budget.bookkeeping += KeptAskFetcher::max_memory_bytes(layout, asked_names);
 	budget.bookkeeping += ProviderSlots::max_memory_bytes(group_config.link.max_providers(), asked_names);
+	const ByPriority<size_t> max_stored_counts =
+		KeptAskTable::max_counts_for_uplink(group_config.link, timing.retry_interval(group_config.link));
 	const size_t max_stored =
-		KeptAskTable::max_count_for_uplink(group_config.link, timing.retry_interval(group_config.link));
+		std::accumulate(max_stored_counts.items.begin(), max_stored_counts.items.end(), size_t{ 0 });
 	budget.bookkeeping += all_local_places.size() * KeptAskTable::max_memory_bytes(max_stored);
 	// Each read that waits is for a kept ask.
 	budget.bookkeeping += ReadsForPeers::max_queued_bytes(all_local_places.size() * max_stored);

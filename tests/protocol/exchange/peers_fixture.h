@@ -126,8 +126,7 @@ struct AskerAt {
 	FetchTarget choose_target(const MissingValue &missing_value, FetchState &fetch)
 	{
 		start_run();
-		fetch.start_attempt(
-			holders.counterpart(missing_value), holders.is_paired_first(missing_value), false, at(now));
+		fetch.start_attempt(holders.counterpart(missing_value), holders.pairing(missing_value), false, at(now));
 		const FetchTarget target = choose_provider(holders, missing_value, fetch,
 			holders.will_counterpart_produce_soon(missing_value, fetch, at(now)), at(now));
 		if (target.node != no_node || missing_value.only_from_likely_holder)

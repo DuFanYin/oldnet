@@ -97,7 +97,7 @@ memory	network_320_mib	3.17
 memory	peak_640_mib	172.67
 memory	tables_640_mib	5.45
 memory	network_640_mib	3.19
-memory	peak_960_mib	173.89
+memory	peak_960_mib	173.90
 memory	tables_960_mib	6.59
 memory	network_960_mib	3.27
 memory	peak_1280_mib	175.05
@@ -481,8 +481,8 @@ stored_shards	least_for_most_survival_640	7
 stored_shards	least_for_most_survival_960	7
 stored_shards	least_for_most_survival_1280	8
 stored_shards	c8_tables_mib	0.77
-stored_shards	c8_peak_mib	174.14
-stored_shards	c8_left_mib	25.86
+stored_shards	c8_peak_mib	174.15
+stored_shards	c8_left_mib	25.85
 stored_shards	c8_nodes_most	12160
 stored_shards	c8_stored_gb	13.27
 stored_shards	c8_stored_parts_gb	0.76,12.06,0.26,0.19
@@ -698,7 +698,7 @@ other_spec	token_s	9.5
 other_spec	token_way_s	5.9
 other_spec	token_compute_s	0.4
 other_spec	tokens_2048_h	5.4
-other_spec	peak_mib	3048
+other_spec	peak_mib	3047
 other_spec	log_2048_gb	0.88
 other_spec	most_killed	80.0%
 other_spec	pull_one_min	22

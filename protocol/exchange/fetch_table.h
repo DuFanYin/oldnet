@@ -36,7 +36,8 @@ struct MissingValue {
 	// The value fills a gap in a log: of this node's stage or, for a shard's partial sum of the handoff, of that
 	// shard's. While no holder is known, only the nodes that may have it in a log are asked.
 	bool is_for_log = false;
-	Priority priority = Priority::step;    // sent with the ask
+	// What an ask for it is for, asked of the node that is to give it (FetchState::priority_for).
+	Priority priority = Priority::step;
 	bool only_from_likely_holder = false;  // likely_holder said it has the value: nobody else is asked
 	bool operator==(const MissingValue &) const = default;
 };
@@ -52,6 +53,11 @@ inline bool needs_slot(const MissingValue &missing_value)
 // produce the value, and the ask is left with it until then. soon_producer: the same, and it will do so soon
 // (FetchHook::ProducerChoice::is_soon).
 enum class TargetRole : uint8_t { candidate, holder, producer, soon_producer };
+
+// Which node is to give a value that a step waits for to this node (Holders::pairing). any: nobody produces the value,
+// so whoever is asked for it is to give it. counterpart: this node's counterpart, which it has for itself.
+// nobody_asked: another node than it asks, or itself, by adding the value up.
+enum class Pairing : uint8_t { any, counterpart, nobody_asked };
 
 class FetchTable;
 // The fetch of one missing value.
@@ -105,11 +111,14 @@ public:
 	// ask was left with it, and at the next attempt nothing fresh was known of it. The round passes over it from
 	// then on (Holders::next_candidate).
 	int32_t counterpart() const { return counterpart_; }
-	// What an ask for the value says to `node` (Ask::is_after_paired): the value has a counterpart, and the node is
-	// not it, or it is and the pairing does not give it to this node for itself.
-	bool is_after_paired(int32_t node) const
+	// The priority of an ask for the value to `node`. A step's value is asked for at Priority::step only of the
+	// node that is to give it.
+	Priority priority_for(const MissingValue &missing_value, int32_t node) const
 	{
-		return counterpart_ != no_node && (node != counterpart_ || !is_paired_first_);
+		const bool is_to_give_it =
+			pairing_ == Pairing::any || (pairing_ == Pairing::counterpart && node == counterpart_);
+		const bool is_unpaired = missing_value.priority == Priority::step && !is_to_give_it;
+		return is_unpaired ? Priority::unpaired_step : missing_value.priority;
 	}
 	bool is_counterpart_unresponsive() const { return is_counterpart_unresponsive_; }
 	bool is_ask_left_with_counterpart() const { return is_ask_left_with_producer() && asked_node_ == counterpart_; }
@@ -118,8 +127,8 @@ public:
 	// The pieces that count as lost, once their deadline has passed. Each loss is returned once.
 	LostPieces take_lost_pieces(Time now);
 	// Starts an attempt: the value counts as missing from now if it did not already, and a stalled node is skipped.
-	// is_paired_first: Holders::is_paired_first. is_counterpart_silent: Holders::is_counterpart_silent.
-	void start_attempt(int32_t counterpart, bool is_paired_first, bool is_counterpart_silent, Time now);
+	// is_counterpart_silent: Holders::is_counterpart_silent.
+	void start_attempt(int32_t counterpart, Pairing pairing, bool is_counterpart_silent, Time now);
 	// Begins a new round: no node is skipped, the cursor starts over, and the counterpart does not count as
 	// unresponsive.
 	void start_new_round();
@@ -176,7 +185,7 @@ private:
 	bool is_stalled_ = false;
 	bool waits_for_slot_ = false;
 	int32_t counterpart_ = no_node;
-	bool is_paired_first_ = false;  // with counterpart_
+	Pairing pairing_ = Pairing::any;
 	bool is_counterpart_unresponsive_ = false;
 
 	// ---- what switching to another node may cost (FetchTable::DuplicateCounts)

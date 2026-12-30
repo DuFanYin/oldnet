@@ -675,7 +675,7 @@ TEST(node_answers_whether_it_holds_a_value_or_keeps_the_ask)
 
 // The limit keeps what the node holds in memory for others from growing with their number. Three nodes ask for the same
 // three values, and one of them for a fourth. Each value is read once, in the order asked for, and provided to every
-// node that asked for it.
+// node that asked for it. The fourth is read once the others, sent and held a while for their lost pieces, are dropped.
 TEST(node_reads_three_logged_values_at_a_time)
 {
 	OneNode fixture({ .layout = make_block_layout(2, 1, 9, 1) });
@@ -722,21 +722,28 @@ TEST(node_reads_three_logged_values_at_a_time)
 				(Answer{ .name = three[index], .is_held = true, .is_preparing = true }));
 	}
 	CHECK(hear_ask(7, { logged_values[3] }).size() == 1);
-	CHECK(fixture.storage.log_reads ==
-		(LogValues{ { log, logged_values[2] }, { log, logged_values[0] }, { log, logged_values[1] } }));
+	const LogValues first_reads{ { log, logged_values[2] }, { log, logged_values[0] }, { log, logged_values[1] } };
+	CHECK(fixture.storage.log_reads == first_reads);
+	const auto receivers_of = [&](const ValueName &name) {
+		std::vector<int> receivers;
+		for (const Sent &datagram : fixture.network.sent)
+			if (datagram.piece && !datagram.piece->parity_count && datagram.piece->name == name)
+				receivers.push_back(datagram.to);
+		return receivers;
+	};
 	fixture.network.sent.clear();
-	for (size_t k = 0; k < fixture.storage.log_reads.size() && k < 10; k++)
-		fixture.finish_log_read(log, fixture.storage.log_reads[k].name, stage_output_bytes(11, 'a'));
-	CHECK(fixture.storage.log_reads ==
-		(LogValues{ { log, logged_values[2] }, { log, logged_values[0] }, { log, logged_values[1] },
-			{ log, logged_values[3] } }));
-	std::map<ValueName, std::vector<int>> sent_to;
-	for (const Sent &datagram : fixture.network.sent)
-		if (datagram.piece && !datagram.piece->parity_count)
-			sent_to[datagram.piece->name].push_back(datagram.to);
 	for (const ValueName &name : three)
-		CHECK(sent_to[name] == (std::vector<int>{ 3, 5, 7 }));
-	CHECK(sent_to[logged_values[3]] == std::vector<int>{ 7 });
+		fixture.finish_log_read(log, name, stage_output_bytes(11, 'a'));
+	for (const ValueName &name : three)
+		CHECK(receivers_of(name) == (std::vector<int>{ 3, 5, 7 }));
+	CHECK(fixture.storage.log_reads == first_reads);
+	for (int k = 0; k < 2; k++)
+		fixture.advance(
+			common::ms_to_ns(2 * retry_interval_ms(fixture.settings) + 2 * fixture.settings.tick_ms));
+	hear_ask(7, { logged_values[3] });
+	CHECK(fixture.storage.log_reads.size() == 4 && fixture.storage.log_reads.back().name == logged_values[3]);
+	fixture.finish_log_read(log, logged_values[3], stage_output_bytes(11, 'a'));
+	CHECK(receivers_of(logged_values[3]) == std::vector<int>{ 7 });
 }
 
 // ---- its request headers

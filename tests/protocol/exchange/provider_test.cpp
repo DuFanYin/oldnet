@@ -24,7 +24,8 @@ TEST(provider_keeps_a_bounded_number_of_asks_and_serves_every_asker)
 	OneProvider fixture(make_config(3 * piece_size, 10 * 3 * piece_size, 1));
 	fixture.stored_objects.restore({ 0 }, {});
 	const KeptAskTable &table = fixture.provider.promised_asks(LocalPlace::stored_objects);
-	const size_t max_count = KeptAskTable::max_count_for_uplink(fixture.env.own_link, fixture.env.retry_interval());
+	const size_t max_count =
+		KeptAskTable::max_counts_for_uplink(fixture.env.own_link, fixture.env.retry_interval())[Priority::step];
 	CHECK(max_count >= 2 && max_count <= 20, std::to_string(max_count));
 	std::vector<ValueName> names;
 	for (int32_t k = 0; k < 10; k++)
@@ -226,6 +227,57 @@ TEST(provider_reads_a_bounded_number_of_bytes_from_its_logs_at_once)
 	CHECK(started == asked.size() && max_held >= 4 * value_bytes &&
 			max_held <= 3 * (fixture.env.config.range_bytes + value_overhead_bytes),
 		std::format("{} came, {} held", started, max_held));
+}
+
+// Many ask this node, which only holds them, for more values than it keeps asks for, and their pieces never leave. The
+// one node that it is to give a value to asks last: its ask is kept, its value is read, and its pieces are the first to
+// leave. The others are told how much is ahead of them, not that their value is being read, so that they go elsewhere.
+TEST(provider_gives_what_it_is_to_give_however_much_is_asked_of_what_it_only_holds)
+{
+	OneProvider fixture;
+	const auto name = [](int32_t i) { return stage_output_name(other_request, 0, i); };
+	const int32_t count = 2 *
+		static_cast<int32_t>(KeptAskTable::max_counts_for_uplink(
+			fixture.env.own_link, fixture.env.retry_interval())[Priority::unpaired_step]);
+	const size_t value_bytes = fixture.env.config.range_bytes;
+	for (int32_t i = 0; i <= count; i++)
+		fixture.put_in_log(LogId{ other_request, 0 }, name(i), std::vector<char>(value_bytes, 'x'));
+	const auto read_all_that_starts = [&] {
+		fixture.local_values.start_reads(at(fixture.now));
+		for (const auto &[id, read] : std::exchange(fixture.storage.log_reads, {})) {
+			fixture.logs.finish_read(id, read, true);
+			fixture.local_values.finish_log_read(
+				read, true, std::vector<char>(value_bytes, 'x'), at(fixture.now));
+		}
+		fixture.answer_kept_asks();
+	};
+	const auto ask_unpaired = [&] {
+		std::vector<Answer> answers;
+		for (int32_t i = 0; i < count; i++)
+			answers.push_back(fixture.receive_ask(1 + i, name(i), Priority::unpaired_step));
+		return answers;
+	};
+	CHECK(ask_unpaired().front().is_preparing);
+	read_all_that_starts();
+	const std::vector<Answer> answers = ask_unpaired();
+	CHECK(std::ranges::none_of(answers, &Answer::is_preparing) && answers.front().bytes_ahead == 0 &&
+		std::ranges::all_of(answers.begin() + 1, answers.end(),
+			[](const Answer &answer) { return answer.is_held && answer.bytes_ahead > 0; }));
+	const KeptAskTable &kept = fixture.provider.promised_asks(LocalPlace::logs);
+	CHECK(!kept.find(name(count - 1), count));
+	// One of the values that wait at the other priority, and one that nobody else asks for.
+	for (const int32_t i : { 0, count }) {
+		CHECK(fixture.receive_ask(100, name(i), Priority::step).is_held && kept.find(name(i), 100));
+		read_all_that_starts();
+		CHECK(!kept.find(name(i), 100));
+	}
+	int32_t first_asker = no_node;
+	fixture.uplink.send_ready_pieces(
+		at(fixture.now), [](int32_t) { return false; }, [&](int32_t node, const Piece &piece) {
+		first_asker = first_asker == no_node ? node : first_asker;
+		fixture.uplink.occupy_link(piece.bytes.size(), at(fixture.now));
+	});
+	CHECK(first_asker == 100, std::to_string(first_asker));
 }
 
 // Two nodes each pull four ranges of a shard from this node, one range after another, a window at a time. From the

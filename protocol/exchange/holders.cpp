@@ -119,7 +119,8 @@ bool Holders::will_counterpart_produce_soon(const MissingValue &missing_value, c
 		return false;
 	const ValueName &name = missing_value.name;
 	const LaneRecord *lane_record = name.request ? find_lane_record(*peer, name.request, now) : &not_started_record;
-	return lane_record && env_.graph.will_produce_soon(node, peer->node_record, *lane_record, name);
+	return lane_record && !env_.graph.holds(node, peer->node_record, *lane_record, name) &&
+		env_.graph.will_produce_soon(node, peer->node_record, *lane_record, name);
 }
 
 const LaneRecord *Holders::find_lane_record(const PeerRecord &peer, const RequestId &request, Time now) const
@@ -204,10 +205,14 @@ int32_t Holders::counterpart(const MissingValue &missing_value) const
 	return placement_.counterpart(missing_value.name, hosted_shard_.current_shard(), env_.id);
 }
 
-bool Holders::is_paired_first(const MissingValue &missing_value) const
+Pairing Holders::pairing(const MissingValue &missing_value) const
 {
-	return counterpart(missing_value) != no_node &&
+	const bool is_produced = env_.graph.producer_location(missing_value.name).stage != no_stage;
+	if (missing_value.only_from_likely_holder || !is_produced)
+		return Pairing::any;
+	const bool has_own_counterpart = counterpart(missing_value) != no_node &&
 		placement_.is_paired_first(missing_value.name, hosted_shard_.current_shard(), env_.id);
+	return has_own_counterpart ? Pairing::counterpart : Pairing::nobody_asked;
 }
 
 // ---- which nodes may be asked

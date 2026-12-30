@@ -52,11 +52,12 @@ A node's uplink is slow, and much is asked of it at once: values that steps wait
 
 | priority | what for |
 |---|---|
-| `step` | a step waits for it; or it is a request or a token, which are small |
+| `step` | a step waits for it, and the node asked is the one to give it: the asker's counterpart, or, for what no step produces (requests, table rows), whoever holds it |
+| `unpaired_step` | a step waits for it, but the node asked only holds it: another node is the asker's counterpart, or the asker adds the value up itself |
 | `background` | no step waits for it yet: gaps in the logs, and the first copy of what the asker's own shard needs, its weights and a snapshot |
 | `extra_copy` | any other copy of weights, tables and snapshots |
 
-A lower priority leaves only when nothing of a higher one is queued (`protocol/transport/uplink.h`). Within one, each asker has a place for each value, and the places leave in the order they were taken. The places of the askers whose counterpart this node is come before those of the others, because a whole stage may wait for what it owes them.
+A lower priority leaves only when nothing of a higher one is queued (`protocol/transport/uplink.h`). Within one, each asker has a place for each value, and the places leave in the order they were taken. What a node gives at `step` leaves its uplink within a step's time, and a whole stage may wait for it. What it is asked for at `unpaired_step` has no such bound, so everything a priority has of its own (its queue, the asks kept for it, what is read for it) the two have apart.
 
 The pieces wait in the node, not in the link: the node hands the link only what it sends in the next moments. So a value that a step waits for passes a queue of weights at once, and a value that nobody asks for any more is dropped from the queue.
 

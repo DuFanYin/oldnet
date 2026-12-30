@@ -3,6 +3,7 @@
 // and how; its owner acts on that.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -29,10 +30,10 @@ struct KeptAsk {
 	std::vector<Range> ranges;
 	Time last_asked_at;
 	Priority priority = Priority::step;
-	bool is_after_paired = false;  // Ask::is_after_paired
 };
 
-// The kept asks of one local place (LocalPlace). Their number is bounded, however many nodes ask.
+// The kept asks of one local place (LocalPlace). Their number is bounded, however many nodes ask, and each priority has
+// its own quota: asks of one never take the room of another's.
 class KeptAskTable {
 public:
 	// What becomes of an ask when it is looked at. waiting: it is kept. available: the value is here and can be
@@ -47,11 +48,11 @@ public:
 	};
 
 	KeptAskTable(const Env &env, const Verifier &verify, const LocalValues &local_values, LocalPlace local_place,
-		size_t max_count);
+		const ByPriority<size_t> &max_counts);
 	const KeptAsk *find(const ValueName &name, int32_t asker) const;  // nullptr: none is kept
 	// Keeps an ask from `asker` that arrived at time `at`. Asks with the same time add up, since one datagram may
-	// ask for several ranges; a later one replaces them. Returns false if the table is full and the ask is not in
-	// it.
+	// ask for several ranges; a later one replaces them. Returns false if the quota of its priority is full and
+	// the ask is not in the table.
 	bool add(const Ask &ask, int32_t asker, Time at);
 	void drop_ask(const ValueName &name, int32_t asker);  // no effect if it is not kept
 	// Removes and returns the finished asks, by name and then by asker. held_changed: the names that came to be
@@ -66,13 +67,16 @@ public:
 
 	// ---- memory budget (max_memory_bytes)
 
-	// How many asks for stored values to keep: as many as the pieces the uplink sends in one retry interval. So the
-	// kept asks keep the uplink busy, even at one piece each, until an ask that is not kept is repeated.
-	static size_t max_count_for_uplink(const Link &own_link, Duration retry_interval)
+	// How many asks for stored values to keep at each priority. Those of all together are as many as the pieces the
+	// uplink sends in one retry interval: so they keep the uplink busy, even at one piece each, until an ask that
+	// is not kept is repeated. Half of them are for background: a node that fills its log asks for the sums of many
+	// steps at once, and one turned away goes to another node, which reads the same values once more.
+	static ByPriority<size_t> max_counts_for_uplink(const Link &own_link, Duration retry_interval)
 	{
-		return std::max<size_t>(1,
-			static_cast<size_t>(own_link.up_mbit * 1e6 / 8 * static_cast<double>(retry_interval.ns()) /
-				1e9 / piece_bytes));
+		const double pieces =
+			own_link.up_mbit * 1e6 / 8 * static_cast<double>(retry_interval.ns()) / 1e9 / piece_bytes;
+		const auto share = [&](double part) { return static_cast<size_t>(std::ceil(pieces * part)); };
+		return { { share(1.0 / 6), share(1.0 / 6), share(1.0 / 2), share(1.0 / 6) } };
 	}
 	static uint64_t max_memory_bytes(size_t max_count) { return max_count * kept_ask_bytes(); }
 	// names_per_asker: the names one asker is sent pieces of at the same time. For each of its next
@@ -107,9 +111,9 @@ private:
 	const Verifier &verify_;
 	const LocalValues &local_values_;
 	const LocalPlace local_place_;
-	const size_t max_count_;
+	const ByPriority<size_t> max_counts_;
 	ByName asks_;
-	size_t count_ = 0;
+	ByPriority<size_t> counts_;                         // how many asks of each priority are in asks_
 	EarliestExpiry earliest_asked_at_;                  // no later than earliest_asked_at()
 	CacheKey<LocalValues::WillHoldKey> will_hold_key_;  // as of the last time all asks were looked at
 };
