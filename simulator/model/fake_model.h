@@ -12,8 +12,8 @@
 
 namespace simulator {
 
-// What the protocol's own work costs per input, in instructions. These are averages that `simulate --protocol-cost`
-// measures on a layout: virtual time must not depend on the counts of the run itself.
+// What the protocol's own work costs per input, in instructions. These are averages counted on one run of a layout
+// (tests/work_counts.sh), not the counts of the run itself: virtual time must not depend on the host.
 //   message        a datagram that says something
 //   tick           a tick
 //   answer         an answer of the compute side or the storage
@@ -28,14 +28,14 @@ struct InputInstructions {
 // The made-up model that the nodes compute. The defaults are for tests on small layouts, which no shard of the real
 // model would fit. A layout of the real model takes its numbers from a profile (read_model_profile).
 struct FakeModel {
-	// Measured on 3 x 3 shards with two nodes a shard, and one request of 40 tokens without a fault.
-	InputInstructions input_instructions = { .message = 13900,
-		.tick = 11300,
-		.answer = 35200,
-		.piece = 3000,
-		.bulk_piece = 1900,
-		.sent_piece = 10900,
-		.noted_answer = 450 };
+	// Counted on the small layout's run of tests/work_counts.sh; bulk_piece on the same run with a node wiped.
+	InputInstructions input_instructions = { .message = 15800,
+		.tick = 11800,
+		.answer = 53700,
+		.piece = 3530,
+		.bulk_piece = 2130,
+		.sent_piece = 2510,
+		.noted_answer = 467 };
 	int allreduce_count = 2;  // per step, without the head's
 	// By stage: the all-reduces of a step, in bytes per token. Empty: each stage has allreduce_count of
 	// partial_sum_bytes_per_token, own_bytes_per_token of them own. On every stage but the last, the last of them

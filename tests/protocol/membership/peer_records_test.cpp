@@ -569,6 +569,22 @@ TEST(peer_records_allow_an_ask_until_the_node_is_unresponsive)
 	}
 }
 
+// Node 4 does not answer its ask, node 5 does: nothing changes for node 5 at the moment at which node 4 becomes
+// unresponsive. A failure timeout after the ask node 4 has timed out, and node 5 is no longer fresh.
+TEST(peer_records_report_a_change_by_time_only_when_the_record_changes)
+{
+	PeerRecords peer_records(timing, link, 8);
+	peer_records.record_ask(4, at(200));
+	peer_records.record_ask(5, at(200));
+	peer_records.record_datagram(datagram_from(5, 230, 200, 0), at(250));
+	const uint64_t unresponsive_at = (at(200) + timing.unresponsive_after(link)).ns() + 1;
+	CHECK(peer_records.take_time_changes(at(unresponsive_at - 1)).empty());
+	CHECK(peer_records.take_time_changes(at(unresponsive_at)) == std::vector<int32_t>{ 4 });
+	CHECK(peer_records.take_time_changes(at(200 + failure_timeout)).empty());
+	CHECK(peer_records.take_time_changes(at(201 + failure_timeout)) == (std::vector<int32_t>{ 4, 5 }));
+	CHECK(peer_records.take_time_changes(at(9000)).empty());
+}
+
 TEST(peer_records_report_what_a_datagram_changed)
 {
 	PeerRecords peer_records(timing, link, 10);

@@ -160,7 +160,8 @@ private:
 	int32_t asked_node_ = no_node;
 	Time asked_at_;  // when the current retry interval started (no_time: due now)
 	Time last_asked_at_, missing_since_;
-	Time suspended_until_;  // no_time: not suspended (FetchTable::suspend_until)
+	Time suspended_until_;       // no_time: not suspended (FetchTable::suspend_until)
+	MissingValue suspended_as_;  // how the value was listed when the suspension began
 	Priority priority_ = Priority::step;
 	uint32_t window_offset_ = 0, window_length_ = 0;
 	TargetRole role_ = TargetRole::candidate;
@@ -278,12 +279,10 @@ public:
 		const std::vector<int32_t> &changed_nodes, Time now, Duration retry_interval);
 	// To verify: compares `due` and the number of suspended fetches with a walk over the whole list.
 	bool verify_due(const std::vector<FetchState *> &due, Time now, Duration retry_interval) const;
-	// The fetch is due again one retry interval after `now`, and its suspension ends. `now` must not be earlier
-	// than at any call before: by_asked_at_ is sorted by it.
-	void restart_retry_interval(FetchState &fetch, Time now);
 	// Records that the value is asked of this node, at the priority it is listed with (no_node: of nobody, and the
 	// node asked before stays recorded). A retry interval starts, and a suspension ends. If the node differs from
-	// the one asked before, the last answer is dropped: only answers of one node are compared.
+	// the one asked before, the last answer is dropped: only answers of one node are compared. `now` must not be
+	// earlier than at any call before.
 	void set_asked_node(FetchState &fetch, int32_t node, TargetRole role, Time now);
 	// The asks to send to the node asked, for the pieces missing within `window` bytes from the first missing one.
 	// If that node sent the lost pieces, they are asked for as lost (Ask::is_for_lost_bytes). If only the kept
@@ -293,8 +292,9 @@ public:
 	std::vector<Ask> prepare_asks(FetchState &fetch, uint32_t window, const FetchState::LostPieces &lost);
 	// The node asked keeps the ask, and there is nothing to tell it: the fetch is not due before `until`. If it is
 	// suspended already, the earlier time wins. The suspension ends sooner if the value is asked for again, a piece
-	// of it is stored, its entry in the list changes, a node says it holds it, the node asked says it does not keep
-	// the ask, that node is among the changed_nodes of collect_due, or the loss deadline passes.
+	// of it is stored, it comes to be listed otherwise than now (missing_value), a node says it holds it, the node
+	// asked says it does not keep the ask, that node is among the changed_nodes of collect_due, or the loss
+	// deadline passes.
 	void suspend_until(FetchState &fetch, Time until);
 	// Ends a suspension by this time at the latest. No effect on a fetch that is not suspended.
 	void limit_suspension(FetchState &fetch, Time deadline);
@@ -364,6 +364,12 @@ private:
 	void erase(std::map<ValueName, FetchState>::iterator entry);  // ends the fetch
 	void count_asked(const FetchState &fetch, int delta);         // in slots_; delta: 1 or -1
 	void make_due(FetchState &fetch);                             // it is due now, and its suspension ends
+	// The fetch is due again one retry interval after `now`, and its suspension ends. by_asked_at_ is sorted by
+	// `now`.
+	void restart_retry_interval(FetchState &fetch, Time now);
+	// Whether the fetch is suspended and the value is listed otherwise than when the suspension began: the ask that
+	// the node keeps may differ from the entry.
+	bool is_suspension_outdated(const FetchState &fetch) const;
 	// Ends the suspension, if there is one. Returns the list that still has the fetch; the caller must move it or
 	// erase it.
 	std::list<FetchState *> &end_suspension(FetchState &fetch);

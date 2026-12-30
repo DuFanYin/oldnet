@@ -128,6 +128,7 @@ constexpr NumberOption number_options[] = {
 	// the run
 	{ "--seconds", [](SimulateOptions &options, double value) { options.time_limit_s = value; } },
 	{ "--protocol-cost", [](SimulateOptions &options, double value) { options.protocol_cost = value; } },
+	{ "--charged-within", [](SimulateOptions &options, double value) { options.charged_within = value; } },
 };
 
 template <class Option, size_t count> const Option *find_option(const Option (&options)[count], std::string_view name)

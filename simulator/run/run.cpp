@@ -287,6 +287,7 @@ static void judge(
 	add_problems(result, "disabled", disabled_mechanism_problems(cluster));
 	const bool has_faults = !options.faults.empty();
 	add_problems(result, "cost", check_protocol_cost(cluster, options.protocol_cost, has_faults));
+	add_problems(result, "cost", check_charged_work(cluster, options.charged_within));
 }
 
 // Runs on for a time in which every node should have learned that the requests ended, and have dropped them. It counts
@@ -422,7 +423,7 @@ static void print_reports(
 {
 	if (options.account)
 		account.print(cluster);
-	if (options.protocol_cost >= 0)
+	if (options.counts_work())
 		print_protocol_cost(cluster);
 	if (options.roster_convergence)
 		samples.roster_convergence.print();
@@ -462,7 +463,7 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, Ou
 	if (prints && options.account)
 		account.attach(cluster, options);
 	result.unsuitable_settings = unsuitable_settings_or_throw(facts, prints);
-	if (options.protocol_cost >= 0 && device::thread_counters().can_count_instructions_and_cycles())
+	if (options.counts_work() && device::thread_counters().can_count_instructions_and_cycles())
 		cluster.env.counters = &device::thread_counters();
 	Oracle oracle(cluster, bound, rates);
 	cluster.watcher = &oracle;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <print>
 #include <string>
@@ -18,6 +19,7 @@ namespace {
 using InputKind = WorkMeter::Input;
 constexpr size_t kinds = WorkMeter::input_kind_count;  // by WorkMeter::Input
 constexpr const char *input_names[kinds] = { "message", "piece", "bulk piece", "tick", "call", "link call", "note" };
+constexpr double min_inputs_to_judge = 100;  // fewer of a kind give no average to judge by
 
 }  // namespace
 
@@ -51,6 +53,21 @@ struct KindWork {
 struct MeasuredWork {
 	std::array<KindWork, kinds> by_kind;
 	const KindWork &for_kind(InputKind kind) const { return by_kind[std::to_underlying(kind)]; }
+	// The instructions of a piece sent: the calls for the uplink only send pieces, so they give it (0: they sent
+	// none).
+	double a_sent_piece() const
+	{
+		const KindWork &link = for_kind(InputKind::link);
+		return link.sent_piece_count > 0 ? link.instructions / link.sent_piece_count : 0;
+	}
+	// The instructions of an input of the kind, without the pieces sent in it (0: none came).
+	double an_input(InputKind kind) const
+	{
+		const KindWork &of_kind = for_kind(kind);
+		return of_kind.input_count > 0
+			? (of_kind.instructions - of_kind.sent_piece_count * a_sent_piece()) / of_kind.input_count
+			: 0;
+	}
 	double instructions = 0;
 	double cycles = 0;
 	// Shares of a device's core over the run, by the work as counted; the last by the work as charged.
@@ -110,16 +127,6 @@ static void print_totals(const SimulatedCluster &cluster, const MeasuredWork &wo
 	int32_t steps = 0;
 	for (const auto &[request, reference] : cluster.env.references)
 		steps += reference.last_step() + 1;
-	// The calls for the uplink only send pieces, so they give the cost of sending one. The averages of the other
-	// kinds leave out the cost of the pieces that were sent in them.
-	const KindWork &link = work.for_kind(InputKind::link);
-	const double a_piece_given = link.sent_piece_count > 0 ? link.instructions / link.sent_piece_count : 0;
-	const auto mean = [&](InputKind kind) {
-		const KindWork &of_kind = work.for_kind(kind);
-		return of_kind.input_count > 0
-			? (of_kind.instructions - of_kind.sent_piece_count * a_piece_given) / of_kind.input_count
-			: 0;
-	};
 	// Per device.
 	const auto a_second = [&](InputKind kind) {
 		return run_s > 0 ? work.for_kind(kind).input_count / devices / run_s : 0;
@@ -133,11 +140,12 @@ static void print_totals(const SimulatedCluster &cluster, const MeasuredWork &wo
 		100 * work.max_core_share, work.busiest_device, 100 * work.core_share_sum / devices,
 		100 * work.charged_share_sum / devices, work.max_instructions_per_s / 1e6,
 		steps > 0 ? work.instructions / devices / steps / 1e3 : 0,
-		work.instructions > 0 ? work.cycles / work.instructions : 0, mean(InputKind::message),
-		mean(InputKind::tick), mean(InputKind::answer), mean(InputKind::piece), mean(InputKind::bulk_piece),
-		a_piece_given, mean(InputKind::noted_answer), a_second(InputKind::message), a_second(InputKind::piece),
-		a_second(InputKind::bulk_piece), a_second(InputKind::tick), a_second(InputKind::answer),
-		a_second(InputKind::link), a_second(InputKind::noted_answer));
+		work.instructions > 0 ? work.cycles / work.instructions : 0, work.an_input(InputKind::message),
+		work.an_input(InputKind::tick), work.an_input(InputKind::answer), work.an_input(InputKind::piece),
+		work.an_input(InputKind::bulk_piece), work.a_sent_piece(), work.an_input(InputKind::noted_answer),
+		a_second(InputKind::message), a_second(InputKind::piece), a_second(InputKind::bulk_piece),
+		a_second(InputKind::tick), a_second(InputKind::answer), a_second(InputKind::link),
+		a_second(InputKind::noted_answer));
 	std::string at_most;
 	for (size_t kind = 0; kind < kinds; kind++) {
 		const KindWork &of_kind = work.by_kind[kind];
@@ -165,7 +173,7 @@ static Average average_between(const WorkMeter::WorkTotals &from, const WorkMete
 	if (inputs == 0)
 		return {};
 	return { .instructions = common::ratio(to.instructions - from.instructions, inputs),
-		.is_enough = inputs >= 100 };
+		.is_enough = static_cast<double>(inputs) >= min_inputs_to_judge };
 }
 
 namespace {
@@ -230,6 +238,30 @@ static std::string grown_input_kinds(const SimulatedCluster &cluster)
 				100 * (last.instructions / first.instructions - 1));
 	}
 	return grown;
+}
+
+std::vector<std::string> check_charged_work(const SimulatedCluster &cluster, double max_percent_apart)
+{
+	if (max_percent_apart < 0)
+		return {};
+	if (!cluster.env.counters)
+		return { "what an input is charged is not compared with its work: the host gives no counters" };
+	const MeasuredWork work = measured_work(cluster);
+	const InputInstructions &charged = cluster.env.config.model.input_instructions;
+	std::vector<std::string> problems;
+	const auto compare = [&](const char *name, uint64_t charged_instructions, double counted, double count) {
+		const double apart = std::abs(static_cast<double>(charged_instructions) - counted);
+		if (count >= min_inputs_to_judge && apart > max_percent_apart / 100 * counted)
+			problems.push_back(std::format(
+				"a {} is charged {} instructions and took {:.0f} on average, more than {:g}% apart",
+				name, charged_instructions, counted, max_percent_apart));
+	};
+	for (InputKind kind : { InputKind::message, InputKind::piece, InputKind::bulk_piece, InputKind::tick,
+		     InputKind::answer, InputKind::noted_answer })
+		compare(input_names[std::to_underlying(kind)], charged_work(charged, kind), work.an_input(kind),
+			work.for_kind(kind).input_count);
+	compare("piece sent", charged.sent_piece, work.a_sent_piece(), work.for_kind(InputKind::link).sent_piece_count);
+	return problems;
 }
 
 void print_protocol_cost(const SimulatedCluster &cluster)

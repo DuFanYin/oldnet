@@ -62,4 +62,8 @@ private:
 	void count_until_now();  // the work since mark_
 };
 
+// What a core is charged for an input of this kind, in instructions. A `link` input is charged by the pieces it sends
+// instead (SimulatedDevice::charge_send).
+uint64_t charged_work(const InputInstructions &instructions, WorkMeter::Input kind);
+
 }  // namespace simulator

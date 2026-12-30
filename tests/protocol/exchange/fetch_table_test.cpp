@@ -160,8 +160,8 @@ TEST(fetch_table_looks_at_a_suspended_fetch_only_when_its_suspension_ends)
 	// something heard from node 3 changed: only the fetch suspended there is due
 	CHECK(table.collect_due({ 3 }, at(151), ns(50)) == (std::vector<FetchState *>{ &first_fetch, &third_fetch }) &&
 		first_fetch.is_due_now() && are_suspended_until(table, 1000, { &first_fetch }));
-	table.restart_retry_interval(first_fetch, at(151));
-	table.restart_retry_interval(third_fetch, at(151));
+	table.set_asked_node(first_fetch, no_node, TargetRole::candidate, at(151));
+	table.set_asked_node(third_fetch, no_node, TargetRole::candidate, at(151));
 	// the earliest end counts
 	table.suspend_until(first_fetch, at(900));
 	table.suspend_until(first_fetch, at(950));
@@ -170,10 +170,20 @@ TEST(fetch_table_looks_at_a_suspended_fetch_only_when_its_suspension_ends)
 	table.limit_suspension(third_fetch, at(300));
 	CHECK(table.collect_due({}, at(499), ns(1000)).empty() &&
 		table.collect_due({}, at(500), ns(1000)) == std::vector<FetchState *>{ &first_fetch });
-	table.restart_retry_interval(first_fetch, at(500));
+	table.set_asked_node(first_fetch, no_node, TargetRole::candidate, at(500));
 	CHECK(are_suspended_until(table, 1000));  // the other one
 	// listed as before: still suspended; listed differently (a step waits for it): due
 	table.set_missing(0, { MissingValue{ first }, MissingValue{ second }, MissingValue{ third } });
+	table.commit();
+	CHECK(table.collect_due({}, at(501), ns(1000)).empty() && are_suspended_until(table, 1000));
+	// listed at another place, even after a moment at none, and back: still suspended
+	table.resize_groups(2);
+	table.set_missing(0, { MissingValue{ first }, MissingValue{ third } });
+	table.set_missing(1, { MissingValue{ second } });
+	table.commit();
+	CHECK(table.collect_due({}, at(501), ns(1000)).empty() && are_suspended_until(table, 1000));
+	table.set_missing(0, { MissingValue{ first }, MissingValue{ second }, MissingValue{ third } });
+	table.resize_groups(1);
 	table.commit();
 	CHECK(table.collect_due({}, at(501), ns(1000)).empty() && are_suspended_until(table, 1000));
 	MissingValue changed_value{ second };
@@ -183,7 +193,7 @@ TEST(fetch_table_looks_at_a_suspended_fetch_only_when_its_suspension_ends)
 	CHECK(table.collect_due({}, at(501), ns(1000)) == std::vector<FetchState *>{ &second_fetch } &&
 		table.verify_due({ &second_fetch }, at(5000), ns(5000)));
 	// not listed any more
-	table.restart_retry_interval(second_fetch, at(501));
+	table.set_asked_node(second_fetch, no_node, TargetRole::candidate, at(501));
 	table.suspend_until(second_fetch, at(3000));
 	table.set_missing(0, 1, std::nullopt);
 	table.commit();
@@ -257,9 +267,9 @@ TEST(fetch_table_asks_again_after_a_retry_interval_at_any_priority)
 		return out;
 	};
 	CHECK(due(100) == (std::vector<ValueName>{ log_value.name, output_name, extra_copy.name }));
-	table.restart_retry_interval(*table.find(extra_copy.name), at(100));
-	table.restart_retry_interval(*table.find(output_name), at(110));
-	table.restart_retry_interval(*table.find(log_value.name), at(110));
+	table.set_asked_node(*table.find(extra_copy.name), no_node, TargetRole::candidate, at(100));
+	table.set_asked_node(*table.find(output_name), no_node, TargetRole::candidate, at(110));
+	table.set_asked_node(*table.find(log_value.name), no_node, TargetRole::candidate, at(110));
 	CHECK(due(169).empty() && due(170) == (std::vector<ValueName>{ extra_copy.name }) &&
 		due(180) == (std::vector<ValueName>{ log_value.name, output_name, extra_copy.name }));
 }
@@ -283,7 +293,7 @@ TEST(fetch_table_asks_again_while_pieces_arrive)
 		!first.whole);
 	CHECK(table.collect_due({}, at(149), ns(50)).empty() &&
 		table.collect_due({}, at(150), ns(50)) == std::vector<FetchState *>{ &fetch });
-	table.restart_retry_interval(fetch, at(150));
+	table.set_asked_node(fetch, no_node, TargetRole::candidate, at(150));
 	CHECK(receive(1, 160).is_used && receive(2, 170).is_used && table.collect_due({}, at(199), ns(50)).empty());
 	CHECK(receive(3, 180).is_used && fetch.is_due_now() &&
 		table.collect_due({}, at(181), ns(50)) == std::vector<FetchState *>{ &fetch });

@@ -6,7 +6,7 @@
 #             the simulation's small runs in place of its standard outputs (small: tests/sim_small.sh into
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
 #             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte; after its line, how
-#             fast the recoveries went, part by part, beside the base's), layers, scale, units, shape,
+#             fast the recoveries went, part by part, beside the base's), work, layers, scale, units, shape,
 #             numbers, pytests, ruff, format and types. No mutants, no tidy, no sanitizers, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
@@ -14,6 +14,9 @@
 #             runs/check/<name>/sim/: each meeting its own verdict (a random set none with a problem, the suite every
 #             scenario as predicted, a run ok with no problem); with <base dir> (another check's sim/, or
 #             sim_outputs.sh's out dir), each the same as the base's, byte for byte (jobs names the binary: not compared)
+#   work      what a simulation charges a core for an input of each kind is what the protocol's work on one counts
+#             to, within a tenth, on the layouts whose numbers they are (tests/work_counts.sh, into
+#             runs/check/<name>/work/; about five minutes, beside the steps after the build)
 #   mutants   the checks catch a protocol broken on purpose (tests/mutations/): the simulator built with
 #             broken_protocol.patch; the suite's two requesters of one number (u12) must not be as predicted, and the
 #             oracle must say that a request stands still; and with nothing lost, that a node is idle with all its
@@ -132,6 +135,8 @@ else
 fi
 
 if [ $built -eq 1 ]; then
+	tests/work_counts.sh build/simulate "$O/work" > "$O/work.out" 2>&1 &
+	work_pid=$!
 	(cd build && ctest --output-on-failure) > "$O/ctest.out" 2>&1
 	rc=$?
 	if [ $rc -eq 0 ]; then
@@ -327,6 +332,18 @@ else
 			say asan FAIL "exit $rc ($O/asan.out)"
 		fi
 	fi
+fi
+
+if [ $built -eq 1 ]; then
+	wait $work_pid
+	rc=$?
+	if [ $rc -eq 0 ]; then
+		say work PASS "$(tail -n 1 "$O/work.out")"
+	else
+		say work FAIL "$(grep -m 1 '^FAILED' "$O/work.out" || echo "exit $rc") ($O/work.out)"
+	fi
+else
+	say work FAIL "not built"
 fi
 
 uv run python tests/layers.py > "$O/layers.out" 2>&1

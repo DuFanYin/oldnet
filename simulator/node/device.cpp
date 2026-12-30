@@ -15,28 +15,6 @@ namespace {
 
 constexpr uint64_t answer_stream = 0x636200000000ULL;
 
-// In instructions. A `link` input is charged by the pieces it sends instead (SimulatedDevice::charge_send).
-uint64_t average_work(const InputInstructions &instructions, WorkMeter::Input kind)
-{
-	switch (kind) {
-	case WorkMeter::Input::message:
-		return instructions.message;
-	case WorkMeter::Input::piece:
-		return instructions.piece;
-	case WorkMeter::Input::bulk_piece:
-		return instructions.bulk_piece;
-	case WorkMeter::Input::tick:
-		return instructions.tick;
-	case WorkMeter::Input::answer:
-		return instructions.answer;
-	case WorkMeter::Input::noted_answer:
-		return instructions.noted_answer;
-	case WorkMeter::Input::link:
-		return 0;
-	}
-	return 0;
-}
-
 }  // namespace
 
 SimulatedDevice::SimulatedDevice(SimulationEnvironment &environment, int device_id)
@@ -207,7 +185,7 @@ void SimulatedDevice::on_tick(uint64_t at_power_epoch)
 
 void SimulatedDevice::handle_input(ProtocolInput &&input)
 {
-	const uint64_t work = average_work(env.config.model.input_instructions, input.kind);
+	const uint64_t work = charged_work(env.config.model.input_instructions, input.kind);
 	switch (input.kind) {
 	case WorkMeter::Input::message:
 	case WorkMeter::Input::piece:

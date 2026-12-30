@@ -86,6 +86,10 @@ struct SimulateOptions {
 	// The protocol's own work is counted and printed. If it takes more than this percentage of a device's core on
 	// average, that is a problem (0: only printed; below 0: not counted).
 	double protocol_cost = -1;
+	// Each kind of input must be charged within this percentage of the instructions counted for it
+	// (check_charged_work; below 0: not checked). The work is counted and printed then too.
+	double charged_within = -1;
+	bool counts_work() const { return protocol_cost >= 0 || charged_within >= 0; }
 
 	// ---- what was given
 	std::set<std::string> given;    // by name, "set NAME" for a setting; a mode does not overrule them

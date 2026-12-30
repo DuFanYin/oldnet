@@ -4,6 +4,27 @@
 
 namespace simulator {
 
+uint64_t charged_work(const InputInstructions &instructions, WorkMeter::Input kind)
+{
+	switch (kind) {
+	case WorkMeter::Input::message:
+		return instructions.message;
+	case WorkMeter::Input::piece:
+		return instructions.piece;
+	case WorkMeter::Input::bulk_piece:
+		return instructions.bulk_piece;
+	case WorkMeter::Input::tick:
+		return instructions.tick;
+	case WorkMeter::Input::answer:
+		return instructions.answer;
+	case WorkMeter::Input::noted_answer:
+		return instructions.noted_answer;
+	case WorkMeter::Input::link:
+		return 0;
+	}
+	return 0;
+}
+
 void WorkMeter::count_until_now()
 {
 	const device::ThreadCounters::Reading now = env_.counters->read();

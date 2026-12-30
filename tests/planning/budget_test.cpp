@@ -180,7 +180,7 @@ TEST(budget_takes_the_fastest_division_that_fits_with_its_own_protocol_memory)
 		data.layer[layer].allreduces.assign(layer == 0 ? 3 : 2, AllreduceBytes{ 0, 4 });
 	data.layer[0].weights = 30000;
 	data.layer[1].weights = 6000;
-	data.layer[2].weights = 13000;
+	data.layer[2].weights = 18000;
 	const common::IndexedVector<int> slowest = { 0, 1, 4 }, middle = { 0, 2, 4 }, fastest = { 0, 3, 4 };
 	const Budget of_slowest = budget_with(data, 0, slowest), of_middle = budget_with(data, 0, middle),
 		     of_fastest = budget_with(data, 0, fastest);
@@ -191,8 +191,10 @@ TEST(budget_takes_the_fastest_division_that_fits_with_its_own_protocol_memory)
 	};
 	// Enough for the slowest with any of them.
 	const uint64_t memory = peak_with(of_slowest, of_fastest) + 2000;
-	CHECK(peak_with(of_fastest, of_middle) < memory && peak_with(of_fastest, of_slowest) > memory + 1000);
-	CHECK(peak_with(of_middle, of_slowest) < memory && peak_with(of_middle, of_fastest) > memory + 1000);
+	CHECK(peak_with(of_fastest, of_middle) < memory && peak_with(of_fastest, of_slowest) > memory + 1000,
+		std::format("{} {} {}", peak_with(of_fastest, of_middle), memory, peak_with(of_fastest, of_slowest)));
+	CHECK(peak_with(of_middle, of_slowest) < memory && peak_with(of_middle, of_fastest) > memory + 1000,
+		std::format("{} {} {}", peak_with(of_middle, of_slowest), memory, peak_with(of_middle, of_fastest)));
 	const Budget budget = budget_with(data, memory);
 	CHECK(budget.first == middle && budget.fits() && is_same_plan(budget, of_middle), budget.refusal());
 	CHECK(budget_with(data, memory, slowest).fits() && !budget_with(data, memory, fastest).fits());

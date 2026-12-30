@@ -39,11 +39,13 @@ public:
 	// fetcher: the one whose asks these are.
 	KeptAskFetcher(const Env &env, const PeerRecords &peer_records, const Lane &lane,
 		const HostedShard &hosted_shard, const RequestHeaders &headers, const Fetcher &fetcher);
-	// Memory budget, for so many names asked for (Fetcher::max_asked_names). Per name: its KeptAskState, and a node
-	// in each of the three tables by node (each name is asked of one node). Per stage: one step.
+	// Memory budget, for so many names asked for (Fetcher::max_asked_names). Per name: its KeptAskState, the name
+	// once more under the node that keeps it, and a node in each of the four tables by node (each name is asked of
+	// one node). Per stage: one step.
 	static uint64_t bytes_per_name()
 	{
-		return tree_entry_bytes<std::pair<const ValueName, KeptAskState>> +
+		return tree_entry_bytes<std::pair<const ValueName, KeptAskState>> + tree_entry_bytes<ValueName> +
+			tree_entry_bytes<std::pair<const int32_t, std::set<ValueName>>> +
 			tree_entry_bytes<decltype(unconfirmed_digests_)::value_type> +
 			2 * tree_entry_bytes<decltype(refreshed_nodes_)::value_type>;
 	}
@@ -71,7 +73,8 @@ private:
 	// What is known of one ask besides its FetchState.
 	struct KeptAskState {
 		// The last answer in which a node said that it keeps the ask. echo is no_time if none did, or if a
-		// piece of the value came since. It counts only while the ask is with that node (find_fetch_kept_by).
+		// piece of the value came since. It counts only while the ask is with that node (is_ask_kept_by). Only
+		// set_kept_answer replaces it.
 		AnswerSource kept_answer;
 		// The value is late from this time on, because one produced at the same point of the step has come
 		// (no_time: none has).
@@ -104,8 +107,10 @@ private:
 	int32_t last_produced_step(int32_t stage) const;
 	void record_produced(int32_t shard, int32_t step);  // a node on this shard computed this step
 	static bool is_ask_kept_by(int32_t node, const KeptAskState &kept_ask, const FetchState &fetch);
-	// The ask, if the node keeps it (nullptr otherwise).
-	const FetchState *find_fetch_kept_by(int32_t node, LocalPlace local_place, const ValueName &name) const;
+	// The asks that the node keeps, by name.
+	std::vector<std::pair<ValueName, const FetchState *>> fetches_kept_by(
+		int32_t node, LocalPlace local_place) const;
+	void set_kept_answer(LocalPlace local_place, const ValueName &name, const AnswerSource &answer);
 	// The names of all asks this node keeps. nullopt: one message cannot replace them, because one has something
 	// new to say, or was kept in another incarnation of the node.
 	std::optional<std::set<ValueName>> names_to_refresh(int32_t node) const;
@@ -119,6 +124,8 @@ private:
 
 	// By LocalPlace, then by name asked for.
 	ByLocalPlace<std::map<ValueName, KeptAskState>> states_;
+	// By LocalPlace, then by node: the names whose kept_answer is that node's.
+	ByLocalPlace<std::map<int32_t, std::set<ValueName>>> names_by_keeping_node_;
 	// By stage: the farthest step known to be computed there, over all that nodes said during the run. A node whose
 	// KV cache includes a step proves the step for its own stage and for every earlier one, so an earlier stage is
 	// never behind a later one. This never goes back: a step once computed stays so, whatever becomes of the node.

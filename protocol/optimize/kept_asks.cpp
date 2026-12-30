@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "common/find_in.h"
 #include "protocol/membership/candidate_choice.h"
 
 namespace protocol {
@@ -43,14 +44,34 @@ bool KeptAskFetcher::is_ask_kept_by(int32_t node, const KeptAskState &kept_ask, 
 	return says_so && fetch.asked_node() == node && !fetch.is_from_holder();
 }
 
-const FetchState *KeptAskFetcher::find_fetch_kept_by(int32_t node, LocalPlace local_place, const ValueName &name) const
+std::vector<std::pair<ValueName, const FetchState *>> KeptAskFetcher::fetches_kept_by(
+	int32_t node, LocalPlace local_place) const
 {
-	const std::map<ValueName, KeptAskState> &states = states_[local_place];
-	const auto found = states.find(name);
-	if (found == states.end() || !found->second.kept_answer.echo.is_set())
-		return nullptr;
-	const FetchState *fetch = fetcher_.find_table(local_place)->find(name);
-	return fetch && is_ask_kept_by(node, found->second, *fetch) ? fetch : nullptr;
+	std::vector<std::pair<ValueName, const FetchState *>> kept;
+	const std::set<ValueName> *names = common::find_in(names_by_keeping_node_[local_place], node);
+	if (!names)
+		return kept;
+	for (const ValueName &name : *names) {
+		const FetchState *fetch = fetcher_.find_table(local_place)->find(name);
+		if (fetch && is_ask_kept_by(node, states_[local_place].at(name), *fetch))
+			kept.push_back({ name, fetch });
+	}
+	return kept;
+}
+
+void KeptAskFetcher::set_kept_answer(LocalPlace local_place, const ValueName &name, const AnswerSource &answer)
+{
+	std::map<int32_t, std::set<ValueName>> &names_by_node = names_by_keeping_node_[local_place];
+	AnswerSource &kept_answer = states_[local_place][name].kept_answer;
+	if (kept_answer.echo.is_set()) {
+		const auto names = names_by_node.find(kept_answer.node);
+		names->second.erase(name);
+		if (names->second.empty())
+			names_by_node.erase(names);
+	}
+	kept_answer = answer;
+	if (answer.echo.is_set())
+		names_by_node[answer.node].insert(name);
 }
 
 KeptAskFetcher::ProducerPreference KeptAskFetcher::preference_by_record(
@@ -158,14 +179,11 @@ FetchHook::ProducerChoice KeptAskFetcher::choose_producer(
 	KeptAskState &kept_ask = states_[local_place][missing_value.name];
 	const PreferredProducer producer = find_producer(missing_value, fetch, now);
 	const bool is_ask_kept = is_ask_kept_by(fetch.asked_node(), kept_ask, fetch);
-	// A sum that waits for its partial sums is asked of nobody, not of the next candidate of the round either.
-	const bool will_ask_next_candidate = producer.node == no_node &&
-		!(missing_value.can_be_summed_here &&
-			fetcher_.find_table(local_place)->are_partial_sums_expected(fetch));
+	const bool will_ask_next_candidate = producer.node == no_node;
 	const bool is_with_producer = is_ask_kept && producer.node != no_node && producer.node == fetch.asked_node();
 	// The ask is with another node than the one that said it keeps it, or goes to one in this attempt.
 	if (!is_ask_kept || will_ask_next_candidate)
-		kept_ask.kept_answer = {};
+		set_kept_answer(local_place, missing_value.name, {});
 
 	ProducerChoice choice{ .node = producer.node, .is_soon = producer.preference == ProducerPreference::soon };
 	const Time suspended_until = kept_ask.suspended_until(env_.timing.refresh_interval);
@@ -281,9 +299,8 @@ std::vector<Ask> KeptAskFetcher::take_asks_to_repeat(LocalPlace local_place, con
 	if (own_state.kept_answer.echo + env_.timing.refresh_interval > now)
 		return repeated_asks;
 	refreshed_nodes_.insert(node);
-	for (auto &[name, kept_ask] : states) {
-		const FetchState *other = find_fetch_kept_by(node, local_place, name);
-		if (!other || other == &fetch || fetcher_.find_table(local_place)->find_assembly(name))
+	for (const auto &[name, other] : fetches_kept_by(node, local_place)) {
+		if (other == &fetch || fetcher_.find_table(local_place)->find_assembly(name))
 			continue;
 		repeated_asks.push_back(Ask{ .name = name,
 			.offset = other->window_offset(),
@@ -291,7 +308,7 @@ std::vector<Ask> KeptAskFetcher::take_asks_to_repeat(LocalPlace local_place, con
 			.priority = other->priority(),
 			.is_after_paired = other->is_after_paired(node) });
 		// The refresh interval starts again, as if the node had answered now.
-		kept_ask.kept_answer.echo = now;
+		states.at(name).kept_answer.echo = now;
 	}
 	return repeated_asks;
 }
@@ -300,10 +317,9 @@ std::optional<std::set<ValueName>> KeptAskFetcher::names_to_refresh(int32_t node
 {
 	std::set<ValueName> names;
 	for (LocalPlace local_place : all_local_places)
-		for (const auto &[name, kept_ask] : states_[local_place]) {
-			if (!find_fetch_kept_by(node, local_place, name))
-				continue;
-			if (kept_ask.kept_answer.incarnation != peer_records_.last_incarnation(node) ||
+		for (const auto &[name, fetch] : fetches_kept_by(node, local_place)) {
+			const AnswerSource &kept_answer = states_[local_place].at(name).kept_answer;
+			if (kept_answer.incarnation != peer_records_.last_incarnation(node) ||
 				fetcher_.find_table(local_place)->find_assembly(name))
 				return std::nullopt;
 			names.insert(name);
@@ -339,7 +355,7 @@ void KeptAskFetcher::on_answer(LocalPlace local_place, const Answer &answer, con
 	const FetchState *fetch = fetcher_.find_table(local_place)->find(answer.name);
 	const bool is_left_there = fetch && fetch->asked_node() == source.node && !fetch->is_from_holder();
 	if (is_left_there && !answer.is_held)
-		states_[local_place][answer.name].kept_answer = answer.is_ask_kept ? source : AnswerSource{};
+		set_kept_answer(local_place, answer.name, answer.is_ask_kept ? source : AnswerSource{});
 }
 
 void KeptAskFetcher::on_answer(const KeptAskRefresh::Answer &answer, const AnswerSource &source)
@@ -350,9 +366,10 @@ void KeptAskFetcher::on_answer(const KeptAskRefresh::Answer &answer, const Answe
 		return;
 	unconfirmed_digests_.erase(unconfirmed);
 	for (LocalPlace local_place : all_local_places)
-		for (auto &[name, kept_ask] : states_[local_place])
-			if (find_fetch_kept_by(source.node, local_place, name))
-				kept_ask.kept_answer.echo = std::max(kept_ask.kept_answer.echo, source.echo);
+		for (const auto &[name, fetch] : fetches_kept_by(source.node, local_place)) {
+			Time &echo = states_[local_place].at(name).kept_answer.echo;
+			echo = std::max(echo, source.echo);
+		}
 }
 
 // A piece of the value shows that it does not wait to be produced any more. The first piece shows more: whatever its
@@ -361,19 +378,15 @@ void KeptAskFetcher::on_answer(const KeptAskRefresh::Answer &answer, const Answe
 std::vector<FetchHook::Deadline> KeptAskFetcher::on_piece(
 	LocalPlace local_place, const ValueName &name, const FetchTable::PieceResult &result, int32_t sender, Time now)
 {
-	std::map<ValueName, KeptAskState> &states = states_[local_place];
-	const auto own_state = states.find(name);
-	if (result.is_added && own_state != states.end())
-		own_state->second.kept_answer = {};
+	if (result.is_added && states_[local_place].contains(name))
+		set_kept_answer(local_place, name, {});
 	std::vector<Deadline> deadlines;
 	if (!result.is_first)
 		return deadlines;
 	const Time deadline = now + env_.config.link.max_jitter;
-	for (const auto &[other, kept_ask] : states) {
-		const FetchState *fetch = find_fetch_kept_by(sender, local_place, other);
-		if (fetch && fetch->priority() == result.priority && env_.graph.is_produced_before(other, name))
+	for (const auto &[other, fetch] : fetches_kept_by(sender, local_place))
+		if (fetch->priority() == result.priority && env_.graph.is_produced_before(other, name))
 			deadlines.push_back({ .name = other, .at = deadline });
-	}
 	return deadlines;
 }
 
@@ -395,11 +408,16 @@ std::vector<FetchHook::Deadline> KeptAskFetcher::on_value_put(const ValueName &n
 	return deadlines;
 }
 
-void KeptAskFetcher::on_fetch_ended(LocalPlace local_place, const ValueName &name) { states_[local_place].erase(name); }
+void KeptAskFetcher::on_fetch_ended(LocalPlace local_place, const ValueName &name)
+{
+	set_kept_answer(local_place, name, {});
+	states_[local_place].erase(name);
+}
 
 void KeptAskFetcher::on_run_changed()
 {
 	states_[LocalPlace::run].clear();
+	names_by_keeping_node_[LocalPlace::run].clear();
 	produced_through_.assign(produced_through_.size(), before_first_step);
 }
 

@@ -199,13 +199,6 @@ void Fetcher::ask_value(const Attempt &attempt)
 		holders_.is_counterpart_silent(fetch, now), now);
 	const FetchTarget target = take_target(attempt);
 
-	const bool waits_for_partial_sums = missing_value.can_be_summed_here && target.role != TargetRole::holder &&
-		fetch_table.are_partial_sums_expected(fetch);
-	if (waits_for_partial_sums) {
-		fetch_table.restart_retry_interval(fetch, now);
-		return;
-	}
-
 	// Whether there is something the node asked has not been told: another priority, that pieces have arrived, or
 	// that pieces were lost. Read before set_asked_node, which overwrites the priority.
 	const bool loss_covers_all_missing = lost.covers_all_missing && lost.sender == target.node;
@@ -277,6 +270,9 @@ FetchTarget Fetcher::choose_target(const Attempt &attempt) const
 	const FetchTarget target = choose_provider(holders_, missing_value, fetch, is_due_soon, now);
 	if (target.node != no_node || missing_value.only_from_likely_holder)
 		return target;
+	// The sum is being added up here.
+	if (missing_value.can_be_summed_here && is_due_soon)
+		return FetchTarget();
 	if (hook_ && !needs_slot(missing_value)) {
 		const FetchHook::ProducerChoice choice =
 			hook_->choose_producer(attempt.local_place, missing_value, fetch, now);

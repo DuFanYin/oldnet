@@ -166,11 +166,9 @@ void FetchTable::set_missing(size_t group, size_t index, const std::optional<Mis
 	FetchState *fetch = find(missing_value->name);
 	if (!fetch)
 		return;
-	// The node asked must be told of a higher priority. A suspension ends because the ask that the node keeps may
-	// differ from the entry.
+	// The node asked must be told of a higher priority.
 	const bool is_higher_priority = fetch->position() == position && missing_value->priority < fetch->priority_;
-	const bool is_suspended = fetch->suspended_until_.is_set();
-	if (is_higher_priority || is_suspended)
+	if (is_higher_priority || is_suspension_outdated(*fetch))
 		make_due(*fetch);
 }
 
@@ -192,10 +190,9 @@ void FetchTable::remove_position(const ValueName &name, const FetchState::ListPo
 	if (!fetch)
 		return;
 	std::erase(fetch->positions_, position);
-	// Another place still lists the value, and it may want it differently.
 	if (fetch->positions_.empty())
 		unwanted_names_.push_back(name);
-	else if (fetch->suspended_until_.is_set())
+	else if (is_suspension_outdated(*fetch))
 		make_due(*fetch);
 }
 
@@ -411,6 +408,7 @@ void FetchTable::suspend_until(FetchState &fetch, Time until)
 		return;
 	std::list<FetchState *> &list = end_suspension(fetch);
 	fetch.suspended_until_ = until;
+	fetch.suspended_as_ = missing_value(fetch);
 	fetch.by_time_entry_ = suspended_by_time_.emplace(until, &fetch);
 	fetch.by_asked_node_entry_ = suspended_by_asked_node_.emplace(fetch.asked_node_, &fetch);
 	suspended_.splice(suspended_.end(), list, fetch.order_entry_);
@@ -420,6 +418,11 @@ void FetchTable::limit_suspension(FetchState &fetch, Time deadline)
 {
 	if (fetch.suspended_until_ > deadline)
 		suspend_until(fetch, deadline);
+}
+
+bool FetchTable::is_suspension_outdated(const FetchState &fetch) const
+{
+	return fetch.suspended_until_.is_set() && missing_value(fetch) != fetch.suspended_as_;
 }
 
 std::list<FetchState *> &FetchTable::end_suspension(FetchState &fetch)

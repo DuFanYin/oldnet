@@ -182,11 +182,7 @@ std::vector<int32_t> PeerRecords::take_time_changes(Time now)
 	while (!checks_.empty() && checks_.begin()->first <= now) {
 		const int32_t endpoint = checks_.begin()->second;
 		checks_.erase(checks_.begin());
-		const auto found = records_by_node_.find(endpoint);
-		// The check of a requester that was forgotten is still in the list.
-		if (found == records_by_node_.end())
-			continue;
-		PeerRecord &peer = found->second;
+		PeerRecord &peer = records_by_node_.at(endpoint);
 		peer.next_check_at = no_time;
 		schedule_check(endpoint, peer);
 		if (endpoint < nodes_ && has_timed_out(peer, now))
@@ -218,12 +214,13 @@ std::vector<int32_t> PeerRecords::void_timeouts(Time now, Time connected_until)
 		peer.unanswered_since = no_time;
 		peer.last_ask_stamp = no_time;
 		peer.unanswered_repeats = 0;
+		schedule_check(node, peer);
 	}
 	return { voided.begin(), voided.end() };
 }
 
 // Schedules the next time after last_checked_at_ at which the endpoint becomes unresponsive, timed out or no longer
-// fresh, as its record stands. An earlier check already scheduled is kept: it schedules the next one.
+// fresh, as its record stands, in place of the check scheduled before.
 void PeerRecords::schedule_check(int32_t endpoint, PeerRecord &peer)
 {
 	struct Span {
@@ -235,20 +232,20 @@ void PeerRecords::schedule_check(int32_t endpoint, PeerRecord &peer)
 		{ .from = peer.unanswered_since, .length = timing_.unresponsive_after(nominal_) },
 		{ .from = peer.unanswered_since, .length = timing_.failure_timeout },
 	};
-	std::optional<Time> next;  // nullopt: never
+	Time next;  // no_time: never
 	for (const Span &span : spans) {
 		const Time past = span.from + span.length + Duration::from_ns(1);  // the first moment after the span
 		const bool is_ahead = span.from.is_set() && past > last_checked_at_;
-		if (is_ahead && (!next || past < *next))
+		if (is_ahead && (!next.is_set() || past < next))
 			next = past;
 	}
-	const bool is_scheduled = peer.next_check_at.is_set();
-	if (!next || (is_scheduled && peer.next_check_at <= *next))
+	if (next == peer.next_check_at)
 		return;
-	if (is_scheduled)
+	if (peer.next_check_at.is_set())
 		checks_.erase({ peer.next_check_at, endpoint });
-	peer.next_check_at = *next;
-	checks_.insert({ *next, endpoint });
+	peer.next_check_at = next;
+	if (next.is_set())
+		checks_.insert({ next, endpoint });
 }
 
 // ---- the asks
@@ -361,6 +358,7 @@ std::vector<int32_t> PeerRecords::forget_timed_out_requesters(Time now)
 			continue;
 		}
 		retries_.erase({ next_retry_at(each->second), requester });
+		checks_.erase({ each->second.next_check_at, requester });
 		each = records_by_node_.erase(each);
 		forgotten.push_back(requester);
 	}

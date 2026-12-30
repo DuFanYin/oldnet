@@ -96,18 +96,18 @@ stage_token_ms 7.2,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7
 # last FFN mix from the projection up, the router and its experts, whose sum is the handoff's. Measured the same way
 # (pad-bench's handed_ns). A step of 8 tokens has 34 to 35 ms of it, which this leaves out.
 stage_tail_ms 16.0,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,0
-# The protocol's own work on this layout, in instructions for one input of each kind. Counted on the program with
-#   simulate --stages 20 --shards-per-stage 16 --extra-nodes 1 --prompt 7 --n-gen 9 --profile <this file> --protocol-cost 0
-# which has one node on each shard, 321 nodes, and no fault. Two seeds are within 1% of each other. Count again when the
-# protocol does more or less on an input.
+# The protocol's own work on this layout, in instructions for one input of each kind: the averages over this profile's
+# run of tests/work_counts.sh, a request without a fault with two nodes on each shard. The check runs it again and
+# fails once one of them is a tenth off what that run counts.
 # work_piece_in: a piece of a value that a step takes. The node stores it, and once the value is whole it looks at all it
-# has to do. Three in five take under 2000, the rest as much as a message or more.
-# work_bulk_in: a piece of weights or tables, which is only stored. That run has none, so this is from a run that pulls.
+# has to do.
+# work_bulk_in: a piece of weights or tables, which is only stored. That run has none: this is from the same run with a
+# node wiped, which pulls its weights again, and nothing checks it.
 # work_bulk_out: a piece sent, by what the calls for the uplink take for each.
-work_message 34200
-work_tick 55900
-work_call 150900
-work_piece_in 14700
-work_bulk_in 2200
-work_bulk_out 7600
-work_noted 431
+work_message 43800
+work_tick 36200
+work_call 220600
+work_piece_in 16000
+work_bulk_in 2350
+work_bulk_out 2360
+work_noted 679
