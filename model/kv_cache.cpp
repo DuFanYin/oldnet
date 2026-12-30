@@ -16,16 +16,17 @@ LayerCache layer_cache(ggml_context *ctx, const ShardHparams &hl, int il, int n_
 		s.conv = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hl.conv_k - 1, hl.qkv_dim());
 		s.ssm = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hl.ssm_state, hl.ssm_state, hl.ssm_vheads);
 	} else {
-		s.k = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.head_dim * hl.n_head_kv, n_cells);
-		s.v = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.head_dim * hl.n_head_kv, n_cells);
+		const int64_t kv_dim = int64_t{ hl.head_dim } * hl.n_head_kv;
+		s.k = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, kv_dim, n_cells);
+		s.v = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, kv_dim, n_cells);
 	}
 	if (hl.is_qsa(il)) {
 		s.idx_raw = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.idx_dim, n_cells);
 		s.idx_pool = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.idx_dim, n_cells / hl.kpool);
 	}
 	if (hl.is_ple(il))
-		s.ple_hist =
-			ggml_new_tensor_2d(ctx, GGML_TYPE_F32, (hl.ple_conv_k - 1) * hl.ple_ngram, hl.hc * hl.n_embd);
+		s.ple_hist = ggml_new_tensor_2d(
+			ctx, GGML_TYPE_F32, int64_t{ hl.ple_conv_k - 1 } * hl.ple_ngram, int64_t{ hl.hc } * hl.n_embd);
 	return s;
 }
 

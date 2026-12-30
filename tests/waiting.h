@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -40,8 +41,8 @@ inline bool is_asleep(pid_t thread)
 // A thread that is to wait for something in the middle of its work.
 class WaitingThread {
 public:
-	template <class Work> explicit WaitingThread(Work &&work)
-		: thread_([this, work = std::forward<Work>(work)] {
+	explicit WaitingThread(std::move_only_function<void()> work)
+		: thread_([this, work = std::move(work)] mutable {
 			  id_ = gettid();
 			  work();
 			  has_ended_ = true;

@@ -135,8 +135,7 @@ void StoredObjects::give_up_pull(const ValueName &object)
 
 const StoredObjects::PullProgress *StoredObjects::find_pull(const ValueName &object) const
 {
-	const auto pull = pulls_.find(object);
-	return pull != pulls_.end() ? &pull->second : nullptr;
+	return common::find_in(pulls_, object);
 }
 
 int32_t StoredObjects::pulled_snapshot_step(const RequestId &request, int32_t shard) const

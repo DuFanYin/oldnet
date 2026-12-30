@@ -12,7 +12,7 @@
 diff --git a/protocol/exchange/fetcher.cpp b/protocol/exchange/fetcher.cpp
 --- a/protocol/exchange/fetcher.cpp
 +++ b/protocol/exchange/fetcher.cpp
-@@ -142,8 +142,8 @@
+@@ -141,8 +141,8 @@
  	const std::vector<int32_t> changed_nodes = holders_.update_nodes(changes.changed_nodes, now);
  	if (hook_)
  		hook_->on_nodes_changed(changed_nodes);

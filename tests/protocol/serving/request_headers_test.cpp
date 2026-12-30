@@ -191,8 +191,7 @@ struct Node {
 	void produce_token(const RequestId &request)  // puts a value in the log of stage 1, and produces the next token
 	{
 		const int32_t step = headers->consecutive_token_count(request);
-		logs->put({ request, 1 }, sum_name(request, 1, 0, step), std::make_shared<const std::vector<char>>(4),
-			storage);
+		logs->put({ request, 1 }, sum_name(request, 1, 0, step), share(std::vector<char>(4)), storage);
 		put_token(request, step);
 	}
 	bool has_log(const RequestId &request) const { return logs->find({ request, 1 }) != nullptr; }
@@ -321,7 +320,7 @@ TEST(request_headers_drop_the_logs_of_ended_requests_known_only_by_name)
 {
 	Node node;
 	node.receive_reports({ { a1, 0 } });
-	const auto value = std::make_shared<const std::vector<char>>(4);
+	const auto value = share(std::vector<char>(4));
 	node.logs->put({ a1, 1 }, sum_name(a1, 1, 0, 0), value, node.storage);
 	node.logs->put({ a2, 2 }, sum_name(a2, 2, 0, 0), value, node.storage);
 	node.logs->put({ b1, 1 }, sum_name(b1, 1, 0, 0), value, node.storage);
@@ -802,7 +801,7 @@ TEST(request_headers_agree_after_random_events_and_faults)
 				requester.has_all = requester.has_all ||
 					node.headers->consecutive_token_count(requester.request) == n_gen;
 				break;
-			case 11:
+			default:
 				// the requester's next request, numbered by what this node says
 				if (requester.asked < 3 && pick(4) == 0) {
 					requester.request.number = std::max(node.headers->lowest_free_request_number(),

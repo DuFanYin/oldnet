@@ -309,7 +309,6 @@ TEST(peer_records_ignore_an_echo_of_another_incarnation)
 	CHECK(kv_cache_step_of(peer_records.records().at(5)) == 6);
 }
 
-// Here a node holds the value from KV cache step 9 on, and produces it from step 5 on.
 // What node 5 said in its earlier incarnation says nothing of what it has now. The first word of the later one
 // replaces it, though it echoes nothing yet: until it echoes, nothing of node 5 is believed.
 TEST(peer_records_replace_the_record_of_an_earlier_incarnation_at_once)
@@ -334,6 +333,7 @@ TEST(peer_records_replace_the_record_of_an_earlier_incarnation_at_once)
 		peer_records.find_answer_after(5, at(200)));
 }
 
+// Here a node holds the value from KV cache step 9 on, and produces it from step 5 on.
 TEST(peer_records_choose_a_holder_then_a_producer_then_in_rotation)
 {
 	const uint64_t now = 10000;

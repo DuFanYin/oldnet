@@ -34,7 +34,8 @@ public:
 	std::string text()
 	{
 		std::fflush(stdout);
-		std::rewind(file_);
+		if (std::fseek(file_, 0, SEEK_SET) != 0)
+			throw std::runtime_error("cannot read what was written");
 		std::string all;
 		for (int character = std::fgetc(file_); character != EOF; character = std::fgetc(file_))
 			all += static_cast<char>(character);

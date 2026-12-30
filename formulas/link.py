@@ -26,14 +26,14 @@ tell each other as they gossip.
   g         a parity every g pieces at most: where a piece more on the link costs what the repairs it saves take
   silent    a node that does not answer is asked no more once an ask to it is unanswered for 4 A, which the asker sees
             at its next tick (Timing::unresponsive_after)
-  a request told  M nodes have it of its requester. A node that has it says so in every datagram: one it gossips with
-            asks it for the request and has it three one-way delays later (h_g); one it asks for a value of the request
-            asks it once it has said so twice, a retry interval and half a tick apart, and has it then (h_a). Its asks
-            go to the P - 1 others of its stage and rank and to the P of the stage before: a ring (a stage's nodes of
-            one rank) has the request h_g + h_a after a gossip reaches a node of it or of the ring after it. The last
-            of R rings is reached ln R / l after the M have it, l = M (2 / c) (2 P / N) a ring a second, c a gossip's
-            round; past h_g + h_a those reached first tell on, 2 P each: l (x + P (2 / c) x^2) = ln R - l (h_g + h_a)
-            for the x beyond
+  a request told  M nodes have it of its requester. A node that has it says so in every datagram: one that hears so,
+            in a gossip or in an ask of a value of the request, asks it for the request at once and has it a hop
+            later (h: the word, the ask and the request, each a one-way delay, and the request and its mark written).
+            Its asks go to the P - 1 others of its stage and rank and to the P of the stage before: a ring (a stage's
+            nodes of one rank) has the request 2 h after a gossip reaches a node of it or of the ring after it. The
+            last of R rings is reached ln R / l after the M have it, l = M (2 / c) (2 P / N) a ring a second, c a
+            gossip's round; past 2 h those reached first tell on, 2 P each: l (x + P (2 / c) x^2) = ln R - 2 l h for
+            the x beyond, and every node has the request 2 h + x + 2 h after the M
   gossips   every node gossips with another each C: an ask, and a column of a byte a node from each; it asks once and is
             asked once. What one says has come to all in log3 N + ln ln N gossips one after another, each C and a
             one-way delay: told(N). With a share f of the nodes gone, a gossip with one gone is followed by the next a

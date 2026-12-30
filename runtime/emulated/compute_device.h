@@ -75,7 +75,7 @@ public:
 
 	// Throws if the costs do not say what steps of so many tokens, choosing so many experts each, take with these
 	// weights, or if the host does not count this thread's instructions.
-	void check_costs(int token_count, int experts_a_token) const;
+	void check_costs(int token_count, int experts_per_token) const;
 
 	void begin_step() override;
 	void resume() override;

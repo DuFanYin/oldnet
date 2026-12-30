@@ -180,10 +180,10 @@ KindBench::KindBench(
 	for (const ExpertsInput input : experts_inputs)
 		for (int experts = 1; experts_ && experts <= max_experts; experts++)
 			for (int tokens = 1; tokens <= max_columns; tokens++) {
-				const int64_t rows_a_token = input == ExpertsInput::row_an_expert ? experts : 1;
+				const int64_t rows_per_token = input == ExpertsInput::row_an_expert ? experts : 1;
 				of_experts_.push_back(ggml_mul_mat_id(owners_, few,
-					ggml_view_3d(views_, input_, row_length, rows_a_token, tokens, input_->nb[1],
-						common::narrow<size_t>(rows_a_token) * input_->nb[1], 0),
+					ggml_view_3d(views_, input_, row_length, rows_per_token, tokens, input_->nb[1],
+						common::narrow<size_t>(rows_per_token) * input_->nb[1], 0),
 					ggml_view_2d(views_, chosen_, experts, tokens, chosen_->nb[1], 0)));
 			}
 	buffer_ = ggml_backend_alloc_ctx_tensors(owners_, backend);

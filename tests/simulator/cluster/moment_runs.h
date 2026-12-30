@@ -10,7 +10,6 @@
 #include "simulator/run/build.h"
 #include "simulator/run/run.h"
 #include "tests/simulator/harness.h"
-#include "tests/simulator/times.h"
 
 namespace simulator {
 
@@ -31,7 +30,7 @@ struct Run {
 			seen.push_back({ sim->env.queue.now, moment });
 		};
 	}
-	void run_until(double until_s) { sim->run_until(at_s(until_s)); }
+	void run_until(double until_s) { sim->run_until(Time::from_s(until_s)); }
 	std::vector<SeenMoment> of(const std::string &name) const
 	{
 		std::vector<SeenMoment> found;

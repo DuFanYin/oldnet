@@ -150,7 +150,7 @@ std::vector<MissingValue> values_for_allreduce(const RunContext &run_context, co
 	for (size_t position = 0; position < state.size(); position++)
 		if (std::optional<MissingValue> missing_value =
 				find_missing_at(state, position, run_input.blocked_since))
-			out.push_back(std::move(*missing_value));
+			out.push_back(*missing_value);
 	return out;
 }
 

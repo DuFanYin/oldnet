@@ -21,7 +21,7 @@ diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
 diff --git a/protocol/serving/request_headers.cpp b/protocol/serving/request_headers.cpp
 --- a/protocol/serving/request_headers.cpp
 +++ b/protocol/serving/request_headers.cpp
-@@ -167,6 +167,13 @@
+@@ -165,6 +165,13 @@
  void RequestHeaders::add_to_queue(const RequesterEntry &entry)
  {
  	requesters_with_request_[entry.request.requester] = TokensWritten::some_missing;

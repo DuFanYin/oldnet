@@ -22,7 +22,7 @@ constexpr uint64_t retention = 100;        // how long a value is held after its
 ValueName value_name(int32_t k) { return stage_output_name(request, 0, k); }
 ValueName range_name(int32_t k) { return weights_name(1, k); }
 
-SharedBytes make_bytes(size_t n) { return std::make_shared<const std::vector<char>>(n, 'a'); }
+SharedBytes make_bytes(size_t n) { return share(std::vector<char>(n, 'a')); }
 
 // The reads that start at an update.
 struct StartedReads {

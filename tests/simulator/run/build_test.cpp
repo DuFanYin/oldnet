@@ -50,7 +50,7 @@ uint64_t min_memory_bytes(const SimulateOptions &options)
 {
 	device::DeviceSpec device_spec = options.device;
 	device_spec.socket_limits = device::compute_node.socket_limits;
-	device::NetworkSpec network = options.network;
+	device::NetworkSpec network = static_cast<const device::NetworkSpec &>(options.network);
 	network.core = device_spec.core;
 	const RunFacts facts(options);
 	const auto peak_with = [&](const device::DeviceSpec &node) {
@@ -178,31 +178,25 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 			conditions.step_s));
 }
 
-// A step's log is reckoned value by value as the protocol logs them (is_logged): what the stage takes of the one
-// before, the sums of its own all-reduces, and what it produces, which on the last stage is the head's sum and the
-// head's input.
+// A step's log has the values that the protocol logs of it (logged_values), each at its size. Here a stage's output is
+// 32784 bytes, a sum or a partial sum 8192, the head's input 8192 and the head's sum 8:
+// - the first stage: the sum of its all-reduce, its output, its own partial sum of the handoff;
+// - the middle one: the output and the handoff's sum of the stage before as well;
+// - the last one: those two of the stage before, the sums of its two all-reduces, the head's sum and the head's input.
 TEST(build_reckons_a_steps_log_with_each_value_that_is_logged)
 {
-	const RunFacts facts(small_layout(16));
+	const SimulateOptions options = small_layout(16);
+	const RunFacts facts(options);
 	const RecoveryRates rates = rates_of(facts);
 	const double bytes_per_s = rates.storage_by_device_kind[0].bytes_per_s;
-	CHECK(bytes_per_s > 0 && facts.layout.G > 2);
-	const IndexedVector<ModelShape::StageShape> &stages = facts.model.shape.stages;
-	const auto sum_bytes = [](const AllreduceBytes &allreduce) { return allreduce.own + allreduce.added; };
-	for (int stage = 0; stage < facts.layout.G; stage++) {
-		uint64_t bytes = 0;
-		for (const AllreduceBytes &allreduce : stages[stage].allreduces)
-			bytes += sum_bytes(allreduce);
-		if (stage > 0)
-			bytes += stages[stage - 1].output_bytes_per_token + sum_bytes(stages[stage - 1].handoff);
-		if (stage < facts.layout.G - 1)
-			bytes += stages[stage].output_bytes_per_token + sum_bytes(stages[stage].handoff);
-		else
-			bytes += local_argmax_bytes + stages[stage].output_bytes_per_token;
-		const double logged = rates.token_step.stages[stage].log_s * bytes_per_s;
-		CHECK(std::fabs(logged - static_cast<double>(bytes)) < 0.5,
-			std::format("stage {}: {:.0f} bytes logged a token, {} by its values", stage, logged, bytes));
-	}
+	CHECK(bytes_per_s > 0);
+	CHECK_EQ(facts.layout.G, 3);
+	const auto logged_bytes = [&](int stage) {
+		return std::llround(rates.token_step.stages[stage].log_s * bytes_per_s);
+	};
+	CHECK_EQ(logged_bytes(0), 8192 + 32784 + 8192);
+	CHECK_EQ(logged_bytes(1), 32784 + 8192 + 8192 + 32784 + 8192);
+	CHECK_EQ(logged_bytes(2), 32784 + 8192 + 2 * 8192 + 8 + 8192);
 }
 
 // As many nodes at once as the protocol asks, which goes by its settings and not by the links as they are.
@@ -394,8 +388,10 @@ TEST(build_refuses_a_kind_of_device_that_no_run_could_use)
 			"--shards-per-node", "2" });
 	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{ { "--kind", "old:1" },
 		     { "--kind", "old:8:mem-mb=100" }, { "--kind", "old:1:slow=2" }, { "--kind", "old:1:mem-gbs=0" },
-		     { "--kind", "old:1:mem-mb=100", "--slow", "1" }, { "--slow", "8" } })
-		CHECK_THROWS(RunFacts(with_arguments(options, bad)), std::invalid_argument);
+		     { "--kind", "old:1:mem-mb=100", "--slow", "1" }, { "--slow", "8" } }) {
+		const SimulateOptions refused = with_arguments(options, bad);
+		CHECK_THROWS(RunFacts{ refused }, std::invalid_argument);
+	}
 	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{
 		     { "--mem-gbs", "0.25" }, { "--storage-mbs", "-1" }, { "--mem-mb", "0" }, { "--kind" } }) {
 		SimulateOptions refused = options;

@@ -10,7 +10,6 @@
 #include "simulator/oracle/oracle.h"
 #include "simulator/run/build.h"
 #include "tests/simulator/harness.h"
-#include "tests/simulator/times.h"
 
 using namespace protocol;
 
@@ -44,7 +43,7 @@ struct WatchedRun {
 	bool is_done() const { return sim->process_of_request(1)->has_all_tokens(); }
 	void run_to(double seconds, bool stops_when_done = false)
 	{
-		sim->run_until(at_s(seconds), [&] { return stops_when_done && is_done(); });
+		sim->run_until(Time::from_s(seconds), [&] { return stops_when_done && is_done(); });
 	}
 };
 
@@ -61,6 +60,7 @@ bool has_text(const std::vector<Problem> &problems, const std::string &text)
 }
 
 // For a test to write what no node would write.
+// NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): a node gives nobody its lane to write to
 Lane &lane_of(SimulatedNode &node) { return const_cast<Lane &>(node.device.node->lane()); }
 
 ValueName value_in(const FakeStorage &storage, const LogId &log, ValueKind kind, int32_t step)
@@ -304,12 +304,12 @@ TEST(oracle_reports_each_claimed_value_that_a_node_does_not_hold)
 			std::format("{}: {} said{}", name.str(), false_records.size(),
 				false_records.empty() ? "" : ": " + false_records[0]));
 	};
-	watched.sim->run_until(at_s(30), [&] { return lane.record().has_request; });
+	watched.sim->run_until(Time::from_s(30), [&] { return lane.record().has_request; });
 	CHECK(!lane.is_in_memory(request_name(request_1)));
 	CHECK(lane.record().first_missing_token_step > 10);
 	check_reported(header_log_id(request_1), request_name(request_1), {});
 	check_reported(header_log_id(request_1), token_name(request_1, lane.record().first_missing_token_step - 1), {});
-	watched.sim->run_until(at_s(30), [&] { return lane.record().log_progress.shared_through > 10; });
+	watched.sim->run_until(Time::from_s(30), [&] { return lane.record().log_progress.shared_through > 10; });
 	const LogId stage_log{ request_1, 1 };
 	check_reported(stage_log, value_in(storage, stage_log, ValueKind::sum, 5), {});
 	check_reported(stage_log, value_in(storage, stage_log, ValueKind::partial_sum, 5), {});
@@ -325,7 +325,7 @@ TEST(oracle_reports_a_claimed_value_of_the_current_step_that_a_node_does_not_hol
 	SimulatedNode &node = watched.sim->nodes[4];
 	const LogId stage_log{ request_1, 1 };
 	const auto record = [&]() -> const LaneRecord & { return node.device.node->lane().record(); };
-	watched.sim->run_until(at_s(60), [&] {
+	watched.sim->run_until(Time::from_s(60), [&] {
 		return record().computing_step > 5 &&
 			record().computing_step <= record().log_progress.partial_sums_through;
 	});
@@ -346,7 +346,7 @@ TEST(oracle_reports_an_idle_node)
 	SimulatedNode &node = watched.sim->nodes[4];
 	const Lane &lane = node.device.node->lane();
 	const auto input = [&] { return stage_output_name(request_1, 0, lane.record().kv_cache_step + 1); };
-	watched.sim->run_until(at_s(30), [&] {
+	watched.sim->run_until(Time::from_s(30), [&] {
 		return lane.record().computing_step == no_step && !lane.is_in_memory(input()) &&
 			node.device.is_core_free();
 	});
@@ -366,7 +366,8 @@ TEST(oracle_reports_a_second_kv_cache_and_a_step_of_an_ended_request)
 	WatchedRun watched(with({}));
 	watched.run_to(20);
 	SimulatedNode &node = watched.sim->nodes[4];
-	watched.sim->run_until(at_s(30), [&] { return node.device.node->lane().record().computing_step != no_step; });
+	watched.sim->run_until(
+		Time::from_s(30), [&] { return node.device.node->lane().record().computing_step != no_step; });
 	NodeState before = node.device.node->state();
 	before.lane_record.computing_step = no_step;  // as if this input began the step
 	watched.oracle.on_input_handled(4, before);

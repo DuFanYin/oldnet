@@ -1,8 +1,8 @@
 // A node's steps with what each took of the other nodes and gave them, so that another node can compute them again by
 // itself, as a node that replays its log does, and what the two gave can be compared bit for bit.
 #pragma once
+#include <bit>
 #include <cstdint>
-#include <cstring>
 #include <format>
 #include <optional>
 #include <stdexcept>
@@ -138,7 +138,7 @@ inline std::optional<std::string> find_given_difference(const LoggedStep &a, con
 		if (x.size() != y.size())
 			return std::format("value {}: {} floats and {}", i, x.size(), y.size());
 		for (size_t j = 0; j < x.size(); j++)
-			if (memcmp(&x[j], &y[j], sizeof(float)) != 0)
+			if (std::bit_cast<uint32_t>(x[j]) != std::bit_cast<uint32_t>(y[j]))
 				return std::format("value {}, float {} of {}: {} and {}", i, j, x.size(), x[j], y[j]);
 	}
 	return std::nullopt;

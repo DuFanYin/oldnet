@@ -5,6 +5,8 @@
 #include <span>
 #include <utility>
 
+#include "common/numbers.h"
+
 namespace protocol {
 
 // ---- the lists a value's candidates are on
@@ -43,14 +45,10 @@ struct CandidateKey {
 };
 
 // As one number, in the same order.
-uint64_t encode_key(const CandidateKey &key)
-{
-	return static_cast<uint64_t>(key.list.order) << 32 | static_cast<uint32_t>(key.node);
-}
+uint64_t encode_key(const CandidateKey &key) { return common::make_uint64(key.list.order, key.node); }
 CandidateKey decode_key(uint64_t key)
 {
-	return { .list = { .order = static_cast<uint32_t>(key >> 32) },
-		.node = static_cast<int32_t>(static_cast<uint32_t>(key)) };
+	return { .list = { .order = static_cast<uint32_t>(key >> 32) }, .node = Placement::node_of_key(key) };
 }
 
 const ShardNodes &nodes_in(const CandidatesOnShards &on_shards, CandidateGroup group)

@@ -55,7 +55,6 @@ std::optional<std::vector<float>> ReferenceStep::find(const std::string &name) c
 	std::ifstream file = open_file(path);
 	std::vector<float> values(*float_count);
 	const std::span<std::byte> stored = std::as_writable_bytes(std::span(values));
-	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a stream reads chars
 	if (!file.read(reinterpret_cast<char *>(stored.data()), std::ssize(stored)))
 		throw std::runtime_error(std::format("{} is shorter than its index says", path));
 	return values;

@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/find_in.h"
 #include "protocol/base/bytes.h"
 #include "protocol/base/memory.h"
 #include "protocol/base/names.h"
@@ -61,11 +62,7 @@ public:
 		if (is_new)
 			changed_.push_back(name);
 	}
-	const HeldValue *find(const ValueName &name) const
-	{
-		const auto found = values_.find(name);
-		return found == values_.end() ? nullptr : &found->second;
-	}
+	const HeldValue *find(const ValueName &name) const { return common::find_in(values_, name); }
 	const std::vector<char> *find_bytes(const ValueName &name) const
 	{
 		const HeldValue *value = find(name);

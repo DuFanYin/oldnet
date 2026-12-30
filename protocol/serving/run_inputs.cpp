@@ -139,7 +139,7 @@ AllreduceState make_allreduce_state(const RequestRun &run, int32_t shard, const 
 AllreduceChange update_allreduce_state(
 	const RequestRun &run, int32_t shard, const Allreduce &allreduce, AllreduceState &state, const ValueName &name)
 {
-	const AllreduceChange all_positions{ .is_all = true, .positions = {} };
+	AllreduceChange all_positions{ .is_all = true, .positions = {} };
 	if (name.kind == ValueKind::sum) {
 		const bool is_done = run.has_locally(allreduce.sum);
 		if (is_done && !state.is_done) {

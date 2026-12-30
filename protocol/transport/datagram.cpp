@@ -1,13 +1,12 @@
 #include "protocol/transport/datagram.h"
 
-#include "common/hash.h"
-
 #include <algorithm>
 #include <bit>
 #include <cstring>
 #include <utility>
 
 #include "common/expect.h"
+#include "common/hash.h"
 
 namespace protocol {
 
@@ -682,45 +681,45 @@ uint32_t make_group_id(const Layout &layout, const GroupConfig &group_config, co
 
 	for (int count : { layout.G, layout.P, layout.S, layout.N, layout.assigned_shards_by_node.size(),
 		     common::narrow<int>(layout.table_stages.size()) })
-		digest.add_number(static_cast<uint64_t>(count));
+		digest.add_number(count);
 	for (const std::set<int32_t> &stored : layout.assigned_shards_by_node) {
 		digest.add_number(stored.size());
 		for (int32_t shard : stored)
-			digest.add_number(static_cast<uint64_t>(shard));
+			digest.add_number(shard);
 	}
 	for (int32_t stage : layout.table_stages)
-		digest.add_number(static_cast<uint64_t>(stage));
+		digest.add_number(stage);
 
-	digest.add_number(static_cast<uint64_t>(group_config.n_ctx));
+	digest.add_number(group_config.n_ctx);
 	digest.add_number(group_config.range_bytes);
-	digest.add_number(static_cast<uint64_t>(group_config.max_requesters));
+	digest.add_number(group_config.max_requesters);
 	digest.add_number(group_config.link.one_way_delay.ns());
 	digest.add_number(group_config.link.max_jitter.ns());
 	digest.add_number(std::bit_cast<uint64_t>(group_config.link.up_mbit));
 	digest.add_number(std::bit_cast<uint64_t>(group_config.link.down_mbit));
-	digest.add_number(static_cast<uint64_t>(group_config.allreduce_slices));
-	digest.add_number(static_cast<uint64_t>(group_config.compute_threads));
+	digest.add_number(group_config.allreduce_slices);
+	digest.add_number(group_config.compute_threads);
 	digest.add_number(timing.refresh_interval.ns());
 	digest.add_number(timing.failure_timeout.ns());
 	digest.add_number(timing.gossip_interval.ns());
 
-	digest.add_number(static_cast<uint64_t>(group_config.model.stages.size()));
+	digest.add_number(group_config.model.stages.size());
 	for (const ModelShape::StageShape &stage_shape : group_config.model.stages) {
-		digest.add_number(static_cast<uint64_t>(stage_shape.allreduces.size()));
+		digest.add_number(stage_shape.allreduces.size());
 		for (const AllreduceBytes &allreduce : stage_shape.allreduces) {
-			digest.add_number(static_cast<uint64_t>(allreduce.own));
-			digest.add_number(static_cast<uint64_t>(allreduce.added));
+			digest.add_number(allreduce.own);
+			digest.add_number(allreduce.added);
 		}
-		digest.add_number(static_cast<uint64_t>(stage_shape.handoff.own));
-		digest.add_number(static_cast<uint64_t>(stage_shape.handoff.added));
+		digest.add_number(stage_shape.handoff.own);
+		digest.add_number(stage_shape.handoff.added);
 		digest.add_number(stage_shape.output_bytes_per_token);
-		digest.add_number(static_cast<uint64_t>(stage_shape.row_history_tokens));
+		digest.add_number(stage_shape.row_history_tokens);
 		digest.add_number(stage_shape.weights_bytes);
 		digest.add_number(stage_shape.tables_bytes);
 	}
 	// What only a group that takes snapshots goes by.
 	if (group_config.snapshot_every > 0) {
-		digest.add_number(static_cast<uint64_t>(group_config.snapshot_every));
+		digest.add_number(group_config.snapshot_every);
 		for (const ModelShape::StageShape &stage_shape : group_config.model.stages) {
 			digest.add_number(stage_shape.snapshot_bytes);
 			digest.add_number(stage_shape.snapshot_position_bytes);

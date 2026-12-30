@@ -87,8 +87,7 @@ public:
 	void drop_written_ranges(const protocol::ValueName &object) override;
 	void append_log(const protocol::LogId &log, const protocol::ValueName &name, protocol::SharedBytes bytes,
 		protocol::StorageTier tier) override;
-	void read_log(
-		const protocol::LogId &log, const protocol::ValueName &name, protocol::StorageTier tier) override;
+	void read_log(const protocol::LogId &log, const protocol::ValueName &name, protocol::StorageTier tier) override;
 	void drop_log(const protocol::LogId &log) override;
 	void write_mark(const protocol::RequestMark &mark) override;
 	// From any thread. The storage is marked to be wiped, and the process restarts. The next process wipes

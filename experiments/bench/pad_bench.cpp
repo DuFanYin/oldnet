@@ -37,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/arguments.h"
 #include "common/find_in.h"
 #include "common/hash.h"
 #include "common/numbers.h"
@@ -86,40 +87,41 @@ struct Options {
 Options parse_options(int argc, char **argv)
 {
 	Options options;
-	for (Arguments given(argc, argv); given.next_option();) {
+	for (common::Arguments given(argc, argv); given.next_option();) {
 		const std::string &name = given.option();
 		if (name == "--model")
 			options.model = given.text();
 		else if (name == "--layout") {
-			options.G = given.number<int>();
-			options.P = given.number<int>();
+			options.G = to_number<int>(given.text(), given.option());
+			options.P = to_number<int>(given.text(), given.option());
 		} else if (name == "--shard")
-			options.shard = given.number<int>();
+			options.shard = to_number<int>(given.text(), given.option());
 		else if (name == "--prompt")
-			options.prompt_tokens = given.number<int>();
+			options.prompt_tokens = to_number<int>(given.text(), given.option());
 		else if (name == "--steps")
-			options.decode_steps = given.number<int>();
+			options.decode_steps = to_number<int>(given.text(), given.option());
 		else if (name == "--pad") {
-			options.device.extra_ns_per_op_ns = given.number<double>();
-			options.device.extra_ns_per_other_ns = given.number<double>();
-			options.device.memory_gbs = given.number<double>();
+			options.device.extra_ns_per_op_ns = to_number<double>(given.text(), given.option());
+			options.device.extra_ns_per_other_ns = to_number<double>(given.text(), given.option());
+			options.device.memory_gbs = to_number<double>(given.text(), given.option());
 		} else if (name == "--cache-kib")
-			options.device.cache_bytes = static_cast<size_t>(given.number<double>() * 1024);
+			options.device.cache_bytes =
+				static_cast<size_t>(to_number<double>(given.text(), given.option()) * 1024);
 		else if (name == "--costs")
 			options.costs_path = given.text();
 		else if (name == "--storage") {
-			options.device.storage.rate_mbs = given.number<double>();
-			options.device.storage.latency_ms = given.number<double>();
+			options.device.storage.rate_mbs = to_number<double>(given.text(), given.option());
+			options.device.storage.latency_ms = to_number<double>(given.text(), given.option());
 		} else if (name == "--settle-spin")
 			options.spins = true;
 		else if (name == "--start-at")
-			options.start_at = given.number<uint64_t>();
+			options.start_at = to_number<uint64_t>(given.text(), given.option());
 		else if (name == "--ar-us")
-			options.allreduce_ns = given.number<uint64_t>() * 1000;
+			options.allreduce_ns = to_number<uint64_t>(given.text(), given.option()) * 1000;
 		else if (name == "--graph-cap")
-			options.graph_cap = common::mib_to_bytes(given.number<double>());
+			options.graph_cap = common::mib_to_bytes(to_number<double>(given.text(), given.option()));
 		else if (name == "--n-ctx")
-			options.n_ctx = given.number<int>();
+			options.n_ctx = to_number<int>(given.text(), given.option());
 		else if (name == "--layers") {
 			const std::string layers = given.text();
 			const size_t dash = std::min(layers.find('-'), layers.size());

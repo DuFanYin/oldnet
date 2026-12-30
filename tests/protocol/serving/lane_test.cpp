@@ -74,8 +74,7 @@ TEST(lane_puts_a_value_read_from_a_log_in_memory_only_if_a_next_step_takes_it)
 	const std::vector<char> bytes = encode_stage_output({ 7 }, std::vector<char>{ 's' });
 	const ValueName input = stage_output_name(fixture.request, 0, 0),
 			other = stage_output_name(RequestId{ 6, 1 }, 0, 0);
-	fixture.logs.put(
-		LogId{ fixture.request, 1 }, input, std::make_shared<const std::vector<char>>(bytes), fixture.storage);
+	fixture.logs.put(LogId{ fixture.request, 1 }, input, share(std::vector<char>(bytes)), fixture.storage);
 	fixture.lane.run()->put_logged_value(input, bytes);
 	// there is no KV cache yet, so no step takes it
 	CHECK(!fixture.lane.run()->find_value(input) && !fixture.lane.is_blocked_by_storage());
@@ -92,8 +91,8 @@ TEST(lane_puts_a_value_read_from_a_log_in_memory_only_if_a_next_step_takes_it)
 	// Two steps of another request's log are not written yet. The next step has all its inputs and waits for them.
 	const LogId other_log{ other.request, 1 };
 	for (int32_t step = 0; step < max_unwritten_steps; step++)
-		fixture.logs.put(other_log, stage_output_name(other.request, 0, step),
-			std::make_shared<const std::vector<char>>(bytes), fixture.storage);
+		fixture.logs.put(other_log, stage_output_name(other.request, 0, step), share(std::vector<char>(bytes)),
+			fixture.storage);
 	CHECK(!fixture.lane.run()->advance() && !fixture.lane.run()->kv_cache().step &&
 		fixture.lane.is_blocked_by_storage() && fixture.lane.storage_blocked_count() == 1);
 	fixture.logs.find(other_log)->record_written(other);
@@ -226,7 +225,7 @@ TEST(lane_installs_no_snapshot_past_the_tokens_of_its_header_on_the_last_stage)
 		node.begin_request();
 		node.put_request();
 		node.load_weights();
-		const SharedBytes bytes = std::make_shared<const std::vector<char>>(8, char{ 1 });
+		const SharedBytes bytes = share(std::vector<char>(8, char{ 1 }));
 		for (int32_t step = 0; step <= 1; step++) {
 			const LogId log{ node.request, 1 };
 			node.logs.put(log, stage_output_name(node.request, 0, step), bytes, node.storage);

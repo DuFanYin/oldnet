@@ -1,6 +1,7 @@
 // The two hashes that the code uses, each written once: FNV-1a over bytes, and the last steps of SplitMix64, which
 // mix a number's bits well enough to xor many of them together.
 #pragma once
+#include <concepts>
 #include <cstdint>
 #include <span>
 
@@ -17,10 +18,11 @@ struct Fnv1a {
 		for (const char byte : bytes)
 			add(static_cast<uint8_t>(byte));
 	}
-	constexpr void add_number(uint64_t number)  // its eight bytes, the lowest first
+	constexpr void add_number(std::integral auto number)  // as 64 bits: its eight bytes, the lowest first
 	{
+		const auto bits = static_cast<uint64_t>(number);
 		for (int k = 0; k < 8; k++)
-			add(static_cast<uint8_t>(number >> (8 * k)));
+			add(static_cast<uint8_t>(bits >> (8 * k)));
 	}
 };
 

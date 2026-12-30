@@ -179,8 +179,7 @@ struct Samples {
 static Time time_limit(const SimulatedCluster &cluster, const RunFacts &facts)
 {
 	const SimulateOptions &options = facts.options;
-	return options.time_limit_s > 0 ? Time::from_ns(common::s_to_ns(options.time_limit_s))
-					: latest_end_at(facts, cluster);
+	return options.time_limit_s > 0 ? Time::from_s(options.time_limit_s) : latest_end_at(facts, cluster);
 }
 
 static bool are_all_requests_over(const SimulatedCluster &cluster, const Oracle &oracle)
@@ -193,8 +192,8 @@ static bool are_all_requests_over(const SimulatedCluster &cluster, const Oracle 
 static bool run_to_its_end(SimulatedCluster &cluster, const RunFacts &facts, const Oracle &oracle, Samples &samples)
 {
 	const SimulateOptions &options = facts.options;
-	const Duration tick = Duration::from_ns(common::ms_to_ns(cluster.env.settings.tick_ms));
-	const Duration counts_period = Duration::from_ns(common::s_to_ns(10));  // as a real node's process
+	const Duration tick = Duration::from_ms(cluster.env.settings.tick_ms);
+	const Duration counts_period = Duration::from_s(10);  // as a real node's process
 	Time next_look_at, next_counts_at = cluster.env.queue.now + counts_period;
 	// At most once a tick.
 	const auto is_to_stop = [&] {
@@ -298,8 +297,8 @@ static std::vector<std::string> run_on_and_find_unreleased(SimulatedCluster &clu
 {
 	cluster.env.record.verbose = false;
 	cluster.env.record.events_file = nullptr;
-	const Duration timeout = Duration::from_ns(common::ms_to_ns(cluster.env.settings.failure_timeout_ms));
-	const Duration refresh_interval = Duration::from_ns(common::ms_to_ns(cluster.env.settings.refresh_interval_ms));
+	const Duration timeout = Duration::from_ms(cluster.env.settings.failure_timeout_ms);
+	const Duration refresh_interval = Duration::from_ms(cluster.env.settings.refresh_interval_ms);
 	constexpr int grace_timeouts = 2;
 	constexpr int grace_refreshes = 4;
 	const Duration grace = grace_timeouts * timeout + grace_refreshes * refresh_interval;
@@ -391,7 +390,7 @@ static void write_part_events(RunRecord &record, const RecoveryPace &pace)
 	if (!record.has_reader())
 		return;
 	for (const MeasuredPart &part : pace.measured_parts())
-		record.write_event_at(Time::from_ns(common::s_to_ns(part.ended_at_s)), "run",
+		record.write_event_at(Time::from_s(part.ended_at_s), "run",
 			common::Line("part")
 				.put("name", name_of(part.part))
 				.put("took_s", part.took_s)

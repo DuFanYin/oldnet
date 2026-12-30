@@ -5,6 +5,8 @@
 #include <iterator>
 #include <optional>
 
+#include "common/find_in.h"
+
 namespace protocol {
 
 KeptAskTable::KeptAskTable(const Env &env, const Verifier &verify, const LocalValues &local_values,
@@ -19,11 +21,8 @@ KeptAskTable::KeptAskTable(const Env &env, const Verifier &verify, const LocalVa
 
 const KeptAsk *KeptAskTable::find(const ValueName &name, int32_t asker) const
 {
-	const auto by_asker = asks_.find(name);
-	if (by_asker == asks_.end())
-		return nullptr;
-	const auto found = by_asker->second.find(asker);
-	return found != by_asker->second.end() ? &found->second : nullptr;
+	const auto *by_asker = common::find_in(asks_, name);
+	return by_asker ? common::find_in(*by_asker, asker) : nullptr;
 }
 
 bool KeptAskTable::add(const Ask &ask, int32_t asker, Time at)

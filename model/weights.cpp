@@ -39,10 +39,10 @@ struct FillPiece {
 bool by_experts(const TensorPart &part) { return part.ne[2] > 1 && part.ne[3] == 1 && part.ne[1] % 8 == 0; }
 
 // the experts a window holds: at least one
-size_t experts_a_window(size_t per) { return std::max<size_t>(1, load_window / per); }
+size_t experts_per_window(size_t per) { return std::max<size_t>(1, load_window / per); }
 
 // the blocks above a part's dimension the window holds when they are gathered (a block no larger than the window)
-size_t blocks_a_window(const TensorPart &part) { return std::min(part.outer, load_window / part.stride); }
+size_t blocks_per_window(const TensorPart &part) { return std::min(part.outer, load_window / part.stride); }
 
 // How a tensor's part is set from the file's bytes: its pieces, in order, given to `piece` until it returns false (then
 // this does). Weights::load does each piece, and fill_buffers sizes its buffers by the same ones.
@@ -59,7 +59,7 @@ size_t blocks_a_window(const TensorPart &part) { return std::min(part.outer, loa
 	if (repacked && by_experts(part)) {
 		const size_t experts = static_cast<size_t>(part.ne[2]);
 		const size_t per = part.nbytes / experts;  // one expert's bytes
-		const size_t window = experts_a_window(per);
+		const size_t window = experts_per_window(per);
 		for (size_t e = 0; e < experts; e += window) {
 			const size_t n = std::min(window, experts - e);
 			if (!piece({ .file_offset = part.offset + e * per,
@@ -101,7 +101,7 @@ size_t blocks_a_window(const TensorPart &part) { return std::min(part.outer, loa
 	}
 	const size_t per = part.nbytes / part.outer;  // a block's bytes of the part
 	for (size_t o = 0; o < part.outer;) {
-		const size_t count = std::min(part.outer - o, blocks_a_window(part));
+		const size_t count = std::min(part.outer - o, blocks_per_window(part));
 		if (!piece({ .file_offset = tensor_offset + o * part.stride,
 			    .read_bytes = count * part.stride,
 			    .set_offset = to,

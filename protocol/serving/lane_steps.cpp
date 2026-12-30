@@ -251,7 +251,7 @@ void RequestRun::on_stage_output(int32_t step, std::vector<char> &&hidden_state)
 	put_value(stage_output_name(id_.request, stage(), step), encode_stage_output(step_tokens(step), hidden_state));
 }
 
-void RequestRun::on_step_done(int32_t step, StepResult &&result)
+void RequestRun::on_step_done(int32_t step, const StepResult &result)
 {
 	kv_cache_.last_step = step;
 	kv_cache_.step.reset();

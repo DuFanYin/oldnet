@@ -69,7 +69,7 @@ SharedBytes value(size_t size)
 	std::vector<char> bytes(size);
 	for (size_t k = 0; k < size; k++)
 		bytes[k] = static_cast<char>(k * 31 + k / 7);
-	return std::make_shared<const std::vector<char>>(std::move(bytes));
+	return share(std::move(bytes));
 }
 
 }  // namespace

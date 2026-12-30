@@ -154,9 +154,8 @@ RealCompute::RealCompute(const RunPlan &plan, int id, InputGate &gate, DiskStora
 	  storage_(storage),
 	  backend_(plan.threads),
 	  slot_(plan, id, backend_.backend, cpu_, storage_thread, std::move(make_device),
-		  { .log = [](const std::string &line) {
-			   log_own(line);
-		   }, .loaded = [this](uint32_t load_epoch, bool is_ok) { answer(ShardLoaded(load_epoch, is_ok)); } })
+		  { .log = [](const std::string &line) { log_own(line); },
+			  .loaded = [this](const ShardLoaded &loaded) { answer(loaded); } })
 {
 	if (plan.threads == 1)
 		step_backend_.emplace(1);

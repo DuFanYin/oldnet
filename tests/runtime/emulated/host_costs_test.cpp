@@ -39,7 +39,7 @@ TEST(matmul_costs_come_back_from_their_lines)
 			back.kinds[i].fixed_ns == costs.kinds[i].fixed_ns && back.kinds[i].buffer_type == "plain" &&
 			back.kinds[i].type == GGML_TYPE_F32);
 	CHECK(back.find(a) == &back.kinds[0] && back.find(experts) == &back.kinds[1]);
-	auto refused = [&](std::vector<std::string> given) {
+	auto refused = [&](const std::vector<std::string> &given) {
 		const auto parsed = MatmulCosts::parse(given);
 		return !parsed && !parsed.error().empty();
 	};
@@ -66,7 +66,7 @@ TEST(op_costs_come_back_from_their_lines)
 	const OpCosts back = costs_of<OpCosts>(costs.plan_lines());
 	CHECK(back.plan_lines() == costs.plan_lines() && back.kinds == costs.kinds &&
 		back.outside_ns == costs.outside_ns);
-	auto refused = [&](std::vector<std::string> given) {
+	auto refused = [&](const std::vector<std::string> &given) {
 		const auto parsed = OpCosts::parse(given);
 		return !parsed && !parsed.error().empty();
 	};

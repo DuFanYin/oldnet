@@ -214,7 +214,7 @@ Time RecoveryPace::replacement_due_at(Time failed) const
 	constexpr int spreads_to_replace = 2;
 	const RecoveryRates &rates = facts_.rates;
 	const double due_s = rates.timeout_s + spreads_to_replace * rates.spread_s + rates.first_answer_s;
-	return failed + Duration::from_ns(common::s_to_ns(due_s));
+	return failed + Duration::from_s(due_s);
 }
 
 // The timeout counts from this failure, or start of a node, too.

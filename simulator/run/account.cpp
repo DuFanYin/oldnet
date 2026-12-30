@@ -42,8 +42,8 @@ static constexpr double mib = 1024.0 * 1024.0;
 void Account::attach(SimulatedCluster &cluster, const SimulateOptions &options)
 {
 	watched_.node = options.account_node;
-	watched_.from = Time::from_ns(common::s_to_ns(options.account_from));
-	watched_.to = Time::from_ns(common::s_to_ns(options.account_to));
+	watched_.from = Time::from_s(options.account_from);
+	watched_.to = Time::from_s(options.account_to);
 	true_placement_.emplace(cluster.env.graph);
 	for (int32_t node = 0; node < cluster.env.layout.N; node++)
 		last_shard_.push_back(cluster.env.layout.home_shard(node));

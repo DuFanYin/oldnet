@@ -12,7 +12,9 @@
 #include "common/time.h"
 #include "device/kinds.h"
 #include "planning/step_time.h"
+#include "protocol/base/graph.h"
 #include "protocol/base/reduce.h"
+#include "protocol/base/request_steps.h"
 #include "simulator/cluster/faults.h"
 
 using namespace protocol;
@@ -87,7 +89,7 @@ static double compute_s(
 
 static device::NetworkSpec network_of(const SimulateOptions &options, const device::Devices &devices)
 {
-	device::NetworkSpec network = options.network;
+	device::NetworkSpec network = static_cast<const device::NetworkSpec &>(options.network);
 	network.core = devices.nominal().core;
 	return network;
 }
@@ -189,28 +191,34 @@ template <class TimeOn> static double max_over_device_kinds(const device::Device
 	return max_s;
 }
 
-// What a step with this many tokens adds to a node's log (protocol::is_logged), without its table rows, which are
-// small. The last stage's is of a step that yields a token: with the head's sum and the last token's output, which is
-// the head's input.
-static double logged_bytes(const ModelOnLayout &model, int stage, int tokens)
+// How large a value of a step with this many tokens is, by the model's shape: a stage's output, a sum, a partial sum.
+static uint64_t value_bytes(const Graph &graph, const ValueName &name, int tokens)
 {
-	const common::IndexedVector<ModelShape::StageShape> &stages = model.shape.stages;
-	const double stage_output_bytes = static_cast<double>(model.output_bytes(tokens));
-	// Of the sum, and of a node's partial sum.
-	const auto bytes_of = [&](const AllreduceBytes &allreduce) {
-		return static_cast<double>((allreduce.own + allreduce.added) * common::narrow<size_t>(tokens));
-	};
-	double bytes = 0;
-	for (const AllreduceBytes &allreduce : stages[stage].allreduces)
-		bytes += bytes_of(allreduce);
-	if (stage > 0)
-		bytes +=
-			stage_output_bytes + (model.waits_for_handoff(stage) ? bytes_of(stages[stage - 1].handoff) : 0);
-	if (stage < model.layout.G - 1)
-		bytes += stage_output_bytes + (model.has_handoff(stage) ? bytes_of(stages[stage].handoff) : 0);
-	else
-		bytes += static_cast<double>(local_argmax_bytes + stages[stage].output_bytes_per_token);
-	return bytes;
+	const auto token_count = common::narrow<uint64_t>(tokens);
+	if (name.kind == ValueKind::stage_output)  // the last stage's is the head's input, of the last token alone
+		return graph.stage_shape(name.stage()).output_bytes_per_token *
+			(name.stage() < graph.last_stage() ? token_count : 1);
+	if (name.allreduce_number == head_allreduce)
+		return local_argmax_bytes;
+	const int32_t stage = name.kind == ValueKind::sum ? name.stage() : graph.layout().stage(name.shard());
+	const AllreduceBytes allreduce = graph.partial_sum_bytes_per_token(stage, name.allreduce_number);
+	return (allreduce.own + allreduce.added) * token_count;
+}
+
+// What a step with this many tokens adds to a node's log: the values that the protocol logs of it (logged_values),
+// without its table rows, which are small. Of a step that yields a token, so the last stage's has the head's sum.
+static double logged_bytes(const RunFacts &facts, const Graph &graph, int stage, int tokens)
+{
+	const RequestId request{ .requester = facts.layout.N, .number = 1 };
+	const RequestSteps steps(tokens, tokens, 1);  // its prompt is this one step
+	const int32_t shard = facts.layout.shard(stage, 0);
+	const StepInputsOutputs inputs_outputs =
+		graph.step_inputs_outputs(request, steps, shard, facts.layout.home_node(shard, 0), {}, 0);
+	uint64_t bytes = 0;
+	for (const ValueName &name : logged_values(facts.layout, shard, inputs_outputs))
+		if (name.kind != ValueKind::table_rows)
+			bytes += value_bytes(graph, name, tokens);
+	return static_cast<double>(bytes);
 }
 
 // ---- what a recovery takes
@@ -249,7 +257,7 @@ static double recovery_stage_step_s(const RunFacts &facts, int stage, int tokens
 	const double rounds = asking_rounds(facts, std::max(1.0, step.uplink_bytes / piece_bytes));
 	const int waits = waits_per_step(facts.model, stage);
 	double takes_s = step.duration_s +
-		(facts.conditions.nodes_a_shard() - 1) * step.uplink_bytes * 8 / (facts.network.up_mbit * 1e6) +
+		(facts.conditions.nodes_per_shard() - 1) * step.uplink_bytes * 8 / (facts.network.up_mbit * 1e6) +
 		waits * rounds * (retry_interval_ms(facts.settings) + options.network.burst_ms) / 1e3;
 	takes_s += write_and_read_s(facts, waits, step.uplink_bytes);
 	if (stage == facts.layout.G - 1) {
@@ -336,6 +344,7 @@ static RecoveryRates::Step step_rates(
 	const RunFacts &facts, int tokens, double uplink_bytes_per_s, double log_bytes_per_s)
 {
 	const ModelOnLayout &model = facts.model;
+	const Graph graph(facts.layout, make_group_config(facts.settings, model.shape));
 	const int kinds = facts.devices.kinds.size();
 	RecoveryRates::Step step;
 	step.ask_s = facts.conditions.one_way_delay_s + facts.conditions.tick_s;
@@ -349,11 +358,12 @@ static RecoveryRates::Step step_rates(
 		const double nominal_s = computed_s[0];
 		const planning::StageStep planned = stage_step(model, facts.network, stage, tokens, nominal_s);
 		const int waits = waits_per_step(model, stage);
-		const double pieces_a_wait = facts.layout.P * std::max(1.0, planned.uplink_bytes / piece_bytes / waits);
-		const double retries_s = waits * retry_s(facts, pieces_a_wait, facts.settings.parity);
+		const double pieces_per_wait =
+			facts.layout.P * std::max(1.0, planned.uplink_bytes / piece_bytes / waits);
+		const double retries_s = waits * retry_s(facts, pieces_per_wait, facts.settings.parity);
 		step.stages.push_back({ .compute_s = std::move(computed_s),
 			.wait_for_others_s = planned.duration_s + retries_s - nominal_s,
-			.log_s = log_bytes_per_s > 0 ? logged_bytes(model, stage, tokens) / log_bytes_per_s : 0,
+			.log_s = log_bytes_per_s > 0 ? logged_bytes(facts, graph, stage, tokens) / log_bytes_per_s : 0,
 			.uplink_s = planned.uplink_bytes / uplink_bytes_per_s });
 	}
 	return step;
@@ -505,7 +515,7 @@ Time latest_end_at(const RunFacts &facts, const SimulatedCluster &cluster)
 	}
 	longest_s += static_cast<double>(options.faults.size()) *
 		(timeouts_per_fault * env.settings.failure_timeout_ms / 1e3 + load_s + max_steps * step_s);
-	return cluster.last_fault_at + Duration::from_ns(common::s_to_ns(longest_s));
+	return cluster.last_fault_at + Duration::from_s(longest_s);
 }
 
 }  // namespace simulator

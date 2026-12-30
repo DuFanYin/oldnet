@@ -10,7 +10,6 @@ namespace model {
 // The data from so many bytes in. T says whether it is written to: float, or const float.
 template <class T> T *data_at(const ggml_tensor *tensor, size_t byte_offset = 0)
 {
-	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a tensor's bytes as values, here alone
 	return reinterpret_cast<T *>(static_cast<char *>(tensor->data) + byte_offset);
 }
 

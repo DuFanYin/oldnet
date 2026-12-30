@@ -230,10 +230,10 @@ private:
 
 	void start_at_drawn_time(int node);
 	void start_node(int node);
-	enum class StorageThen { kept, wiped };
-	void restart_node(int node, StorageThen storage);
-	enum class Stopped { process, process_and_kernel };
-	void stop_node(int node, Stopped what);
+	enum class RestartStorage { kept, wiped };
+	void restart_node(int node, RestartStorage storage);
+	enum class StoppedPart { process, process_and_kernel };
+	void stop_node(int node, StoppedPart what);
 	void wipe_and_restart(int node);  // its process asked for it (NodeStorage::wipe_and_restart)
 	void on_input_handled(SimulatedDevice &device);
 	void write_node_events(int node_id, const protocol::NodeState &before, const protocol::NodeState &now);

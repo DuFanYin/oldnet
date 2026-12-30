@@ -22,6 +22,7 @@ struct RunFacts {
 	// no run could use (device/kinds.h); for a slow node that does not exist or is of another kind already; and if
 	// the model's profile is of another layout.
 	explicit RunFacts(const SimulateOptions &run_options);
+	RunFacts(SimulateOptions &&) = delete;  // options that are a temporary would not outlive it
 
 	const SimulateOptions &options;
 	const protocol::Layout layout;

@@ -67,9 +67,9 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 	std::mutex mutex;
 	std::vector<uint32_t> loaded;
 	auto slot = std::make_unique<ShardSlot>(plan, 0, cpu.backend, turns, storage_thread, MakeComputeDevice{},
-		ShardSlot::Hooks{ [](const std::string &) {}, [&](uint32_t epoch, bool ok) {
+		ShardSlot::Hooks{ .log = [](const std::string &) {}, .loaded = [&](const protocol::ShardLoaded &load) {
 		const std::lock_guard<std::mutex> lock(mutex);
-		loaded.push_back(ok ? epoch : 0);
+		loaded.push_back(load.ok ? load.load_epoch : 0);
 	} });
 	const auto loads = [&] {
 		const std::lock_guard<std::mutex> lock(mutex);

@@ -59,7 +59,7 @@ struct OneProvider : lane_fixture::OneLane {
 	std::map<ValueName, std::vector<char>> logged_values;  // what its logs hold, as the storage reads it
 	void put_in_log(const LogId &id, const ValueName &name, std::vector<char> bytes)
 	{
-		logs.put(id, name, std::make_shared<const std::vector<char>>(bytes), storage);
+		logs.put(id, name, share(std::vector<char>(bytes)), storage);
 		logged_values[name] = std::move(bytes);
 	}
 	// The lane computes `request`: the request itself is here, and the node says its weights are loaded.

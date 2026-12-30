@@ -777,12 +777,12 @@ TEST(node_repeats_asks_by_name_when_their_refresh_is_not_confirmed)
 			answer = { .matches = true, .refresh_digest = fixture.digest ^ 1 };
 		fixture.hear_node_0(answer);
 		how = fixture.next_repeat();
-		CHECK(how == (answered == Answered::matches ? "" : "hp"), what + ": " + how);
+		CHECK(how == (answered == Answered::matches ? "" : "hp"), std::format("{}: {}", what, how));
 		// Now they are kept: nothing for most of a refresh interval, then a refresh.
 		how = fixture.first_repeat(fixture.now + refresh_interval * 3 / 4);
-		CHECK(how.empty(), what + ": " + how);
+		CHECK(how.empty(), std::format("{}: {}", what, how));
 		how = fixture.first_repeat(fixture.now + refresh_interval);
-		CHECK(how == "=2", what + ": " + how);
+		CHECK(how == "=2", std::format("{}: {}", what, how));
 	}
 }
 

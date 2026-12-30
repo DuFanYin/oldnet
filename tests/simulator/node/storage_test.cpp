@@ -9,17 +9,13 @@
 #include "simulator/run/build.h"
 #include "tests/check.h"
 #include "tests/simulator/harness.h"
-#include "tests/simulator/times.h"
 
 using namespace protocol;
 using namespace simulator;
 
 namespace {
 
-std::shared_ptr<const std::vector<char>> value(size_t size, char byte)
-{
-	return std::make_shared<const std::vector<char>>(size, byte);
-}
+SharedBytes value(size_t size, char byte) { return share(std::vector<char>(size, byte)); }
 
 // Two stages of one shard. Without requests the nodes put nothing in their storages but what a test asks for.
 SimulateOptions without_requests()
@@ -33,7 +29,7 @@ SimulateOptions without_requests()
 
 // The storage of node 0 of such a cluster, from 1 s on.
 struct DrivenStorage {
-	DrivenStorage() { wait(seconds(1)); }
+	DrivenStorage() { wait(Duration::from_s(1)); }
 	void wait(Duration length) { cluster->run_until(cluster->env.queue.now + length); }
 	// The log's written values are these.
 	bool holds(const std::vector<ValueName> &names) const
@@ -70,9 +66,9 @@ TEST(storage_keeps_the_logged_values_it_has_written_until_a_wipe)
 	CHECK(storage.any_value(log, output));
 	CHECK_EQ(*storage.any_value(log, output), std::vector<char>(100000, 'a'));
 	CHECK(driven.holds({}));
-	driven.wait(milliseconds(5.4));
+	driven.wait(Duration::from_ms(5.4));
 	CHECK(!storage.written_value(log, output));
-	driven.wait(seconds(1));
+	driven.wait(Duration::from_s(1));
 	CHECK(storage.written_value(log, output));
 	CHECK(driven.holds({ output }));
 	CHECK_EQ(storage.written_value(log, output)->size(), 100000);
@@ -81,7 +77,7 @@ TEST(storage_keeps_the_logged_values_it_has_written_until_a_wipe)
 	storage.append_log(log, output, value(100000, 'x'), StorageTier::log);
 	storage.append_log(log, driven.sum, value(10, 'b'), StorageTier::log);
 	driven.node.power_off();
-	driven.wait(seconds(1));
+	driven.wait(Duration::from_s(1));
 	CHECK(driven.holds({ output }));
 	CHECK(!storage.any_value(log, driven.sum));
 	CHECK_EQ((*storage.written_value(log, output))[0], 'a');
@@ -96,7 +92,7 @@ TEST(storage_has_a_dropped_log_again_if_the_process_goes_before_the_delete)
 	DrivenStorage driven;
 	FakeStorage &storage = driven.storage;
 	storage.append_log(driven.log, driven.output, value(100000, 'a'), StorageTier::log);
-	driven.wait(seconds(1));
+	driven.wait(Duration::from_s(1));
 	CHECK(driven.holds({ driven.output }));
 	storage.drop_log(driven.log);
 	CHECK(!storage.any_value(driven.log, driven.output));
@@ -107,7 +103,7 @@ TEST(storage_has_a_dropped_log_again_if_the_process_goes_before_the_delete)
 	driven.node.start();
 	CHECK(driven.holds({}));
 	CHECK(!storage.dropping_logs.empty());
-	driven.wait(milliseconds(30));
+	driven.wait(Duration::from_ms(30));
 	CHECK(storage.dropping_logs.empty());
 	driven.node.power_off();
 	CHECK(driven.holds({}));
@@ -121,11 +117,11 @@ TEST(storage_writes_and_deletes_a_log_while_a_shard_loads)
 	driven.node.power_off();
 	driven.node.start();
 	storage.append_log(driven.log, driven.sum, value(10, 'b'), StorageTier::log);
-	driven.wait(milliseconds(30));
+	driven.wait(Duration::from_ms(30));
 	CHECK(driven.holds({ driven.sum }));
 	storage.drop_log(driven.log);
 	CHECK(!storage.dropping_logs.empty());
-	driven.wait(milliseconds(30));
+	driven.wait(Duration::from_ms(30));
 	CHECK(storage.dropping_logs.empty());
 	CHECK(driven.node.compute.is_loading);
 	driven.node.power_off();
@@ -143,10 +139,10 @@ TEST(storage_keeps_the_last_written_mark_of_each_requester)
 	storage.append_log(header_log_id(request), request_name(request), value(100000, 'r'), StorageTier::log);
 	storage.write_mark({ request, 0, 4 });
 	storage.write_mark({ other_request, 0, 0 });
-	driven.wait(milliseconds(5.6));
+	driven.wait(Duration::from_ms(5.6));
 	CHECK(storage.written_value(header_log_id(request), request_name(request)));
 	CHECK(storage.stored_marks().empty());
-	driven.wait(milliseconds(0.5));
+	driven.wait(Duration::from_ms(0.5));
 	CHECK_EQ(storage.stored_marks(), std::vector<RequestMark>({ { request, 0, 4 } }));
 	node.power_off();  // the other mark is not written yet
 	CHECK_EQ(storage.stored_marks().size(), 1);
@@ -156,7 +152,7 @@ TEST(storage_keeps_the_last_written_mark_of_each_requester)
 	for (uint32_t number = 1; number <= 100; number++)
 		storage.write_mark({ { 78, 4 + number }, 0, 0 });
 	storage.write_mark({ { 79, 1 }, 0, 0 });
-	driven.wait(seconds(30));
+	driven.wait(Duration::from_s(30));
 	CHECK_EQ(storage.stored_marks(),
 		std::vector<RequestMark>({ { request, 0, 4 }, { { 78, 104 }, 0, 0 }, { { 79, 1 }, 0, 0 } }));
 	// 102 marks were written. The file was made anew at 64 lines, or the next mark would do it.
@@ -175,15 +171,15 @@ TEST(storage_writes_logged_values_before_weights)
 	const auto is_output_written = [&] { return storage.written_value(driven.log, driven.output) != nullptr; };
 	for (int32_t range = 0; range < 4; range++)
 		storage.write_range(weights_name(1, range), 0, std::vector<char>(1 << 20), 0);
-	driven.wait(milliseconds(1));
+	driven.wait(Duration::from_ms(1));
 	const Time put_at = cluster.env.queue.now;
 	storage.append_log(driven.log, driven.output, value(1000, 'a'), StorageTier::log);
 	storage.write_mark({ driven.request, 0, 1 });
-	cluster.run_until(put_at + milliseconds(60), is_output_written);
+	cluster.run_until(put_at + Duration::from_ms(60), is_output_written);
 	CHECK(is_output_written());
 	CHECK(storage.stored_marks().empty());
-	CHECK(cluster.env.queue.now - put_at < milliseconds(28));
-	driven.wait(milliseconds(1));
+	CHECK(cluster.env.queue.now - put_at < Duration::from_ms(28));
+	driven.wait(Duration::from_ms(1));
 	// A range takes 52 ms, so none is written yet.
 	CHECK_EQ(storage.stored_marks().size(), 1);
 }
@@ -196,13 +192,13 @@ TEST(storage_goes_on_while_its_node_is_stopped)
 	Time done_at;
 	driven.node.device.add_storage_job(
 		StorageTier::others, [] { return common::ms_to_ns(200); }, [&] { done_at = cluster.env.queue.now; });
-	cluster.run_until(at_s(1.05));
+	cluster.run_until(Time::from_s(1.05));
 	cluster.stop(0);
-	cluster.run_until(at_s(2));
+	cluster.run_until(Time::from_s(2));
 	CHECK_EQ(done_at, no_time);
 	cluster.resume(0);
-	cluster.run_until(at_s(3));
-	CHECK_EQ(done_at, at_s(2));
+	cluster.run_until(Time::from_s(3));
+	CHECK_EQ(done_at, Time::from_s(2));
 }
 
 // The load takes 1.5 s by itself (30 MB). The range is two turns of 26 ms (1 MiB), each after one of the load's.
@@ -213,20 +209,21 @@ TEST(storage_takes_turns_between_a_load_and_a_read_for_another_node)
 	options.P = 1;
 	const auto sim = build(options, 1);
 	SimulatedNode &node = sim->nodes[0];
-	sim->run_until(at_s(1));
+	sim->run_until(Time::from_s(1));
 	node.power_off();
 	node.start();
 	const Time started_at = sim->env.queue.now;
-	sim->run_until(started_at + seconds(0.5));
+	sim->run_until(started_at + Duration::from_s(0.5));
 	CHECK(node.compute.is_loading);
 	Time read_at;
 	const Time asked_at = sim->env.queue.now;
 	node.device.add_storage_job(StorageTier::others, [&] { return options.device.storage.duration_ns(1, 1 << 20); },
 		[&] { read_at = sim->env.queue.now; });
-	sim->run_until(started_at + seconds(30), [&] { return !node.compute.is_loading; });
-	CHECK(read_at > asked_at + milliseconds(52) && read_at < asked_at + milliseconds(160),
+	sim->run_until(started_at + Duration::from_s(30), [&] { return !node.compute.is_loading; });
+	CHECK(read_at > asked_at + Duration::from_ms(52) && read_at < asked_at + Duration::from_ms(160),
 		std::format("{:.1f} ms", common::ns_to_ms((read_at - asked_at).ns())));
-	CHECK(sim->env.queue.now - started_at > seconds(1.55) && sim->env.queue.now - started_at < seconds(1.7),
+	CHECK(sim->env.queue.now - started_at > Duration::from_s(1.55) &&
+			sim->env.queue.now - started_at < Duration::from_s(1.7),
 		std::format("{:.3f} s", common::ns_to_s((sim->env.queue.now - started_at).ns())));
 }
 
@@ -249,14 +246,14 @@ TEST(storage_writes_logged_values_soon_while_weights_are_pulled)
 		const std::unique_ptr<protocol::Node> &node = sim->nodes[0].device.node;
 		return node && node->node_record().is_loaded && !storage.shards.empty();
 	};
-	sim->run_until(at_s(5.05));
+	sim->run_until(Time::from_s(5.05));
 	CHECK(storage.shards.empty());
-	sim->run_until(at_s(60), computes);
+	sim->run_until(Time::from_s(60), computes);
 	const int own_shard = sim->nodes[0].device.node->current_shard();
 	CHECK(computes());
 	CHECK_EQ(storage.shards, std::set<int>{ own_shard });
 	counts.max_log_unwritten_ns = 0;
-	sim->run_until(at_s(120), [&] { return storage.shards.size() == 2; });
+	sim->run_until(Time::from_s(120), [&] { return storage.shards.size() == 2; });
 	CHECK_EQ(storage.shards.size(), 2);
 	CHECK(counts.max_log_unwritten_ns > 0);
 	CHECK(counts.max_log_unwritten_ns < common::ms_to_ns(52),
@@ -273,7 +270,7 @@ TEST(storage_drops_a_requests_log_once_all_its_tokens_are_written)
 	const auto token_count = [&] {
 		return sim->process_of_request(1) ? sim->process_of_request(1)->tokens().tokens.size() : 0;
 	};
-	sim->run_until(at_s(120), [&] { return token_count() == options.n_gen - 2; });
+	sim->run_until(Time::from_s(120), [&] { return token_count() == options.n_gen - 2; });
 	CHECK_EQ(token_count(), options.n_gen - 2);
 	const int32_t step = prompt_step_count - 1 + token_count() - 1;  // the last step whose token the requester has
 	int node_count = 0;
@@ -308,9 +305,9 @@ TEST(storage_drops_a_requests_log_once_all_its_tokens_are_written)
 		return node.storage.logs.empty() && node.storage.unwritten_logs.empty() &&
 			node.storage.dropping_logs.empty();
 	};
-	sim->run_until(sim->env.queue.now + seconds(10), [&] { return every(keeps_only_headers); });
+	sim->run_until(sim->env.queue.now + Duration::from_s(10), [&] { return every(keeps_only_headers); });
 	CHECK(every(keeps_only_headers));
-	sim->run_until(sim->env.queue.now + seconds(60), [&] { return every(keeps_no_log); });
+	sim->run_until(sim->env.queue.now + Duration::from_s(60), [&] { return every(keeps_no_log); });
 	CHECK(every(keeps_no_log));
 }
 
@@ -320,19 +317,19 @@ TEST(storage_has_the_speed_of_its_own_device)
 	SimulateOptions options = without_requests();
 	options.kinds = { "old:1:storage-mbs=10,storage-ms=1" };
 	const auto sim = build(options, 1);
-	sim->run_until(sim->env.queue.now + seconds(1));
+	sim->run_until(sim->env.queue.now + Duration::from_s(1));
 	const RequestId request{ 77, 1 };
 	const LogId id{ request, 0 };
 	const ValueName output = stage_output_name(request, 0, 0);
 	const auto held = [&](int node) { return sim->nodes[node].storage.written_value(id, output) != nullptr; };
 	for (int node : { 0, 1 })
 		sim->nodes[node].storage.append_log(id, output, value(100000, 'a'), StorageTier::log);
-	sim->run_until(sim->env.queue.now + milliseconds(5.6));
+	sim->run_until(sim->env.queue.now + Duration::from_ms(5.6));
 	CHECK(held(0));
 	CHECK(!held(1));
-	sim->run_until(sim->env.queue.now + milliseconds(5.3));
+	sim->run_until(sim->env.queue.now + Duration::from_ms(5.3));
 	CHECK(!held(1));
-	sim->run_until(sim->env.queue.now + milliseconds(0.3));
+	sim->run_until(sim->env.queue.now + Duration::from_ms(0.3));
 	CHECK(held(1));
 }
 

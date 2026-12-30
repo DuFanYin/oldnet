@@ -10,6 +10,7 @@
 #include <string_view>
 #include <utility>
 
+#include "common/arguments.h"
 #include "common/parse_number.h"
 #include "device/kinds.h"
 #include "simulator/run/options.h"
@@ -142,45 +143,20 @@ struct Refused {
 	std::string reason;
 };
 
-class Arguments {
-public:
-	explicit Arguments(const std::vector<std::string> &all)
-		: all_(all)
-	{
-	}
+// A whole number of this type, which may be written as any number that is one: 1e6.
+template <std::integral Whole> Whole take_whole_number(common::Arguments &arguments)
+{
+	const double number = arguments.number<double>();
+	if (number != std::floor(number))
+		throw Refused{ std::format("{} {:g}: not a whole number", arguments.option(), number) };
+	const double end = std::ldexp(1.0, std::numeric_limits<Whole>::digits);  // one past the largest
+	if (number < static_cast<double>(std::numeric_limits<Whole>::min()) || number >= end)
+		throw Refused{ std::format("{} {:g}: too large or too small", arguments.option(), number) };
+	return static_cast<Whole>(number);
+}
 
-	size_t left() const { return all_.size() - next_; }
-	const std::string &take() { return all_[next_++]; }  // only if left() > 0
-	std::string take_if_any() { return left() > 0 ? take() : ""; }
-	const std::string &take_value_of(const std::string &option)
-	{
-		if (left() == 0)
-			throw Refused{ std::format("{} wants a value", option) };
-		return take();
-	}
-	double take_number_of(const std::string &option)
-	{
-		const std::string &text = take_value_of(option);
-		const std::optional<double> number = common::parse_number<double>(text);
-		if (!number)
-			throw Refused{ std::format("{} {}: not a number", option, text) };
-		return *number;
-	}
-	template <std::integral Whole> Whole take_whole_number_of(const std::string &option)
-	{
-		const double number = take_number_of(option);
-		if (number != std::floor(number))
-			throw Refused{ std::format("{} {:g}: not a whole number", option, number) };
-		constexpr double end = 2.0 * (std::numeric_limits<Whole>::max() / 2 + 1);
-		if (number < static_cast<double>(std::numeric_limits<Whole>::min()) || number >= end)
-			throw Refused{ std::format("{} {:g}: too large or too small", option, number) };
-		return static_cast<Whole>(number);
-	}
-
-private:
-	const std::vector<std::string> &all_;
-	size_t next_ = 0;
-};
+// The option's value, or none where the option's own refusal is to say what it takes.
+std::string take_text_if_any(common::Arguments &arguments) { return arguments.left() > 0 ? arguments.text() : ""; }
 
 void take_setting(SimulateOptions &options, const std::string &text)
 {
@@ -233,11 +209,11 @@ void take_device_option(SimulateOptions &options, const DeviceOption &device, co
 	device.set(options.device, value);
 }
 
-void take_account_node(SimulateOptions &options, const std::string &option, Arguments &arguments)
+void take_account_node(SimulateOptions &options, common::Arguments &arguments)
 {
-	options.account_node = arguments.take_whole_number_of<int>(option);
-	options.account_from = arguments.take_number_of(option);
-	options.account_to = arguments.take_number_of(option);
+	options.account_node = take_whole_number<int>(arguments);
+	options.account_from = arguments.number<double>();
+	options.account_to = arguments.number<double>();
 }
 
 const DeviceOption *settable_device_option(const std::string &option)
@@ -247,38 +223,39 @@ const DeviceOption *settable_device_option(const std::string &option)
 }
 
 // False: there is no such option.
-bool take(SimulateOptions &options, const std::string &option, Arguments &arguments)
+bool take(SimulateOptions &options, common::Arguments &arguments)
 {
+	const std::string &option = arguments.option();
 	if (const FlagOption *flag = find_option(flag_options, option))
 		options.*flag->flag = true;
 	else if (const TextOption *text = find_option(text_options, option))
-		options.*text->text = arguments.take_value_of(option);
+		options.*text->text = arguments.text();
 	else if (const WholeNumberOption<int> *small = find_option(int_options, option))
-		small->keep(options) = arguments.take_whole_number_of<int>(option);
+		small->keep(options) = take_whole_number<int>(arguments);
 	else if (const WholeNumberOption<uint64_t> *large = find_option(uint64_options, option))
-		large->keep(options) = arguments.take_whole_number_of<uint64_t>(option);
+		large->keep(options) = take_whole_number<uint64_t>(arguments);
 	else if (const NumberOption *number = find_option(number_options, option))
-		number->set(options, arguments.take_number_of(option));
+		number->set(options, arguments.number<double>());
 	else if (const DeviceOption *device = settable_device_option(option))
-		take_device_option(options, *device, option, arguments.take_number_of(option));
+		take_device_option(options, *device, option, arguments.number<double>());
 	else if (option == "--set")
-		take_setting(options, arguments.take_if_any());
+		take_setting(options, take_text_if_any(arguments));
 	else if (option == "--profile")
-		take_model_profile(options, arguments.take_value_of(option));
+		take_model_profile(options, arguments.text());
 	else if (option == "--model-data")
-		take_model_data(options, arguments.take_value_of(option));
+		take_model_data(options, arguments.text());
 	else if (option == "--kind")
-		options.kinds.push_back(arguments.take_value_of(option));
+		options.kinds.push_back(arguments.text());
 	else if (option == "--core")
-		take_core(options, arguments.take_if_any());
+		take_core(options, take_text_if_any(arguments));
 	else if (option == "--cold")
 		options.config.model.is_first_load_free = false;
 	else if (option == "--only")
-		options.only = arguments.take_if_any();
+		options.only = take_text_if_any(arguments);
 	else if (option == "--fault" && arguments.left() >= 1)
-		options.faults.push_back(arguments.take());
+		options.faults.push_back(arguments.text());
 	else if (option == "--account-node" && arguments.left() >= 3)
-		take_account_node(options, option, arguments);
+		take_account_node(options, arguments);
 	else
 		return false;
 	return true;
@@ -290,16 +267,17 @@ std::expected<void, std::string> parse(SimulateOptions &options, const std::vect
 {
 	options.args.insert(options.args.end(), args.begin(), args.end());
 	try {
-		Arguments arguments(args);
-		while (arguments.left() > 0) {
-			const std::string &option = arguments.take();
+		for (common::Arguments arguments(args); arguments.next_option();) {
+			const std::string &option = arguments.option();
 			if (option.starts_with("--"))
 				options.given.insert(option.substr(2));
-			if (!take(options, option, arguments))
+			if (!take(options, arguments))
 				throw Refused{ std::format("unknown option {}", option) };
 		}
 	} catch (const Refused &refused) {
 		return std::unexpected(refused.reason);
+	} catch (const std::invalid_argument &refused) {  // a value that is missing or no number
+		return std::unexpected(refused.what());
 	}
 	return {};
 }

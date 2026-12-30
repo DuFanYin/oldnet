@@ -5,6 +5,7 @@
 //   ns_to_s(ns), ns_to_ms(ns)   a time in nanoseconds as seconds, as milliseconds
 //   s_to_ns(s), ms_to_ns(ms)    and back, cut to a whole nanosecond
 //   mib_to_bytes(mib)    a size in MiB, as options and tables say it, in bytes
+//   make_uint64(high, low)   two numbers of 32 bits as one of 64, the first its upper half: a key of the two
 // A conversion that loses nothing by its types needs neither; one that is meant to lose something (a floating number
 // cut to a whole one, the low bits of a hash) is a static_cast where it stands. How many entries a std::vector has is
 // narrow<int>(x.size()) where an int is made of it, and std::ssize(x) where it is only compared with a signed number.
@@ -38,5 +39,12 @@ constexpr uint64_t s_to_ns(double s) { return static_cast<uint64_t>(s * 1e9); }
 constexpr uint64_t ms_to_ns(double ms) { return static_cast<uint64_t>(ms * 1e6); }
 
 constexpr uint64_t mib_to_bytes(double mib) { return static_cast<uint64_t>(mib * (1 << 20)); }
+
+template <std::integral High, std::integral Low>
+	requires(sizeof(High) == 4 && sizeof(Low) == 4)
+constexpr uint64_t make_uint64(High high, Low low)
+{
+	return static_cast<uint64_t>(static_cast<uint32_t>(high)) << 32 | static_cast<uint32_t>(low);
+}
 
 }  // namespace common

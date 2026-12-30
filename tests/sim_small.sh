@@ -28,6 +28,7 @@
 # not run. N runs at once (6 unless given). Run from anywhere.
 ulimit -c 0
 set -u
+export UV_NO_SYNC=1  # (the Python's environment is used as it is: tests/check.sh)
 
 # the optimizations' switches (protocol/base/settings.h: each on by default, 0 switches it off)
 SWITCHES="kept_asks allreduce_slices parity snapshot_every"

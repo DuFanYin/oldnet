@@ -375,7 +375,8 @@ static std::string printed(const Budget &budget)
 {
 	std::FILE *file = std::tmpfile();
 	budget.print(file);
-	std::rewind(file);
+	if (std::fseek(file, 0, SEEK_SET) != 0)
+		throw std::runtime_error("cannot read what was printed");
 	std::string text;
 	for (int c; (c = std::fgetc(file)) != EOF;)
 		text += static_cast<char>(c);

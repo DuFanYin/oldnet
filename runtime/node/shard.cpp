@@ -157,7 +157,7 @@ void ShardSlot::read(const LoadJob &job)
 		}
 	}
 	if (!job.stored.weights) {  // the protocol fetches a shard into the storage before it loads it
-		hooks_.loaded(job.load_epoch, false);
+		hooks_.loaded({ .load_epoch = job.load_epoch, .ok = false });
 		return;
 	}
 	trim_memory();  // what the load used and freed
@@ -169,7 +169,7 @@ void ShardSlot::read(const LoadJob &job)
 	if (!storage_thread_.wait(protocol::StorageTier::others, now, read, [&] { return wait_ns(0, job.number); }))
 		return;
 	log_loaded(job, began_at);
-	hooks_.loaded(job.load_epoch, true);
+	hooks_.loaded({ .load_epoch = job.load_epoch, .ok = true });
 }
 
 // False: a newer load came, or stop, between two reads of the weights. This thread holds the CPU meanwhile, which no

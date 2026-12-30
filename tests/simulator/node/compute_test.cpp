@@ -13,7 +13,6 @@
 #include "simulator/model/fake_values.h"
 #include "simulator/run/build.h"
 #include "tests/simulator/harness.h"
-#include "tests/simulator/times.h"
 
 using namespace protocol;
 using namespace simulator;
@@ -43,10 +42,10 @@ struct DrivenCompute {
 	}
 
 	SimulatedNode &node(int id) { return cluster->nodes[id]; }
-	void run_for_ms(double ms) { cluster->run_until(cluster->env.queue.now + milliseconds(ms)); }
+	void run_for_ms(double ms) { cluster->run_until(cluster->env.queue.now + Duration::from_ms(ms)); }
 	void run_until(const std::function<bool()> &is_reached)
 	{
-		cluster->run_until(cluster->env.queue.now + seconds(20), is_reached);
+		cluster->run_until(cluster->env.queue.now + Duration::from_s(20), is_reached);
 		CHECK(is_reached());
 	}
 	void restart(SimulatedNode &restarted)
@@ -281,7 +280,7 @@ TEST(compute_produces_the_values_written_down)
 	model.head_input_bytes_per_token = 1024;
 	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
 	const Requester &requester = *cluster->process_of_request(1);
-	cluster->run_until(at_s(60), [&] { return requester.tokens().tokens.size() == 6; });
+	cluster->run_until(Time::from_s(60), [&] { return requester.tokens().tokens.size() == 6; });
 	CHECK_EQ(requester.tokens().tokens, (IndexedVector<int32_t>{ 966, 708, 979, 652, 243, 30 }));
 
 	const RequestId request = requester.request_id();
@@ -329,7 +328,7 @@ TEST(compute_gives_up_the_read_of_a_snapshot_for_a_run_that_is_over)
 	node.device.add_storage_job(StorageTier::others, [] { return common::ms_to_ns(200); },
 		[&] { done_at = driven.cluster->env.queue.now; });
 	driven.run_until([&] { return done_at.is_set(); });
-	CHECK(done_at - over_at < milliseconds(230),
+	CHECK(done_at - over_at < Duration::from_ms(230),
 		std::format("{:.1f} ms", common::ns_to_ms((done_at - over_at).ns())));
 	driven.run_for_ms(6000);
 	CHECK(node.compute.kv_caches.empty());
@@ -380,7 +379,7 @@ TEST(compute_takes_the_time_the_profile_gives_a_step)
 		with_head_ms.config.model.head_ms = head_ms;
 		with_head_ms.n_gen = 9;
 		const auto sim = build(with_head_ms, 1);
-		sim->run_until(at_s(60),
+		sim->run_until(Time::from_s(60),
 			[&] { return sim->process_of_request(1) && sim->process_of_request(1)->has_all_tokens(); });
 		return common::ns_to_ms(sim->env.queue.now.ns());
 	};
@@ -409,11 +408,11 @@ TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
 		SimulatedNode &without_tables = cluster.nodes[2];
 		without_tables.storage.tables.erase(1);
 		cluster.add_request({ .prompt = { 3, 1, 4, 1, 5 }, .n_gen = 6, .start_s = 1 });
-		cluster.run_until(at_s(1));
+		cluster.run_until(Time::from_s(1));
 		CHECK_EQ(without_tables.storage_diff_at_load().missing_tables, layout.table_bit(2, 1));
 		CHECK_EQ(cluster.nodes[3].storage_diff_at_load().missing_tables, 0);
 
-		cluster.run_until(at_s(60), [&] { return cluster.process_of_request(1)->has_all_tokens(); });
+		cluster.run_until(Time::from_s(60), [&] { return cluster.process_of_request(1)->has_all_tokens(); });
 		CHECK_EQ(cluster.process_of_request(1)->tokens().tokens, cluster.env.references.at(1).tokens);
 		CHECK(cluster.env.record.failed_checks.empty(), cluster.env.record.failed_checks[0]);
 		CHECK(without_tables.compute.counts.remote_row_step_count > 0);
@@ -432,7 +431,7 @@ TEST(compute_gives_the_stage_output_before_the_step_ends)
 		options.n_gen = 9;
 		options.config.model.stage_after_output_ms = { tail_ms, 0 };
 		const auto sim = build(options, 1);
-		sim->run_until(at_s(60),
+		sim->run_until(Time::from_s(60),
 			[&] { return sim->process_of_request(1) && sim->process_of_request(1)->has_all_tokens(); });
 		CHECK(sim->process_of_request(1));
 		CHECK(sim->process_of_request(1)->has_all_tokens());

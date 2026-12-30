@@ -216,8 +216,10 @@ TEST(provider_reads_a_bounded_number_of_bytes_from_its_logs_at_once)
 		for (size_t i = started; i < asked.size(); i++)
 			CHECK(fixture.receive_ask(1, name(asked[i]), Priority::background).is_held);
 		fixture.run_tick(received);
-		for (const auto &[id, n] : fixture.storage.log_reads)
-			CHECK(started < asked.size() && n == name(asked[started++]));
+		for (const auto &[id, n] : fixture.storage.log_reads) {
+			CHECK(started < asked.size() && n == name(asked[started]));
+			started++;
+		}
 		max_held = std::max(max_held, fixture.local_values.memory_bytes());
 		fixture.now += fixture.timing.tick_interval.ns();
 	}

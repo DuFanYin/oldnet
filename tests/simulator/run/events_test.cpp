@@ -33,11 +33,11 @@ struct RecordedRun {
 	// Lines of this kind, said by `who` (empty: by anyone) and with `text` in them.
 	size_t count(const std::string &kind, const std::string &who = "", const std::string &text = "") const
 	{
+		const std::string said = std::format("{}: {} ", who, kind), by_whom = std::format(" {}: ", who);
 		size_t matches = 0;
 		for (const std::string &line : lines)
-			matches += line.find(who + ": " + kind + " ") != std::string::npos &&
-				line.find(text) != std::string::npos &&
-				(who.empty() || line.find(" " + who + ": ") == 10);
+			matches += line.find(said) != std::string::npos && line.find(text) != std::string::npos &&
+				(who.empty() || line.find(by_whom) == 10);
 		return matches;
 	}
 	// The node's last counts line of this kind: it writes its counts now and then, when its process is killed, and

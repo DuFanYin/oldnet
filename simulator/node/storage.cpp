@@ -6,6 +6,7 @@
 #include <optional>
 #include <utility>
 
+#include "common/find_in.h"
 #include "common/numbers.h"
 #include "common/time.h"
 
@@ -19,11 +20,8 @@ namespace {
 template <class Value>
 const Value *find_value(const std::map<LogId, std::map<ValueName, Value>> &logs, const LogId &id, const ValueName &name)
 {
-	const auto log = logs.find(id);
-	if (log == logs.end())
-		return nullptr;
-	const auto value = log->second.find(name);
-	return value != log->second.end() ? &value->second : nullptr;
+	const auto *log = common::find_in(logs, id);
+	return log ? common::find_in(*log, name) : nullptr;
 }
 
 }  // namespace

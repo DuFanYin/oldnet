@@ -20,8 +20,9 @@ struct StorageSpec {
 	double size_gb = 0;     // 10^9 bytes (0: not said)
 	bool has_duration() const { return rate_mbs > 0 || latency_ms > 0; }
 	uint64_t size_bytes() const { return static_cast<uint64_t>(size_gb * 1e9); }
-	// Of so many reads or writes, of so many bytes in all. std::fma rounds the last product and the sum once, whatever
-	// the compiler would do with them: left to it, a duration differs by a nanosecond from one build to another.
+	// Of so many reads or writes, of so many bytes in all. std::fma rounds the last product and the sum once,
+	// whatever the compiler would do with them: left to it, a duration differs by a nanosecond from one build to
+	// another.
 	uint64_t duration_ns(uint64_t accesses, uint64_t bytes) const
 	{
 		const double transfer_ns = rate_mbs > 0 ? static_cast<double>(bytes) / (rate_mbs * 1e6) * 1e9 : 0;

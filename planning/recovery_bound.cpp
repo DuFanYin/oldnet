@@ -27,7 +27,7 @@ RecoveryBound recovery_bound(
 		spreads_to_detect * gossip_spread_s(conditions.N, chosen.gossip_interval_s, conditions.one_way_delay_s);
 	recovery.pull_and_write_s =
 		conditions.longest_pull_s / (1 - costs.lost_share) + costs.range_retries_s + conditions.load_s;
-	recovery.max_pulls = conditions.nodes_a_shard() * shards_per_node - 1;
+	recovery.max_pulls = conditions.nodes_per_shard() * shards_per_node - 1;
 	recovery.load_s = loads_with_one_ahead * conditions.load_s;
 	recovery.stages = conditions.G;
 	recovery.token_s = costs.token_s;
@@ -43,7 +43,7 @@ RecoveryCosts plan_recovery_costs(const Demands &demands, const Conditions &cond
 	const double range_bytes = std::min(static_cast<double>(weights_bytes), settings.range_kb * 1024.0);
 	const double ranges = range_bytes > 0 ? std::ceil(static_cast<double>(weights_bytes) / range_bytes) : 0;
 	const double range_rounds = rounds_asked_again(range_bytes / piece_bytes * conditions.loss, conditions.loss);
-	const int resends = conditions.nodes_a_shard();
+	const int resends = conditions.nodes_per_shard();
 	return { .lost_share = conditions.loss,
 		.range_retries_s = ranges * range_rounds * retry_interval_ms(settings) / 1e3,
 		.token_s = resends * conditions.step_s,

@@ -31,7 +31,7 @@ struct NodePlace {
 //
 // Nothing in the order may change as a request goes on, such as how far a node has computed: two nodes could then each
 // take the other to be the one to go.
-std::vector<int32_t> match_spare_nodes(const Layout &layout, const std::vector<NodePlace> &placed);
+IndexedVector<int32_t> match_spare_nodes(const Layout &layout, const IndexedVector<NodePlace> &placed);
 
 // ---- whether a node leaves its shard
 // The other present nodes on a shard. Where they are comes from the roster, and whether they are present from

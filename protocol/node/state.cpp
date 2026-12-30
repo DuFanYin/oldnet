@@ -40,7 +40,8 @@ std::vector<NodeEvent> events_between(const NodeState &before, const NodeState &
 				{ .shard = shard, .written_count = range_count, .range_count = range_count }));
 	}
 	if (after.stored_shards != before.stored_shards || after.stored_tables != before.stored_tables)
-		events.push_back({ "storage", { { "shards", after.stored_shards }, { "tables", after.stored_tables } } });
+		events.push_back(
+			{ "storage", { { "shards", after.stored_shards }, { "tables", after.stored_tables } } });
 	if (after.pull && (!is_same_pull || tenths(*after.pull) != tenths(*before.pull)))
 		events.push_back(make_pulled_event(*after.pull));
 	if (after.is_loaded && (!before.is_loaded || after.shard != before.shard))
@@ -61,8 +62,8 @@ std::vector<NodeEvent> events_between(const NodeState &before, const NodeState &
 		after.lane_record.computing_step == record_before.computing_step;
 	const int32_t waited_at = is_same_step ? before.waiting_allreduce : NodeState::no_allreduce;
 	if (waited_at != NodeState::no_allreduce && after.waiting_allreduce != waited_at)
-		events.push_back(
-			{ "allreduce_done", { { "step", after.lane_record.computing_step }, { "allreduce", waited_at } } });
+		events.push_back({ "allreduce_done",
+			{ { "step", after.lane_record.computing_step }, { "allreduce", waited_at } } });
 	if (after.lane_record.kv_cache_step >= 0 && after.lane_record.kv_cache_step > record_before.kv_cache_step) {
 		const bool is_installed = after.installed_step == after.lane_record.kv_cache_step;
 		events.push_back(

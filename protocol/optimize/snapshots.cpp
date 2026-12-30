@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <ranges>
 #include <set>
 #include <utility>
 
@@ -30,9 +31,9 @@ std::vector<ValueName> Snapshots::find_unneeded() const
 	std::vector<ValueName> unneeded;
 	for (const auto &[request_and_shard, snapshots] : stored_objects_.held_snapshots()) {
 		const size_t stay_count = request_headers_.is_unfinished(request_and_shard.first) ? kept_count : 0;
-		for (size_t i = snapshots.size(); i-- > 0;)
-			if (snapshots.size() - i > stay_count)
-				unneeded.push_back(snapshots[i].object);
+		const size_t unneeded_count = snapshots.size() - std::min(snapshots.size(), stay_count);
+		for (const auto &held : snapshots | std::views::take(unneeded_count) | std::views::reverse)
+			unneeded.push_back(held.object);
 	}
 	return unneeded;
 }

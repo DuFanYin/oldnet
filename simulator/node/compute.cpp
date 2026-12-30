@@ -225,8 +225,8 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	const int stage = env_.layout.stage(shard);
 	are_tables_loaded = storage_.tables.count(stage) > 0;
 	const bool is_stored = storage_.shards.count(shard) > 0;
-	const bool is_warm = env_.config.model.is_first_load_free && device_.incarnation == 1 &&
-		env_.queue.now < Time::from_ns(common::s_to_ns(1));
+	const bool is_warm =
+		env_.config.model.is_first_load_free && device_.incarnation == 1 && env_.queue.now < Time::from_s(1);
 	const uint64_t bytes = env_.model.shape.stages[stage].weights_bytes;
 	const uint64_t read_ns = is_stored && !is_warm ? device_.spec.storage.duration_ns(1, bytes) : 0;
 	auto done = [this, number = load_number, loaded_shard, epoch] { on_load_end(number, loaded_shard, epoch); };

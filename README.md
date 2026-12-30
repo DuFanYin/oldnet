@@ -179,5 +179,5 @@ docker exec oldnet uv run -m experiments.llama.model_check        # the model ag
 docker exec oldnet uv run -m experiments.llama.model_check --split   # ... with split layers, in one process
 docker exec -u root oldnet uv run -m emulator.validate all        # the emulator's own checks (nothing may be up)
 docker exec oldnet tests/check.sh [--quick] NAME [BASE]           # every check of a change, into runs/check/NAME/
-docker exec oldnet uv run --group lint ruff check                 # Python lint
+docker exec oldnet uv run ruff check                              # Python lint
 ```

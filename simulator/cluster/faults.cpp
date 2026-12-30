@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <expected>
 #include <format>
 #include <functional>
@@ -238,8 +239,8 @@ std::optional<FaultSides> parse_nodes(const SimulatedCluster &cluster, const std
 	const std::optional<FaultTargets> nodes = parse_set(cluster, text, moment);
 	if (!nodes)
 		return std::nullopt;
-	const bool names_a_requester = !nodes->named.empty() && *nodes->named.rbegin() >= cluster.env.layout.N;
-	if (names_a_requester && !may_be_requesters)
+	const bool names_per_requester = !nodes->named.empty() && *nodes->named.rbegin() >= cluster.env.layout.N;
+	if (names_per_requester && !may_be_requesters)
 		return std::nullopt;
 	return FaultSides{ .first = *nodes };
 }
@@ -251,7 +252,7 @@ std::optional<FaultSides> parse_share(const SimulatedCluster &cluster, const std
 	if (!share || *share < 0 || *share > 1)
 		return std::nullopt;
 	FaultSides sides;
-	sides.first.drawn = static_cast<int>(*share * cluster.env.layout.N + 0.5);
+	sides.first.drawn = static_cast<int>(std::lround(*share * cluster.env.layout.N));
 	return sides;
 }
 
@@ -532,7 +533,7 @@ void put_on_queue(SimulatedCluster *cluster, const Fault &fault, Time from, cons
 {
 	const auto struck = std::make_shared<StruckEndpoints>();
 	const auto at = [&](double seconds, std::function<void()> then) {
-		const Time due = from + Duration::from_ns(common::s_to_ns(seconds));
+		const Time due = from + Duration::from_s(seconds);
 		cluster->last_fault_at = std::max(cluster->last_fault_at, due);
 		cluster->env.queue.call_at(due, std::move(then));
 	};

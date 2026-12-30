@@ -481,6 +481,7 @@ wheels = [
 name = "oldnet"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = "all"
 
 [package.dev-dependencies]
 lint = [

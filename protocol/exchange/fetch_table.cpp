@@ -2,6 +2,8 @@
 
 #include <format>
 
+#include "common/find_in.h"
+
 namespace protocol {
 
 // ---- one fetch
@@ -248,8 +250,7 @@ std::vector<MissingValue> FetchTable::missing_values() const
 
 const PieceAssembly *FetchTable::find_assembly(const ValueName &name) const
 {
-	const auto found = assemblies_.find(name);
-	return found != assemblies_.end() ? &found->second : nullptr;
+	return common::find_in(assemblies_, name);
 }
 
 bool FetchTable::are_partial_sums_expected(const FetchState &sum) const

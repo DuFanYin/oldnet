@@ -43,7 +43,7 @@ class Model:
     dense_ffn: int
     expert_ffn: int
     experts: int
-    experts_a_token: int
+    experts_per_token: int
     shared_experts: int
     vocab: int
 
@@ -115,7 +115,7 @@ def model_data(model: Model, P: int, S: int) -> str:
     kv_position = (model.kv_latent + model.head_rope_dim) * 2  # a snapshot has the positions filled, and nothing else
     for i in range(model.layers):
         beside, experts = (size(n / P) for n in model.layer(i))
-        read = beside + round(experts * model.experts_a_token / model.experts)
+        read = beside + round(experts * model.experts_per_token / model.experts)
         text.append(
             f"layer {i} {beside + experts} {experts} {read} {N_CTX * kv_position} 0 {kv_position} 1 {load}"
             + f" 0 {vector}" * 2

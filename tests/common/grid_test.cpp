@@ -66,8 +66,10 @@ TEST(grid_that_is_moved_from_has_no_rows)
 {
 	Grid<int> from(4, 3, 1);
 	Grid<int> to = std::move(from);
+	// NOLINTNEXTLINE(bugprone-use-after-move): what a grid is after the move is what is tested
 	CHECK(to.rows() == 4 && (to[3, 2]) == 1 && from == Grid<int>());
 	from = std::move(to);
+	// NOLINTNEXTLINE(bugprone-use-after-move): as above
 	CHECK(from.rows() == 4 && from.columns() == 3 && to.rows() == 0 && to.columns() == 0 && to.entries().empty());
 }
 

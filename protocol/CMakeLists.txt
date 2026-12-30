@@ -1,5 +1,5 @@
-# protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock. One directory
-# a part, each over those before it (protocol/README.md):
+# protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock. One
+# directory a part, each over those before it (protocol/README.md):
 #   base/        the layout, the names, a request's steps, the settings, the value graph
 #   io/          what the protocol asks of the network, the compute side and the storage, and what they answer
 #   transport/   the datagram, the pieces of a value, a node's uplink
@@ -50,5 +50,3 @@ add_library(protocol STATIC
             node/state.cpp
             node/node.cpp
             node/messages.cpp)
-# Every file of the protocol holds to the warnings of a part (PART_WARNINGS, the top CMakeLists.txt).
-target_compile_options(protocol PRIVATE ${PART_WARNINGS})

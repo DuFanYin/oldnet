@@ -86,7 +86,7 @@ SharedBytes LocalValues::find_run_bytes(const ValueName &name) const
 // The slice shares the whole value, so ReadsForPeers holds that until the last piece of the slice has left.
 SharedBytes LocalValues::find_log_bytes(const ValueName &name, Priority priority) const
 {
-	const SharedBytes whole = log_reads_.find_bytes(whole_name(name), priority);
+	SharedBytes whole = log_reads_.find_bytes(whole_name(name), priority);
 	if (!whole || !name.is_slice())
 		return whole;
 	std::optional<std::vector<char>> slice = env_.graph.cut_slice(name, *whole);

@@ -182,7 +182,8 @@ TEST(state_gives_an_event_when_the_step_waits_at_an_allreduce_and_when_it_has_th
 	after.lane_record.kv_cache_step = 5;
 	after.lane_record.computing_step = 6;
 	after.waiting_allreduce = handoff_allreduce;
-	CHECK(events_text(before, after) == "step_done step=5; step_started step=6; allreduce_started step=6 allreduce=254");
+	CHECK(events_text(before, after) ==
+		"step_done step=5; step_started step=6; allreduce_started step=6 allreduce=254");
 	// a wait that its step took with it says nothing: the step ended, or its KV cache was dropped
 	before = computing_state();
 	before.waiting_allreduce = 2;
@@ -196,7 +197,8 @@ TEST(state_gives_an_event_when_the_step_waits_at_an_allreduce_and_when_it_has_th
 	after.lane_record.kv_cache_step = before_first_step;
 	after.lane_record.computing_step = 0;
 	after.waiting_allreduce = handoff_allreduce;
-	CHECK(events_text(before, after) == "dropped cache=4; step_started step=0; allreduce_started step=0 allreduce=254");
+	CHECK(events_text(before, after) ==
+		"dropped cache=4; step_started step=0; allreduce_started step=0 allreduce=254");
 }
 
 // If the KV cache is dropped and the step begins again within one input, the lane record looks the same as before. Only

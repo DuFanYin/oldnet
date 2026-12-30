@@ -50,7 +50,7 @@ TEST(moments_see_one_request_put_off_when_two_halves_meet)
 	const std::vector<SeenMoment> put_off = run.of("after-evict");
 	CHECK_EQ(put_off.size(), 1);
 	CHECK_EQ(put_off[0].moment.node % 2, 1);
-	CHECK(put_off[0].at > at_s(10));
+	CHECK(put_off[0].at > Time::from_s(10));
 }
 
 TEST(moments_name_a_node_only_where_a_node_decides)

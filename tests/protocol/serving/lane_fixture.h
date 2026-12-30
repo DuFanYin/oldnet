@@ -147,8 +147,6 @@ inline GroupConfig with_snapshots(const Layout &layout)
 	return group_config;
 }
 
-// Node 0 of two_by_two with a request of a prompt of one step and eight tokens to produce in its lane, and its weights
-// loaded.
 // The steps of the snapshots that the storage holds of a request on a shard, ascending.
 inline std::vector<int32_t> held_snapshot_steps(
 	const StoredObjects &stored_objects, const RequestId &request, int32_t shard)
@@ -159,6 +157,8 @@ inline std::vector<int32_t> held_snapshot_steps(
 	return steps;
 }
 
+// Node 0 of two_by_two with a request of a prompt of one step and eight tokens to produce in its lane, and its weights
+// loaded.
 struct SnapshotLane : OneLane {
 	SnapshotLane()
 		: OneLane(0, with_snapshots(two_by_two()), two_by_two())
@@ -169,7 +169,7 @@ struct SnapshotLane : OneLane {
 		headers.record_mark_written(storage.last_mark);
 		load_weights();
 	}
-	SharedBytes bytes = std::make_shared<const std::vector<char>>(8, char{ 1 });
+	SharedBytes bytes = share(std::vector<char>(8, char{ 1 }));
 	void log_output(int32_t step)
 	{
 		logs.put(LogId{ request, 0 }, stage_output_name(request, 0, step), bytes, storage);

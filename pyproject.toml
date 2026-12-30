@@ -19,6 +19,10 @@ module-root = ""
 [tool.uv]
 # Use the container's own Python, never a downloaded one.
 python-preference = "only-system"
+# The environment holds every group's tools at once: `uv sync` installs them all, and no `uv run` takes one group's
+# out to put another's in. The checks (tests/check.sh) do not sync at all: the working trees of the repository share
+# one .venv, and each finds the repository's packages in its own tree, from the directory it runs in.
+default-groups = "all"
 
 [dependency-groups]
 plots = [
@@ -32,7 +36,7 @@ types = [
     { include-group = "plots" },  # (the figures are checked against matplotlib's own types)
 ]
 
-# uv run --group lint ruff check: every Python file clean, no exceptions in the code
+# uv run ruff check: every Python file clean, no exceptions in the code
 [tool.ruff]
 line-length = 120
 
@@ -48,7 +52,7 @@ ignore = ["ANN401"]  # (what JSON and TOML hold is Any)
 [tool.ruff.lint.isort]
 known-first-party = ["common", "emulator", "experiments", "formulas"]
 
-# uv run --group types mypy: every function of the packages has types, and they agree. mypy, for it is Python alone: it
+# uv run mypy: every function of the packages has types, and they agree. mypy, for it is Python alone: it
 # runs on the container's own interpreter, and its strict checks ask for the types inside a dict or a list too
 [tool.mypy]
 packages = ["common", "emulator", "experiments", "formulas"]

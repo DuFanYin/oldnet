@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/arguments.h"
 #include "common/indexed_vector.h"
 #include "common/numbers.h"
 #include "common/parse_number.h"
@@ -104,45 +105,39 @@ template <class Number> std::pair<Number, Number> pair_in(const std::string &tex
 Options parse_options(int argc, char **argv)
 {
 	Options options;
-	for (int index = 1; index < argc; index++) {
-		const std::string option = argv[index];
-		const auto next = [&]() -> std::string {
-			if (index + 1 >= argc)
-				usage();
-			return argv[++index];
-		};
-		const auto next_int = [&] { return number_in<int>(next()); };
+	for (common::Arguments given(argc, argv); given.next_option();) {
+		const std::string &option = given.option();
 		if (option == "--info" || option == "--budget" || option == "--layouts") {
 			options.mode = option;
-			options.subject = next();
+			options.subject = given.text();
 		} else if (option == "--layout" || option == "--sim-profile" || option == "--model-data") {
 			options.mode = option;
-			options.subject = next();
-			options.G = next_int();
-			options.P = next_int();
+			options.subject = given.text();
+			options.G = given.number<int>();
+			options.P = given.number<int>();
 		} else if (option == "--layers")
-			std::tie(options.first_layer, options.last_layer) = pair_in<int>(next(), '-');
+			std::tie(options.first_layer, options.last_layer) = pair_in<int>(given.text(), '-');
 		else if (option == "--division")
-			options.division = next();
+			options.division = given.text();
 		else if (option == "--n-ctx")
-			options.n_ctx = next_int();
+			options.n_ctx = given.number<int>();
 		else if (option == "--shards-per-node")
-			options.shards_per_node = next_int();
+			options.shards_per_node = given.number<int>();
 		else if (option == "--nodes")
-			options.nodes = next_int();
+			options.nodes = given.number<int>();
 		else if (option == "--graph-cap") {
-			const std::string cap = next();
+			const std::string cap = given.text();
 			options.graph_cap = cap == "none" ? std::nullopt
 							  : std::optional(common::mib_to_bytes(number_in<double>(cap)));
 		} else if (option == "--memory")
-			options.memory = common::mib_to_bytes(number_in<double>(next()));
+			options.memory = common::mib_to_bytes(given.number<double>());
 		else if (option == "--socket-max") {
 			device::SocketLimits &limits = options.socket_limits;
-			std::tie(limits.max_receive_bytes, limits.max_send_bytes) = pair_in<int64_t>(next(), ',');
+			std::tie(limits.max_receive_bytes, limits.max_send_bytes) = pair_in<int64_t>(given.text(), ',');
 			if (limits.max_receive_bytes <= 0 || limits.max_send_bytes <= 0)
 				usage();
 		} else if (option == "--set")
-			options.assignments.push_back(next());
+			options.assignments.push_back(given.text());
 		else
 			usage();
 	}

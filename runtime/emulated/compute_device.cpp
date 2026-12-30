@@ -33,15 +33,15 @@ EmulatedComputeDevice::EmulatedComputeDevice(const Weights &weights, const Devic
 	cache_.max_bytes = spec.cache_bytes;
 }
 
-void EmulatedComputeDevice::check_costs(int token_count, int experts_a_token) const
+void EmulatedComputeDevice::check_costs(int token_count, int experts_per_token) const
 {
 	const MatmulCosts &matmuls = costs_.matmuls;
-	if (matmuls.max_columns < token_count || matmuls.max_experts < experts_a_token ||
+	if (matmuls.max_columns < token_count || matmuls.max_experts < experts_per_token ||
 		costs_.others.max_tokens < token_count)
 		throw std::runtime_error(std::format(
 			"steps of up to {} tokens choosing {} experts each: the products' costs were measured up to {} and {}, "
 			"the other ops' up to {} tokens",
-			token_count, experts_a_token, matmuls.max_columns, matmuls.max_experts,
+			token_count, experts_per_token, matmuls.max_columns, matmuls.max_experts,
 			costs_.others.max_tokens));
 	const ggml_tensor *unknown = nullptr;  // the first by name
 	for (const ggml_tensor *tensor : weights_)
@@ -268,12 +268,12 @@ EmulatedComputeDevice::ProductCost EmulatedComputeDevice::cost_of_product(const 
 			.weight_bytes = ggml_nbytes(weights) };
 	}
 	const ggml_tensor *chosen = op->src[2];
-	const int64_t experts_a_token = chosen->ne[0], input_rows_a_token = input->ne[1];
-	if (input_rows_a_token != 1 && input_rows_a_token != experts_a_token)
+	const int64_t experts_per_token = chosen->ne[0], input_rows_per_token = input->ne[1];
+	if (input_rows_per_token != 1 && input_rows_per_token != experts_per_token)
 		throw std::runtime_error(std::format(
 			"a product of experts {} with an input of {} rows a token, {} experts chosen: not a shape "
 			"measured",
-			weights->name, input_rows_a_token, experts_a_token));
+			weights->name, input_rows_per_token, experts_per_token));
 	const uint64_t expert_bytes = ggml_nbytes(weights) / common::narrow<size_t>(weights->ne[2]);
 	ProductCost cost;
 	double host_ns = 0;
@@ -283,8 +283,8 @@ EmulatedComputeDevice::ProductCost EmulatedComputeDevice::cost_of_product(const 
 			cost.weight_bytes += expert_bytes;
 		}
 	host_ns += costs.fixed_ns_of_experts(*kind,
-		input_rows_a_token == 1 ? ExpertsInput::row_a_token : ExpertsInput::row_an_expert,
-		common::narrow<int>(experts_a_token), common::narrow<int>(chosen->ne[1]));
+		input_rows_per_token == 1 ? ExpertsInput::row_a_token : ExpertsInput::row_an_expert,
+		common::narrow<int>(experts_per_token), common::narrow<int>(chosen->ne[1]));
 	cost.compute_ns = static_cast<uint64_t>(factor * host_ns);
 	return cost;
 }

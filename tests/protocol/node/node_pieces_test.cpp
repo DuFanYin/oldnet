@@ -292,15 +292,15 @@ namespace {
 // The words of optimizations in all that a node sent, by kind. slot_asks counts asks of the core protocol: only for
 // what is held now, for values that need a provider slot.
 struct WordCounts {
-	int refreshes = 0, refresh_answers = 0, lost_marks = 0, kept_answers = 0, only_if_held_asks = 0, parities = 0;
+	uint64_t refreshes = 0, refresh_answers = 0, lost_marks = 0, kept_answers = 0, only_if_held_asks = 0,
+		 parities = 0;
 	int slot_asks = 0;
 
 	uint64_t total() const
 	{
-		return static_cast<uint64_t>(
-			refreshes + refresh_answers + lost_marks + kept_answers + only_if_held_asks + parities);
+		return refreshes + refresh_answers + lost_marks + kept_answers + only_if_held_asks + parities;
 	}
-	uint64_t kept_ask_total() const { return total() - static_cast<uint64_t>(lost_marks + parities); }
+	uint64_t kept_ask_total() const { return total() - (lost_marks + parities); }
 };
 
 WordCounts count_words(const OneNode &fixture)
@@ -333,8 +333,7 @@ WordCounts check_word_counts(const OneNode &fixture)
 		std::format("{} sent, {} counted", counted.total(), counts.optimization_words));
 	CHECK(counts.kept_ask_words == counted.kept_ask_total(),
 		std::format("{} about kept asks", counts.kept_ask_words));
-	CHECK(counts.parity_words == static_cast<uint64_t>(counted.parities),
-		std::format("{} parities", counts.parity_words));
+	CHECK(counts.parity_words == counted.parities, std::format("{} parities", counts.parity_words));
 	return counted;
 }
 

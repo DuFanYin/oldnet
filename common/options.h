@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 
+#include "common/arguments.h"
 #include "common/parse_number.h"
 
 namespace common {
@@ -20,13 +21,11 @@ public:
 	// that no value follows.
 	Options(int argc, char **argv, std::initializer_list<std::string_view> names)
 	{
-		for (int i = 1; i < argc; i += 2) {
-			const std::string_view name = argv[i];
+		for (Arguments given(argc, argv); given.next_option();) {
+			const std::string &name = given.option();
 			if (std::ranges::find(names, name) == names.end())
 				throw std::invalid_argument(std::format("unknown option {}", name));
-			if (i + 1 == argc)
-				throw std::invalid_argument(std::format("option {} has no value", name));
-			if (!values_.emplace(name, argv[i + 1]).second)
+			if (!values_.emplace(name, given.text()).second)
 				throw std::invalid_argument(std::format("option {} is given twice", name));
 		}
 	}
@@ -44,7 +43,7 @@ public:
 			return otherwise;
 		const std::optional<Number> number = parse_number<Number>(value->second);
 		if (!number)
-			throw std::invalid_argument(std::format("option {}: {} is no number", name, value->second));
+			throw std::invalid_argument(std::format("{} {}: not a number", name, value->second));
 		return *number;
 	}
 

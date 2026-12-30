@@ -1,0 +1,7 @@
+# The tests hold to the static checks of the code (the .clang-tidy at the repository's root) but for two:
+#   bugprone-implicit-widening-of-multiplication-result   a test multiplies small numbers that it wrote itself
+#   readability-container-size-empty                      a test compares with the value it expects, the empty one too
+InheritParentConfig: true
+Checks: >
+  -bugprone-implicit-widening-of-multiplication-result,
+  -readability-container-size-empty

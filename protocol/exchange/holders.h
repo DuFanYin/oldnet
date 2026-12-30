@@ -95,12 +95,13 @@ public:
 	// this node's place and places_after. Going on from 0, it goes round the stage's home nodes.
 	int32_t home_node_after_own_place(const MissingValue &missing_value, int32_t stage, uint32_t places) const;
 	// The producer that this node asks first for the value (Placement::counterpart). no_node: there is none, or
-	// none comes first, as for the log backfill. is_stand_in: with failed nodes counted in, the counterpart would
-	// be another node, and one of those left out failed less than a failure timeout ago. Later every asker has
-	// taken it as failed and pairs alike, so the counterpart counts as the layout's own does.
+	// none comes first, as for the log backfill.
 	int32_t counterpart(const MissingValue &missing_value) const;
 	// Whether that counterpart is this node's for itself (Placement::is_paired_first). False if there is none.
 	bool is_paired_first(const MissingValue &missing_value) const;
+	// Whether the counterpart stands in for another: with failed nodes counted in, the counterpart would be another
+	// node, and one of those left out failed less than a failure timeout ago. Later every asker has taken it as
+	// failed and pairs alike, so the counterpart counts as the layout's own does.
 	bool is_stand_in(const MissingValue &missing_value, int32_t counterpart, Time now) const;
 	// The candidates that choose_holder looks at: at most max_candidates_looked_at from this node's starting point
 	// on (Placement::start_key_for), in the candidates' own order, which is the same for every asker; of a snapshot

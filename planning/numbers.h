@@ -24,7 +24,7 @@ struct Conditions {
 	// ---- the layout
 	int N = 0, G = 0, P = 0;  // nodes, stages, shards a stage
 	// As many nodes as a shard has when they are spread evenly, rounded up.
-	int nodes_a_shard() const { return (N + G * P - 1) / (G * P); }
+	int nodes_per_shard() const { return (N + G * P - 1) / (G * P); }
 	// ---- the link and the device
 	double one_way_delay_s = 0.024;  // the longest a datagram takes one way
 	double tick_s = 0.025;           // the protocol is called at least this often

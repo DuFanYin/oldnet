@@ -14,8 +14,8 @@ namespace common {
 template <class Number> std::optional<Number> parse_number(std::string_view text)
 {
 	Number number{};
-	const char *end = text.data() + text.size();
-	const std::from_chars_result read = std::from_chars(text.data(), end, number);
+	const char *begin = text.data(), *end = begin + text.size();
+	const std::from_chars_result read = std::from_chars(begin, end, number);
 	const bool is_number = read.ec == std::errc() && read.ptr == end && std::isfinite(static_cast<double>(number));
 	return is_number ? std::optional(number) : std::nullopt;
 }

@@ -16,6 +16,7 @@
 #include "model/run/compute_device.h"
 #include "model/run/runner.h"
 #include "model/step/inputs.h"
+#include "protocol/io/compute.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/storage_thread.h"
@@ -34,7 +35,7 @@ public:
 	// Called on the reading thread.
 	struct Hooks {
 		std::function<void(const std::string &)> log;
-		std::function<void(uint32_t load_epoch, bool is_ok)> loaded;  // a load is done, or failed
+		std::function<void(const protocol::ShardLoaded &)> loaded;  // a load is done, or failed
 	};
 	// storage_thread: the node's. make_device: makes what a loaded shard's steps are computed on. None: the host.
 	ShardSlot(const RunPlan &plan, int id, ggml_backend_t backend, CpuTurns &cpu, StorageThread &storage_thread,

@@ -17,7 +17,6 @@
 #include "simulator/oracle/recovery_rates.h"
 #include "simulator/run/build.h"
 #include "tests/simulator/harness.h"
-#include "tests/simulator/times.h"
 
 using namespace protocol;
 
@@ -64,7 +63,7 @@ struct TimedRun {
 		  oracle(*sim, recovery_bound_of(RunFacts(options), rates), taken_to_be(rates, watching))
 	{
 		sim->watcher = &oracle;
-		sim->run_until(at_s(watching.seconds), [&] {
+		sim->run_until(Time::from_s(watching.seconds), [&] {
 			for (int request = 1; request <= options.requests; request++)
 				if (!sim->process_of_request(common::narrow<uint32_t>(request))->has_all_tokens())
 					return false;
@@ -224,7 +223,7 @@ struct HandSetCluster {
 	void pass(int second_count, bool feasible = true)
 	{
 		for (int i = 0; i < second_count; i++) {
-			sim->env.queue.now += seconds(1);
+			sim->env.queue.now += Duration::from_s(1);
 			look(feasible);
 		}
 	}

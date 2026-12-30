@@ -6,6 +6,8 @@
 #include <iterator>
 #include <utility>
 
+#include "common/find_in.h"
+
 namespace protocol {
 
 namespace {
@@ -114,8 +116,7 @@ const LoggedSteps *Log::find_group(const ValueName &name) const
 		return &table_rows_steps_;
 	if (name.kind != ValueKind::partial_sum)
 		return &shared_steps_;
-	const auto found = partial_sum_steps_.find(name.shard());
-	return found == partial_sum_steps_.end() ? nullptr : &found->second;
+	return common::find_in(partial_sum_steps_, name.shard());
 }
 
 void Log::restore(const std::vector<ValueName> &names)

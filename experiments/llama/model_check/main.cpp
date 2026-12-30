@@ -30,6 +30,7 @@
 #include <system_error>
 #include <vector>
 
+#include "common/arguments.h"
 #include "common/numbers.h"
 #include "experiments/arguments.h"
 #include "experiments/llama/model_check/compare.h"
@@ -74,7 +75,7 @@ int main(int argc, char **argv)
 try {
 	std::string mode;
 	CheckOptions o;
-	for (Arguments given(argc, argv); given.next_option();) {
+	for (common::Arguments given(argc, argv); given.next_option();) {
 		const std::string &a = given.option();
 		if (a == "--hash-weights" || a == "--hash-steps" || a == "--handoff")
 			mode = a;
@@ -84,22 +85,22 @@ try {
 		} else if (a == "--prompt")
 			o.prompts.push_back(read_prompt(given.text()));
 		else if (a == "--chunk-len")
-			o.chunk_len = given.number<int>();
+			o.chunk_len = to_number<int>(given.text(), given.option());
 		else if (a == "--n-gen")
-			o.n_gen = given.number<int>();
+			o.n_gen = to_number<int>(given.text(), given.option());
 		else if (a == "--yield")
-			o.yield = given.number<int>();
+			o.yield = to_number<int>(given.text(), given.option());
 		else if (a == "--graph-cap")
-			o.graph_cap = common::mib_to_bytes(given.number<double>());
+			o.graph_cap = common::mib_to_bytes(to_number<double>(given.text(), given.option()));
 		else if (a == "--ref" || a == "--layerwise") {
 			mode = a;
 			o.dir = given.text();
 		} else if (a == "--model")
 			o.model = given.text();
 		else if (a == "-t")
-			o.threads = given.number<int>();
+			o.threads = to_number<int>(given.text(), given.option());
 		else if (a == "--split")
-			o.split = given.number<int>();
+			o.split = to_number<int>(given.text(), given.option());
 		else if (a == "--division")
 			o.division = given.rising_numbers(1);
 		else if (a == "--splits") {

@@ -18,7 +18,7 @@ namespace {
 
 const RequestId other_request{ 6, 1 };  // a request the lane does not compute
 
-SharedBytes make_bytes(size_t n) { return std::make_shared<const std::vector<char>>(n, 'v'); }
+SharedBytes make_bytes(size_t n) { return share(std::vector<char>(n, 'v')); }
 
 // Node 0 of the lane fixture, with what it holds for others.
 struct LocalValuesNode : OneLane {
@@ -90,8 +90,7 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 	const Graph &graph = fixture.env.graph;
 	const ValueName whole = sum_name(other_request, 0, 0, 1);
 	const std::vector<char> sum{ 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h' };
-	fixture.logs.put(
-		LogId{ other_request, 0 }, whole, std::make_shared<const std::vector<char>>(sum), fixture.storage);
+	fixture.logs.put(LogId{ other_request, 0 }, whole, share(std::vector<char>(sum)), fixture.storage);
 	CHECK(fixture.stores(slice_name(whole, 1)) && fixture.stores(whole) && !fixture.find_read(whole));
 	CHECK(!fixture.stores(slice_name(sum_name(other_request, 0, 0, 2), 1)) &&
 		!fixture.stores(slice_name(sum_name(other_request, 0, 1, 1), 1)));

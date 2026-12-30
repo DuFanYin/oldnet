@@ -62,7 +62,8 @@ void EmulatedDevice::log_counts() const
 		log_own(common::Line("counts core")
 				.add(core_->counts)
 				.put("core_charged_ns",
-					core_->counts.core_in_ns + core_->counts.core_out_ns + core_->counts.core_work_ns)
+					core_->counts.core_in_ns + core_->counts.core_out_ns +
+						core_->counts.core_work_ns)
 				.str());
 }
 

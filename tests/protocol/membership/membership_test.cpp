@@ -245,7 +245,7 @@ TEST(membership_moves_a_matched_node_only_on_a_word_since_the_match)
 	hear_for((2 * timing.failure_timeout).ns(), { 0, age_unknown, 0, 0, 0 });
 	CHECK(matched_shard() == -1);  // node 3 is still on shard 1
 	hear_for((2 * timing.failure_timeout).ns(), { 0, age_unknown, 0, age_unknown, 0 });
-	std::vector<NodePlace> placed(5);
+	IndexedVector<NodePlace> placed(5);
 	placed[0].shard = placed[2].shard = placed[4].shard = 0;
 	CHECK((matched_shard() == 1) == (match_spare_nodes(world.layout, placed)[1] == 2));
 	says({ 0, age_unknown, 0, age_unknown, 0 }, { RosterEntry{ 4, Incarnation{ 1, 5 }, 1, -1, {}, {} } });
@@ -324,7 +324,7 @@ TEST(membership_finds_where_placement_and_liveness_differ)
 {
 	World world(4, 1);
 	uint64_t now = timing.refresh_interval.ns();
-	const auto hear_from = [&](std::set<int32_t> nodes) {
+	const auto hear_from = [&](const std::set<int32_t> &nodes) {
 		for (int32_t node : nodes)
 			world.answers(node, now, now);
 	};

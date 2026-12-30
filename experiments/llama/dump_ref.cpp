@@ -30,6 +30,7 @@
 #include <system_error>
 #include <vector>
 
+#include "common/arguments.h"
 #include "common/indexed_vector.h"
 #include "common/numbers.h"
 #include "experiments/arguments.h"
@@ -150,7 +151,7 @@ try {
 	std::string names = "hc_init,l_last-,ffn_out-,ffn_moe_probs-,result_norm,result_output";
 	Dump d;
 	int n_gen = 64, threads = 16, steps = 2, n_ctx = 2048, from_step = 0;
-	for (Arguments given(argc, argv); given.next_option();) {
+	for (common::Arguments given(argc, argv); given.next_option();) {
 		const std::string &a = given.option();
 		if (a == "-m")
 			model_path = given.text();
@@ -166,15 +167,15 @@ try {
 				prompt.append(buf, n);
 			fclose(pf);
 		} else if (a == "-c")
-			n_ctx = given.number<int>();
+			n_ctx = to_number<int>(given.text(), given.option());
 		else if (a == "--from-step")
-			from_step = given.number<int>();
+			from_step = to_number<int>(given.text(), given.option());
 		else if (a == "-n")
-			n_gen = given.number<int>();
+			n_gen = to_number<int>(given.text(), given.option());
 		else if (a == "-t")
-			threads = given.number<int>();
+			threads = to_number<int>(given.text(), given.option());
 		else if (a == "--steps")
-			steps = given.number<int>();
+			steps = to_number<int>(given.text(), given.option());
 		else if (a == "--names")
 			names = given.text();
 		else if (a == "--layers")

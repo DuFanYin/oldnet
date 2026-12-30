@@ -69,9 +69,11 @@ struct Runner::Scratch {
 
 namespace {
 
+constexpr bool with_gradients = false;  // a graph here is only computed forward
+
 size_t metadata_bytes(size_t node_count)
 {
-	return ggml_tensor_overhead() * node_count + ggml_graph_overhead_custom(node_count, false);
+	return ggml_tensor_overhead() * node_count + ggml_graph_overhead_custom(node_count, with_gradients);
 }
 
 // A graph's output into what a step keeps of it. Null: the step computes nothing, and nothing is read.
@@ -373,7 +375,7 @@ void Runner::build_graph(BuiltGraph &graph, void *metadata, size_t metadata_byte
 {
 	ggml_init_params params = { .mem_size = metadata_bytes, .mem_buffer = metadata, .no_alloc = true };
 	graph.ctx = ggml_init(params);
-	graph.gf = ggml_new_graph_custom(graph.ctx, node_count, false);
+	graph.gf = ggml_new_graph_custom(graph.ctx, node_count, with_gradients);
 	GraphBuilder builder{ .b = graph,
 		.g = { graph.ctx, hparams, token_count, wants_tensors() ? &graph.named : nullptr },
 		.hp = hparams,

@@ -13,12 +13,12 @@ namespace simulator {
 IndexedVector<int> RecoveryRates::Step::pacing_device_kinds(const IndexedVector<std::set<int>> &kinds) const
 {
 	IndexedVector<int> device_kind_by_stage;
-	const int shards_a_stage = kinds.size() / stages.size();
+	const int shards_per_stage = kinds.size() / stages.size();
 	for (int stage = 0; stage < stages.size(); stage++) {
 		const IndexedVector<double> &compute_s = stages[stage].compute_s;
 		const auto is_faster = [&](int a, int b) { return compute_s[a] < compute_s[b]; };
 		std::optional<int> slowest;  // the kind of the slowest shard so far, by its fastest node
-		for (int shard = stage * shards_a_stage; shard < (stage + 1) * shards_a_stage; shard++) {
+		for (int shard = stage * shards_per_stage; shard < (stage + 1) * shards_per_stage; shard++) {
 			if (kinds[shard].empty())
 				continue;
 			const int fastest = *std::min_element(kinds[shard].begin(), kinds[shard].end(), is_faster);

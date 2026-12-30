@@ -152,6 +152,9 @@ for part in (
 # what reads a number of a command line, a plan or a file
 for part in ("simulator/model", "simulator/cluster", "simulator/run"):
     MAY[part] += ("common/parse_number",)
+# what reads its command line word by word
+for part in ("experiments", "formulas", "planning", "simulator/run"):
+    MAY[part] += ("common/arguments",)
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {

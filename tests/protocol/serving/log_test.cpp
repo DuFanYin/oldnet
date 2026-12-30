@@ -56,7 +56,7 @@ uint64_t putting_bytes(const Logs &logs)
 	return total;
 }
 
-SharedBytes bytes(char fill) { return std::make_shared<const std::vector<char>>(4, fill); }
+SharedBytes bytes(char fill) { return share(std::vector<char>(4, fill)); }
 
 // Three stages of three shards. Besides the handoff and the head's all-reduce, a step waits at two all-reduces on stage
 // 0, at one on stage 1 and at none on stage 2.

@@ -187,8 +187,6 @@ struct ToldAnswers {
 	}
 };
 
-SharedBytes shared(std::vector<char> &&bytes) { return std::make_shared<const std::vector<char>>(std::move(bytes)); }
-
 }  // namespace
 
 // A value of a log is read from memory until it is written, and then from the log's file. A name that is appended again
@@ -205,11 +203,11 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 			c = partial_sum_name(request, 4, handoff_allreduce, 1);
 	const std::vector<char> va = bytes(5000, 'a'), vb = bytes(10, 'b'), vc = bytes(70000, 'c');
 	HeldStorage held(run.host_speed);
-	storage.append_log(log, a, shared(std::vector<char>(va)), StorageTier::log);
-	storage.append_log(log, b, shared(std::vector<char>(vb)), StorageTier::log);
-	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);    // from memory
-	storage.append_log(log, a, shared(bytes(5000, 'x')), StorageTier::log);  // put again: not written again
-	storage.append_log(log, c, shared(std::vector<char>(vc)), StorageTier::log);
+	storage.append_log(log, a, share(std::vector<char>(va)), StorageTier::log);
+	storage.append_log(log, b, share(std::vector<char>(vb)), StorageTier::log);
+	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);   // from memory
+	storage.append_log(log, a, share(bytes(5000, 'x')), StorageTier::log);  // put again: not written again
+	storage.append_log(log, c, share(std::vector<char>(vc)), StorageTier::log);
 	held.release();
 	told.wait_for_written(3);
 	CHECK(told.written == (std::vector<ValueName>{ a, b, c }));
@@ -237,7 +235,7 @@ TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 	const std::vector<char> want = bytes(2000000, 'r');
 	HeldStorage held(slow);
 	const uint64_t put = device_ns();
-	storage.append_log(log, a, shared(std::vector<char>(want)), StorageTier::log);
+	storage.append_log(log, a, share(std::vector<char>(want)), StorageTier::log);
 	CHECK(told.read(storage, log, a) == want && told.written_count() == 0);
 	held.release();
 	told.wait_for_written(1);
@@ -260,7 +258,7 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 		ToldAnswers told;
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
-		storage.append_log(log, a, shared(std::vector<char>(want)), StorageTier::log);
+		storage.append_log(log, a, share(std::vector<char>(want)), StorageTier::log);
 		told.wait_for_written(1);
 	}
 	StorageThread slow(StorageSpec{ 0.005, 0 });
@@ -291,15 +289,15 @@ TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 	storage.start(told.hooks());
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 0 }, other{ RequestId{ 9, 3 }, 0 };
-	storage.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')), StorageTier::log);
+	storage.append_log(log, stage_output_name(request, 0, 0), share(bytes(100, 'a')), StorageTier::log);
 	told.wait_for_written(1);
 	CHECK(!is_gone(run.path + "/n0/logs/9_2_0"));
 	HeldStorage held(run.host_speed);
-	storage.append_log(other, stage_output_name(other.request, 0, 0), shared(bytes(100, 'o')), StorageTier::log);
-	storage.append_log(log, stage_output_name(request, 0, 1), shared(bytes(100, 'b')), StorageTier::log);
+	storage.append_log(other, stage_output_name(other.request, 0, 0), share(bytes(100, 'o')), StorageTier::log);
+	storage.append_log(log, stage_output_name(request, 0, 1), share(bytes(100, 'b')), StorageTier::log);
 	storage.drop_log(log);
 	storage.read_log(log, stage_output_name(request, 0, 1), StorageTier::others);
-	storage.append_log(other, stage_output_name(other.request, 0, 1), shared(bytes(100, 'p')),
+	storage.append_log(other, stage_output_name(other.request, 0, 1), share(bytes(100, 'p')),
 		StorageTier::log);  // written once the delete is done
 	held.release();
 	CHECK(!told.wait_for_read(1));
@@ -331,12 +329,12 @@ TEST(disk_storage_is_wiped_as_the_process_restarts)
 		storage.start(std::move(hooks));
 		CHECK(storage.incarnation() == 2 && storage.shards() == std::set<int>{ 1 } &&
 			storage.tables() == std::set<int>{ 0 });
-		storage.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')), StorageTier::log);
+		storage.append_log(log, stage_output_name(request, 0, 0), share(bytes(100, 'a')), StorageTier::log);
 		told.wait_for_written(1);
 		storage.wipe_and_restart();
 		storage.wipe_and_restart();  // (as when a write fails too, before the process has gone)
 		CHECK(restarts == 1 && !is_gone(run.path + "/n0/emptied"));
-		storage.append_log(log, stage_output_name(request, 0, 1), shared(bytes(100, 'b')),
+		storage.append_log(log, stage_output_name(request, 0, 1), share(bytes(100, 'b')),
 			StorageTier::log);  // (what it still writes goes with the rest)
 	}
 	CHECK(!is_gone(run.path + "/n0/emptied") && !is_gone(run.path + "/n0/logs/9_2_1"));
@@ -373,7 +371,7 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 	const std::vector<FailedWrite> writes = {
 		{ "logs", true,
 			[&](DiskStorage &storage) {
-		storage.append_log(log, b, shared(bytes(100, 'b')), StorageTier::log);
+		storage.append_log(log, b, share(bytes(100, 'b')), StorageTier::log);
 	} },
 		{ "requests", false, [&](DiskStorage &storage) { storage.write_mark({ request, 0, 1 }); } },
 		{ "stores", true, [&](DiskStorage &storage) { storage.record_object_stored(weights_name(2, 0)); } },
@@ -402,7 +400,7 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 				restarts++;
 			};
 			storage.start(std::move(hooks));
-			storage.append_log(log, a, shared(bytes(100, 'a')), StorageTier::log);
+			storage.append_log(log, a, share(bytes(100, 'a')), StorageTier::log);
 			told.wait_for_written(1);
 			const bool there = rename(path.c_str(), aside.c_str()) == 0;
 			CHECK(there == is_there);
@@ -422,7 +420,7 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 			if (there)
 				CHECK(rename(aside.c_str(), path.c_str()) == 0);
 			storage.append_log(
-				log, b, shared(bytes(100, 'c')), StorageTier::log);  // (it could be written now)
+				log, b, share(bytes(100, 'c')), StorageTier::log);  // (it could be written now)
 			storage.write_mark({ request, 0, 2 });
 		}
 		CHECK(told.written == std::vector<ValueName>{ a } && told.marks.empty() && !is_saved && restarts == 1,
@@ -449,9 +447,9 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
 		const HeldStorage held(run.host_speed);
-		storage.append_log(log, a, shared(bytes(3000, 'a')), StorageTier::log);
-		storage.append_log(log, b, shared(bytes(4000, 'b')), StorageTier::log);
-		storage.append_log(other, c, shared(bytes(10, 'c')), StorageTier::log);
+		storage.append_log(log, a, share(bytes(3000, 'a')), StorageTier::log);
+		storage.append_log(log, b, share(bytes(4000, 'b')), StorageTier::log);
+		storage.append_log(other, c, share(bytes(10, 'c')), StorageTier::log);
 		CHECK(told.written_count() == 0);
 	}  // the storage ends: what was put is written first
 	{
@@ -465,8 +463,8 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 			stored_logs[0].names == std::vector<ValueName>{ c } && stored_logs[1].id == log &&
 			stored_logs[1].names == (std::vector<ValueName>{ a, b }));
 		CHECK(told.read(storage, log, b) == bytes(4000, 'b'));
-		storage.append_log(log, a, shared(bytes(3000, 'x')), StorageTier::log);  // written already: not again
-		storage.append_log(log, c, shared(bytes(500, 'c')), StorageTier::log);
+		storage.append_log(log, a, share(bytes(3000, 'x')), StorageTier::log);  // written already: not again
+		storage.append_log(log, c, share(bytes(500, 'c')), StorageTier::log);
 		told.wait_for_written(1);
 		CHECK(told.written == std::vector<ValueName>{ c });
 	}
@@ -498,12 +496,12 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 		ToldAnswers told;
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
-		storage.append_log(log, a, shared(bytes(30, 'a')), StorageTier::log);
-		storage.append_log(log, b, shared(bytes(40, 'b')), StorageTier::log);
+		storage.append_log(log, a, share(bytes(30, 'a')), StorageTier::log);
+		storage.append_log(log, b, share(bytes(40, 'b')), StorageTier::log);
 		told.wait_for_written(2);
 		HeldStorage held(run.host_speed);
 		storage.drop_log(log);
-		storage.append_log(log, a, shared(bytes(50, 'x')), StorageTier::log);
+		storage.append_log(log, a, share(bytes(50, 'x')), StorageTier::log);
 		CHECK(told.read(storage, log, a) == bytes(50, 'x'));  // from memory: the file is still there
 		held.release();
 		told.wait_for_written(3);
@@ -525,10 +523,7 @@ std::string hex_of_file(const std::string &path)
 	return text;
 }
 
-SharedBytes text_value(const std::string &text)
-{
-	return std::make_shared<const std::vector<char>>(text.begin(), text.end());
-}
+SharedBytes text_value(const std::string &text) { return share(std::vector<char>(text.begin(), text.end())); }
 
 }  // namespace
 
@@ -599,10 +594,10 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 		storage.start(std::move(hooks));
 		HeldStorage held(run.host_speed);
 		storage.append_log(
-			header_log_id(request), request_name(request), shared(bytes(30, 'r')), StorageTier::log);
+			header_log_id(request), request_name(request), share(bytes(30, 'r')), StorageTier::log);
 		storage.write_mark(m1);
 		storage.append_log(
-			header_log_id(request), token_name(request, 4), shared(bytes(4, 't')), StorageTier::log);
+			header_log_id(request), token_name(request, 4), share(bytes(4, 't')), StorageTier::log);
 		storage.write_mark(m2);
 		held.release();
 		told.wait_for_written(2);

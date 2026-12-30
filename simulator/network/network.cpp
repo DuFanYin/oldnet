@@ -203,9 +203,9 @@ void Network::send(int from, int to, std::vector<char> &&datagram)
 		return;
 	}
 	Rng &random = stream(rng_network_, network_stream, from);
-	const uint64_t path = static_cast<uint64_t>(static_cast<uint32_t>(from)) << 32 | static_cast<uint32_t>(to);
+	const uint64_t path = common::make_uint64(from, to);
 	Time &last_down_at = last_downlink_at_by_path_[path];
-	const Duration delay = Duration::from_ns(common::ms_to_ns(config.delay_ms));
+	const Duration delay = Duration::from_ms(config.delay_ms);
 	last_down_at = std::max(up_at + delay + draw_jitter(random), last_down_at);
 	Flight flight{ .sender = from, .receiver = to, .leaves_uplink_at = up_at };
 	if (config.duplicate_probability > 0 && random.uniform() < config.duplicate_probability) {

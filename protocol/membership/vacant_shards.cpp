@@ -1,10 +1,11 @@
 #include "protocol/membership/vacant_shards.h"
 
-#include "common/hash.h"
-
 #include <algorithm>
 #include <optional>
 #include <utility>
+
+#include "common/hash.h"
+#include "common/numbers.h"
 
 namespace protocol {
 
@@ -33,47 +34,44 @@ struct VacantShard {
 // A hash of the pair.
 uint64_t pair_hash(int32_t node, int32_t shard)
 {
-	return common::mix_bits(
-		(static_cast<uint64_t>(static_cast<uint32_t>(node)) << 32 | static_cast<uint32_t>(shard)) +
-		0x9e3779b97f4a7c15ull);
+	return common::mix_bits(common::make_uint64(node, shard) + 0x9e3779b97f4a7c15ull);
 }
 
-bool stores_weights(const Layout &layout, const std::vector<NodePlace> &placed, int32_t node, int32_t shard)
+bool stores_weights(const Layout &layout, const IndexedVector<NodePlace> &placed, int32_t node, int32_t shard)
 {
 	static const StorageDiff as_layout;
-	const StorageDiff *storage_diff = placed[static_cast<size_t>(node)].storage;
+	const StorageDiff *storage_diff = placed[node].storage;
 	return layout.stores_weights(node, storage_diff ? *storage_diff : as_layout, shard);
 }
 
 // By shard, the lowest node on it (no_node: the shard is vacant).
-std::vector<int32_t> lowest_on_each_shard(const Layout &layout, const std::vector<NodePlace> &placed)
+IndexedVector<int32_t> lowest_on_each_shard(const Layout &layout, const IndexedVector<NodePlace> &placed)
 {
-	std::vector<int32_t> lowest(static_cast<size_t>(layout.S), no_node);
-	for (int32_t node = 0; node < static_cast<int32_t>(placed.size()); node++) {
-		const int32_t shard = placed[static_cast<size_t>(node)].shard;
-		if (shard != no_shard && lowest[static_cast<size_t>(shard)] == no_node)
-			lowest[static_cast<size_t>(shard)] = node;
+	IndexedVector<int32_t> lowest(layout.S, no_node);
+	for (int32_t node = 0; node < placed.size(); node++) {
+		const int32_t shard = placed[node].shard;
+		if (shard != no_shard && lowest[shard] == no_node)
+			lowest[shard] = node;
 	}
 	return lowest;
 }
 
 std::vector<SpareNode> find_spare_nodes(
-	const Layout &layout, const std::vector<NodePlace> &placed, const std::vector<int32_t> &lowest)
+	const Layout &layout, const IndexedVector<NodePlace> &placed, const IndexedVector<int32_t> &lowest)
 {
 	// by shard: how many of the nodes on it store its weights
-	std::vector<int32_t> storing_count(static_cast<size_t>(layout.S));
-	for (int32_t node = 0; node < static_cast<int32_t>(placed.size()); node++) {
-		const int32_t shard = placed[static_cast<size_t>(node)].shard;
+	IndexedVector<int32_t> storing_count(layout.S);
+	for (int32_t node = 0; node < placed.size(); node++) {
+		const int32_t shard = placed[node].shard;
 		if (shard != no_shard)
-			storing_count[static_cast<size_t>(shard)] += stores_weights(layout, placed, node, shard);
+			storing_count[shard] += stores_weights(layout, placed, node, shard);
 	}
 	std::vector<SpareNode> spare_nodes;
-	for (int32_t node = 0; node < static_cast<int32_t>(placed.size()); node++) {
-		const int32_t shard = placed[static_cast<size_t>(node)].shard;
-		if (shard == no_shard || lowest[static_cast<size_t>(shard)] == node)
+	for (int32_t node = 0; node < placed.size(); node++) {
+		const int32_t shard = placed[node].shard;
+		if (shard == no_shard || lowest[shard] == node)
 			continue;
-		const int32_t others_storing =
-			storing_count[static_cast<size_t>(shard)] - stores_weights(layout, placed, node, shard);
+		const int32_t others_storing = storing_count[shard] - stores_weights(layout, placed, node, shard);
 		spare_nodes.push_back({ .node = node, .shard_keeps_weights = others_storing > 0 });
 	}
 	return spare_nodes;
@@ -81,7 +79,7 @@ std::vector<SpareNode> find_spare_nodes(
 
 // Each vacant shard tries its pairs from the first on, and a node keeps the earliest pair that tried it. Both use the
 // same order, so the result is the matching that taking all pairs in order gives, without a list of them.
-std::vector<SpareNode> match(const Layout &layout, const std::vector<NodePlace> &placed,
+std::vector<SpareNode> match(const Layout &layout, const IndexedVector<NodePlace> &placed,
 	std::vector<SpareNode> spare_nodes, std::vector<VacantShard> unmatched)
 {
 	const auto order_of = [&](const SpareNode &spare, int32_t shard) {
@@ -126,20 +124,20 @@ std::vector<SpareNode> match(const Layout &layout, const std::vector<NodePlace> 
 
 }  // namespace
 
-std::vector<int32_t> match_spare_nodes(const Layout &layout, const std::vector<NodePlace> &placed)
+IndexedVector<int32_t> match_spare_nodes(const Layout &layout, const IndexedVector<NodePlace> &placed)
 {
-	std::vector<int32_t> matched(static_cast<size_t>(layout.S), no_node);
-	const std::vector<int32_t> lowest = lowest_on_each_shard(layout, placed);
+	IndexedVector<int32_t> matched(layout.S, no_node);
+	const IndexedVector<int32_t> lowest = lowest_on_each_shard(layout, placed);
 	std::vector<VacantShard> vacant;
 	for (int32_t shard = 0; shard < layout.S; shard++)
-		if (lowest[static_cast<size_t>(shard)] == no_node)
+		if (lowest[shard] == no_node)
 			vacant.push_back({ .shard = shard });
 	if (vacant.empty())
 		return matched;
 	for (const SpareNode &spare :
 		match(layout, placed, find_spare_nodes(layout, placed, lowest), std::move(vacant)))
 		if (spare.matched_shard != no_shard)
-			matched[static_cast<size_t>(spare.matched_shard)] = spare.node;
+			matched[spare.matched_shard] = spare.node;
 	return matched;
 }
 
@@ -169,16 +167,15 @@ ShardPeers find_shard_peers(const Env &env, const Membership &membership, int32_
 
 int32_t find_matched_shard(const Env &env, const Membership &membership, Time now)
 {
-	std::vector<NodePlace> placed(static_cast<size_t>(env.layout.N));
+	IndexedVector<NodePlace> placed(env.layout.N);
 	for (int32_t node = 0; node < env.layout.N; node++) {
 		if (node != env.id && membership.liveness().is_failed(node, now))
 			continue;
 		const RosterEntry *entry = membership.roster().find_entry(node);  // nullptr: as the layout says
-		placed[static_cast<size_t>(node)] = entry
-			? NodePlace{ .shard = entry->shard, .storage = &entry->storage_diff }
-			: NodePlace{ .shard = env.layout.home_shard(node) };
+		placed[node] = entry ? NodePlace{ .shard = entry->shard, .storage = &entry->storage_diff }
+				     : NodePlace{ .shard = env.layout.home_shard(node) };
 	}
-	const std::vector<int32_t> matched = match_spare_nodes(env.layout, placed);
+	const IndexedVector<int32_t> matched = match_spare_nodes(env.layout, placed);
 	const auto own_match = std::find(matched.begin(), matched.end(), env.id);
 	return own_match == matched.end() ? no_shard : common::narrow<int32_t>(own_match - matched.begin());
 }

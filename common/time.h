@@ -4,6 +4,8 @@
 #include <compare>
 #include <cstdint>
 
+#include "common/numbers.h"
+
 namespace common {
 
 // A length of time, in ns.
@@ -11,6 +13,8 @@ class Duration {
 public:
 	constexpr Duration() = default;
 	static constexpr Duration from_ns(uint64_t ns) { return Duration(ns); }
+	static constexpr Duration from_ms(double ms) { return Duration(ms_to_ns(ms)); }  // cut to a whole ns
+	static constexpr Duration from_s(double s) { return Duration(s_to_ns(s)); }
 	constexpr uint64_t ns() const { return ns_; }
 	constexpr auto operator<=>(const Duration &) const = default;
 	constexpr Duration operator+(Duration other) const { return Duration(ns_ + other.ns_); }
@@ -37,6 +41,8 @@ class Time {
 public:
 	constexpr Time() = default;  // no_time
 	static constexpr Time from_ns(uint64_t ns) { return Time(ns); }
+	static constexpr Time from_ms(double ms) { return Time(ms_to_ns(ms)); }
+	static constexpr Time from_s(double s) { return Time(s_to_ns(s)); }
 	constexpr uint64_t ns() const { return ns_; }
 	constexpr bool is_set() const { return ns_ != 0; }
 	constexpr auto operator<=>(const Time &) const = default;

@@ -15,7 +15,6 @@
 #include "simulator/run/run.h"
 #include "simulator/scenarios/random.h"
 #include "tests/simulator/harness.h"
-#include "tests/simulator/times.h"
 
 using namespace protocol;
 
@@ -110,7 +109,7 @@ TEST(random_faults_strike_somebody)
 			}
 			return true;
 		};
-		sim->run_until(at_s(1000), are_all_over);
+		sim->run_until(Time::from_s(1000), are_all_over);
 		CHECK(are_all_over(), std::format("seed {}", seed));
 		while (sim->env.queue.now < sim->last_fault_at)
 			sim->run_until(sim->last_fault_at);

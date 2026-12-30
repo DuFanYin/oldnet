@@ -440,7 +440,7 @@ void DiskStorage::drop_written_ranges(const ValueName &object)
 void DiskStorage::write_snapshot(
 	const ValueName &snapshot, std::vector<char> &&state, uint64_t bytes, std::function<void()> done)
 {
-	const auto kept = std::make_shared<const std::vector<char>>(std::move(state));
+	const SharedBytes kept = share(std::move(state));
 	const auto is_written = std::make_shared<bool>(false);
 	add_job(StorageTier::write, [this, snapshot, kept, bytes, is_written] {
 		const std::string path = snapshot_path(snapshot), saving = path + saving_suffix;
@@ -512,7 +512,7 @@ void DiskStorage::read_snapshot_range(const ValueName &range, uint64_t offset, s
 
 void DiskStorage::write_snapshot_range(const ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull)
 {
-	const auto kept = std::make_shared<const std::vector<char>>(std::move(data));
+	const SharedBytes kept = share(std::move(data));
 	add_job(StorageTier::write, [this, range, offset, kept] {
 		const std::string part = snapshot_path(range) + fetched_suffix;
 		const common::FileDescriptor file(open(part.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644));

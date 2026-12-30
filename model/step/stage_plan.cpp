@@ -62,7 +62,7 @@ StagePlan stage_plan(const UnsplitHparams &hp, int P, const Splits &sp, int firs
 	};
 	for (int il = first; il <= last; il++) {
 		if (plan.splits.ple && hp.is_ple(il))
-			add(SubgraphKind::ple, il, AllreduceSpec{ .own = share, .added = 2 * hp.hc });
+			add(SubgraphKind::ple, il, AllreduceSpec{ .own = share, .added = 2 * int64_t{ hp.hc } });
 		if (plan.splits.mixes) {
 			add(SubgraphKind::attn_mix, il, AllreduceSpec{ .added = mix });
 			add(SubgraphKind::attn_in, il, AllreduceSpec{ .own = share });

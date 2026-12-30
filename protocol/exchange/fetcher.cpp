@@ -112,7 +112,7 @@ OutgoingAsks Fetcher::prepare_asks(const ChangeList &changes, const ShardPeers &
 	for (MissingValue &missing_value : more_for_storage)
 		if (missing_value.priority != Priority::extra_copy || may_start_extra_copy ||
 			stored_objects_table_.find(missing_value.name))
-			missing_values.push_back(std::move(missing_value));
+			missing_values.push_back(missing_value);
 	stored_objects_table_.replace_all(missing_values);
 	ask_due_values(out, LocalPlace::stored_objects, changes.changed_nodes, now);
 
@@ -136,8 +136,7 @@ OutgoingAsks Fetcher::prepare_asks(const ChangeList &changes, const ShardPeers &
 void Fetcher::update_run_missing(const ChangeList &changes, int weights_slot_count, Time now)
 {
 	RunFetch &run_fetch = *run_fetch_;
-	const Lane &lane = lane_;
-	const RequestRun &run = *lane.run();
+	const RequestRun &run = *lane_.run();
 	limit_suspensions_for(changes.run_value_puts, now);
 	const std::vector<int32_t> changed_nodes = holders_.update_nodes(changes.changed_nodes, now);
 	if (hook_)

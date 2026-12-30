@@ -17,10 +17,10 @@ namespace planning {
 struct RecoveryBound {
 	double detect_s = 0;
 	double pull_and_write_s = 0;  // to pull and write one shard's weights, for each node that pulls at once
-	int max_pulls = 0;   // more pulls than this take no longer
-	double load_s = 0;   // to load a shard
-	double chunk_s = 0;  // a step of a prompt chunk, on the slowest stage
-	double token_s = 0;  // a step of one token, on the slowest stage
+	int max_pulls = 0;            // more pulls than this take no longer
+	double load_s = 0;            // to load a shard
+	double chunk_s = 0;           // a step of a prompt chunk, on the slowest stage
+	double token_s = 0;           // a step of one token, on the slowest stage
 	int stages = 1;
 	// Until step `next` is made, if the shard furthest behind lacks the `behind` steps before it and `pulls` nodes
 	// pull their shard's weights.
@@ -44,9 +44,8 @@ struct RecoveryCosts {
 //   time a word spreads by gossip (gossip_spread_s). It may leave its own shard with no node: another follows once it
 //   has heard, and its word spreads as long again. A further loss meanwhile is not counted here: the oracle counts a
 //   stall from the last loss.
-// - pull_and_write_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written as
-// fast
-//   as it is read.
+// - pull_and_write_s: a single node is left that has the shard. Lost pieces are sent again, and the shard is written
+//   as fast as it is read.
 // - load_s: the shard is read after the read that the storage is at.
 RecoveryBound recovery_bound(
 	const Conditions &conditions, const Chosen &chosen, int shards_per_node, const RecoveryCosts &costs);

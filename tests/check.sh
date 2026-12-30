@@ -7,7 +7,7 @@
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
 #             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte; after its line, how
 #             fast the recoveries went, part by part, beside the base's), layers, scale, units, shape,
-#             numbers, pytests, ruff, format and types. No mutants, no emulator's
+#             numbers, pytests, ruff, format and types. No mutants, no tidy, no sanitizers, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
 #   sims      the simulation's 14 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
@@ -23,6 +23,12 @@
 #             broken_snapshot_log.patch, the tests with broken_snapshot_partial_sums.patch: the test of each half of
 #             what a node waits for before it installs a snapshot must fail, and where every node of a stage is
 #             killed (the suite's s5) the oracle must say that a KV cache includes a step its log is not whole through
+#   tidy      the C++'s static checks (.clang-tidy, and tests/.clang-tidy for the tests), by clang-tidy over every
+#             source file: none reports (a few minutes)
+#   tsan      the runtime's unit tests built with ThreadSanitizer (-DSANITIZE=thread, in runs/check/<name>/tsan): they
+#             pass, and no data race is reported among a node's threads
+#   asan      every part's unit tests built with AddressSanitizer and UndefinedBehaviorSanitizer (-DSANITIZE=address,
+#             in runs/check/<name>/asan): they pass, and neither reports
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it; and each import along the Python's packages
 #             (tests/layers.py)
@@ -41,9 +47,13 @@
 #   numbers   the model's code: every module of it runs and prints each number its write-up cites as cited
 #             (tests/cited_numbers.py; a few seconds, on build/'s programs)
 #   ruff      the Python's lint
-#   format    the Python laid out as ruff format lays it out
+#   format    the Python laid out as ruff format lays it out, and the C++ as clang-format 21.1.8 does (.clang-format;
+#             uvx fetches that version at its first use, into its own cache: the container has no clang-format)
 #   types     the types of the Python's packages, by mypy (pyproject.toml)
 #   pytests   the Python's unit tests
+# The Python runs in the environment as it is (.venv, made once by `uv sync` with every group's tools): no step
+# syncs it, so the working trees that share one .venv can be checked at once, and each step finds the repository's
+# packages in this tree, from the directory it runs in.
 #   emucheck  the emulator's check of its reference config (emulator/cluster/config.py, wan32())
 #   emu       the emulator's standard outputs (tests/emulator_outputs.py: its layouts, what it does to the kernel
 #             bringing configs up and down, launch's command lines, its command line's output, experiments.run's
@@ -62,6 +72,7 @@
 #             reference's
 ulimit -c 0
 set -u
+export UV_NO_SYNC=1
 quick=0 model=0 local=0 P=6 args=()
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -261,6 +272,63 @@ else
 	fi
 fi
 
+# sanitized <which> <dir> <program>...: those programs built with a sanitizer (the top CMakeLists.txt's SANITIZE) in
+# $O/<dir>; false when they do not build
+sanitized() {
+	local which=$1 dir=$O/$2
+	shift 2
+	{ cmake -S . -B "$dir" -DSANITIZE="$which" && cmake --build "$dir" -j16 --target "$@"; } > "$dir.build.out" 2>&1
+}
+
+if [ $quick -eq 1 ]; then
+	:
+elif [ $built -ne 1 ]; then
+	say tidy FAIL "not built"
+	say tsan FAIL "not built"
+	say asan FAIL "not built"
+else
+	# every source file of the C++, by the command it is compiled with (build/compile_commands.json)
+	run-clang-tidy-21 -p build -quiet -j 16 \
+		"^$PWD/(common|device|model|protocol|planning|simulator|runtime|experiments|formulas|tests)/.*\.cpp\$" \
+		> "$O/tidy.out" 2>&1
+	rc=$?
+	reports=$(grep -cE ' (warning|error): ' "$O/tidy.out")
+	if [ $rc -eq 0 ] && [ "$reports" -eq 0 ]; then
+		say tidy PASS "$(grep -c '^\[' "$O/tidy.out") files, 0 reports"
+	else
+		say tidy FAIL "exit $rc, $reports reports ($O/tidy.out)"
+	fi
+
+	# ThreadSanitizer needs the address space laid out its way; where it is not, it starts the program again with the
+	# randomization off, which the container's sandbox refuses. So the tests are started until the layout suits it
+	if ! sanitized thread tsan runtime-tests; then
+		say tsan FAIL "not built ($O/tsan.build.out)"
+	else
+		for _ in $(seq 100); do
+			"$O/tsan/runtime-tests" > "$O/tsan.out" 2>&1
+			rc=$?
+			grep -q 'unable to disable ASLR' "$O/tsan.out" || break
+		done
+		if [ $rc -eq 0 ]; then
+			say tsan PASS "$(tail -n 1 "$O/tsan.out"), no data race"
+		else
+			say tsan FAIL "exit $rc, $(grep -c 'WARNING: ThreadSanitizer' "$O/tsan.out") reports ($O/tsan.out)"
+		fi
+	fi
+
+	if ! sanitized address asan protocol-tests model-tests planning-tests runtime-tests simulator-tests common-tests; then
+		say asan FAIL "not built ($O/asan.build.out)"
+	else
+		(cd "$O/asan" && ctest -R 'tests$' -j 6 --output-on-failure) > "$O/asan.out" 2>&1
+		rc=$?
+		if [ $rc -eq 0 ]; then
+			say asan PASS "$(grep -E 'tests passed' "$O/asan.out")"
+		else
+			say asan FAIL "exit $rc ($O/asan.out)"
+		fi
+	fi
+fi
+
 uv run python tests/layers.py > "$O/layers.out" 2>&1
 rc=$?
 if [ $rc -eq 0 ]; then
@@ -324,15 +392,17 @@ else
 	say pytests FAIL "exit $rc ($O/pytests.out)"
 fi
 
-uv run --group lint ruff check > "$O/ruff.out" 2>&1
+uv run ruff check > "$O/ruff.out" 2>&1
 rc=$?
 by_rc ruff $rc "$O/ruff.out"
 
-uv run --group lint ruff format --check > "$O/format.out" 2>&1
+uv run ruff format --check > "$O/format.out" 2>&1
 rc=$?
+git ls-files -co --exclude-standard '*.cpp' '*.h' |
+	xargs uvx clang-format@21.1.8 --dry-run -Werror >> "$O/format.out" 2>&1 || rc=1
 by_rc format $rc "$O/format.out"
 
-uv run --group types mypy > "$O/types.out" 2>&1
+uv run mypy > "$O/types.out" 2>&1
 rc=$?
 by_rc types $rc "$O/types.out"
 

@@ -41,8 +41,8 @@
 
 namespace planning {
 
-// The rest of the process, running and loading: the program, its threads' stacks and what the heap has free. Set by hand
-// from what a node was seen to take, with a margin: nothing here derives them.
+// The rest of the process, running and loading: the program, its threads' stacks and what the heap has free. Set by
+// hand from what a node was seen to take, with a margin: nothing here derives them.
 constexpr uint64_t fixed_running = 2560ull << 10, fixed_loading = 3ull << 20;
 
 struct NodeBudget {
@@ -150,11 +150,11 @@ void assign_settings(
 	Deployment &deployment, const protocol::Settings &defaults, const std::vector<std::string> &assignments);
 
 struct Budget {
-	std::string layout_refused;              // layout_refusal of the layout
-	common::IndexedVector<int> first;        // each stage's first layer, then the number of layers (G + 1 entries)
+	std::string layout_refused;        // layout_refusal of the layout
+	common::IndexedVector<int> first;  // each stage's first layer, then the number of layers (G + 1 entries)
 	common::IndexedVector<NodeBudget> node_by_stage;  // any of the stage's nodes (the most over the ranks)
-	std::vector<int> table_stages;           // the stages whose layers read a table (Layout::table_stages)
-	std::vector<KindBudget> kinds;           // the kinds of device among the nodes
+	std::vector<int> table_stages;                    // the stages whose layers read a table (Layout::table_stages)
+	std::vector<KindBudget> kinds;                    // the kinds of device among the nodes
 	const KindBudget &kind_of(int node_id) const;
 	std::optional<uint64_t> graph_cap;  // the most bytes of kept graphs (none: no cap)
 	protocol::Settings settings;        // those that the run goes by (run_settings)

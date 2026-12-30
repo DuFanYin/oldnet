@@ -221,7 +221,7 @@ TEST(held_memory_of_what_the_uplink_sent)
 {
 	const Link link = config.link;
 	const uint64_t bound = Uplink::max_sent_record_bytes(timing, link);
-	const SharedBytes bytes = std::make_shared<const std::vector<char>>(2 * piece_bytes);
+	const SharedBytes bytes = share(std::vector<char>(2 * piece_bytes));
 	const int64_t before = held_bytes;
 	Uplink uplink(timing, link, 0, 2 * piece_bytes);
 	int64_t most = 0;

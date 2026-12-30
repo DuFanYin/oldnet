@@ -84,7 +84,7 @@ void set_from_network(Settings &settings, const device::NetworkSpec &network);
 // A link's condition. A node reads it from one of two places: GroupConfig::link where all nodes must decide alike,
 // which is also what it takes for a peer's link, and Env::own_link for its own. Both hold the configured profile.
 struct Link {
-	Duration one_way_delay = Duration::from_ns(common::ms_to_ns(24));  // the longest, jitter included
+	Duration one_way_delay = Duration::from_ms(24);  // the longest, jitter included
 	double up_mbit = 20;
 	double loss = 0.001;  // fraction of datagrams lost
 	double down_mbit = 100;
@@ -196,13 +196,13 @@ constexpr uint32_t max_parity_count = 254;
 // speed: a wrong value costs time and bytes, never a result.
 struct Timing {
 	// ns, as the settings of the same names
-	Duration tick_interval = Duration::from_ns(common::ms_to_ns(Settings{}.tick_ms));
-	Duration refresh_interval = Duration::from_ns(common::ms_to_ns(Settings{}.refresh_interval_ms));
+	Duration tick_interval = Duration::from_ms(Settings{}.tick_ms);
+	Duration refresh_interval = Duration::from_ms(Settings{}.refresh_interval_ms);
 	// also how long a value produced for another node is kept
-	Duration failure_timeout = Duration::from_ns(common::ms_to_ns(Settings{}.failure_timeout_ms));
-	Duration gossip_interval = Duration::from_ns(common::ms_to_ns(Settings{}.gossip_interval_ms));
+	Duration failure_timeout = Duration::from_ms(Settings{}.failure_timeout_ms);
+	Duration gossip_interval = Duration::from_ms(Settings{}.gossip_interval_ms);
 	// ns: a node is woken at most this long after the time it asked for
-	Duration max_wakeup_delay = Duration::from_ns(common::ms_to_ns(1));
+	Duration max_wakeup_delay = Duration::from_ms(1);
 	// ns: how long the values of one step occupy an uplink at the busiest stage (max_step_uplink_bytes); a lower
 	// Priority may wait this long behind them
 	Duration step_uplink_time{};

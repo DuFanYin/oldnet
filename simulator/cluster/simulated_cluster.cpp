@@ -24,8 +24,8 @@ constexpr uint64_t fault_stream = 0x6661756c74ULL;
 constexpr uint64_t requester_tick_mark = 0xc1;
 
 constexpr uint64_t max_start_delay_ns = common::ms_to_ns(100);  // each node starts at a random time within this
-constexpr Duration one_second = Duration::from_ns(common::s_to_ns(1));
-constexpr Duration memory_check_interval = Duration::from_ns(common::ms_to_ns(100));
+constexpr Duration one_second = Duration::from_s(1);
+constexpr Duration memory_check_interval = Duration::from_ms(100);
 
 constexpr int bytes_per_mib = 1 << 20;
 
@@ -114,9 +114,9 @@ void SimulatedCluster::add_request(RequestPlan plan)
 
 	SimulatedRequest &request = requests.emplace_back();
 	request.requester_index = requester_index;
-	request.starts_at = Time::from_ns(common::s_to_ns(plan.start_s));
+	request.starts_at = Time::from_s(plan.start_s);
 	if (plan.gap_s && request_index > 0)
-		request.gap_after_previous = Duration::from_ns(common::s_to_ns(*plan.gap_s));
+		request.gap_after_previous = Duration::from_s(*plan.gap_s);
 	request.process = std::make_unique<Requester>(env.layout, env.model.shape, env.settings, *requester.io,
 		requester.endpoint, std::move(plan.prompt), plan.n_gen);
 	if (env.settings.kept_asks)
@@ -545,24 +545,25 @@ void SimulatedCluster::wipe_storage(int node)
 	nodes[node].wipe();
 }
 
-void SimulatedCluster::restart(int node) { restart_node(node, StorageThen::kept); }
+void SimulatedCluster::restart(int node) { restart_node(node, RestartStorage::kept); }
 
-void SimulatedCluster::restart_wiped(int node) { restart_node(node, StorageThen::wiped); }
+void SimulatedCluster::restart_wiped(int node) { restart_node(node, RestartStorage::wiped); }
 
-void SimulatedCluster::restart_node(int node, StorageThen storage)
+void SimulatedCluster::restart_node(int node, RestartStorage storage)
 {
 	SimulatedDevice &device = nodes[node].device;
 	if (device.power != Power::off)
 		return;
 	device.will_restart = false;
-	env.record.write_event("run", common::Line("on").put("node", node).put("wiped", storage == StorageThen::wiped));
+	env.record.write_event(
+		"run", common::Line("on").put("node", node).put("wiped", storage == RestartStorage::wiped));
 	start_node(node);
 }
 
 void SimulatedCluster::stop(int endpoint)
 {
 	if (network.is_node(endpoint)) {
-		stop_node(endpoint, Stopped::process);
+		stop_node(endpoint, StoppedPart::process);
 		return;
 	}
 	SimulatedRequester &stopped = requester(endpoint);
@@ -572,11 +573,11 @@ void SimulatedCluster::stop(int endpoint)
 	env.record.write_event("run", common::Line("stop").put("requester", endpoint).put("frozen", false));
 }
 
-void SimulatedCluster::freeze(int node) { stop_node(node, Stopped::process_and_kernel); }
+void SimulatedCluster::freeze(int node) { stop_node(node, StoppedPart::process_and_kernel); }
 
-void SimulatedCluster::stop_node(int node, Stopped what)
+void SimulatedCluster::stop_node(int node, StoppedPart what)
 {
-	const bool is_frozen = what == Stopped::process_and_kernel;
+	const bool is_frozen = what == StoppedPart::process_and_kernel;
 	SimulatedNode &stopped = nodes[node];
 	if (stopped.device.power != Power::running)
 		return;

@@ -142,7 +142,7 @@ TEST(request_reporter_reports_the_next_of_the_round_its_own_and_the_peers_reques
 			requesters.push_back(report.request.requester);
 		return requesters;
 	};
-	const auto is_equal = [](std::vector<int32_t> actual, std::vector<int32_t> expected) {
+	const auto is_equal = [](const std::vector<int32_t> &actual, const std::vector<int32_t> &expected) {
 		return actual == expected;
 	};
 	{

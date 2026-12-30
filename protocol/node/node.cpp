@@ -125,7 +125,7 @@ bool Node::take(StepDone &done)
 {
 	RequestRun *run = current_run(done.ticket, AnswerScope::step);
 	if (run) {
-		run->on_step_done(done.ticket.step, std::move(done.result));
+		run->on_step_done(done.ticket.step, done.result);
 		snapshots_.take_after(*run, done.ticket.step, compute_);
 	}
 	return run != nullptr;

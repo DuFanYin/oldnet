@@ -53,11 +53,11 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	budget.bookkeeping += RequestHeaders::max_memory_bytes(group_config.n_ctx, group_config.max_requesters);
 	// One more than are kept: a snapshot is dropped once two later ones are whole. Of one request: the group
 	// computes a single stream, so one request at a time is unfinished, and the snapshots of any other are dropped.
-	constexpr uint64_t snapshots_a_shard = Snapshots::kept_count + 1;
-	static_assert(StoredObjects::snapshot_group_bytes(snapshots_a_shard) <=
-		snapshots_a_shard * StoredObjects::entry_bytes);
+	constexpr uint64_t snapshots_per_shard = Snapshots::kept_count + 1;
+	static_assert(StoredObjects::snapshot_group_bytes(snapshots_per_shard) <=
+		snapshots_per_shard * StoredObjects::entry_bytes);
 	budget.bookkeeping +=
-		StoredObjects::max_memory_bytes(layout, group_config.snapshot_every > 0 ? snapshots_a_shard : 0);
+		StoredObjects::max_memory_bytes(layout, group_config.snapshot_every > 0 ? snapshots_per_shard : 0);
 
 	budget.to_storage = HostedShard::max_memory_bytes(group_config);
 	budget.to_storage += Snapshots::max_to_storage_bytes(

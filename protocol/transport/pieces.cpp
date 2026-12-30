@@ -54,8 +54,7 @@ static void xor_piece(std::vector<char> &sum, const std::vector<char> &bytes, ui
 Piece make_parity(const ValueName &name, const std::vector<char> &bytes, uint32_t offset, uint32_t count)
 {
 	const uint32_t total = common::narrow<uint32_t>(bytes.size());
-	common::expect(count >= 1 && offset % piece_bytes == 0 &&
-		static_cast<uint64_t>(offset) + (count - 1) * piece_bytes < total);
+	common::expect(count >= 1 && offset % piece_bytes == 0 && offset + uint64_t{ count - 1 } * piece_bytes < total);
 	Piece parity{ .name = name,
 		.offset = offset,
 		.total_bytes = total,

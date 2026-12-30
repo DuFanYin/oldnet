@@ -361,6 +361,25 @@ class Token:
         none = (1 - two_lost(run, p, burst)) ** whole * (1 - two_lost(rest, p, burst) if rest else 1.0)
         return 1 - none
 
+    def value_lost(self, pieces: int) -> tuple[float, float]:
+        """Of a value of an all-reduce, of so many pieces: the chance that it is lost once, and that it is lost for good
+        by its parity, both lost. In runs, the next datagram on the link is lost with one lost: a slice's copy is a
+        round's slices later, a piece's parity within its run of pieces."""
+        inputs, n, p = self.inputs, self.n, self.inputs.loss
+        goes_on = 1 - 1 / inputs.burst
+        # a slice of several pieces: a run with its parity, which leaves behind the round's slices
+        several = self.cut and self.slice_pieces > 1
+        lost_once = 1 - (1 - p) ** self.slice_pieces if several else p
+        if not self.parity:
+            return lost_once, lost_once
+        if several:
+            return lost_once, two_lost(self.slice_pieces, p, inputs.burst)
+        if pieces == 1:
+            return lost_once, p * (p + goes_on ** (n if self.cut else 1))
+        if inputs.burst == 1:
+            return lost_once, (pieces + 1) * p * p / 2
+        return lost_once, two_lost(pieces, p, inputs.burst) / pieces
+
     def lost_parts(self) -> tuple[float, float, float]:
         """ms: what the lost add to one of a stage's own all-reduces; to a handoff; and to either, the slices that come
         by their copies alone."""
@@ -380,22 +399,8 @@ class Token:
                 n * self.partial_sum if self.kept else self.W,
                 1,
             )
-        # ... lost for good by its parity: both lost. In runs, the next datagram on the link is lost with one lost: a
-        # slice's copy is a round's slices later, a piece's parity within its run of pieces
-        goes_on = 1 - 1 / inputs.burst
-        # a slice of several pieces: a run with its parity, which leaves behind the round's slices
         several = self.cut and self.slice_pieces > 1
-        lost_once = 1 - (1 - p) ** self.slice_pieces if several else p
-        if not self.parity:
-            each = lost_once
-        elif several:
-            each = two_lost(self.slice_pieces, p, inputs.burst)
-        elif pieces == 1:
-            each = p * (p + goes_on ** (n if self.cut else 1))
-        elif inputs.burst == 1:
-            each = (pieces + 1) * p * p / 2
-        else:
-            each = two_lost(pieces, p, inputs.burst) / pieces
+        lost_once, each = self.value_lost(pieces)
         if several and self.parity:
             once = span + by_parity
         else:

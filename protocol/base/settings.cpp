@@ -69,11 +69,11 @@ GroupConfig make_group_config(const Settings &settings, const ModelShape &model)
 		.range_bytes = static_cast<uint64_t>(settings.range_kb) * 1024,
 		.max_requesters = settings.max_requesters,
 		.link = {
-			.one_way_delay = Duration::from_ns(common::ms_to_ns(settings.one_way_delay_ms)),
+			.one_way_delay = Duration::from_ms(settings.one_way_delay_ms),
 			.up_mbit = settings.up_mbit,
 			.loss = settings.loss,
 			.down_mbit = settings.down_mbit,
-			.max_jitter = Duration::from_ns(common::ms_to_ns(settings.max_jitter_ms)),
+			.max_jitter = Duration::from_ms(settings.max_jitter_ms),
 		},
 		// A slice is asked for before it is produced, so slices need kept asks.
 		.allreduce_slices = settings.allreduce_slices != 0 && settings.kept_asks != 0,
@@ -91,10 +91,10 @@ Optimizations make_optimizations(const Settings &settings)
 Timing make_timing(const Settings &settings)
 {
 	return Timing{
-		.tick_interval = Duration::from_ns(common::ms_to_ns(settings.tick_ms)),
-		.refresh_interval = Duration::from_ns(common::ms_to_ns(settings.refresh_interval_ms)),
-		.failure_timeout = Duration::from_ns(common::ms_to_ns(settings.failure_timeout_ms)),
-		.gossip_interval = Duration::from_ns(common::ms_to_ns(settings.gossip_interval_ms)),
+		.tick_interval = Duration::from_ms(settings.tick_ms),
+		.refresh_interval = Duration::from_ms(settings.refresh_interval_ms),
+		.failure_timeout = Duration::from_ms(settings.failure_timeout_ms),
+		.gossip_interval = Duration::from_ms(settings.gossip_interval_ms),
 	};
 }
 

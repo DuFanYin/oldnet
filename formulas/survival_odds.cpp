@@ -23,14 +23,13 @@
 // stores it.
 #include <algorithm>
 #include <bit>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <format>
 #include <functional>
 #include <map>
+#include <optional>
 #include <print>
 #include <random>
 #include <stdexcept>
@@ -39,8 +38,10 @@
 #include <utility>
 #include <vector>
 
+#include "common/arguments.h"
 #include "common/indexed_vector.h"
 #include "common/numbers.h"
+#include "common/parse_number.h"
 #include "protocol/base/layout.h"
 
 using protocol::Layout;
@@ -415,14 +416,12 @@ std::invalid_argument usage(std::string_view wrong)
 }
 
 // The whole of `text` as a number.
-template <typename Number> Number number_of(const char *text)
+template <typename Number> Number number_of(const std::string &text)
 {
-	const char *end = text + std::strlen(text);
-	Number number;
-	const auto [parsed_to, error] = std::from_chars(text, end, number);
-	if (error != std::errc() || parsed_to != end)
+	const std::optional<Number> number = common::parse_number<Number>(text);
+	if (!number)
 		throw usage(std::format("not a number: {}", text));
-	return number;
+	return *number;
 }
 
 }  // namespace
@@ -431,19 +430,19 @@ int main(int argc, char **argv)
 try {
 	int G = protocol::TargetLayout::G, P = protocol::TargetLayout::P;
 	std::string mode, wanted;
-	std::vector<const char *> mode_args;
-	for (int index = 1; index < argc; index++) {
-		const std::string option = argv[index];
-		if (option == "--stages" && index + 1 < argc)
-			G = number_of<int>(argv[++index]);
-		else if (option == "--shards-per-stage" && index + 1 < argc)
-			P = number_of<int>(argv[++index]);
-		else if (option == "--want" && index + 1 < argc)
-			wanted = argv[++index];
+	std::vector<std::string> mode_args;
+	for (common::Arguments given(argc, argv); given.next_option();) {
+		const std::string &option = given.option();
+		if (option == "--stages")
+			G = given.number<int>();
+		else if (option == "--shards-per-stage")
+			P = given.number<int>();
+		else if (option == "--want")
+			wanted = given.text();
 		else if (option.starts_with("--") && mode.empty())
 			mode = option;
 		else if (!option.starts_with("--") && !mode.empty())
-			mode_args.push_back(argv[index]);
+			mode_args.push_back(option);
 		else
 			throw usage(std::format("unexpected {}", option));
 	}
@@ -471,7 +470,7 @@ try {
 	const int N = number_of<int>(mode_args[0]), shards_per_node = number_of<int>(mode_args[1]);
 	if (N < S || shards_per_node < 1)
 		throw usage(std::format("N at least S = {}, C at least 1", S));
-	const std::vector<const char *> values(mode_args.begin() + 2, mode_args.end());
+	const std::vector<std::string> values(mode_args.begin() + 2, mode_args.end());
 	if (mode == "--draw") {
 		if (values.size() != 2)
 			throw usage("--draw N C K SEED");
@@ -484,7 +483,7 @@ try {
 	}
 	if (values.empty())
 		throw usage(std::format("{} N C and one value or more", mode));
-	for (const char *value : values)
+	for (const std::string &value : values)
 		if (mode == "--odds") {
 			const int killed_count = number_of<int>(value);
 			if (killed_count < 0 || killed_count > N)

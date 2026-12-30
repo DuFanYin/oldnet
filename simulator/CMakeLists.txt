@@ -37,9 +37,6 @@ add_library(simulator STATIC
 target_link_libraries(simulator PUBLIC planning protocol)
 add_executable(simulate main.cpp)
 target_link_libraries(simulate PRIVATE simulator)
-foreach(target simulator simulate)
-  target_compile_options(${target} PRIVATE ${PART_WARNINGS})
-endforeach()
 
 # ctest's: the simulation's scenarios (a few minutes)
 add_test(NAME simulation-suite COMMAND simulate --suite)

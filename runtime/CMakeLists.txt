@@ -4,12 +4,30 @@
 # emulated/ makes a node last as long as a small device: library emulated. Only the programs that stand for one link it.
 # requester/ is program requester, which has no model and links no ggml
 # (tests/layers.py: it includes nothing of node/).
-add_library(runtime STATIC udp_socket.cpp log.cpp loop.cpp process.cpp run_plan.cpp udp_network.cpp)
+add_library(runtime STATIC
+            udp_socket.cpp
+            log.cpp
+            loop.cpp
+            process.cpp
+            run_plan.cpp
+            udp_network.cpp)
 target_link_libraries(runtime PUBLIC planning protocol pthread)
-add_library(node STATIC node/compute.cpp node/shard.cpp node/cpu_turns.cpp node/storage_thread.cpp node/disk_storage.cpp node/budget.cpp)
+add_library(node STATIC
+            node/compute.cpp
+            node/shard.cpp
+            node/cpu_turns.cpp
+            node/storage_thread.cpp
+            node/disk_storage.cpp
+            node/budget.cpp)
 target_link_libraries(node PUBLIC runtime model)
-add_library(emulated STATIC emulated/core.cpp emulated/network.cpp emulated/host_costs.cpp emulated/host_meter.cpp emulated/measure_costs.cpp
-            emulated/compute_device.cpp emulated/device.cpp)
+add_library(emulated STATIC
+            emulated/core.cpp
+            emulated/network.cpp
+            emulated/host_costs.cpp
+            emulated/host_meter.cpp
+            emulated/measure_costs.cpp
+            emulated/compute_device.cpp
+            emulated/device.cpp)
 target_link_libraries(emulated PUBLIC node)
 
 add_executable(compute-node node/node.cpp)
@@ -19,7 +37,3 @@ add_executable(model-info node/model_info.cpp)
 target_link_libraries(model-info PRIVATE node)
 add_executable(requester requester/requester.cpp)
 target_link_libraries(requester PRIVATE runtime)
-
-foreach(target runtime node emulated compute-node model-info requester)
-  target_compile_options(${target} PRIVATE ${PART_WARNINGS})
-endforeach()

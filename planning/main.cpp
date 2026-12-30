@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 
+#include "common/arguments.h"
 #include "common/numbers.h"
 #include "common/parse_number.h"
 #include "device/devices.h"
@@ -102,11 +103,9 @@ try {
 	planning::Deployment deployment;
 	deployment.graph_cap = compute_node.graph_cap_bytes();
 	std::vector<std::string> assignments;
-	for (int index = 2; index < argc; index++) {
-		const std::string option = argv[index];
-		if (index + 1 >= argc)
-			usage(std::format("{} wants a value", option));
-		const std::string value = argv[++index];
+	for (common::Arguments given(argc - 1, argv + 1); given.next_option();) {
+		const std::string &option = given.option();
+		const std::string value = given.text();
 		if (option == "--replication")
 			nodes_per_shard = number_of<int>(option, value);
 		else if (option == "--extra-nodes")

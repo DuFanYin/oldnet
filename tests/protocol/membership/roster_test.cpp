@@ -44,9 +44,9 @@ struct Endpoint {
 		  incarnation(own_incarnation)
 	{
 	}
-	bool set_own(int32_t shard, const StorageDiff &storage_diff = {}, std::vector<int32_t> shards = {})
+	bool set_own(int32_t shard, const StorageDiff &storage_diff = {}, const std::vector<int32_t> &shards = {})
 	{
-		return roster.set_own_entry(incarnation, shard, storage_diff, std::move(shards));
+		return roster.set_own_entry(incarnation, shard, storage_diff, shards);
 	}
 	Datagram make_datagram(int32_t node, uint64_t now, size_t room = max_datagram_bytes)
 	{
