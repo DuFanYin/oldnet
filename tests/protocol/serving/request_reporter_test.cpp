@@ -15,11 +15,11 @@ using namespace protocol;
 namespace {
 
 struct Storage : tests::NullStorage {  // a storage that ignores everything but the mark asked last
-	void append_log(const LogId &, const ValueName &, SharedBytes, StorageTier) override {}
+	void append_log(const LogId &, const ValueName &, SharedBytes, Priority) override {}
 	void drop_log(const LogId &) override {}
 	RequestMark last_mark;
 	void write_mark(const RequestMark &mark) override { last_mark = mark; }
-	void read_log(const LogId &, const ValueName &, StorageTier) override {}
+	void read_log(const LogId &, const ValueName &, Priority) override {}
 	std::vector<StoredLog> stored_logs() const override { return {}; }
 	std::vector<RequestMark> stored_marks() const override { return {}; }
 };

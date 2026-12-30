@@ -61,7 +61,7 @@ public:
 	// (start_rows_read).
 	std::vector<ValueName> take_readable_rows();
 	// Has the storage read these table rows. false: they cannot be read now (can_read_rows).
-	bool start_rows_read(const ValueName &rows, NodeStorage &storage) const;
+	bool start_rows_read(const ValueName &rows, Priority priority, NodeStorage &storage) const;
 	// The compute side has produced a step's partial sum for the head. The job ends, and the value is kept while
 	// nodes ask for it, counted from now. Returns its name, for RequestRun::put_on_demand_value. It is of the shard
 	// whose weights are loaded, even if the node has moved to another one since. Requires loaded weights.

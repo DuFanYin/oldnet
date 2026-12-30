@@ -107,12 +107,12 @@ void EmulatedComputeDevice::read_storage(const std::function<StorageReads()> &re
 		// On the device's time, which is ahead of the clock.
 		const uint64_t before = done_at_;
 		const std::optional<uint64_t> ended =
-			storage_thread_.wait(protocol::StorageTier::step, done_at_, { reads.count, reads.bytes });
+			storage_thread_.wait(protocol::Priority::step, done_at_, { reads.count, reads.bytes });
 		done_at_ = std::max(done_at_, ended.value_or(0));
 		storage_waits_ns_ += done_at_ - before;
 	} else {
 		const uint64_t now = device_ns();
-		storage_thread_.wait(protocol::StorageTier::step, now, { reads.count, reads.bytes, now - began });
+		storage_thread_.wait(protocol::Priority::step, now, { reads.count, reads.bytes, now - began });
 		meter_.restart();
 	}
 }
@@ -128,9 +128,9 @@ void EmulatedComputeDevice::read_storage_ahead(const std::function<StorageReads(
 	// The device computes on while it reads.
 	const auto end = std::make_shared<std::promise<uint64_t>>();
 	read_ahead_ = end->get_future();
-	storage_thread_.add_job(protocol::StorageTier::step, is_cpu_emulated() ? done_at_ : began, [reads] {
-		return StorageWork{ reads.count, reads.bytes };
-	}, [end](uint64_t ended_at) { end->set_value(ended_at); });
+	storage_thread_.add_job(StorageAccess::read, protocol::Priority::step, is_cpu_emulated() ? done_at_ : began,
+		[reads] { return StorageWork{ reads.count, reads.bytes }; },
+		[end](uint64_t ended_at) { end->set_value(ended_at); });
 }
 
 uint64_t EmulatedComputeDevice::wait_for_read_ahead()

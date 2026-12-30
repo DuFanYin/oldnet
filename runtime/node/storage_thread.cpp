@@ -23,14 +23,14 @@ StorageThread::~StorageThread()
 		thread_.join();
 }
 
-uint64_t StorageThread::add_job(protocol::StorageTier tier, uint64_t ready_at, std::function<StorageWork()> start,
-	std::function<void(uint64_t)> done)
+uint64_t StorageThread::add_job(StorageAccess access, protocol::Priority priority, uint64_t ready_at,
+	std::function<StorageWork()> start, std::function<void(uint64_t)> done, int32_t step)
 {
 	const std::lock_guard<std::mutex> lock(mutex_);
 	if (!thread_.joinable())
 		thread_ = std::thread([this] { run(); });
-	const uint64_t job = queue_.push(std::to_underlying(tier), protocol::takes_turns(tier), ready_at);
-	jobs_[job] = Job{ std::move(start), std::move(done), tier };
+	const uint64_t job = queue_.push(std::to_underlying(priority), protocol::takes_turns(priority), ready_at, step);
+	jobs_[job] = Job{ std::move(start), std::move(done), access };
 	changed_.notify_all();
 	return job;
 }
@@ -47,7 +47,7 @@ void StorageThread::finish_writes()
 {
 	std::unique_lock<std::mutex> lock(mutex_);
 	std::erase_if(jobs_, [&](const auto &entry) {
-		const bool is_read = !protocol::is_write(entry.second.tier);
+		const bool is_read = entry.second.access == StorageAccess::read;
 		if (is_read)
 			queue_.cancel(entry.first);
 		return is_read;
@@ -56,15 +56,15 @@ void StorageThread::finish_writes()
 	changed_.wait(lock, [&] { return stopping_ || (!is_working_ && jobs_.empty()); });
 }
 
-std::optional<uint64_t> StorageThread::wait(protocol::StorageTier tier, uint64_t ready_at, const StorageWork &work,
+std::optional<uint64_t> StorageThread::wait(protocol::Priority priority, uint64_t ready_at, const StorageWork &work,
 	const std::function<bool()> &still_wanted)
 {
 	if (!has_duration())
 		return ready_at;
 	const auto promise = std::make_shared<std::promise<uint64_t>>();
 	std::future<uint64_t> ended_at = promise->get_future();
-	const uint64_t job =
-		add_job(tier, ready_at, [work] { return work; }, [promise](uint64_t t) { promise->set_value(t); });
+	const uint64_t job = add_job(StorageAccess::read, priority, ready_at, [work] { return work; },
+		[promise](uint64_t t) { promise->set_value(t); });
 	while (ended_at.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
 		if (still_wanted && !still_wanted()) {
 			cancel(job);

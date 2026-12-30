@@ -14,18 +14,21 @@ struct NullStorage : protocol::NodeStorage {
 	std::vector<protocol::StoredLog> stored_logs() const override { return {}; }
 	std::vector<protocol::RequestMark> stored_marks() const override { return {}; }
 	void raise_incarnation(uint32_t) override {}
-	void read_range(const protocol::ValueName &, uint64_t, size_t) override {}
-	void write_range(const protocol::ValueName &, uint64_t, std::vector<char> &&, uint64_t) override {}
+	void read_range(const protocol::ValueName &, uint64_t, size_t, protocol::Priority) override {}
+	void write_range(
+		const protocol::ValueName &, uint64_t, std::vector<char> &&, uint64_t, protocol::Priority) override
+	{
+	}
 	void record_object_stored(const protocol::ValueName &) override {}
-	void read_table_rows(const protocol::ValueName &, int, std::vector<int32_t> &&) override {}
+	void read_table_rows(const protocol::ValueName &, int, std::vector<int32_t> &&, protocol::Priority) override {}
 	std::vector<protocol::StoredSnapshot> stored_snapshots() const override { return {}; }
 	void drop_object(const protocol::ValueName &) override {}
 	void drop_written_ranges(const protocol::ValueName &) override {}
 	void append_log(const protocol::LogId &, const protocol::ValueName &, protocol::SharedBytes,
-		protocol::StorageTier) override
+		protocol::Priority) override
 	{
 	}
-	void read_log(const protocol::LogId &, const protocol::ValueName &, protocol::StorageTier) override {}
+	void read_log(const protocol::LogId &, const protocol::ValueName &, protocol::Priority) override {}
 	void drop_log(const protocol::LogId &) override {}
 	void write_mark(const protocol::RequestMark &) override {}
 	void wipe_and_restart() override {}

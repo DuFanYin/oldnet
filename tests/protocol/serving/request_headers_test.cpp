@@ -41,7 +41,7 @@ struct Storage : tests::NullStorage {
 	RequestMarks marks;
 	std::vector<ValueName> read;
 
-	void append_log(const LogId &id, const ValueName &name, Bytes bytes, StorageTier) override
+	void append_log(const LogId &id, const ValueName &name, Bytes bytes, Priority) override
 	{
 		asked.push_back({ Ask::What::value, id, name, std::move(bytes), {} });
 	}
@@ -53,7 +53,7 @@ struct Storage : tests::NullStorage {
 		asked.push_back({ Ask::What::drop, id, {}, {}, {} });
 	}
 	void write_mark(const RequestMark &mark) override { asked.push_back({ Ask::What::mark, {}, {}, {}, mark }); }
-	void read_log(const LogId &, const ValueName &name, StorageTier) override { read.push_back(name); }
+	void read_log(const LogId &, const ValueName &name, Priority) override { read.push_back(name); }
 	Bytes value(const LogId &id, const ValueName &name) const  // written or not
 	{
 		if (const auto log = logs.find(id); log != logs.end() && log->second.count(name))
@@ -407,14 +407,14 @@ TEST(request_headers_drop_the_logs_once_every_token_is_written)
 	CHECK(node.has_every_token(a1));
 	for (const ValueName &name : { request_name(a1), token_name(a1, 0), token_name(a1, 2) }) {
 		CHECK(node.headers->is_in_storage(name) && !node.headers->find_value(name) &&
-			node.headers->start_read(name, StorageTier::others) &&
-			node.headers->start_read(name, StorageTier::others));
+			node.headers->start_read(name, Priority::background) &&
+			node.headers->start_read(name, Priority::background));
 		CHECK(node.storage.read == std::vector<ValueName>{ name });  // one read for both calls
 		node.finish_reads();
 	}
 	// a value that is held and could not be read
 	CHECK(!node.headers->is_in_storage(token_name(a1, n_gen)) &&
-		!node.headers->start_read(token_name(a1, n_gen), StorageTier::others) &&
+		!node.headers->start_read(token_name(a1, n_gen), Priority::background) &&
 		!node.headers->finish_read(token_name(a1, 0), false, {}));
 	node.receive_request(a1);
 	CHECK(node.own_report(a1) == RequestReport({ a1, n_gen }) && !node.first_request() && !node.put_request(a1));

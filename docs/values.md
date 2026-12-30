@@ -59,9 +59,11 @@ A node's uplink is slow, and much is asked of it at once: values that steps wait
 
 A lower priority leaves only when nothing of a higher one is queued (`protocol/transport/uplink.h`). Within one, each asker has a place for each value, and the places leave in the order they were taken. What a node gives at `step` leaves its uplink within a step's time, and a whole stage may wait for it. What it is asked for at `unpaired_step` has no such bound, so everything a priority has of its own (its queue, the asks kept for it, what is read for it) the two have apart.
 
+The storage has the same four priorities (`protocol/io/storage.h`). What is read or written there goes by what waits for it. At `step` is what a node reads for its own step or for a node that it is the one to give the value to. At `unpaired_step` is what it reads for the steps of other nodes, and what its logs write, because the next step waits for them once `max_unwritten_steps` steps are not written. Neither has a bound within a step, so the two go in the order they were asked. Of the first kind, what an earlier step takes goes first. At `background` a load, the weights, the snapshot and the log that a node lacks take turns, a part each. At `extra_copy` is all that no node would miss at once: further copies, and the node's own snapshots. A node begins no further copy while it lacks something that it waits for, unless it has asked every candidate for that and found it nowhere.
+
 The pieces wait in the node, not in the link: the node hands the link only what it sends in the next moments. So a value that a step waits for passes a queue of weights at once, and a value that nobody asks for any more is dropped from the queue.
 
-On the other side, a node asks for no more at once than its downlink takes. A value that no step waits for needs a **provider slot**, and there are as many slots as uplinks fit in the downlink, two at the least (`protocol/exchange/provider_slots.h`). Reads from the storage for others have a quota for each priority (`protocol/exchange/reads_for_peers.h`).
+On the other side, a node asks for no more at once than its downlink takes. A range, or a value that fills a log, needs a **provider slot**, whatever waits for it, and there are as many slots as uplinks fit in the downlink, two at the least (`protocol/exchange/provider_slots.h`). Reads from the storage for others have a quota for each priority (`protocol/exchange/reads_for_peers.h`).
 
 ## Values that exist only when asked for
 

@@ -23,6 +23,19 @@ void HostedShard::start_load(ComputeSide &compute)
 	compute.load_shard(current_shard_, ++load_epoch_);
 }
 
+bool HostedShard::should_drop_load() const
+{
+	return loading_shard_ != no_shard && current_shard_ != no_shard && loading_shard_ != current_shard_ &&
+		!stores_weights(current_shard_);
+}
+
+void HostedShard::drop_load(ComputeSide &compute)
+{
+	loading_shard_ = no_shard;
+	load_epoch_++;  // an answer that is on its way changes nothing
+	compute.drop_load();
+}
+
 bool HostedShard::finish_load(uint32_t of_epoch)
 {
 	if (of_epoch != load_epoch_)
@@ -62,9 +75,8 @@ StorageDiff HostedShard::storage_diff_for_steps() const
 
 std::optional<ValueName> HostedShard::choose_object_to_pull() const
 {
-	const bool is_loading = loading_shard_ != no_shard;
-	const bool is_shard_missing = !is_loading && current_shard_ != no_shard && loaded_shard_ != current_shard_ &&
-		!stores_weights(current_shard_);
+	const bool is_shard_missing =
+		current_shard_ != no_shard && loaded_shard_ != current_shard_ && !stores_weights(current_shard_);
 	if (is_shard_missing && !is_pulling_own_shard())
 		return weights_name(current_shard_, 0);
 	if (pull_progress())

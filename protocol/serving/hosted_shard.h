@@ -37,6 +37,10 @@ public:
 	// Loads the current shard's weights, in a new load epoch. The caller checks should_load() first, and drops the
 	// run's KV cache, which the compute side loses with a load.
 	void start_load(ComputeSide &compute);
+	// Whether the load under way is of a shard that the node has left for one that its storage does not hold. That
+	// one is to be pulled, and nobody waits for the load.
+	bool should_drop_load() const;
+	void drop_load(ComputeSide &compute);
 	// Takes the compute side's answer that a load is done. False: a later load has begun, and nothing changes.
 	bool finish_load(uint32_t of_epoch);
 

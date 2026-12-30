@@ -27,13 +27,36 @@ void RequestRun::put_logged_value(const ValueName &name, const std::vector<char>
 
 // ---- steps the storage has not written yet
 
-int RequestRun::count_unwritten_steps(int32_t own_log_before) const
+bool RequestRun::is_storage_behind(int32_t step) const
 {
 	const LogId own_log = own_log_id();
-	int steps = 0;
-	for (const auto &[id, log] : logs_.all())
-		steps += log.count_unwritten_steps(id == own_log ? own_log_before : INT32_MAX);
-	return steps;
+	size_t steps = 0;
+	for (const auto &[id, log] : logs_.all()) {
+		std::set<int32_t> unwritten = log.unwritten_steps(LoggedFor::step);
+		if (id == own_log)
+			unwritten.erase(unwritten.lower_bound(step), unwritten.end());
+		steps += unwritten.size();
+	}
+	return steps >= max_unwritten_steps;
+}
+
+std::set<int32_t> RequestRun::unwritten_steps_of_own_log() const
+{
+	const Log *own_log = logs_.find(own_log_id());
+	return own_log ? own_log->unwritten_steps() : std::set<int32_t>{};
+}
+
+int RequestRun::count_unwritten_steps_of_other_logs() const
+{
+	return logs_.count_unwritten_steps() - common::narrow<int>(unwritten_steps_of_own_log().size());
+}
+
+bool RequestRun::waits_for_storage(bool is_behind)
+{
+	if (is_behind && !kv_cache_.is_blocked_by_storage)
+		storage_blocked_count_++;
+	kv_cache_.is_blocked_by_storage = is_behind;
+	return is_behind;
 }
 
 // ---- backfill
@@ -90,15 +113,40 @@ void RequestRun::record_backfill_start(int32_t peers_logged_through)
 
 std::vector<ValueName> RequestRun::log_values_to_fetch(int32_t peers_logged_through, int max_steps) const
 {
-	std::vector<ValueName> names;
 	if (!should_backfill(peers_logged_through))
-		return names;
-	const int32_t first_step = first_incomplete_step();
-	const int step_room = max_steps - count_unwritten_steps(0);
-	const int32_t last_step = std::min(
-		{ peers_logged_through, loaded_request()->steps.step_count() - 1, first_step + step_room - 1 });
+		return {};
+	const std::set<int32_t> own_steps = unwritten_steps_of_own_log();
+	// How many steps are in memory: these, those gone over below, and the unwritten later ones of its own log.
+	int steps = count_unwritten_steps_of_other_logs();
+	const int32_t first_step = first_incomplete_step(), last_step = last_logged_step(peers_logged_through);
+	int32_t end_step = first_step;
+	for (; end_step <= last_step; end_step++) {
+		const auto later_steps = std::distance(own_steps.upper_bound(end_step), own_steps.end());
+		if (++steps + common::narrow<int>(later_steps) > max_steps)
+			break;
+	}
+	return log_values_lacking(first_step, end_step);
+}
+
+bool RequestRun::lacks_log_values(int32_t peers_logged_through, int max_steps) const
+{
+	if (!should_backfill(peers_logged_through))
+		return false;
+	const int32_t first_step = first_incomplete_step(), end_step = first_step + max_steps;
+	const int32_t last_step = last_logged_step(peers_logged_through);
+	return end_step <= last_step || !log_values_lacking(first_step, last_step + 1).empty();
+}
+
+int32_t RequestRun::last_logged_step(int32_t peers_logged_through) const
+{
+	return std::min(peers_logged_through, loaded_request()->steps.step_count() - 1);
+}
+
+std::vector<ValueName> RequestRun::log_values_lacking(int32_t first_step, int32_t end_step) const
+{
+	std::vector<ValueName> names;
 	const int32_t target = install_target();
-	for (int32_t step = first_step; step <= last_step; step++) {
+	for (int32_t step = first_step; step < end_step; step++) {
 		// Of a step whose inputs the run asks for anyway, only the output is left to backfill.
 		const bool is_asked_anyway = step <= last_fetch_ahead_step();
 		for (const ValueName &name : shared_log_values(step_inputs_outputs(step), step <= target)) {
@@ -114,7 +162,7 @@ std::vector<ValueName> RequestRun::values_to_read() const
 {
 	std::vector<ValueName> names;
 	const auto add_if_unread = [&](const ValueName &name) {
-		if (can_replay(name) && !find_value(name) && !logs_.is_reading(name))
+		if (can_replay(name) && !find_value(name) && !logs_.is_reading(name, Priority::step))
 			names.push_back(name);
 	};
 	for (int32_t step = kv_cache_.last_step + 1;
@@ -143,7 +191,7 @@ bool RequestRun::start_log_reads()
 	kv_cache_.log_read_key.set(kv_cache_.last_step);
 	const std::vector<ValueName> names = values_to_read();
 	for (const ValueName &name : names)
-		logs_.start_read(name, StorageTier::step, storage_);
+		logs_.start_read(name, Priority::step, storage_);
 	return !names.empty();
 }
 

@@ -158,12 +158,13 @@ std::vector<ValueName> StoredObjects::ranges_to_fetch(const PullProgress &pull, 
 	return ranges;
 }
 
-void StoredObjects::write_range(const ValueName &range, std::vector<char> &&bytes)
+void StoredObjects::write_range(const ValueName &range, std::vector<char> &&bytes, Priority priority)
 {
 	const auto pull = pulls_.find(stored_object_name(range));
 	if (pull == pulls_.end() || !pull->second.start_write(range.range()))
 		return;
-	storage_.write_range(range, env_.config.range_offset(range.range()), std::move(bytes), pull->second.number);
+	storage_.write_range(
+		range, env_.config.range_offset(range.range()), std::move(bytes), pull->second.number, priority);
 }
 
 void StoredObjects::record_range_written(const RangeWritten &written)

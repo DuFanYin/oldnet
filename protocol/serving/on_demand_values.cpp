@@ -92,13 +92,13 @@ void OnDemandValues::start_ready_jobs()
 			start_head(name);
 }
 
-bool OnDemandValues::start_rows_read(const ValueName &rows, NodeStorage &storage) const
+bool OnDemandValues::start_rows_read(const ValueName &rows, Priority priority, NodeStorage &storage) const
 {
 	if (!can_read_rows(rows))
 		return false;
 	RequestRun::RowTokens row_tokens = run_.find_row_tokens(rows.stage(), rows.step);
 	storage.read_table_rows(
-		rows, run_.loaded_request()->steps.token_count(rows.step), std::move(row_tokens.tokens));
+		rows, run_.loaded_request()->steps.token_count(rows.step), std::move(row_tokens.tokens), priority);
 	return true;
 }
 

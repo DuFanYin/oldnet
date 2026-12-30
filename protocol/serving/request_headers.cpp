@@ -132,7 +132,7 @@ bool RequestHeaders::put_value(const ValueName &name, std::vector<char> &&bytes)
 		name.kind == ValueKind::request ? fill_entry_from(*entry, *value) : put_token(*entry, name, *value);
 	if (!is_taken)
 		return false;
-	storage_.append_log(header_log_id(name.request), name, value, StorageTier::log);
+	storage_.append_log(header_log_id(name.request), name, value, log_write_priority);
 	keep_in_memory(name, value);
 	if (name.kind == ValueKind::request)
 		write_mark(*entry);
@@ -324,11 +324,11 @@ void RequestHeaders::load_request(const std::optional<RequestId> &request)
 	// It comes through put_value.
 	if (!entry || !entry->has_request())
 		return;
-	start_read(request_name(*request), StorageTier::step);
+	start_read(request_name(*request), Priority::step);
 	for (int32_t position = 0; position < entry->held_tokens.consecutive_count; position++)
-		start_read(token_name(*request, entry->first_token_step + position), StorageTier::step);
+		start_read(token_name(*request, entry->first_token_step + position), Priority::step);
 	for (int32_t position : entry->held_tokens.later_positions)
-		start_read(token_name(*request, entry->first_token_step + position), StorageTier::step);
+		start_read(token_name(*request, entry->first_token_step + position), Priority::step);
 }
 
 void RequestHeaders::keep_in_memory(const ValueName &name, SharedBytes bytes)
@@ -410,12 +410,15 @@ bool RequestHeaders::is_in_storage(const ValueName &name) const
 	return name.kind == ValueKind::request ? entry->has_request() : entry->has(name.step);
 }
 
-bool RequestHeaders::start_read(const ValueName &name, StorageTier tier)
+bool RequestHeaders::start_read(const ValueName &name, Priority priority)
 {
 	if (!is_in_storage(name))
 		return false;
-	if (reading_.insert(name).second)
-		storage_.read_log(header_log_id(name.request), name, tier);
+	const auto [reading, is_new] = reading_.try_emplace(name, priority);
+	if (is_new || priority < reading->second) {
+		reading->second = priority;
+		storage_.read_log(header_log_id(name.request), name, priority);
+	}
 	return true;
 }
 

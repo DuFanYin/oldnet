@@ -441,7 +441,7 @@ TEST(kept_asks_a_value_that_needs_a_slot_is_asked_of_one_node_at_a_time)
 			fixture.receive_record(15, 2, 2);
 			std::map<ValueName, int> ask_counts;
 			for (const OutgoingAsks::OutgoingAsk &outgoing_ask : fixture.prepare_asks().all)
-				if (outgoing_ask.ask && !is_for_step(outgoing_ask.ask->priority)) {
+				if (outgoing_ask.ask && outgoing_ask.ask->only_if_held) {
 					ask_counts[outgoing_ask.ask->name]++;
 					nodes_by_name[outgoing_ask.ask->name].insert(outgoing_ask.node);
 					fixture.receive_answer(outgoing_ask.node, outgoing_ask.ask->name, false);

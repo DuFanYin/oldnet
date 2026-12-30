@@ -36,7 +36,8 @@ TEST(stored_objects_no_new_range_is_asked_for_while_two_wait_to_be_written)
 		stored_objects.start_pull(object, 10 * node.group_config.range_bytes);
 		const auto missing = [&] { return missing_ranges(stored_objects, object, 4); };
 		const auto write = [&](int32_t range) {
-			stored_objects.write_range(range_name(object, range), std::vector<char>(8));
+			stored_objects.write_range(
+				range_name(object, range), std::vector<char>(8), Priority::background);
 		};
 		const auto finish_write = [&](int32_t range) {
 			stored_objects.record_range_written(node.storage.written(range_name(object, range)));
@@ -71,7 +72,7 @@ TEST(stored_objects_a_pull_begun_again_fetches_what_the_one_given_up_wrote)
 	const uint64_t range_bytes = node.group_config.range_bytes;
 	const auto missing = [&] { return missing_ranges(stored_objects, object, 4); };
 	const auto write = [&](int32_t range) {
-		stored_objects.write_range(range_name(object, range), std::vector<char>(8));
+		stored_objects.write_range(range_name(object, range), std::vector<char>(8), Priority::background);
 	};
 	stored_objects.start_pull(object, 4 * range_bytes);
 	for (int32_t range : { 0, 1, 2 })
@@ -102,15 +103,17 @@ TEST(stored_objects_one_pulled_is_held_once_every_range_is_written)
 	StoredObjects &stored_objects = node.stored_objects;
 	const ValueName whole = node.snapshot(1, 1);
 	stored_objects.start_pull(whole, snapshot_bytes);
-	stored_objects.write_range(node.snapshot(1, 1, 1), std::vector<char>(10));
-	stored_objects.write_range(node.snapshot(0, 1, 0), std::vector<char>(10));  // of another object: not taken
-	stored_objects.write_range(node.snapshot(1, 1, 1), std::vector<char>(10));  // a second time: not taken
+	stored_objects.write_range(node.snapshot(1, 1, 1), std::vector<char>(10), Priority::background);
+	stored_objects.write_range(
+		node.snapshot(0, 1, 0), std::vector<char>(10), Priority::background);  // of another object: not taken
+	stored_objects.write_range(
+		node.snapshot(1, 1, 1), std::vector<char>(10), Priority::background);  // a second time: not taken
 	CHECK(node.storage.writes.size() == 1 && node.storage.writes[0].range == node.snapshot(1, 1, 1));
 	stored_objects.record_range_written(node.storage.writes[0]);
 	CHECK(!stored_objects.holds(whole) && node.storage.stored_objects.empty());
 	stored_objects.start_pull(whole, snapshot_bytes);  // started again, it goes on
 	CHECK(missing_ranges(stored_objects, whole, 8) == std::vector<int32_t>{ 0 });
-	stored_objects.write_range(whole, std::vector<char>(10));
+	stored_objects.write_range(whole, std::vector<char>(10), Priority::background);
 	stored_objects.record_range_written(node.storage.writes.back());
 	CHECK(stored_objects.holds(node.snapshot(1, 1, 1)) && stored_objects.bytes_of(whole) == snapshot_bytes &&
 		node.storage.stored_objects == std::vector{ whole } && !stored_objects.find_pull(whole));

@@ -120,8 +120,7 @@ TEST(fetch_table_asks_again_at_once_at_a_higher_priority)
 	table.commit();
 	for (const ValueName &value : { name, other_name })
 		ask_node(table, *table.find(value), 3, 100);
-	CHECK(table.collect_due({}, at(110), ns(50)).empty() && table.is_fetching(Priority::background) &&
-		!table.is_fetching(Priority::extra_copy));
+	CHECK(table.collect_due({}, at(110), ns(50)).empty());
 	table.set_missing(0, 0, MissingValue{ name });
 	table.commit();
 	const std::vector<FetchState *> due = table.collect_due({}, at(110), ns(50));
@@ -317,24 +316,6 @@ TEST(fetch_table_ends_a_suspension_when_a_piece_arrives)
 		table.collect_due({}, at(190), ns(50)) == std::vector<FetchState *>{ &fetch });
 }
 
-TEST(fetch_table_counts_a_value_waiting_for_a_slot_as_being_fetched)
-{
-	const MissingValue missing_value = with_priority(Priority::background, weights_name(1, 0));
-	FetchTable table;
-	table.replace_all({ missing_value });
-	FetchState &fetch = *table.find(missing_value.name);
-	CHECK(!table.is_fetching(Priority::background));
-	fetch.set_waits_for_slot(true);
-	CHECK(table.is_fetching(Priority::background) && !table.is_fetching(Priority::extra_copy) &&
-		!table.is_fetching(Priority::step));
-	fetch.set_waits_for_slot(false);
-	CHECK(!table.is_fetching(Priority::background));
-	ask_node(table, fetch, 7, 100);
-	CHECK(table.is_fetching(Priority::background));
-}
-
-// A counterpart that did not answer an ask left with it is unresponsive until another node is the counterpart or a new
-// round begins.
 TEST(fetch_table_starts_an_attempt_by_skipping_a_stalled_node)
 {
 	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
@@ -516,8 +497,8 @@ TEST(fetch_table_asks_only_for_the_missing_pieces)
 {
 	const uint32_t one_piece = piece_bytes;
 	const ValueName name = weights_name(1, 0);
+	constexpr bool only_if_held = true;  // it is a range
 	for (const Priority priority : { Priority::step, Priority::background }) {
-		const bool only_if_held = priority == Priority::background;
 		FetchTable table;
 		table.replace_all({ with_priority(priority, name) });
 		FetchState &fetch = *table.find(name);

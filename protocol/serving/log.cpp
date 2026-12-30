@@ -125,20 +125,20 @@ void Log::restore(const std::vector<ValueName> &names)
 		group_of(name).put(name);
 }
 
-void Log::append(const ValueName &name, SharedBytes bytes, NodeStorage &storage, StorageTier tier)
+void Log::append(const ValueName &name, SharedBytes bytes, NodeStorage &storage, LoggedFor logged_for)
 {
 	if (contains(name))
 		return;
 	const uint64_t size = bytes->size();
-	storage.append_log(id_, name, std::move(bytes), tier);
-	(tier == StorageTier::log ? unwritten_values_ : unwritten_pulled_values_).emplace(name, size);
+	storage.append_log(id_, name, std::move(bytes), log_write_priority_of(logged_for));
+	unwritten_values_[logged_for].emplace(name, size);
 	group_of(name).put(name);
 }
 
 void Log::record_written(const ValueName &name)
 {
-	unwritten_values_.erase(name);
-	unwritten_pulled_values_.erase(name);
+	for (UnwrittenValues &values : unwritten_values_.items)
+		values.erase(name);
 }
 
 void Log::drop(NodeStorage &storage)
@@ -147,8 +147,7 @@ void Log::drop(NodeStorage &storage)
 	shared_steps_ = {};
 	table_rows_steps_ = {};
 	partial_sum_steps_.clear();
-	unwritten_values_.clear();
-	unwritten_pulled_values_.clear();
+	unwritten_values_ = {};
 }
 
 bool Log::contains(const ValueName &name) const
@@ -157,13 +156,19 @@ bool Log::contains(const ValueName &name) const
 	return group && group->has(name);
 }
 
-int Log::count_unwritten_steps(int32_t before) const
+std::set<int32_t> Log::unwritten_steps(LoggedFor logged_for) const
 {
 	std::set<int32_t> steps;
-	for (const auto &[name, bytes] : unwritten_values_)
-		if (name.step < before)
-			steps.insert(name.step);
-	return common::narrow<int>(steps.size());
+	for (const auto &[name, bytes] : unwritten_values(logged_for))
+		steps.insert(name.step);
+	return steps;
+}
+
+std::set<int32_t> Log::unwritten_steps() const
+{
+	std::set<int32_t> steps = unwritten_steps(LoggedFor::step);
+	steps.merge(unwritten_steps(LoggedFor::backfill));
+	return steps;
 }
 
 bool Log::is_first_of_group(const ValueName &name) const
@@ -249,14 +254,14 @@ Log &Logs::use_log(const LogId &id)
 	return log;
 }
 
-void Logs::put(const LogId &id, const ValueName &name, SharedBytes bytes, NodeStorage &storage, StorageTier tier)
+void Logs::put(const LogId &id, const ValueName &name, SharedBytes bytes, NodeStorage &storage, LoggedFor logged_for)
 {
 	Log &log = use_log(id);
 	if (find_log_with(name))
 		return;
 	if (log.is_first_of_group(name))
 		version_++;
-	log.append(name, std::move(bytes), storage, tier);
+	log.append(name, std::move(bytes), storage, logged_for);
 }
 
 void Logs::drop_logs_through(const RequestId &request, NodeStorage &storage)
@@ -307,29 +312,29 @@ LogProgress Logs::update_progress(const LogId &id, int32_t shard, LoggedNamesByS
 
 int Logs::count_unwritten_steps() const
 {
-	int steps = 0;
+	size_t steps = 0;
 	for (const auto &[id, log] : logs_)
-		steps += log.count_unwritten_steps(INT32_MAX);
-	return steps;
+		steps += log.unwritten_steps().size();
+	return common::narrow<int>(steps);
 }
 
 int Logs::count_unwritten_pulled_values() const
 {
 	size_t values = 0;
 	for (const auto &[id, log] : logs_)
-		values += log.unwritten_pulled_values().size();
+		values += log.unwritten_values(LoggedFor::snapshot).size();
 	return common::narrow<int>(values);
 }
 
-bool Logs::start_read(const ValueName &name, StorageTier tier, NodeStorage &storage)
+bool Logs::start_read(const ValueName &name, Priority priority, NodeStorage &storage)
 {
-	if (is_reading(name))
+	if (is_reading(name, priority))
 		return true;
 	const Log *log = find_log_with(name);
 	if (!log)
 		return false;
-	storage.read_log(log->id(), name, tier);
-	reading_.insert(name);
+	storage.read_log(log->id(), name, priority);
+	reading_[name] = priority;
 	return true;
 }
 

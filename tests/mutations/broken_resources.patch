@@ -12,7 +12,7 @@
 diff --git a/protocol/exchange/fetcher.cpp b/protocol/exchange/fetcher.cpp
 --- a/protocol/exchange/fetcher.cpp
 +++ b/protocol/exchange/fetcher.cpp
-@@ -141,8 +141,8 @@
+@@ -154,8 +154,8 @@
  	const std::vector<int32_t> changed_nodes = holders_.update_nodes(changes.changed_nodes, now);
  	if (hook_)
  		hook_->on_nodes_changed(changed_nodes);
@@ -20,9 +20,9 @@ diff --git a/protocol/exchange/fetcher.cpp b/protocol/exchange/fetcher.cpp
 -		find_log_backfill(env_, run, holders_.max_stage_log_step(), weights_slot_count);
 +	const std::vector<ValueName> log_backfill = find_log_backfill(
 +		env_, run, holders_.max_stage_log_step(), 0);  // broken: its shard's weights take no place first
+ 	holders_.update_is_holding_up(lane_.record().kv_cache_step, now);
+ 	const Priority backfill_priority = holders_.is_holding_up() ? Priority::step : Priority::background;
  	const RunContext run_context{ .run = run,
- 		.hosted_shard = hosted_shard_,
- 		.on_demand_values = *on_demand_values_,
 diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for_peers.cpp
 --- a/protocol/exchange/reads_for_peers.cpp
 +++ b/protocol/exchange/reads_for_peers.cpp
@@ -43,18 +43,18 @@ diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for
 diff --git a/protocol/exchange/reads_for_peers.h b/protocol/exchange/reads_for_peers.h
 --- a/protocol/exchange/reads_for_peers.h
 +++ b/protocol/exchange/reads_for_peers.h
-@@ -58,7 +58,10 @@
- 		while (!by_order_.empty()) {
- 			const auto [priority_and_order, name] = *by_order_.begin();
- 			const Priority priority = priority_and_order.first;
--			if (!has_room(priority))
-+			if (used_bytes_[Priority::step] + used_bytes_[Priority::unpaired_step] +
+@@ -68,7 +68,10 @@
+ 	template <class Read> void start_reads_that_fit(Read &&read)
+ 	{
+ 		for (Priority priority : all_priorities)
+-			while (has_room(priority)) {
++			while (used_bytes_[Priority::step] + used_bytes_[Priority::unpaired_step] +
 +					used_bytes_[Priority::background] + used_bytes_[Priority::extra_copy] +
-+					bytes_while_read(priority) >
-+				max_bytes(max_value_bytes_[priority]))  // broken: one room for all the classes
- 				return;
- 			const Time last_asked_at = queued_.at({ priority, name }).last_asked_at;
- 			by_order_.erase(by_order_.begin());
++					bytes_while_read(priority) <=
++				max_bytes(max_value_bytes_[priority])) {  // broken: one room for all the classes
+ 				const auto first = by_order_.lower_bound({ priority, 0 });
+ 				if (first == by_order_.end() || first->first.first != priority)
+ 					break;
 diff --git a/protocol/membership/roster.cpp b/protocol/membership/roster.cpp
 --- a/protocol/membership/roster.cpp
 +++ b/protocol/membership/roster.cpp

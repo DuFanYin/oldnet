@@ -398,7 +398,7 @@ TEST(node_begins_no_range_of_an_extra_copy_while_other_background_values_are_mis
 				if (ask.name.kind == ValueKind::weights) {
 					CHECK(ask.name.shard() == other);
 					ranges[ask.name.range()] = ask.priority;
-				} else if (ask.priority == Priority::background)
+				} else if (ask.only_if_held)
 					backfill_asked.insert(ask.name);
 		// The two nodes on that shard are there.
 		for (int32_t node = 0; node < fixture.last_node; node++)
@@ -577,7 +577,7 @@ TEST(node_pulls_the_first_copy_of_a_shard_before_extra_copies)
 	fixture.hear_last_node();
 	CHECK(pull_priorities() == std::set<Priority>{ Priority::extra_copy });
 	fixture.fail_nodes({ 0, 2 });
-	CHECK(pull_priorities() == std::set<Priority>{ Priority::background });
+	CHECK(pull_priorities() == std::set<Priority>{ Priority::step });
 }
 
 // ---- what its storage holds, provided to those who ask
@@ -643,15 +643,15 @@ private:
 
 }  // namespace
 
-// Nodes 0 and 5 both ask for shard 2's weights, node 0 for an extra copy. They are read once for both, and node 5's
-// leave first.
+// Nodes 0 and 5 both ask for shard 2's weights, node 0 for an extra copy. They are read again for node 5, ahead of what
+// is read for extra copies. The first read to come serves both, and node 5's pieces leave first.
 TEST(node_sends_weights_first_to_the_nodes_on_that_shard)
 {
 	AskedNode fixture;
 	const ValueName weights = weights_name(2, 0);
 	fixture.hear_asks_from(0, { weights });
 	fixture.hear_asks_from(5, { weights });
-	CHECK(fixture.ranges_read == std::vector<ValueName>{ weights });
+	CHECK(fixture.ranges_read == (std::vector<ValueName>{ weights, weights }));
 	fixture.network.sent.clear();
 	fixture.node.input(at(fixture.now), RangeRead(weights, true, Bytes(1, 'w')));
 	for (int k = 0; k < 10; k++)

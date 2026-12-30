@@ -97,8 +97,9 @@ public:
 	// The ranges to ask for now, the lowest missing first: max_ranges, less one for each range beyond
 	// free_unwritten_ranges that waits to be written, of this pull or of one given up.
 	std::vector<ValueName> ranges_to_fetch(const PullProgress &pull, int max_ranges) const;
-	// Hands a range that arrived to the storage, if it is missing and of an object being pulled.
-	void write_range(const ValueName &range, std::vector<char> &&bytes);
+	// Hands a range that arrived to the storage, if it is missing and of an object being pulled. priority: of the
+	// write.
+	void write_range(const ValueName &range, std::vector<char> &&bytes, Priority priority);
 	// The storage has written a range. With the last one of a pull that goes on, the storage holds the object.
 	void record_range_written(const RangeWritten &written);
 	// The ranges handed to the storage and not yet written, each as a whole range; those of pulls given up too.

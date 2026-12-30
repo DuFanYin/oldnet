@@ -70,6 +70,10 @@ bool Lane::switch_request(const std::optional<RequestId> &request)
 bool RequestRun::advance()
 {
 	if (kv_cache_.last_step == no_step) {
+		// A new KV cache has other values in memory than the one before. What waits to be written of other logs
+		// must have made room for them, as for a step (start_step).
+		if (waits_for_storage(count_unwritten_steps_of_other_logs() >= max_unwritten_steps))
+			return false;
 		start_empty_kv_cache();
 		return true;
 	}
@@ -217,7 +221,8 @@ void RequestRun::put_value(const ValueName &name, std::vector<char> &&bytes)
 	values_.put(name, std::move(bytes), RunValues::RetainReason::step);
 	changes_.run_value_puts.push_back(name);
 	if (is_on_shard() && is_logged(env_.layout, hosted_shard_.current_shard(), name))
-		logs_.put(own_log_id(), name, values_.share_bytes(name), storage_);
+		logs_.put(own_log_id(), name, values_.share_bytes(name), storage_,
+			is_within_fetch_ahead(name.step) ? LoggedFor::step : LoggedFor::backfill);
 }
 
 void RequestRun::take_own_rows(const ValueName &rows, const std::vector<char> &bytes)

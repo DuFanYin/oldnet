@@ -19,8 +19,10 @@ struct StorageWork {
 	uint64_t accesses = 0, bytes = 0, spent_ns = 0;
 };
 
-// One thread that does the jobs one at a time, a turn at a time, the first tier first (StorageTier). A job
-// lasts as long as the storage that the spec says takes for it. If the spec says none, it lasts as long as the host
+enum class StorageAccess : uint8_t { read, write };
+
+// One thread that does the jobs one at a time, a turn at a time, the highest priority first (protocol/io/storage.h). A
+// job lasts as long as the storage that the spec says takes for it. If the spec says none, it lasts as long as the host
 // takes.
 class StorageThread {
 public:
@@ -32,12 +34,12 @@ public:
 	StorageThread(const StorageThread &) = delete;
 	StorageThread &operator=(const StorageThread &) = delete;
 
-	// Asks for a job that may start at `ready_at`. Returns its number.
+	// Asks for a job that may start at `ready_at`. Returns its number. step: protocol::storage_step.
 	// - start runs when the job first has the storage. It does the host's work and says what that was.
 	// - done runs once the job's last turn has ended, and is told when that was.
 	// Both run on the storage's thread.
-	uint64_t add_job(protocol::StorageTier tier, uint64_t ready_at, std::function<StorageWork()> start,
-		std::function<void(uint64_t ended_at)> done);
+	uint64_t add_job(StorageAccess access, protocol::Priority priority, uint64_t ready_at,
+		std::function<StorageWork()> start, std::function<void(uint64_t ended_at)> done, int32_t step = 0);
 	// Takes a job back: nothing more of it is done, and its done is not called. A turn of it that is under way
 	// still takes its whole time.
 	void cancel(uint64_t job);
@@ -45,10 +47,10 @@ public:
 	// any more.
 	void finish_writes();
 
-	// Waits on this thread for a job whose work the host has done already. Returns when the job ended, or
+	// Waits on this thread for a read whose work the host has done already. Returns when the job ended, or
 	// nothing if still_wanted, asked now and then, said no meanwhile. If the spec says no storage, it returns at
 	// once.
-	std::optional<uint64_t> wait(protocol::StorageTier tier, uint64_t ready_at, const StorageWork &work,
+	std::optional<uint64_t> wait(protocol::Priority priority, uint64_t ready_at, const StorageWork &work,
 		const std::function<bool()> &still_wanted = {});
 
 	bool has_duration() const { return spec_.has_duration(); }
@@ -58,7 +60,7 @@ private:
 	struct Job {
 		std::function<StorageWork()> start;
 		std::function<void(uint64_t)> done;
-		protocol::StorageTier tier = protocol::StorageTier::write;
+		StorageAccess access = StorageAccess::write;
 	};
 	void run();
 	void do_turn(const device::StorageQueue::NextTurn &next, std::unique_lock<std::mutex> &lock);

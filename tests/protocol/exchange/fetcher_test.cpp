@@ -354,8 +354,8 @@ TEST(fetcher_tells_the_hook_which_fetches_ended)
 }
 
 // What the node is to pull into its storage besides the weights comes behind them. One that only adds a copy is not
-// begun while a range of weights is to be fetched; one that is being fetched goes on, and so does one that something
-// waits for.
+// begun while a range of weights is to be fetched; one that is being fetched goes on, and one that something waits for
+// is begun.
 TEST(fetcher_begins_no_extra_copy_for_the_storage_while_weights_are_fetched)
 {
 	const Layout layout = make_block_layout(2, 1, 8, 1);
@@ -363,14 +363,78 @@ TEST(fetcher_begins_no_extra_copy_for_the_storage_while_weights_are_fetched)
 	for (ModelShape::StageShape &stage_shape : group_config.model.stages)
 		stage_shape.weights_bytes = 64 * group_config.range_bytes;
 	OneFetcher asker(0, layout, group_config);
-	const MissingValue begun{ .name = snapshot_name(asker.request, 1, 1, 0), .priority = Priority::extra_copy },
-		later{ .name = snapshot_name(asker.request, 1, 1, 1), .priority = Priority::extra_copy },
-		waited_for{ .name = snapshot_name(asker.request, 0, 1, 0), .priority = Priority::background };
+	const auto value = [&](int32_t shard, int32_t range, Priority priority) {
+		return MissingValue{ .name = snapshot_name(asker.request, shard, 1, range), .priority = priority };
+	};
+	const MissingValue begun = value(1, 0, Priority::extra_copy), later = value(1, 1, Priority::extra_copy),
+			   waited_for = value(0, 0, Priority::step);
 	const FetchTable &table = *std::as_const(asker.fetcher).find_table(LocalPlace::stored_objects);
-	asker.prepare_asks({}, { begun });
+	asker.prepare_asks({}, { .missing_values = { begun } });
 	CHECK(table.find(begun.name), "nothing more urgent is fetched: it is begun");
 	CHECK(asker.hosted_shard.start_pull());
-	asker.prepare_asks({}, { begun, later, waited_for });
-	CHECK(table.find(weights_name(0, 0)) && table.find(begun.name) && !table.find(later.name) &&
-		table.find(waited_for.name));
+	asker.prepare_asks({}, { .missing_values = { begun, later } });
+	CHECK(table.find(weights_name(0, 0)) && table.find(begun.name) && !table.find(later.name));
+	asker.prepare_asks({}, { .missing_values = { waited_for }, .priority = Priority::step });
+	CHECK(table.find(waited_for.name));
+}
+
+// The log's backfill is asked for as what a step waits for while the request waits for this node: its stage has gone
+// on, and nobody on its shard is farther than it. It takes provider slots all the same. While another on the shard is
+// farther, or its own next step is the stage's last, it holds up nothing.
+TEST(fetcher_backfills_as_for_a_step_while_the_request_waits_for_this_node)
+{
+	const Layout layout = lane_fixture::two_by_two();
+	const auto backfill_priorities = [&](OneFetcher &asker) {
+		asker.prepare_asks();
+		std::set<Priority> priorities;
+		for (const MissingValue &missing_value :
+			std::as_const(asker.fetcher).find_table(LocalPlace::run)->missing_values())
+			if (missing_value.is_for_log) {
+				CHECK(needs_slot(missing_value));
+				priorities.insert(missing_value.priority);
+			}
+		return priorities;
+	};
+	OneFetcher asker(2, layout, OneLane::make_group_config(layout));  // node 6 is on its shard, node 3 on its stage
+	asker.start_run();
+	asker.receive_record(6, before_first_step);
+	asker.receive_record(3, 3, 3);
+	CHECK(backfill_priorities(asker) == std::set<Priority>{ Priority::step });
+	asker.now += asker.retry_interval;
+	asker.receive_record(6, 3, 3);
+	CHECK(backfill_priorities(asker) == std::set<Priority>{ Priority::background });
+	OneFetcher at_the_end(2, layout, OneLane::make_group_config(layout));
+	at_the_end.start_run();
+	at_the_end.receive_record(3, 0, 0);
+	CHECK(backfill_priorities(at_the_end).empty() && !at_the_end.fetcher.holders().is_holding_up());
+}
+
+// An extra copy of weights waits for a snapshot that a step waits for, also while nothing of that can be asked for
+// because what came is still to be written. Once every candidate has said that it does not hold it, the copy is begun.
+TEST(fetcher_begins_no_extra_copy_before_an_urgent_pull_unless_nobody_holds_that)
+{
+	const Layout layout = make_block_layout(2, 1, 8, 1);
+	GroupConfig group_config = OneLane::make_group_config(layout);
+	for (ModelShape::StageShape &stage_shape : group_config.model.stages)
+		stage_shape.weights_bytes = 64 * group_config.range_bytes;
+	OneFetcher asker(0, layout, group_config);
+	CHECK(asker.hosted_shard.start_pull());
+	const FetchTable &table = *std::as_const(asker.fetcher).find_table(LocalPlace::stored_objects);
+	const ValueName snapshot = snapshot_name(asker.request, 0, 1, 0);
+	const MoreForStorage urgent{ .missing_values = { { .name = snapshot, .priority = Priority::step } },
+		.priority = Priority::step };
+	const ShardPeers with_a_first{ .lowest_alive_below_self = 1 };  // that one pulls the shard first
+	const auto is_copy_begun = [&] { return table.find(weights_name(0, 0)) != nullptr; };
+	asker.prepare_asks(with_a_first, { .missing_values = {}, .priority = Priority::step });
+	CHECK(!is_copy_begun());
+	int asked = 0;
+	for (int i = 0; i < 40 && !is_copy_begun(); i++, asker.now += asker.retry_interval) {
+		for (int32_t node = 1; node < 8; node++)
+			asker.receive_record(node, before_first_step);
+		for (int32_t node : nodes_asked_for(asker.prepare_asks(with_a_first, urgent), snapshot)) {
+			asker.receive_answer(node, snapshot, false);
+			asked++;
+		}
+	}
+	CHECK(is_copy_begun() && asked >= 3);
 }

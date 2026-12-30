@@ -39,7 +39,7 @@
 
 namespace runtime {
 
-// Each read and each write is a job to the storage's thread, of the tier of what waits for it, so the loop never
+// Each read and each write is a job to the storage's thread, of the priority of what waits for it, so the loop never
 // waits for the storage. A write that fails is as bad as a value that cannot be read: the storage is wiped, and the
 // process restarts.
 class DiskStorage final : public protocol::NodeStorage {
@@ -77,17 +77,20 @@ public:
 	std::vector<protocol::StoredLog> stored_logs() const override { return found_logs_; }
 	std::vector<protocol::RequestMark> stored_marks() const override { return found_marks_; }
 	void raise_incarnation(uint32_t incarnation) override;
-	void read_range(const protocol::ValueName &range, uint64_t offset, size_t bytes) override;
-	void write_range(
-		const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull) override;
+	void read_range(
+		const protocol::ValueName &range, uint64_t offset, size_t bytes, protocol::Priority priority) override;
+	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull,
+		protocol::Priority priority) override;
 	void record_object_stored(const protocol::ValueName &object) override;
-	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens) override;
+	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens,
+		protocol::Priority priority) override;
 	std::vector<protocol::StoredSnapshot> stored_snapshots() const override { return found_snapshots_; }
 	void drop_object(const protocol::ValueName &object) override;
 	void drop_written_ranges(const protocol::ValueName &object) override;
 	void append_log(const protocol::LogId &log, const protocol::ValueName &name, protocol::SharedBytes bytes,
-		protocol::StorageTier tier) override;
-	void read_log(const protocol::LogId &log, const protocol::ValueName &name, protocol::StorageTier tier) override;
+		protocol::Priority priority) override;
+	void read_log(
+		const protocol::LogId &log, const protocol::ValueName &name, protocol::Priority priority) override;
 	void drop_log(const protocol::LogId &log) override;
 	void write_mark(const protocol::RequestMark &mark) override;
 	// From any thread. The storage is marked to be wiped, and the process restarts. The next process wipes
@@ -130,16 +133,20 @@ private:
 	void load_snapshots();
 	// The file to read a snapshot from, of any range of it (not open: there is none).
 	common::FileDescriptor open_snapshot(const protocol::ValueName &snapshot) const;
-	void read_snapshot_range(const protocol::ValueName &range, uint64_t offset, size_t bytes);
-	void write_snapshot_range(
-		const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull);
+	void read_snapshot_range(
+		const protocol::ValueName &range, uint64_t offset, size_t bytes, protocol::Priority priority);
+	// The work of writing a range of a fetched snapshot to its file.
+	std::function<StorageWork()> snapshot_range_write(
+		const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data);
+	bool take_unwritten_range(const protocol::RangeWritten &written);
 	void name_fetched_snapshot(const protocol::ValueName &snapshot);
 	bool wipe_files();
 	uint32_t begin_incarnation();
 	void load_log_index();
 	void load_marks();
 
-	uint64_t add_job(protocol::StorageTier tier, std::function<StorageWork()> start, std::function<void()> done);
+	uint64_t add_job(StorageAccess access, protocol::Priority priority, std::function<StorageWork()> start,
+		std::function<void()> done, int32_t step = 0);
 	void on_write_failed(const std::string &what);
 	StorageWork write_log_value(
 		const protocol::LogId &log, const protocol::ValueName &name, const std::vector<char> &bytes);
@@ -163,6 +170,8 @@ private:
 	std::set<int> stored_shards_, stored_tables_;
 	// The fetched snapshots whose every range is written and whose file waits for its name.
 	std::set<protocol::ValueName> unnamed_snapshots_;
+	// The fetched ranges that wait to be written: the job of each, by the range and its pull.
+	std::map<std::pair<protocol::ValueName, uint64_t>, uint64_t> unwritten_ranges_;
 
 	mutable std::mutex logs_mutex_;  // guards the logs' index, and what is still to be written or deleted
 	std::map<protocol::LogId, std::map<protocol::ValueName, Extent>> log_index_;  // the values written

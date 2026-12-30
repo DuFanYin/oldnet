@@ -27,13 +27,13 @@ const GroupConfig with_snapshots = [] {
 struct Storage : tests::NullStorage {
 	std::vector<std::pair<LogId, ValueName>> put, read;
 	std::vector<LogId> dropped;
-	std::vector<StorageTier> put_tiers;  // of each value put
-	void append_log(const LogId &id, const ValueName &name, SharedBytes, StorageTier tier) override
+	std::vector<Priority> put_priorities;  // of each value put
+	void append_log(const LogId &id, const ValueName &name, SharedBytes, Priority priority) override
 	{
 		put.emplace_back(id, name);
-		put_tiers.push_back(tier);
+		put_priorities.push_back(priority);
 	}
-	void read_log(const LogId &id, const ValueName &name, StorageTier) override { read.emplace_back(id, name); }
+	void read_log(const LogId &id, const ValueName &name, Priority) override { read.emplace_back(id, name); }
 	void drop_log(const LogId &id) override { dropped.push_back(id); }
 };
 
@@ -44,7 +44,7 @@ const Verifier checks(true, {}), skips(false, {});
 uint64_t putting_bytes(const Log &log)
 {
 	uint64_t total = 0;
-	for (const auto &[name, size] : log.unwritten_values())
+	for (const auto &[name, size] : log.unwritten_values(LoggedFor::step))
 		total += size;
 	return total;
 }
@@ -176,7 +176,8 @@ TEST(log_holds_a_value_once_it_is_put_and_writes_it_once)
 	log.append(a1, bytes('c'), storage);
 	CHECK(log.update_progress(4, log_names, checks).shared_through == 1 && log.contains(a0) && log.contains(b1));
 	log.drop(storage);
-	CHECK(storage.dropped == std::vector<LogId>{ id } && !log.contains(a0) && log.unwritten_values().empty() &&
+	CHECK(storage.dropped == std::vector<LogId>{ id } && !log.contains(a0) &&
+		log.unwritten_values(LoggedFor::step).empty() &&
 		log.update_progress(4, log_names, checks).shared_through == before_first_step);
 	Log restored(id);
 	restored.restore({ a0, b0, a1 });
@@ -349,22 +350,22 @@ TEST(logs_are_restored_found_read_and_dropped_by_request)
 	logs.find(LogId{ r1, 1 })->record_written(stage_output_name(r1, 0, 1));
 	CHECK(putting_bytes(logs) == 4 && logs.find_log_with(stage_output_name(r1, 0, 1)) == logs.find(LogId{ r1, 1 }));
 	// one read at a time; another one after the storage has answered; none for a value that no log holds
-	CHECK(logs.start_read(stage_output_name(r1, 0, 0), StorageTier::others, storage) &&
-		logs.start_read(stage_output_name(r1, 0, 0), StorageTier::step, storage) &&
-		logs.is_reading(stage_output_name(r1, 0, 0)));
-	CHECK(!logs.start_read(stage_output_name(r1, 0, 2), StorageTier::others, storage) &&
-		!logs.is_reading(stage_output_name(r1, 0, 2)));
+	CHECK(logs.start_read(stage_output_name(r1, 0, 0), Priority::step, storage) &&
+		logs.start_read(stage_output_name(r1, 0, 0), Priority::background, storage) &&
+		logs.is_reading(stage_output_name(r1, 0, 0), Priority::step));
+	CHECK(!logs.start_read(stage_output_name(r1, 0, 2), Priority::background, storage) &&
+		!logs.is_reading(stage_output_name(r1, 0, 2), Priority::extra_copy));
 	CHECK(storage.read ==
 		(std::vector<std::pair<LogId, ValueName>>{ { LogId{ r1, 0 }, stage_output_name(r1, 0, 0) } }));
 	CHECK(logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), true));
-	CHECK(!logs.is_reading(stage_output_name(r1, 0, 0)) &&
-		logs.start_read(stage_output_name(r1, 0, 0), StorageTier::others, storage) &&
+	CHECK(!logs.is_reading(stage_output_name(r1, 0, 0), Priority::extra_copy) &&
+		logs.start_read(stage_output_name(r1, 0, 0), Priority::background, storage) &&
 		storage.read.size() == 2 && logs.drop_version() == 0);
 	// the read failed and the log holds the value: finish_read says so, and the log is as it was
 	CHECK(!logs.finish_read(LogId{ r1, 0 }, stage_output_name(r1, 0, 0), false));
-	CHECK(!logs.is_reading(stage_output_name(r1, 0, 0)) && logs.find_log_with(stage_output_name(r1, 0, 0)) &&
-		logs.drop_version() == 0);
-	CHECK(logs.start_read(stage_output_name(r1, 0, 0), StorageTier::others, storage) && storage.read.size() == 3);
+	CHECK(!logs.is_reading(stage_output_name(r1, 0, 0), Priority::extra_copy) &&
+		logs.find_log_with(stage_output_name(r1, 0, 0)) && logs.drop_version() == 0);
+	CHECK(logs.start_read(stage_output_name(r1, 0, 0), Priority::background, storage) && storage.read.size() == 3);
 	logs.drop_logs_through(r1, storage);
 	CHECK(logs.all().size() == 1 && logs.find(LogId{ r2, 1 }) &&
 		storage.dropped == (std::vector<LogId>{ LogId{ r1, 0 }, LogId{ r1, 1 }, LogId{ r1, 2 } }) &&
@@ -409,22 +410,42 @@ TEST(logs_have_a_value_once_and_it_counts_at_both_stages_that_log_it)
 	CHECK(shared_through(second) == 1 && shared_through(first) == 2);
 }
 
+// The step computed next waits for what steps put, not for backfill.
 TEST(log_counts_a_step_as_unwritten_until_all_its_values_are_written)
 {
 	Storage storage;
-	Logs logs;
 	Log log(LogId{ r1, 1 });
-	CHECK(log.count_unwritten_steps(9) == 0);
+	CHECK(log.unwritten_steps().empty());
 	log.append(stage_output_name(r1, 0, 0), bytes('a'), storage);
 	log.append(sum_name(r1, 1, 0, 0), bytes('b'), storage);
 	log.append(stage_output_name(r1, 0, 1), bytes('c'), storage);
-	log.append(stage_output_name(r1, 0, 5), bytes('d'), storage);  // backfilled ahead
-	CHECK(log.count_unwritten_steps(2) == 2 && log.count_unwritten_steps(1) == 1 &&
-		log.count_unwritten_steps(0) == 0 && log.count_unwritten_steps(6) == 3);
+	log.append(stage_output_name(r1, 0, 5), bytes('d'), storage, LoggedFor::backfill);
+	CHECK(storage.put_priorities.front() == log_write_priority &&
+		storage.put_priorities.back() == Priority::background);
+	CHECK(log.unwritten_steps() == (std::set<int32_t>{ 0, 1, 5 }) &&
+		log.unwritten_steps(LoggedFor::step) == (std::set<int32_t>{ 0, 1 }) &&
+		log.is_unwritten(stage_output_name(r1, 0, 5)));
 	log.record_written(stage_output_name(r1, 0, 0));
-	CHECK(log.count_unwritten_steps(2) == 2);
+	CHECK(log.unwritten_steps(LoggedFor::step).size() == 2);
 	log.record_written(sum_name(r1, 1, 0, 0));
-	CHECK(log.count_unwritten_steps(2) == 1);
+	log.record_written(stage_output_name(r1, 0, 5));
+	CHECK(log.unwritten_steps() == std::set<int32_t>{ 1 });
+}
+
+// A step of this node does not wait for a read that another node asked for, which the storage may do last. The first
+// of the two to come ends the wait, and the other changes nothing.
+TEST(logs_read_a_value_again_for_whoever_waits_at_a_higher_priority)
+{
+	Storage storage;
+	Logs logs;
+	const LogId id{ r1, 0 };
+	const ValueName name = stage_output_name(r1, 0, 0);
+	logs.put(id, name, bytes('a'), storage);
+	CHECK(logs.start_read(name, Priority::background, storage) && !logs.is_reading(name, Priority::step));
+	CHECK(logs.start_read(name, Priority::step, storage) && logs.is_reading(name, Priority::step));
+	CHECK(logs.start_read(name, Priority::unpaired_step, storage) && storage.read.size() == 2);
+	CHECK(logs.finish_read(id, name, true) && !logs.is_reading(name, Priority::extra_copy));
+	CHECK(logs.finish_read(id, name, true));
 }
 
 // A log without partial sums gives its stage's first shard, unless the node is at home on that stage or on it now.
@@ -472,29 +493,29 @@ TEST(log_keeps_a_pulled_partial_sum_beside_the_values_of_its_steps)
 	Storage storage;
 	Logs logs;
 	const ValueName pulled = partial_sum_name(r1, 1, handoff_allreduce, 0);
-	logs.put(LogId{ r1, 0 }, pulled, bytes('a'), storage, StorageTier::write);
-	CHECK(storage.put_tiers == std::vector{ StorageTier::write });
+	logs.put(LogId{ r1, 0 }, pulled, bytes('a'), storage, LoggedFor::snapshot);
+	CHECK(storage.put_priorities == std::vector{ Priority::background });
 	Log &log = *logs.find(LogId{ r1, 0 });
-	CHECK(log.contains(pulled) && log.is_unwritten(pulled) && log.unwritten_values().empty());
-	CHECK(log.unwritten_pulled_values().size() == 1 && logs.count_unwritten_steps() == 0);
+	CHECK(log.contains(pulled) && log.is_unwritten(pulled) && log.unwritten_values(LoggedFor::step).empty());
+	CHECK(log.unwritten_values(LoggedFor::snapshot).size() == 1 && logs.count_unwritten_steps() == 0);
 	CHECK_EQ(log.partial_sums_through(1, 4, checks), 0);
 	CHECK_EQ(log.partial_sums_through(0, 4, checks), before_first_step);
 	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs).empty());
 	CHECK(shards_with_logged_values(layout, no_snapshots, 0, 0, logs) == std::vector<int32_t>{ 1 });
-	logs.put(LogId{ r1, 0 }, pulled, bytes('a'), storage, StorageTier::write);  // put before: not handed on again
+	logs.put(LogId{ r1, 0 }, pulled, bytes('a'), storage, LoggedFor::snapshot);  // put before: not handed on again
 	CHECK_EQ(storage.put.size(), 1u);
 	log.record_written(pulled);
-	CHECK(log.contains(pulled) && !log.is_unwritten(pulled) && log.unwritten_pulled_values().empty());
+	CHECK(log.contains(pulled) && !log.is_unwritten(pulled) && log.unwritten_values(LoggedFor::snapshot).empty());
 	// of a shard that the layout does not have it store, it says so as before
 	const int32_t other = layout.shard(1, 1);
 	logs.put(LogId{ r1, 1 }, partial_sum_name(r1, other, handoff_allreduce, 0), bytes('b'), storage);
 	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs) == std::vector<int32_t>{ other });
 	CHECK(logs.count_unwritten_steps() == 1 && logs.count_unwritten_pulled_values() == 0);
 	// those pulled that wait to be written are counted over the logs
-	logs.put(
-		LogId{ r1, 0 }, partial_sum_name(r1, 1, handoff_allreduce, 1), bytes('c'), storage, StorageTier::write);
+	logs.put(LogId{ r1, 0 }, partial_sum_name(r1, 1, handoff_allreduce, 1), bytes('c'), storage,
+		LoggedFor::snapshot);
 	logs.put(LogId{ r1, 1 }, partial_sum_name(r1, other, handoff_allreduce, 1), bytes('d'), storage,
-		StorageTier::write);
+		LoggedFor::snapshot);
 	CHECK(logs.count_unwritten_steps() == 1 && logs.count_unwritten_pulled_values() == 2);
 	logs.put(LogId{ r1, 0 }, partial_sum_name(r1, 0, handoff_allreduce, 0), bytes('e'), storage);
 	CHECK(shards_with_logged_values(layout, with_snapshots, 0, other, logs) == (std::vector<int32_t>{ 0, other }));

@@ -100,9 +100,13 @@ public:
 	// Updates what is missing and returns the asks that are due: for what the node pulls into its storage, then
 	// the run, then the headers. changes: what changed since the last call. shard_peers: the other nodes on this
 	// node's shard. more_for_storage: what it pulls into its storage behind the weights and tables, in this order;
-	// one that only adds a copy is not begun while the run fetches in the background or weights are to be fetched.
+	// one that only adds a copy is not begun while the node lacks something more urgent or weights are to be
+	// fetched.
 	OutgoingAsks prepare_asks(const ChangeList &changes, const ShardPeers &shard_peers,
-		std::vector<MissingValue> &&more_for_storage, Time now);
+		const MoreForStorage &more_for_storage, Time now);
+	// Whether the node lacks what an extra copy must wait for: a log that is not whole, or a pull that something
+	// waits for. Not one whose values were found nowhere: they may never come.
+	bool lacks_more_urgent(const MoreForStorage &more_for_storage) const;
 	// A piece arrived from this node in this incarnation. It goes to every local place that accepts the name and is
 	// fetching it. is_used: at least one of them took it. needs_reconcile: the node must reconcile, because the
 	// value is complete, more of it is due at once, or a loss deadline has passed.
@@ -213,7 +217,7 @@ private:
 	PieceResult take_piece_for(
 		LocalPlace local_place, const Piece &piece, int32_t sender, const Incarnation &incarnation, Time now);
 	// Gives a complete value to its local place.
-	void put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes);
+	void put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes, Priority priority);
 
 	const Env &env_;
 	const Verifier &verify_;

@@ -193,6 +193,31 @@ static std::vector<Scenario> scenarios()
 				"600" },
 			"done, no move; no node holds more than two steps' values its storage has not written",
 			{ .move_count = 0, .is_blocked_by_storage = true } },
+		// The nodes left alone on their shards write their logs, and give the three nodes of each other shard
+		// what these ask for, some of it read from the same storages. What a step waits for goes first.
+		{ "b13 a prompt of 64 chunks, storages slower than the steps, one node left of a shard's three",
+			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "3", "--extra-nodes", "0",
+				"--shards-per-node", "1", "--start", "10", "--prompt", "512", "--n-gen", "8",
+				"--storage-mbs", "0.2", "--seconds", "600", "--fault", "kill:1,5@2" },
+			"done at the pace of the logs' writes, no move",
+			{ .move_count = 0, .is_blocked_by_storage = true } },
+		// Each node saves its own snapshot every other step and pulls those of three more shards, more than a
+		// storage of 1 MB/s takes in: some are given up unfinished. The node that moves then loads its shard
+		// from the same storage.
+		{ "b14 snapshots so often that their copies never end, both nodes of a shard killed",
+			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "2", "--extra-nodes", "0",
+				"--shards-per-node", "4", "--n-gen", "60", "--storage-mbs", "1", "--set",
+				"snapshot_every=2", "--seconds", "600", "--fault", "kill:1,5@after-token#40+0.2" },
+			"one move, and the steps go on in time: the copies take what the steps leave",
+			{ .move_count = 1 } },
+		// Node 17 alone is on shard 1. The five nodes of each other shard take a long prompt's values from it,
+		// more than its uplink sends in a step's time. What it is the one to give goes first.
+		{ "b15 a long prompt, one node left of a shard's five: what it gives fills its uplink",
+			{ "--stages", "2", "--shards-per-stage", "2", "--replication", "5", "--extra-nodes", "0",
+				"--shards-per-node", "1", "--allreduces", "40", "--step-ms", "40", "--up-mbit", "20",
+				"--down-mbit", "100", "--shard-mb", "30", "--start", "10", "--prompt", "300", "--n-gen",
+				"12", "--seconds", "600", "--fault", "kill:1,5,9,13@2" },
+			"done at the pace of what each step's own values take", { .move_count = 0 } },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" },
 			"one move onto shard 4 (a node that stores it: 3, 12, 5 or 14), of shard 4's stage: it replays that stage's log in its "
 			"own storage",

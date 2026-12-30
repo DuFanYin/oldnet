@@ -52,6 +52,7 @@ public:
 		bool weights = false, tables = false;  // the shard's, and its stage's
 	};
 	void load(int shard, uint32_t load_epoch, const Stored &stored, std::function<bool()> may_begin);
+	void drop_load();  // as a newer load does, but none follows
 
 	// The rows of a stage's tables for the last token_count of `tokens` (those before are their history), as a node
 	// that holds the tables gives them (model::read_step_rows), read from the model's files. Nothing: the
@@ -153,7 +154,7 @@ private:
 	std::condition_variable changed_;
 	LoadJob pending_load_;  // the newest load asked for, not taken yet
 	bool is_stopping_ = false;
-	std::atomic<uint64_t> latest_number_{ 0 };  // the newest load's number
+	std::atomic<uint64_t> latest_number_{ 0 };  // the newest load's number, or past it once that is dropped
 	std::thread thread_;
 };
 

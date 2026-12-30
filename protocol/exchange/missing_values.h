@@ -21,9 +21,9 @@ namespace protocol {
 
 // ---- the weights and the tables the storage pulls (HostedShard)
 // The ranges to fetch and their priority: the first copy of the weights of this node's shard
-// (ShardPeers::should_pull_first_copy) at Priority::background, everything else as an extra copy. An extra copy starts
-// no new range while something more urgent is being fetched, because its provider cannot make it yield on this node's
-// downlink.
+// (ShardPeers::should_pull_first_copy) at Priority::step, because the shard waits for it, everything else as an extra
+// copy. An extra copy starts no new range while the node lacks something more urgent, because its provider cannot
+// make it yield on this node's downlink.
 struct WeightsToFetch {
 	std::vector<MissingValue> missing_values;
 	// How many provider slots the first copy takes (0: there is none to pull). The log backfill gets the others
@@ -35,12 +35,20 @@ struct WeightsToFetch {
 inline Priority pull_priority(const HostedShard &hosted_shard, bool should_pull_first_copy)
 {
 	const bool is_first_copy = should_pull_first_copy && hosted_shard.is_pulling_own_shard();
-	return is_first_copy ? Priority::background : Priority::extra_copy;
+	return is_first_copy ? Priority::step : Priority::extra_copy;
 }
-// fetch_table: the ranges it is already fetching go on even if has_more_urgent_fetch. provider_count: how many nodes to
+// fetch_table: the ranges it is already fetching go on even if lacks_more_urgent. provider_count: how many nodes to
 // pull from at once, StoredObjects::ranges_per_provider ranges from each. priority: pull_priority.
 WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const FetchTable &fetch_table, int provider_count,
-	Priority priority, bool has_more_urgent_fetch);
+	Priority priority, bool lacks_more_urgent);
+
+// ---- what the storage pulls behind them (Snapshots)
+// priority: of the pull, and of each of its values. There may be no value for now though the pull goes on: those that
+// came are still to be written.
+struct MoreForStorage {
+	std::vector<MissingValue> missing_values;
+	Priority priority = Priority::extra_copy;
+};
 
 // ---- what the stored headers lack: requests and their tokens
 // They are asked for as the values that a step waits for: a node without the request itself computes none of its
@@ -114,6 +122,7 @@ struct MissingValuesKey {
 	// Whether table rows are read from the node's own storage was settled when the shard was loaded.
 	uint32_t load_epoch = 0;
 	std::vector<ValueName> log_backfill;  // from find_log_backfill
+	Priority backfill_priority = Priority::background;
 	bool operator==(const MissingValuesKey &) const = default;
 };
 // The values to fetch for this stage's log (spec: BackfillLog), of as many steps at once as there are provider slots
@@ -123,11 +132,13 @@ inline std::vector<ValueName> find_log_backfill(
 {
 	return run.log_values_to_fetch(max_log_step, env.max_providers() - weights_slot_count);
 }
-MissingValuesKey make_missing_values_key(const RunContext &run_context, const std::vector<ValueName> &log_backfill);
+MissingValuesKey make_missing_values_key(
+	const RunContext &run_context, const std::vector<ValueName> &log_backfill, Priority backfill_priority);
 // The run's missing inputs in the order they are fetched: what it needs to go on (list_run_inputs), then the log
-// backfill, which blocks nothing.
-std::vector<RunInput> list_inputs_with_backfill(
-	const RequestRun &run, const HostedShard &hosted_shard, const std::vector<ValueName> &log_backfill);
+// backfill, which blocks no step of its own. backfill_priority: Priority::step if the request waits for this node to
+// catch up (Holders::is_holding_up), else background.
+std::vector<RunInput> list_inputs_with_backfill(const RequestRun &run, const HostedShard &hosted_shard,
+	const std::vector<ValueName> &log_backfill, Priority backfill_priority);
 // The run's missing values, computed from scratch. Each value once, at the first input that needs it.
 std::vector<MissingValue> find_missing_values(const RunContext &run_context, const std::vector<RunInput> &inputs);
 // values_for_input: the values to ask for one missing input. It is empty for an all-reduce; find_missing_at has those.

@@ -6,8 +6,7 @@
 
 namespace protocol {
 
-// By priority: the longest value read. Ranges are asked for at the two priorities that no step waits for, so a longest
-// step value matters only to the logs.
+// By priority: the longest value read. Of the logs, what steps ask for is of one step; the rest has room for a range.
 static ByPriority<uint64_t> max_value_bytes(uint64_t range_bytes, uint64_t max_step_value_bytes)
 {
 	return { { max_step_value_bytes, max_step_value_bytes, range_bytes, range_bytes } };
@@ -204,23 +203,22 @@ void LocalValues::start_reads(Time now)
 	if (on_demand_values_)
 		for (const ValueName &rows : on_demand_values_->take_readable_rows())
 			log_reads_.queue_read(rows, Priority::step, now);
-	log_reads_.start_reads(now, env_.timing, env_.config.link, [&](const ValueName &name) {
-		return (on_demand_values_ && on_demand_values_->start_rows_read(name, storage_)) ||
-			logs_.start_read(name, StorageTier::others, storage_) ||
-			request_headers_.start_read(name, StorageTier::others);
+	log_reads_.start_reads(now, env_.timing, env_.config.link, [&](const ValueName &name, Priority priority) {
+		return (on_demand_values_ && on_demand_values_->start_rows_read(name, priority, storage_)) ||
+			logs_.start_read(name, priority, storage_) || request_headers_.start_read(name, priority);
 	});
-	range_reads_.start_reads(
-		now, env_.timing, env_.config.link, [&](const ValueName &range) { return start_range_read(range); });
+	range_reads_.start_reads(now, env_.timing, env_.config.link,
+		[&](const ValueName &range, Priority priority) { return start_range_read(range, priority); });
 }
 
-bool LocalValues::start_range_read(const ValueName &range)
+bool LocalValues::start_range_read(const ValueName &range, Priority priority)
 {
 	const uint64_t range_bytes = env_.config.range_bytes;
 	const uint64_t offset = env_.config.range_offset(range.range());
 	const uint64_t object_bytes = stored_objects_.bytes_of(range);
 	if (offset >= object_bytes)
 		return false;
-	storage_.read_range(range, offset, static_cast<size_t>(std::min(range_bytes, object_bytes - offset)));
+	storage_.read_range(range, offset, static_cast<size_t>(std::min(range_bytes, object_bytes - offset)), priority);
 	return true;
 }
 
@@ -247,13 +245,13 @@ void LocalValues::finish_rows_read(const ValueName &rows, std::vector<char> &&da
 
 // ---- memory budget
 
-uint64_t LocalValues::max_read_bytes(uint64_t range_bytes, uint64_t max_step_value_bytes)
+uint64_t LocalValues::max_read_bytes(const GroupConfig &group_config, uint64_t max_step_value_bytes)
 {
-	// ranges: background and extra_copy; logs: background
-	constexpr uint64_t quotas_of_ranges = 3;
+	// ranges: step and extra_copy; logs: background, and extra_copy for the partial sums pulled with a snapshot
+	const uint64_t quotas_of_ranges = group_config.snapshot_every > 0 ? 4 : 3;
 	// logs and table rows: step and unpaired_step
 	constexpr uint64_t quotas_of_step_values = 2;
-	return quotas_of_ranges * ReadsForPeers::max_bytes(range_bytes) +
+	return quotas_of_ranges * ReadsForPeers::max_bytes(group_config.range_bytes) +
 		quotas_of_step_values * ReadsForPeers::max_bytes(max_step_value_bytes);
 }
 

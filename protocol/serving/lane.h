@@ -176,10 +176,12 @@ public:
 	// installed.
 	//
 	// The steps are at most `max_steps`, from the first that is not written whole (first_incomplete_step), less the
-	// steps of other logs that wait to be written. A step counts until it is written, so a slow storage stops the
-	// backfill, and max_steps_in_memory holds. The steps whose inputs the run asks for anyway are left out
-	// (list_run_inputs).
+	// steps that wait to be written, of other logs and of this one behind them. A step counts until it is written,
+	// so a slow storage stops the backfill, and max_steps_in_memory holds. The steps whose inputs the run asks for
+	// anyway are left out (list_run_inputs).
 	std::vector<ValueName> log_values_to_fetch(int32_t peers_logged_through, int max_steps) const;
+	// Whether the backfill is not done, even if it asks for nothing until the storage has written more.
+	bool lacks_log_values(int32_t peers_logged_through, int max_steps) const;
 	// Notes how far the log is written, so that log_values_to_fetch does not look at those steps again. This
 	// changes no answer.
 	void record_backfill_start(int32_t peers_logged_through);
@@ -229,10 +231,15 @@ private:
 	bool start_log_reads();                                             // returns whether it started a read
 	// What start_log_reads should read now: values in a log that are neither in memory nor being read.
 	std::vector<ValueName> values_to_read() const;
-	// How many steps have a value that was put in a log and is not written, counted once in each log. In the
-	// current log only the steps before `own_log_before` count: later ones are backfilled ahead, or are the inputs
-	// of the step about to start.
-	int count_unwritten_steps(int32_t own_log_before) const;
+	// Whether the storage is too far behind for the run to begin `step` (max_unwritten_steps): how many steps have
+	// a value put for them (LoggedFor::step) that is not written, counted once in each log. In the current log only
+	// the steps before this one count: the later ones have their inputs already.
+	bool is_storage_behind(int32_t step) const;
+	// Steps with an unwritten value, backfill included, counted once in each log.
+	std::set<int32_t> unwritten_steps_of_own_log() const;
+	int count_unwritten_steps_of_other_logs() const;
+	// Notes whether the run waits for the storage, for the report. Returns is_behind.
+	bool waits_for_storage(bool is_behind);
 	// The values of a step that every node of the stage takes from others, or sums, and logs alike: the sums, and
 	// the input unless it is a token. Not the table rows, because no record says that a log holds them
 	// (Graph::holds). with_output: and the stage's output, which the step produces alike on every shard.
@@ -243,7 +250,10 @@ private:
 	// Whether `peers_logged_through` is past the steps whose inputs the run asks for anyway
 	// (last_fetch_ahead_step).
 	bool should_backfill(int32_t peers_logged_through) const;
-	int32_t last_fetch_ahead_step() const;  // before_first_step: it asks for none yet
+	int32_t last_fetch_ahead_step() const;                         // before_first_step: it asks for none yet
+	int32_t last_logged_step(int32_t peers_logged_through) const;  // no later than the request's last
+	// What the logs lack of the steps before end_step, less what the run asks for anyway.
+	std::vector<ValueName> log_values_lacking(int32_t first_step, int32_t end_step) const;
 
 	const Env &env_;
 	const Verifier &verify_;

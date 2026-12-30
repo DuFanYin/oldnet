@@ -40,7 +40,7 @@ TEST(provider_slots_expire_a_fixed_time_after_the_last_ask)
 			timing.provider_slot_expires_after(link).ns()));
 }
 
-// Only values that no step waits for are counted, over all fetch tables. A fetch that ends, or a table that is
+// Only values that need a slot are counted, over all fetch tables. A fetch that ends, or a table that is
 // destroyed, takes its counts with it.
 TEST(provider_slots_count_the_values_asked_from_each_node)
 {
@@ -49,10 +49,10 @@ TEST(provider_slots_count_the_values_asked_from_each_node)
 		return MissingValue{ .name = weights_name(1, index), .priority = Priority::background };
 	};
 	FetchTable table(&slots);
-	table.replace_all({ range(0), range(1), MissingValue{ weights_name(1, 2) } });
+	table.replace_all({ range(0), range(1), MissingValue{ sum_name({ 9, 1 }, 0, 0, 2) } });
 	ask_node(table, *table.find(weights_name(1, 0)), 3, 1);
 	ask_node(table, *table.find(weights_name(1, 1)), 3, 1);
-	ask_node(table, *table.find(weights_name(1, 2)), 3, 1);
+	ask_node(table, *table.find(sum_name({ 9, 1 }, 0, 0, 2)), 3, 1);
 	{
 		FetchTable other_table(&slots);
 		other_table.replace_all({ with_priority(Priority::extra_copy, weights_name(1, 7)) });

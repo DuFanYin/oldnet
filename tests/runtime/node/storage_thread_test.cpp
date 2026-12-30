@@ -16,7 +16,8 @@
 
 using namespace device;
 using namespace runtime;
-using protocol::StorageTier;
+using protocol::log_write_priority;
+using protocol::Priority;
 
 namespace {
 
@@ -59,7 +60,7 @@ TEST(storage_thread_does_one_job_at_a_time)
 		std::vector<std::jthread> threads;
 		for (size_t i = 0; i < 4; i++)
 			threads.emplace_back([&, i] {
-				ended[i] = storage.wait(StorageTier::write, start, lasting_us(20000)).value_or(0);
+				ended[i] = storage.wait(Priority::extra_copy, start, lasting_us(20000)).value_or(0);
 				went_on[i] = device_ns();
 			});
 	}
@@ -78,8 +79,10 @@ TEST(storage_thread_reads_for_a_step_between_two_turns_of_a_write)
 	Ended write, read;
 	StorageThread storage(two_ms_a_turn);
 	const uint64_t start = device_ns();
-	storage.add_job(StorageTier::write, start, [&] {  // the write has the storage from here on
-		storage.add_job(StorageTier::step, start, [] { return lasting_us(400); }, read.done());
+	storage.add_job(
+		StorageAccess::write, Priority::extra_copy, start, [&] {  // the write has the storage from here on
+		storage.add_job(
+			StorageAccess::read, Priority::step, start, [] { return lasting_us(400); }, read.done());
 		return lasting_us(40000);
 	}, write.done());
 	CHECK(is_at(read.wait(), start + 2 * ms + ms * 4 / 10));
@@ -93,13 +96,13 @@ TEST(storage_thread_does_what_may_start_now_first)
 	Ended later;
 	StorageThread storage(two_ms_a_turn);
 	const uint64_t now = device_ns(), in_an_hour = now + 3600 * 1000 * ms;
-	const uint64_t job =
-		storage.add_job(StorageTier::step, in_an_hour, [] { return lasting_us(10000); }, later.done());
-	CHECK(is_at(storage.wait(StorageTier::step, now, lasting_us(5000)).value(), now + 5 * ms));
+	const uint64_t job = storage.add_job(
+		StorageAccess::read, Priority::step, in_an_hour, [] { return lasting_us(10000); }, later.done());
+	CHECK(is_at(storage.wait(Priority::step, now, lasting_us(5000)).value(), now + 5 * ms));
 	storage.cancel(job);
 	CHECK(later.at == 0);
 	const uint64_t soon = device_ns() + 20 * ms;
-	CHECK(is_at(storage.wait(StorageTier::step, soon, lasting_us(10000)).value(), soon + 10 * ms));
+	CHECK(is_at(storage.wait(Priority::step, soon, lasting_us(10000)).value(), soon + 10 * ms));
 	CHECK(device_ns() + 1000 >= soon + 10 * ms);
 }
 
@@ -110,7 +113,7 @@ TEST(storage_thread_takes_off_what_the_host_spent)
 	const uint64_t now = device_ns();
 	StorageWork work = lasting_us(200000);
 	work.spent_ns = 190 * ms;
-	CHECK(is_at(storage.wait(StorageTier::others, now, work).value(), now + 10 * ms));
+	CHECK(is_at(storage.wait(Priority::background, now, work).value(), now + 10 * ms));
 }
 
 // A job that is not wanted any more goes at once, long before it would end. The next one waits for at most the
@@ -119,9 +122,9 @@ TEST(storage_thread_gives_up_a_wait_that_is_not_wanted_any_more)
 {
 	StorageThread storage(two_ms_a_turn);
 	int asked = 0;
-	CHECK(!storage.wait(StorageTier::write, device_ns(), lasting_us(a_minute_us), [&] { return ++asked < 2; }));
+	CHECK(!storage.wait(Priority::extra_copy, device_ns(), lasting_us(a_minute_us), [&] { return ++asked < 2; }));
 	const uint64_t next = device_ns();
-	CHECK(storage.wait(StorageTier::step, next, lasting_us(1000)).value() <= next + (2 + 1) * ms);
+	CHECK(storage.wait(Priority::step, next, lasting_us(1000)).value() <= next + (2 + 1) * ms);
 }
 
 // The process ends: every write is done first, and told of. The reads go, the one under way too, and nobody is told.
@@ -131,17 +134,18 @@ TEST(storage_thread_finishes_the_writes_and_drops_the_reads)
 	std::binary_semaphore has_storage(0);
 	StorageThread storage(two_ms_a_turn);
 	const uint64_t start = device_ns();
-	const auto ask = [&](StorageTier tier, uint64_t us, std::atomic<int> &told) {
-		storage.add_job(tier, start, [us] { return lasting_us(us); }, [&told](uint64_t) { told++; });
+	const auto ask = [&](StorageAccess access, Priority priority, uint64_t us, std::atomic<int> &told) {
+		storage.add_job(
+			access, priority, start, [us] { return lasting_us(us); }, [&told](uint64_t) { told++; });
 	};
-	storage.add_job(StorageTier::others, start, [&] {
+	storage.add_job(StorageAccess::read, Priority::background, start, [&] {
 		has_storage.release();
 		return lasting_us(a_minute_us);
 	}, [&](uint64_t) { read++; });
 	CHECK(has_storage.try_acquire_for(std::chrono::minutes(1)));
-	ask(StorageTier::write, 10000, written);
-	ask(StorageTier::others, a_minute_us, read);
-	ask(StorageTier::log, 10000, written);
+	ask(StorageAccess::write, Priority::extra_copy, 10000, written);
+	ask(StorageAccess::read, Priority::background, a_minute_us, read);
+	ask(StorageAccess::write, log_write_priority, 10000, written);
 	storage.finish_writes();
 	CHECK(written == 2 && read == 0 && device_ns() - start >= 20 * ms - 1000);
 }
@@ -154,8 +158,8 @@ TEST(storage_thread_of_no_spec_takes_no_time)
 	Ended done;
 	StorageThread storage;
 	const uint64_t start = device_ns();
-	CHECK(!storage.has_duration() && storage.wait(StorageTier::step, start, { 1000, 1 << 30 }) == start);
-	storage.add_job(StorageTier::write, start, [&] {
+	CHECK(!storage.has_duration() && storage.wait(Priority::step, start, { 1000, 1 << 30 }) == start);
+	storage.add_job(StorageAccess::write, Priority::extra_copy, start, [&] {
 		ran_on = std::this_thread::get_id();
 		return StorageWork{ 1000, 1 << 30 };
 	}, done.done());

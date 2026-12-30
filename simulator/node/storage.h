@@ -87,17 +87,19 @@ struct FakeStorage : protocol::NodeStorage {
 	Counts counts;
 
 	void raise_incarnation(uint32_t incarnation) override;
-	void read_range(const protocol::ValueName &range, uint64_t offset, size_t bytes) override;
-	void write_range(
-		const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull) override;
+	void read_range(
+		const protocol::ValueName &range, uint64_t offset, size_t bytes, protocol::Priority priority) override;
+	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull,
+		protocol::Priority priority) override;
 	void record_object_stored(const protocol::ValueName &object) override;
-	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens) override;
+	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens,
+		protocol::Priority priority) override;
 	std::vector<protocol::StoredSnapshot> stored_snapshots() const override;
 	void drop_object(const protocol::ValueName &object) override;
 	void drop_written_ranges(const protocol::ValueName &object) override;
 	void append_log(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes,
-		protocol::StorageTier tier) override;
-	void read_log(const protocol::LogId &id, const protocol::ValueName &name, protocol::StorageTier tier) override;
+		protocol::Priority priority) override;
+	void read_log(const protocol::LogId &id, const protocol::ValueName &name, protocol::Priority priority) override;
 	void drop_log(const protocol::LogId &id) override;
 	void write_mark(const protocol::RequestMark &mark) override;
 	void wipe_and_restart() override;
@@ -108,14 +110,17 @@ private:
 	SimulationEnvironment &env_;
 	SimulatedDevice &device_;
 	// One access of that many bytes. Returns the job's id.
-	uint64_t add_access_job(protocol::StorageTier tier, uint64_t bytes, std::function<void()> done);
+	uint64_t add_access_job(protocol::Priority priority, uint64_t bytes, std::function<void()> done);
 	void on_log_written(const protocol::LogId &id, const protocol::ValueName &name);
 	// bytes: nullptr if the value could not be read.
 	void give_log_value(const protocol::LogId &id, const protocol::ValueName &name, const Bytes &bytes);
+	void give_range_written(const protocol::ValueName &range, uint64_t pull);
 	void take_snapshot_range(const protocol::ValueName &range, const std::vector<char> &data);
 	// The snapshot that the ranges written make. Nothing: one is missing, or is not of this snapshot.
 	std::optional<FakeSnapshot> fetched_snapshot(
 		const protocol::ValueName &object, const ArrivingSnapshot &arriving) const;
+
+	std::map<std::pair<protocol::ValueName, uint64_t>, uint64_t> unwritten_ranges_;  // the job, by range and pull
 
 	struct LogStep {
 		protocol::LogId log;

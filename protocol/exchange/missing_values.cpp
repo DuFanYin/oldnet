@@ -11,14 +11,14 @@ namespace protocol {
 // ---- the weights and the tables
 
 WeightsToFetch find_weights_to_fetch(const HostedShard &hosted_shard, const FetchTable &fetch_table, int provider_count,
-	Priority priority, bool has_more_urgent_fetch)
+	Priority priority, bool lacks_more_urgent)
 {
 	WeightsToFetch out;
 	const StoredObjects::PullProgress *pull = hosted_shard.pull_progress();
 	if (!pull)
 		return out;
 	const bool is_extra = priority == Priority::extra_copy;
-	const bool may_start_range = !(is_extra && has_more_urgent_fetch);
+	const bool may_start_range = !(is_extra && lacks_more_urgent);
 	for (const ValueName &range : hosted_shard.ranges_to_fetch(provider_count * StoredObjects::ranges_per_provider))
 		if (may_start_range || fetch_table.find(range))
 			out.missing_values.push_back(MissingValue{ .name = range, .priority = priority });
@@ -94,17 +94,20 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 		static_cast<uint64_t>(group_config.link.max_providers()) * logged_per_step;
 }
 
-std::vector<RunInput> list_inputs_with_backfill(
-	const RequestRun &run, const HostedShard &hosted_shard, const std::vector<ValueName> &log_backfill)
+std::vector<RunInput> list_inputs_with_backfill(const RequestRun &run, const HostedShard &hosted_shard,
+	const std::vector<ValueName> &log_backfill, Priority backfill_priority)
 {
 	std::vector<RunInput> out = list_run_inputs(run, hosted_shard);
 	for (const ValueName &name : log_backfill)
-		out.push_back(RunInput{
-			.kind = RunInput::Kind::log, .name = name, .blocked_since = BlockedSince::not_blocking });
+		out.push_back(RunInput{ .kind = RunInput::Kind::log,
+			.name = name,
+			.blocked_since = BlockedSince::not_blocking,
+			.priority = backfill_priority });
 	return out;
 }
 
-MissingValuesKey make_missing_values_key(const RunContext &run_context, const std::vector<ValueName> &log_backfill)
+MissingValuesKey make_missing_values_key(
+	const RunContext &run_context, const std::vector<ValueName> &log_backfill, Priority backfill_priority)
 {
 	const RunInputsKey inputs_key = make_run_inputs_key(run_context.run, run_context.hosted_shard);
 	return MissingValuesKey{ .inputs_key = inputs_key,
@@ -112,7 +115,8 @@ MissingValuesKey make_missing_values_key(const RunContext &run_context, const st
 		.on_demand_version = run_context.on_demand_values.version(),
 		.storage_version = run_context.hosted_shard.storage_version(),
 		.load_epoch = run_context.hosted_shard.load_epoch(),
-		.log_backfill = log_backfill };
+		.log_backfill = log_backfill,
+		.backfill_priority = backfill_priority };
 }
 
 namespace {
@@ -197,7 +201,7 @@ std::vector<MissingValue> values_for_input(const RunContext &run_context, const 
 		out.push_back(MissingValue{ .name = run_input.name,
 			.blocked_since = run_input.blocked_since,
 			.is_for_log = true,
-			.priority = Priority::background });
+			.priority = run_input.priority });
 		break;
 	}
 	return out;

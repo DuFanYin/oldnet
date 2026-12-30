@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 #include "device/spec.h"
@@ -31,10 +32,10 @@ public:
 	}
 
 	// Adds a job that may start at `ready_at`, which may be later than now. Returns the job's id. How long it takes
-	// is said when it first has the storage (begin).
-	[[nodiscard]] uint64_t push(int priority, bool takes_turns, uint64_t ready_at)
+	// is said when it first has the storage (begin). step: of one priority, the jobs of the lowest go first.
+	[[nodiscard]] uint64_t push(int priority, bool takes_turns, uint64_t ready_at, int step = 0)
 	{
-		jobs_[++last_id_] = Job{ priority, takes_turns, ready_at, next_queue_order_++ };
+		jobs_[++last_id_] = Job{ priority, step, takes_turns, ready_at, next_queue_order_++ };
 		return last_id_;
 	}
 	// A turn of it that is under way still takes its whole time.
@@ -102,15 +103,16 @@ public:
 
 private:
 	struct Job {
-		int priority = 0;
+		int priority = 0, step = 0;
 		bool takes_turns = false;
 		uint64_t ready_at = 0;
-		uint64_t queue_order = 0;  // of one priority, the lowest is next
+		uint64_t queue_order = 0;  // of one priority and step, the lowest is next
 		uint64_t left_ns = 0, total_ns = 0;
 		bool has_begun = false;
 		bool goes_before(const Job &other) const
 		{
-			return std::pair(priority, queue_order) < std::pair(other.priority, other.queue_order);
+			return std::tie(priority, step, queue_order) <
+				std::tie(other.priority, other.step, other.queue_order);
 		}
 	};
 	const uint64_t max_turn_ns_;

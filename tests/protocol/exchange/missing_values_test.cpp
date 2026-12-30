@@ -48,7 +48,7 @@ TEST(missing_values_have_two_ranges_for_each_provider)
 	CHECK(find_weights_to_fetch(node.hosted_shard, empty_table, 2, Priority::background, false)
 			.missing_values.empty());
 	CHECK(node.hosted_shard.start_pull() && node.hosted_shard.is_pulling_own_shard() &&
-		pull_priority(node.hosted_shard, true) == Priority::background &&
+		pull_priority(node.hosted_shard, true) == Priority::step &&
 		pull_priority(node.hosted_shard, false) == Priority::extra_copy);
 	const int max_providers = node.env.config.link.max_providers();
 	const WeightsToFetch from_one =
@@ -131,7 +131,8 @@ TEST(missing_values_follow_from_the_run_inputs)
 	OneLane node(1);
 	node.begin_request();
 	OnDemandValues on_demand_values(*node.lane.run(), node.hosted_shard, node.compute);
-	std::vector<RunInput> inputs = list_inputs_with_backfill(*node.lane.run(), node.hosted_shard, {});
+	std::vector<RunInput> inputs =
+		list_inputs_with_backfill(*node.lane.run(), node.hosted_shard, {}, Priority::background);
 	CHECK(inputs.size() == 1 && inputs[0].kind == RunInput::Kind::request);
 	const std::vector<MissingValue> request =
 		values_for_input(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, 3 }, inputs[0]);
@@ -155,7 +156,7 @@ TEST(missing_values_follow_from_the_run_inputs)
 	CHECK(values_for_input(RunContext{ *node.lane.run(), node.hosted_shard, on_demand_values, -1 }, value).empty());
 	// the log backfill comes after what the run needs to go on
 	const std::vector<ValueName> log_backfill = find_log_backfill(node.env, *node.lane.run(), 2, 0);
-	inputs = list_inputs_with_backfill(*node.lane.run(), node.hosted_shard, log_backfill);
+	inputs = list_inputs_with_backfill(*node.lane.run(), node.hosted_shard, log_backfill, Priority::background);
 	const std::vector<RunInput> run_inputs = list_run_inputs(*node.lane.run(), node.hosted_shard);
 	CHECK(!log_backfill.empty() && inputs.size() == run_inputs.size() + log_backfill.size() &&
 		run_inputs.size() == 1);

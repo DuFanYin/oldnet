@@ -93,9 +93,9 @@ public:
 	}
 	// What to fetch now for the snapshot being pulled: first the shard's partial sums of the handoff up to its step
 	// that the stage's log lacks, then its ranges; at most max_fetched_names with those that wait to be written.
-	// So a node that holds a snapshot holds the partial sums that installing it needs. In the background only where
-	// the node's own shard waits for it: it is the first there and no other is past that step. Else, as a copy.
-	std::vector<MissingValue> values_to_fetch(
+	// So a node that holds a snapshot holds the partial sums that installing it needs. As what a step waits for
+	// only where the node's own shard does: it is the first there and no other is past that step. Else, as a copy.
+	MoreForStorage values_to_fetch(
 		Logs &logs, const ShardPeers &shard_peers, const Holders &holders, Time now) const;
 
 	// ---- memory budget

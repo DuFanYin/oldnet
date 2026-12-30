@@ -104,6 +104,8 @@ struct ComputeSide {
 	// work is dropped, compute_head() work too, because it used other weights. Answers ShardLoaded once. Not ok:
 	// the storage does not hold the shard after all or could not read it.
 	virtual void load_shard(int32_t shard, uint32_t load_epoch) = 0;
+	// The load under way is of a shard that is not wanted any more. It stops, and is not answered.
+	virtual void drop_load() = 0;
 	// Saves the run's KV cache, as it is after the last step answered StepDone, as this snapshot (its range 0) in
 	// the node's storage, filled up to `bytes`; the state is copied before a later step changes it. Answers
 	// SnapshotSaved once the storage holds it whole. One is saved at a time: nothing is saved, and there is no

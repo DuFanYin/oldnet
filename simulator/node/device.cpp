@@ -46,9 +46,11 @@ void SimulatedDevice::on_callback(uint64_t at_power_epoch, int32_t slot)
 
 // ---- its storage
 
-uint64_t SimulatedDevice::add_storage_job(StorageTier tier, std::function<uint64_t()> start, std::function<void()> done)
+uint64_t SimulatedDevice::add_storage_job(
+	Priority priority, std::function<uint64_t()> start, std::function<void()> done, int32_t step)
 {
-	const uint64_t job = storage_.push(std::to_underlying(tier), takes_turns(tier), env.queue.now.ns());
+	const uint64_t job =
+		storage_.push(std::to_underlying(priority), takes_turns(priority), env.queue.now.ns(), step);
 	if (!spec.storage.has_duration()) {
 		storage_.cancel(job);
 		call_after(Duration{}, [start = std::move(start), done = std::move(done)] {

@@ -35,7 +35,8 @@ struct SnapshotNode : SnapshotLane {
 	std::vector<ValueName> names_to_fetch()
 	{
 		std::vector<ValueName> names;
-		for (const MissingValue &missing_value : snapshots.values_to_fetch(logs, {}, holders, at(0))) {
+		for (const MissingValue &missing_value :
+			snapshots.values_to_fetch(logs, {}, holders, at(0)).missing_values) {
 			CHECK(missing_value.priority == Priority::extra_copy && needs_slot(missing_value));
 			CHECK_EQ(missing_value.is_for_log, missing_value.name.kind == ValueKind::partial_sum);
 			names.push_back(missing_value.name);
@@ -179,7 +180,7 @@ TEST(snapshots_one_is_pulled_at_a_time)
 	snapshots.set_pull(stored_objects, node.snapshot(1, 1), snapshot_bytes);
 	CHECK(stored_objects.pulled_snapshot_step(node.request, 1) == 1 &&
 		stored_objects.pulled_snapshot_step(node.request, 0) == no_step);
-	stored_objects.write_range(node.snapshot(1, 1, 0), std::vector<char>(10));
+	stored_objects.write_range(node.snapshot(1, 1, 0), std::vector<char>(10), Priority::background);
 	snapshots.set_pull(stored_objects, node.snapshot(1, 1), snapshot_bytes);
 	CHECK(node.storage.given_up_objects.empty() &&
 			stored_objects.ranges_to_fetch(*snapshots.pull_progress(), 8) ==
@@ -196,7 +197,7 @@ TEST(snapshots_one_is_pulled_at_a_time)
 	// one that is whole is not given up
 	snapshots.set_pull(stored_objects, node.snapshot(1, 5), snapshot_bytes);
 	for (int32_t range : { 0, 1 }) {
-		stored_objects.write_range(node.snapshot(1, 5, range), std::vector<char>(10));
+		stored_objects.write_range(node.snapshot(1, 5, range), std::vector<char>(10), Priority::background);
 		stored_objects.record_range_written(node.storage.writes.back());
 	}
 	CHECK(!snapshots.pull_progress() && stored_objects.pulled_snapshot_step(node.request, 1) == no_step);
@@ -304,7 +305,7 @@ TEST(snapshots_one_is_pulled_by_the_partial_sums_up_to_it_and_then_its_ranges)
 	for (int32_t step = 0; step < max_names; step++) {
 		CHECK_EQ(node.names_to_fetch().size(), static_cast<size_t>(std::min(2, max_names - step)));
 		node.logs.put(other_log, partial_sum_name(other_log.request, 1, handoff_allreduce, step), node.bytes,
-			node.storage, StorageTier::write);
+			node.storage, LoggedFor::snapshot);
 	}
 	CHECK(node.names_to_fetch().empty());
 	node.logs.drop_logs_through(other_log.request, node.storage);
@@ -315,17 +316,17 @@ TEST(snapshots_one_is_pulled_by_the_partial_sums_up_to_it_and_then_its_ranges)
 	CHECK(node.names_to_fetch() == (std::vector{ node.snapshot(1, 1, 0), node.snapshot(1, 1, 1) }));
 }
 
-// It is fetched in the background only where the node is to go on from it and its shard waits for that: the snapshot is
-// of the node's own shard, no lower node is on the shard, and no node there has a KV cache at that step. Anything else
-// adds a copy.
-TEST(snapshots_one_is_pulled_in_the_background_only_where_its_shard_waits_for_it)
+// It is fetched as what a step waits for only where the node is to go on from it and its shard waits for that: the
+// snapshot is of the node's own shard, no lower node is on the shard, and no node there has a KV cache at that step.
+// Anything else adds a copy.
+TEST(snapshots_one_is_pulled_as_what_a_step_waits_for_only_where_its_shard_waits_for_it)
 {
-	CHECK(SnapshotPuller().priority_of(2) == Priority::background);
+	CHECK(SnapshotPuller().priority_of(2) == Priority::step);
 	CHECK(SnapshotPuller().priority_of(3) == Priority::extra_copy);
 	CHECK(SnapshotPuller().priority_of(2, ShardPeers{ .lowest_alive_below_self = 1 }) == Priority::extra_copy);
 	SnapshotPuller behind, past;
 	behind.receive_record(6, 2);
-	CHECK(behind.priority_of(2) == Priority::background);
+	CHECK(behind.priority_of(2) == Priority::step);
 	past.receive_record(6, 3);
 	CHECK(past.priority_of(2) == Priority::extra_copy);
 }

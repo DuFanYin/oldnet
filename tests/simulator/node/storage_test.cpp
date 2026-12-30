@@ -61,7 +61,7 @@ TEST(storage_keeps_the_logged_values_it_has_written_until_a_wipe)
 	const ValueName &output = driven.output;
 	CHECK_EQ(driven.node.device.spec.storage.rate_mbs, 20);
 	CHECK_EQ(driven.node.device.spec.storage.latency_ms, 0.5);
-	storage.append_log(log, output, value(100000, 'a'), StorageTier::log);
+	storage.append_log(log, output, value(100000, 'a'), log_write_priority);
 	CHECK(!storage.written_value(log, output));
 	CHECK(storage.any_value(log, output));
 	CHECK_EQ(*storage.any_value(log, output), std::vector<char>(100000, 'a'));
@@ -74,8 +74,8 @@ TEST(storage_keeps_the_logged_values_it_has_written_until_a_wipe)
 	CHECK_EQ(storage.written_value(log, output)->size(), 100000);
 
 	// A name that is written is not written again. The sum is not written yet when the process goes.
-	storage.append_log(log, output, value(100000, 'x'), StorageTier::log);
-	storage.append_log(log, driven.sum, value(10, 'b'), StorageTier::log);
+	storage.append_log(log, output, value(100000, 'x'), log_write_priority);
+	storage.append_log(log, driven.sum, value(10, 'b'), log_write_priority);
 	driven.node.power_off();
 	driven.wait(Duration::from_s(1));
 	CHECK(driven.holds({ output }));
@@ -91,7 +91,7 @@ TEST(storage_has_a_dropped_log_again_if_the_process_goes_before_the_delete)
 {
 	DrivenStorage driven;
 	FakeStorage &storage = driven.storage;
-	storage.append_log(driven.log, driven.output, value(100000, 'a'), StorageTier::log);
+	storage.append_log(driven.log, driven.output, value(100000, 'a'), log_write_priority);
 	driven.wait(Duration::from_s(1));
 	CHECK(driven.holds({ driven.output }));
 	storage.drop_log(driven.log);
@@ -116,7 +116,7 @@ TEST(storage_writes_and_deletes_a_log_while_a_shard_loads)
 	FakeStorage &storage = driven.storage;
 	driven.node.power_off();
 	driven.node.start();
-	storage.append_log(driven.log, driven.sum, value(10, 'b'), StorageTier::log);
+	storage.append_log(driven.log, driven.sum, value(10, 'b'), log_write_priority);
 	driven.wait(Duration::from_ms(30));
 	CHECK(driven.holds({ driven.sum }));
 	storage.drop_log(driven.log);
@@ -136,7 +136,7 @@ TEST(storage_keeps_the_last_written_mark_of_each_requester)
 	const RequestId &request = driven.request;
 	const RequestId other_request{ 78, 4 };
 	// 5.5 ms; then 0.5 ms a mark.
-	storage.append_log(header_log_id(request), request_name(request), value(100000, 'r'), StorageTier::log);
+	storage.append_log(header_log_id(request), request_name(request), value(100000, 'r'), log_write_priority);
 	storage.write_mark({ request, 0, 4 });
 	storage.write_mark({ other_request, 0, 0 });
 	driven.wait(Duration::from_ms(5.6));
@@ -170,10 +170,10 @@ TEST(storage_writes_logged_values_before_weights)
 	FakeStorage &storage = driven.storage;
 	const auto is_output_written = [&] { return storage.written_value(driven.log, driven.output) != nullptr; };
 	for (int32_t range = 0; range < 4; range++)
-		storage.write_range(weights_name(1, range), 0, std::vector<char>(1 << 20), 0);
+		storage.write_range(weights_name(1, range), 0, std::vector<char>(1 << 20), 0, Priority::background);
 	driven.wait(Duration::from_ms(1));
 	const Time put_at = cluster.env.queue.now;
-	storage.append_log(driven.log, driven.output, value(1000, 'a'), StorageTier::log);
+	storage.append_log(driven.log, driven.output, value(1000, 'a'), log_write_priority);
 	storage.write_mark({ driven.request, 0, 1 });
 	cluster.run_until(put_at + Duration::from_ms(60), is_output_written);
 	CHECK(is_output_written());
@@ -184,6 +184,25 @@ TEST(storage_writes_logged_values_before_weights)
 	CHECK_EQ(storage.stored_marks().size(), 1);
 }
 
+// What waits to be written of a pull that was given up takes no time of the storage from what is written next, and the
+// node is told of each range, so that it counts none as in memory.
+TEST(storage_writes_no_range_of_a_pull_given_up)
+{
+	DrivenStorage driven;
+	FakeStorage &storage = driven.storage;
+	for (int32_t range = 0; range < 8; range++)
+		storage.write_range(weights_name(1, range), 0, std::vector<char>(1 << 20), 1, Priority::extra_copy);
+	driven.wait(Duration::from_ms(1));
+	storage.drop_written_ranges(weights_name(1, 0));
+	bool is_written = false;
+	const Time asked_at = driven.cluster->env.queue.now;
+	driven.node.device.add_storage_job(
+		Priority::extra_copy, [] { return common::ms_to_ns(1); }, [&] { is_written = true; });
+	driven.cluster->run_until(asked_at + Duration::from_ms(500), [&] { return is_written; });
+	// the turn under way ends first: 26 ms
+	CHECK(is_written && driven.cluster->env.queue.now - asked_at < Duration::from_ms(28));
+}
+
 // But a job is done only when the node runs again.
 TEST(storage_goes_on_while_its_node_is_stopped)
 {
@@ -191,7 +210,7 @@ TEST(storage_goes_on_while_its_node_is_stopped)
 	SimulatedCluster &cluster = *driven.cluster;
 	Time done_at;
 	driven.node.device.add_storage_job(
-		StorageTier::others, [] { return common::ms_to_ns(200); }, [&] { done_at = cluster.env.queue.now; });
+		Priority::background, [] { return common::ms_to_ns(200); }, [&] { done_at = cluster.env.queue.now; });
 	cluster.run_until(Time::from_s(1.05));
 	cluster.stop(0);
 	cluster.run_until(Time::from_s(2));
@@ -217,8 +236,8 @@ TEST(storage_takes_turns_between_a_load_and_a_read_for_another_node)
 	CHECK(node.compute.is_loading);
 	Time read_at;
 	const Time asked_at = sim->env.queue.now;
-	node.device.add_storage_job(StorageTier::others, [&] { return options.device.storage.duration_ns(1, 1 << 20); },
-		[&] { read_at = sim->env.queue.now; });
+	node.device.add_storage_job(Priority::background,
+		[&] { return options.device.storage.duration_ns(1, 1 << 20); }, [&] { read_at = sim->env.queue.now; });
 	sim->run_until(started_at + Duration::from_s(30), [&] { return !node.compute.is_loading; });
 	CHECK(read_at > asked_at + Duration::from_ms(52) && read_at < asked_at + Duration::from_ms(160),
 		std::format("{:.1f} ms", common::ns_to_ms((read_at - asked_at).ns())));
@@ -323,7 +342,7 @@ TEST(storage_has_the_speed_of_its_own_device)
 	const ValueName output = stage_output_name(request, 0, 0);
 	const auto held = [&](int node) { return sim->nodes[node].storage.written_value(id, output) != nullptr; };
 	for (int node : { 0, 1 })
-		sim->nodes[node].storage.append_log(id, output, value(100000, 'a'), StorageTier::log);
+		sim->nodes[node].storage.append_log(id, output, value(100000, 'a'), log_write_priority);
 	sim->run_until(sim->env.queue.now + Duration::from_ms(5.6));
 	CHECK(held(0));
 	CHECK(!held(1));
@@ -366,7 +385,7 @@ TEST(storage_tells_a_snapshot_said_to_be_whole_with_a_range_missing)
 		storage.write_range(range_name(fetched, range), offset,
 			storage.make_snapshot_range(
 				range_name(held, range), std::min(range_bytes, snapshot.bytes - offset)),
-			1);
+			1, Priority::background);
 	};
 	fetch(0);
 	storage.record_object_stored(fetched);

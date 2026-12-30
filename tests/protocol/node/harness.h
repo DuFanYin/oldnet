@@ -110,6 +110,7 @@ struct Compute : ComputeSide {
 	std::vector<uint32_t> ended_runs, dropped_kv_caches;  // runs that ended; runs whose KV cache was dropped
 
 	void load_shard(int, uint32_t load_epoch) override { epoch = load_epoch; }
+	void drop_load() override {}
 	void compute_step(StepJob &&job) override { jobs.push_back(std::move(job)); }
 	void compute_head(const RunId &, int32_t step, Bytes &&) override { head_steps.push_back(step); }
 	void give_allreduce_input(uint32_t, uint32_t, int32_t, uint8_t, AllreduceInput &&) override {}
@@ -152,8 +153,8 @@ struct Storage : tests::NullStorage {
 	std::vector<ValueName> range_reads, stored_objects;
 	std::vector<RangeWritten> range_writes;
 	std::vector<ValueName> row_reads;
-	void read_range(const ValueName &range, uint64_t, size_t) override { range_reads.push_back(range); }
-	void write_range(const ValueName &range, uint64_t, Bytes &&, uint64_t pull) override
+	void read_range(const ValueName &range, uint64_t, size_t, Priority) override { range_reads.push_back(range); }
+	void write_range(const ValueName &range, uint64_t, Bytes &&, uint64_t pull, Priority) override
 	{
 		range_writes.emplace_back(range, pull);
 	}
@@ -161,7 +162,7 @@ struct Storage : tests::NullStorage {
 	void record_object_stored(const ValueName &object) override { stored_objects.push_back(object); }
 	std::vector<ValueName> dropped_objects;
 	void drop_object(const ValueName &object) override { dropped_objects.push_back(object); }
-	void read_table_rows(const ValueName &rows, int, std::vector<int32_t> &&) override
+	void read_table_rows(const ValueName &rows, int, std::vector<int32_t> &&, Priority) override
 	{
 		row_reads.push_back(rows);
 	}
@@ -174,8 +175,7 @@ struct Storage : tests::NullStorage {
 	std::map<ValueName, Bytes> header_bytes;
 	std::vector<RequestId> headers_dropped;
 	std::vector<RequestMark> mark_writes;
-	void append_log(
-		const LogId &log, const ValueName &name, std::shared_ptr<const Bytes> bytes, StorageTier) override
+	void append_log(const LogId &log, const ValueName &name, std::shared_ptr<const Bytes> bytes, Priority) override
 	{
 		if (is_header_log(log)) {
 			header_writes.push_back(name);
@@ -183,7 +183,7 @@ struct Storage : tests::NullStorage {
 		} else
 			log_writes.push_back({ log, name });
 	}
-	void read_log(const LogId &log, const ValueName &name, StorageTier) override
+	void read_log(const LogId &log, const ValueName &name, Priority) override
 	{
 		if (is_header_log(log))
 			header_reads.push_back(name);

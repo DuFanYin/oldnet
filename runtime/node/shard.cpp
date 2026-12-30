@@ -110,6 +110,16 @@ void ShardSlot::load(int shard, uint32_t load_epoch, const Stored &stored, std::
 	changed_.notify_all();
 }
 
+void ShardSlot::drop_load()
+{
+	{
+		const std::lock_guard<std::mutex> lock(mutex_);
+		pending_load_ = {};
+		++latest_number_;
+	}
+	changed_.notify_all();
+}
+
 bool ShardSlot::wait_ns(uint64_t ns, uint64_t number)
 {
 	std::unique_lock<std::mutex> lock(mutex_);
@@ -166,7 +176,7 @@ void ShardSlot::read(const LoadJob &job)
 	const StorageWork read{
 		.accesses = model_->w.index.size(), .bytes = model_->w.bytes, .spent_ns = now - began_at
 	};
-	if (!storage_thread_.wait(protocol::StorageTier::others, now, read, [&] { return wait_ns(0, job.number); }))
+	if (!storage_thread_.wait(protocol::Priority::background, now, read, [&] { return wait_ns(0, job.number); }))
 		return;
 	log_loaded(job, began_at);
 	hooks_.loaded({ .load_epoch = job.load_epoch, .ok = true });

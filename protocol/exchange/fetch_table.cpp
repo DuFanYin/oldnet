@@ -35,6 +35,7 @@ void FetchState::start_new_round()
 	skipped_nodes_.clear();
 	cursor_ = {};
 	is_counterpart_unresponsive_ = false;
+	is_found_nowhere_ = known_holder_ == no_node;
 }
 
 void FetchState::skip_node(int32_t node)
@@ -64,6 +65,7 @@ void FetchState::record_sender(int32_t node)
 
 void FetchState::record_holder(int32_t node, const Incarnation &incarnation)
 {
+	is_found_nowhere_ = false;
 	if (node == asked_node_ || known_holder_ != asked_node_) {
 		known_holder_ = node;
 		known_holder_incarnation_ = incarnation;
@@ -262,16 +264,6 @@ bool FetchTable::are_partial_sums_expected(const FetchState &sum) const
 	return true;
 }
 
-bool FetchTable::is_fetching(Priority priority) const
-{
-	return std::any_of(states_.begin(), states_.end(), [&](const auto &entry) {
-		const FetchState &fetch = entry.second;
-		if (fetch.waits_for_slot_)
-			return missing_value(fetch).priority == priority;
-		return fetch.asked_node_ != no_node && fetch.priority_ == priority;
-	});
-}
-
 void FetchTable::erase(std::map<ValueName, FetchState>::iterator entry)
 {
 	count_asked(entry->second, -1);
@@ -282,7 +274,7 @@ void FetchTable::erase(std::map<ValueName, FetchState>::iterator entry)
 
 void FetchTable::count_asked(const FetchState &fetch, int delta)
 {
-	if (slots_ && fetch.asked_node_ != no_node && !is_for_step(fetch.priority_))
+	if (slots_ && fetch.asked_node_ != no_node && fetch.is_asked_with_slot_)
 		slots_->add_asked_count(fetch.asked_node_, delta);
 }
 
@@ -366,6 +358,7 @@ void FetchTable::set_asked_node(FetchState &fetch, int32_t node, TargetRole role
 	fetch.asked_node_ = node;
 	fetch.role_ = role;
 	fetch.priority_ = fetch.priority_for(missing_value(fetch), node);
+	fetch.is_asked_with_slot_ = needs_slot(missing_value(fetch));
 	count_asked(fetch, 1);
 	fetch.last_asked_at_ = now;
 }

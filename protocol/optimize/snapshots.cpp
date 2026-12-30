@@ -139,16 +139,16 @@ void Snapshots::update_pull(StoredObjects &stored_objects)
 		snapshot ? env_.graph.snapshot_bytes(*snapshot, lane_.loaded_request()->steps) : 0);
 }
 
-std::vector<MissingValue> Snapshots::values_to_fetch(
+MoreForStorage Snapshots::values_to_fetch(
 	Logs &logs, const ShardPeers &shard_peers, const Holders &holders, Time now) const
 {
-	std::vector<MissingValue> out;
+	MoreForStorage out;
 	const StoredObjects::PullProgress *pull = pull_progress();
 	if (!pull)
 		return out;
 	const ValueName &snapshot = pull->object;
 	const int32_t stage = env_.layout.stage(snapshot.shard());
-	const Priority priority = pull_priority(snapshot, shard_peers, holders, now);
+	out.priority = pull_priority(snapshot, shard_peers, holders, now);
 	// How far the log of the snapshot's stage has the shard's partial sums of the handoff without a gap.
 	Log *log = logs.find(LogId{ snapshot.request, stage });
 	const int32_t step_count = lane_.loaded_request()->steps.step_count();
@@ -164,13 +164,14 @@ std::vector<MissingValue> Snapshots::values_to_fetch(
 				partial_sum_name(snapshot.request, snapshot.shard(), handoff_allreduce, step);
 			if (log && log->contains(name))
 				continue;
-			out.push_back(MissingValue{ .name = name, .is_for_log = true, .priority = priority });
+			out.missing_values.push_back(
+				MissingValue{ .name = name, .is_for_log = true, .priority = out.priority });
 			room--;
 		}
 		return out;
 	}
 	for (const ValueName &range : stored_objects_.ranges_to_fetch(*pull, max_names))
-		out.push_back(MissingValue{ .name = range, .priority = priority });
+		out.missing_values.push_back(MissingValue{ .name = range, .priority = out.priority });
 	return out;
 }
 
@@ -183,7 +184,7 @@ Priority Snapshots::pull_priority(
 	const std::vector<int32_t> nodes = holders.candidates_from_own_offset(MissingValue{ snapshot });
 	const bool is_another_past_it = std::any_of(
 		nodes.begin(), nodes.end(), [&](int32_t node) { return holders.holds(node, snapshot, now); });
-	return is_another_past_it ? Priority::extra_copy : Priority::background;
+	return is_another_past_it ? Priority::extra_copy : Priority::step;
 }
 
 // ---- memory budget

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/enum_array.h"
 #include "common/find_in.h"
 #include "protocol/base/bytes.h"
 #include "protocol/base/cached.h"
@@ -25,6 +26,26 @@ namespace protocol {
 // they take is bounded however slow the storage is (max_run_values). Two: one step is being written while the next is
 // computed, and a second one unwritten means that the storage is a whole step behind.
 constexpr int max_unwritten_steps = 2;
+
+// Why a value is put in a log. It says what waits for the write, and what bounds the memory until then.
+// - step: the node takes the value for one of its next steps, or produced it. The next step waits for these writes
+//   (max_unwritten_steps).
+// - backfill: the log lacks a step that others hold. The value is of use from memory already, and only more backfill
+//   waits for the write (RequestRun::log_values_to_fetch).
+// - snapshot: a partial sum pulled with a snapshot. Only more of these wait (Snapshots::values_to_fetch), and the pull
+//   with them, so they are written in turn with what loads. At most max_fetched_names of them wait to be written.
+enum class LoggedFor : uint8_t { step, backfill, snapshot };
+constexpr Priority log_write_priority_of(LoggedFor logged_for)
+{
+	switch (logged_for) {
+	case LoggedFor::step:
+		return log_write_priority;
+	case LoggedFor::backfill:
+	case LoggedFor::snapshot:
+		return Priority::background;
+	}
+	return log_write_priority;
+}
 
 // The names of the values that each step puts in a log (logged_values).
 struct LoggedNamesByStep {
@@ -90,10 +111,9 @@ public:
 	const LogId &id() const { return id_; }
 
 	void restore(const std::vector<ValueName> &names);  // at process start: what the storage holds
-	// Hands the value to the storage, unless it was put before. tier: StorageTier::write for a partial sum pulled
-	// with a snapshot, which no step waits for and which counts in no unwritten step (count_unwritten_steps).
+	// Hands the value to the storage, unless it was put before.
 	void append(
-		const ValueName &name, SharedBytes bytes, NodeStorage &storage, StorageTier tier = StorageTier::log);
+		const ValueName &name, SharedBytes bytes, NodeStorage &storage, LoggedFor logged_for = LoggedFor::step);
 	// The storage has written a value. Ignored if the log does not wait for it.
 	void record_written(const ValueName &name);
 	void drop(NodeStorage &storage);  // written or not
@@ -101,14 +121,14 @@ public:
 	bool contains(const ValueName &name) const;  // put, whether written or not
 	bool is_unwritten(const ValueName &name) const
 	{
-		return unwritten_values_.count(name) > 0 || unwritten_pulled_values_.count(name) > 0;
+		return std::ranges::any_of(
+			unwritten_values_.items, [&](const UnwrittenValues &values) { return values.contains(name); });
 	}
-	// The values put and not yet written, with their sizes in bytes: those of steps, and those pulled with a
-	// snapshot.
-	const std::map<ValueName, uint64_t> &unwritten_values() const { return unwritten_values_; }
-	const std::map<ValueName, uint64_t> &unwritten_pulled_values() const { return unwritten_pulled_values_; }
-	// Steps before `before` with an unwritten value of a step.
-	int count_unwritten_steps(int32_t before) const;
+	// The values put and not yet written, with their sizes in bytes.
+	using UnwrittenValues = std::map<ValueName, uint64_t>;
+	const UnwrittenValues &unwritten_values(LoggedFor logged_for) const { return unwritten_values_[logged_for]; }
+	std::set<int32_t> unwritten_steps(LoggedFor logged_for) const;  // the steps with one put for this
+	std::set<int32_t> unwritten_steps() const;                      // for a step or as backfill
 	// Whether nothing of the value's group was put yet.
 	bool is_first_of_group(const ValueName &name) const;
 	bool empty() const;  // it holds nothing, or table rows alone
@@ -136,8 +156,7 @@ private:
 	LoggedSteps shared_steps_;  // the values that every node of the stage logs alike
 	LoggedSteps table_rows_steps_;
 	std::map<int32_t, LoggedSteps> partial_sum_steps_;  // by shard: its partial sums of the handoff
-	std::map<ValueName, uint64_t> unwritten_values_;
-	std::map<ValueName, uint64_t> unwritten_pulled_values_;
+	common::EnumArray<LoggedFor, UnwrittenValues, 3> unwritten_values_;
 };
 
 // The logs of a node. A log stays until RequestHeaders drops it (drop_logs_through): a later run of the request replays
@@ -149,7 +168,7 @@ public:
 	// Puts a value in log `id` (Log::append), which it creates if there is none. A value that a log of the request
 	// holds already is not written again, whichever stage's log it is.
 	void put(const LogId &id, const ValueName &name, SharedBytes bytes, NodeStorage &storage,
-		StorageTier tier = StorageTier::log);
+		LoggedFor logged_for = LoggedFor::step);
 	// Drops the logs of this request and of every earlier request of its requester, at all stages.
 	void drop_logs_through(const RequestId &request, NodeStorage &storage);
 
@@ -164,17 +183,21 @@ public:
 	LogProgress update_progress(
 		const LogId &id, int32_t shard, LoggedNamesByStep log_names, const Verifier &verify);
 	int count_unwritten_steps() const;          // steps with an unwritten value, counted once in each log
-	int count_unwritten_pulled_values() const;  // Log::unwritten_pulled_values of every log
+	int count_unwritten_pulled_values() const;  // those pulled with snapshots, of every log
 	// Grows with every change that can change the answer of shards_with_logged_values: of the set of logs, of their
 	// order by last use, and of which groups of a log have a value.
 	uint64_t version() const { return version_; }
 	// Grows by one with each dropped log. Whoever has recorded that a log holds a value must check again then.
 	uint64_t drop_version() const { return drop_version_; }
 
-	// Starts reading a value from the storage, unless a read of it is in progress already. False: no log holds the
-	// value. tier: as NodeStorage::read_log takes it.
-	bool start_read(const ValueName &name, StorageTier tier, NodeStorage &storage);
-	bool is_reading(const ValueName &name) const { return reading_.count(name) > 0; }
+	// Starts reading a value from the storage, unless a read of it is in progress at this priority or a higher one.
+	// Otherwise both go on, and whoever waits takes the first. False: no log holds the value.
+	bool start_read(const ValueName &name, Priority priority, NodeStorage &storage);
+	bool is_reading(const ValueName &name, Priority priority) const
+	{
+		const Priority *read_at = common::find_in(reading_, name);
+		return read_at && *read_at <= priority;
+	}
 	// The storage has answered a read from log `id`. False: it could not read a value that the log still holds, so
 	// it can no longer be trusted (NodeStorage::wipe_and_restart).
 	bool finish_read(const LogId &id, const ValueName &name, bool ok);
@@ -184,7 +207,7 @@ private:
 	Log &use_log(const LogId &id);
 
 	std::map<LogId, Log> logs_;
-	std::set<ValueName> reading_;
+	std::map<ValueName, Priority> reading_;  // the highest priority at which a read is in progress
 	uint64_t drop_version_ = 0;
 	uint64_t use_count_ = 0;
 	uint64_t version_ = 0;

@@ -63,7 +63,7 @@ class HeldStorage {
 public:
 	explicit HeldStorage(StorageThread &storage_thread)
 	{
-		storage_thread.add_job(StorageTier::step, device_ns(), [state = state_] {
+		storage_thread.add_job(StorageAccess::read, Priority::step, device_ns(), [state = state_] {
 			state->has_storage.release();
 			state->may_release.acquire();
 			return StorageWork{};
@@ -177,7 +177,7 @@ struct ToldAnswers {
 	std::optional<std::vector<char>> read(DiskStorage &storage, const LogId &log, const ValueName &name)
 	{
 		const int number = read_count() + 1;
-		storage.read_log(log, name, StorageTier::others);
+		storage.read_log(log, name, Priority::background);
 		return wait_for_read(number);
 	}
 	int read_count()
@@ -203,11 +203,11 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 			c = partial_sum_name(request, 4, handoff_allreduce, 1);
 	const std::vector<char> va = bytes(5000, 'a'), vb = bytes(10, 'b'), vc = bytes(70000, 'c');
 	HeldStorage held(run.host_speed);
-	storage.append_log(log, a, share(std::vector<char>(va)), StorageTier::log);
-	storage.append_log(log, b, share(std::vector<char>(vb)), StorageTier::log);
-	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);   // from memory
-	storage.append_log(log, a, share(bytes(5000, 'x')), StorageTier::log);  // put again: not written again
-	storage.append_log(log, c, share(std::vector<char>(vc)), StorageTier::log);
+	storage.append_log(log, a, share(std::vector<char>(va)), log_write_priority);
+	storage.append_log(log, b, share(std::vector<char>(vb)), log_write_priority);
+	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);     // from memory
+	storage.append_log(log, a, share(bytes(5000, 'x')), log_write_priority);  // put again: not written again
+	storage.append_log(log, c, share(std::vector<char>(vc)), log_write_priority);
 	held.release();
 	told.wait_for_written(3);
 	CHECK(told.written == (std::vector<ValueName>{ a, b, c }));
@@ -235,7 +235,7 @@ TEST(disk_storage_writes_and_reads_a_log_in_the_devices_time)
 	const std::vector<char> want = bytes(2000000, 'r');
 	HeldStorage held(slow);
 	const uint64_t put = device_ns();
-	storage.append_log(log, a, share(std::vector<char>(want)), StorageTier::log);
+	storage.append_log(log, a, share(std::vector<char>(want)), log_write_priority);
 	CHECK(told.read(storage, log, a) == want && told.written_count() == 0);
 	held.release();
 	told.wait_for_written(1);
@@ -258,7 +258,7 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 		ToldAnswers told;
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
-		storage.append_log(log, a, share(std::vector<char>(want)), StorageTier::log);
+		storage.append_log(log, a, share(std::vector<char>(want)), log_write_priority);
 		told.wait_for_written(1);
 	}
 	StorageThread slow(StorageSpec{ 0.005, 0 });
@@ -268,7 +268,7 @@ TEST(disk_storage_that_ends_waits_for_no_read)
 		CHECK(storage->stored_logs().size() == 1);
 		storage->start(told.hooks());
 		const uint64_t asked = device_ns();
-		storage->read_log(log, a, StorageTier::others);
+		storage->read_log(log, a, Priority::background);
 		CHECK(tests::wait_until([&] { return slow.counts().turns > 0; }));  // the read is under way
 		storage.reset();
 		CHECK(told.reads == 0 && device_ns() - asked < 100000000000);
@@ -289,16 +289,16 @@ TEST(disk_storage_drops_what_waits_to_be_written_with_its_log)
 	storage.start(told.hooks());
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 0 }, other{ RequestId{ 9, 3 }, 0 };
-	storage.append_log(log, stage_output_name(request, 0, 0), share(bytes(100, 'a')), StorageTier::log);
+	storage.append_log(log, stage_output_name(request, 0, 0), share(bytes(100, 'a')), log_write_priority);
 	told.wait_for_written(1);
 	CHECK(!is_gone(run.path + "/n0/logs/9_2_0"));
 	HeldStorage held(run.host_speed);
-	storage.append_log(other, stage_output_name(other.request, 0, 0), share(bytes(100, 'o')), StorageTier::log);
-	storage.append_log(log, stage_output_name(request, 0, 1), share(bytes(100, 'b')), StorageTier::log);
+	storage.append_log(other, stage_output_name(other.request, 0, 0), share(bytes(100, 'o')), log_write_priority);
+	storage.append_log(log, stage_output_name(request, 0, 1), share(bytes(100, 'b')), log_write_priority);
 	storage.drop_log(log);
-	storage.read_log(log, stage_output_name(request, 0, 1), StorageTier::others);
+	storage.read_log(log, stage_output_name(request, 0, 1), Priority::background);
 	storage.append_log(other, stage_output_name(other.request, 0, 1), share(bytes(100, 'p')),
-		StorageTier::log);  // written once the delete is done
+		log_write_priority);  // written once the delete is done
 	held.release();
 	CHECK(!told.wait_for_read(1));
 	told.wait_for_written(3);
@@ -329,13 +329,13 @@ TEST(disk_storage_is_wiped_as_the_process_restarts)
 		storage.start(std::move(hooks));
 		CHECK(storage.incarnation() == 2 && storage.shards() == std::set<int>{ 1 } &&
 			storage.tables() == std::set<int>{ 0 });
-		storage.append_log(log, stage_output_name(request, 0, 0), share(bytes(100, 'a')), StorageTier::log);
+		storage.append_log(log, stage_output_name(request, 0, 0), share(bytes(100, 'a')), log_write_priority);
 		told.wait_for_written(1);
 		storage.wipe_and_restart();
 		storage.wipe_and_restart();  // (as when a write fails too, before the process has gone)
 		CHECK(restarts == 1 && !is_gone(run.path + "/n0/emptied"));
 		storage.append_log(log, stage_output_name(request, 0, 1), share(bytes(100, 'b')),
-			StorageTier::log);  // (what it still writes goes with the rest)
+			log_write_priority);  // (what it still writes goes with the rest)
 	}
 	CHECK(!is_gone(run.path + "/n0/emptied") && !is_gone(run.path + "/n0/logs/9_2_1"));
 	{
@@ -362,7 +362,9 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 	const auto save_snapshot = [&](DiskStorage &storage) {
 		storage.write_snapshot(snapshot, bytes(100, 's'), 200, [&] { is_saved = true; });
 	};
-	const auto fetch_range = [&](DiskStorage &storage) { storage.write_range(snapshot, 0, bytes(200, 's'), 1); };
+	const auto fetch_range = [&](DiskStorage &storage) {
+		storage.write_range(snapshot, 0, bytes(200, 's'), 1, Priority::background);
+	};
 	struct FailedWrite {
 		const char *file;
 		bool is_there;  // before the write
@@ -371,7 +373,7 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 	const std::vector<FailedWrite> writes = {
 		{ "logs", true,
 			[&](DiskStorage &storage) {
-		storage.append_log(log, b, share(bytes(100, 'b')), StorageTier::log);
+		storage.append_log(log, b, share(bytes(100, 'b')), log_write_priority);
 	} },
 		{ "requests", false, [&](DiskStorage &storage) { storage.write_mark({ request, 0, 1 }); } },
 		{ "stores", true, [&](DiskStorage &storage) { storage.record_object_stored(weights_name(2, 0)); } },
@@ -400,7 +402,7 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 				restarts++;
 			};
 			storage.start(std::move(hooks));
-			storage.append_log(log, a, share(bytes(100, 'a')), StorageTier::log);
+			storage.append_log(log, a, share(bytes(100, 'a')), log_write_priority);
 			told.wait_for_written(1);
 			const bool there = rename(path.c_str(), aside.c_str()) == 0;
 			CHECK(there == is_there);
@@ -420,7 +422,7 @@ TEST(disk_storage_is_wiped_when_a_write_fails)
 			if (there)
 				CHECK(rename(aside.c_str(), path.c_str()) == 0);
 			storage.append_log(
-				log, b, share(bytes(100, 'c')), StorageTier::log);  // (it could be written now)
+				log, b, share(bytes(100, 'c')), log_write_priority);  // (it could be written now)
 			storage.write_mark({ request, 0, 2 });
 		}
 		CHECK(told.written == std::vector<ValueName>{ a } && told.marks.empty() && !is_saved && restarts == 1,
@@ -447,9 +449,9 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
 		const HeldStorage held(run.host_speed);
-		storage.append_log(log, a, share(bytes(3000, 'a')), StorageTier::log);
-		storage.append_log(log, b, share(bytes(4000, 'b')), StorageTier::log);
-		storage.append_log(other, c, share(bytes(10, 'c')), StorageTier::log);
+		storage.append_log(log, a, share(bytes(3000, 'a')), log_write_priority);
+		storage.append_log(log, b, share(bytes(4000, 'b')), log_write_priority);
+		storage.append_log(other, c, share(bytes(10, 'c')), log_write_priority);
 		CHECK(told.written_count() == 0);
 	}  // the storage ends: what was put is written first
 	{
@@ -463,8 +465,8 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 			stored_logs[0].names == std::vector<ValueName>{ c } && stored_logs[1].id == log &&
 			stored_logs[1].names == (std::vector<ValueName>{ a, b }));
 		CHECK(told.read(storage, log, b) == bytes(4000, 'b'));
-		storage.append_log(log, a, share(bytes(3000, 'x')), StorageTier::log);  // written already: not again
-		storage.append_log(log, c, share(bytes(500, 'c')), StorageTier::log);
+		storage.append_log(log, a, share(bytes(3000, 'x')), log_write_priority);  // written already: not again
+		storage.append_log(log, c, share(bytes(500, 'c')), log_write_priority);
 		told.wait_for_written(1);
 		CHECK(told.written == std::vector<ValueName>{ c });
 	}
@@ -496,12 +498,12 @@ TEST(disk_storage_begins_a_dropped_log_anew)
 		ToldAnswers told;
 		DiskStorage storage = open_storage(run);
 		storage.start(told.hooks());
-		storage.append_log(log, a, share(bytes(30, 'a')), StorageTier::log);
-		storage.append_log(log, b, share(bytes(40, 'b')), StorageTier::log);
+		storage.append_log(log, a, share(bytes(30, 'a')), log_write_priority);
+		storage.append_log(log, b, share(bytes(40, 'b')), log_write_priority);
 		told.wait_for_written(2);
 		HeldStorage held(run.host_speed);
 		storage.drop_log(log);
-		storage.append_log(log, a, share(bytes(50, 'x')), StorageTier::log);
+		storage.append_log(log, a, share(bytes(50, 'x')), log_write_priority);
 		CHECK(told.read(storage, log, a) == bytes(50, 'x'));  // from memory: the file is still there
 		held.release();
 		told.wait_for_written(3);
@@ -539,8 +541,8 @@ TEST(disk_storage_writes_a_log_in_its_format)
 	{
 		DiskStorage storage = open_storage(run);
 		storage.start({ .answer = [](StorageAnswer &&) {} });
-		storage.append_log(log, slice, text_value("foobar"), StorageTier::log);
-		storage.append_log(log, whole, text_value("a"), StorageTier::log);
+		storage.append_log(log, slice, text_value("foobar"), log_write_priority);
+		storage.append_log(log, whole, text_value("a"), log_write_priority);
 	}  // the storage ends: what was put is written first
 	const std::string want = "06000000"          // the value's bytes
 				 "04"                // its kind: a partial sum
@@ -594,10 +596,10 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 		storage.start(std::move(hooks));
 		HeldStorage held(run.host_speed);
 		storage.append_log(
-			header_log_id(request), request_name(request), share(bytes(30, 'r')), StorageTier::log);
+			header_log_id(request), request_name(request), share(bytes(30, 'r')), log_write_priority);
 		storage.write_mark(m1);
 		storage.append_log(
-			header_log_id(request), token_name(request, 4), share(bytes(4, 't')), StorageTier::log);
+			header_log_id(request), token_name(request, 4), share(bytes(4, 't')), log_write_priority);
 		storage.write_mark(m2);
 		held.release();
 		told.wait_for_written(2);
@@ -700,8 +702,8 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 		const RequestId request{ 3, 1 };
 		const ValueName of_stage_0 = table_rows_name(request, 0, 7),
 				of_stage_1 = table_rows_name(request, 1, 8);
-		storage.read_table_rows(of_stage_0, 2, { 5, 6, 9 });
-		storage.read_table_rows(of_stage_1, 1, { 4 });
+		storage.read_table_rows(of_stage_0, 2, { 5, 6, 9 }, Priority::step);
+		storage.read_table_rows(of_stage_1, 1, { 4 }, Priority::step);
 		CHECK(wait_until([&] { return read.size() == 2; }));
 		const uint64_t took = device_ns() - t0;
 		CHECK(asked == (std::vector<std::pair<int, std::vector<int32_t>>>{ { 0, { 5, 6, 9 } }, { 1, { 4 } } }));
@@ -741,10 +743,10 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 		};
 		storage.start(std::move(hooks));
 		const uint64_t t0 = device_ns();
-		storage.write_range(weights_name(2, 0), 0, bytes(100000, 'w'), 0);
-		storage.write_range(weights_name(2, 1), 100000, bytes(50000, 'w'), 0);
-		storage.read_range(weights_name(1, 3), 300000, 100000);
-		storage.read_range(weights_name(1, 3), 300000, 100000);
+		storage.write_range(weights_name(2, 0), 0, bytes(100000, 'w'), 0, Priority::background);
+		storage.write_range(weights_name(2, 1), 100000, bytes(50000, 'w'), 0, Priority::background);
+		storage.read_range(weights_name(1, 3), 300000, 100000, Priority::background);
+		storage.read_range(weights_name(1, 3), 300000, 100000, Priority::background);
 		CHECK(wait_until([&] { return written.size() == 2 && read.size() == 2; }));
 		const uint64_t took = device_ns() - t0;
 		CHECK(std::get<0>(read[0]) == weights_name(1, 3) && std::get<1>(read[0]) &&
@@ -757,7 +759,7 @@ TEST(disk_storage_takes_and_gives_a_shard_a_range_at_a_time)
 		CHECK(storage.shards() == (std::set<int>{ 1, 2 }));
 		// a range of what it does not hold is not read; a stage's tables are held alike, once stored
 		CHECK(storage.tables() == (std::set<int>{ 0 }) && !storage.holds_tables(1));
-		storage.read_range(tables_name(1, 0), 0, 1000);
+		storage.read_range(tables_name(1, 0), 0, 1000, Priority::background);
 		CHECK(wait_until([&] { return read.size() == 3; }) && !std::get<1>(read[2]) &&
 			std::get<2>(read[2]).empty());
 		storage.record_object_stored(tables_name(1, 0));
@@ -812,27 +814,28 @@ TEST(disk_storage_holds_a_snapshot_once_it_is_whole)
 		CHECK(wait_until([&] { return is_saved; }));
 		CHECK(storage.read_snapshot(saved) == state && is_gone(dir + "7_3_1_3.saving"));
 		// its ranges are read for other nodes as the file has them: the length, the state, zeros
-		storage.read_range(saved, 0, range_bytes);
+		storage.read_range(saved, 0, range_bytes, Priority::background);
 		CHECK(wait_until([&] { return read.size() == 1; }));
-		storage.read_range(snapshot_name(request, 1, 3, 1), range_bytes, range_bytes);
+		storage.read_range(snapshot_name(request, 1, 3, 1), range_bytes, range_bytes, Priority::background);
 		CHECK(wait_until([&] { return read.size() == 2; }) && read[0].first && read[1].first);
 		std::vector<char> second(state.begin() + (range_bytes - sizeof(uint64_t)), state.end());
 		second.resize(range_bytes);
 		CHECK(read[1].second == second);
-		storage.read_range(fetched, 0, range_bytes);
+		storage.read_range(fetched, 0, range_bytes, Priority::background);
 		CHECK(wait_until([&] { return read.size() == 3; }) && !read[2].first, "it holds no such snapshot");
 		// fetched: the ranges are written beside the name, which the file gets once the node says that it is
 		// whole
-		storage.write_range(snapshot_name(request, 1, 5, 1), range_bytes, std::vector<char>(read[1].second), 0);
-		storage.write_range(fetched, 0, std::vector<char>(read[0].second), 0);
+		storage.write_range(snapshot_name(request, 1, 5, 1), range_bytes, std::vector<char>(read[1].second), 0,
+			Priority::background);
+		storage.write_range(fetched, 0, std::vector<char>(read[0].second), 0, Priority::background);
 		CHECK(wait_until([&] { return written == 2; }));
 		CHECK(!storage.read_snapshot(fetched) && !is_gone(dir + "7_3_1_5.part"));
 		storage.record_object_stored(fetched);
 		// given up: what was written of it goes, and one held whole under a name stays
-		storage.write_range(given_up, 0, bytes(100, 'g'), 0);
+		storage.write_range(given_up, 0, bytes(100, 'g'), 0, Priority::background);
 		storage.drop_written_ranges(given_up);
 		storage.drop_written_ranges(saved);
-		storage.write_range(cut_short, 0, bytes(100, 'c'), 0);
+		storage.write_range(cut_short, 0, bytes(100, 'c'), 0, Priority::background);
 		CHECK(wait_until([&] { return written == 4; }));  // the writes are done in the order they were asked
 		CHECK(storage.read_snapshot(fetched) == state && storage.read_snapshot(saved) == state);
 		CHECK(is_gone(dir + "7_3_1_5.part") && is_gone(dir + "7_3_1_7.part") && !is_gone(dir + "7_3_1_9.part"));
@@ -880,14 +883,16 @@ TEST(disk_storage_reads_a_fetched_snapshot_before_it_has_its_name)
 			});
 		};
 		storage.start(std::move(hooks));
-		storage.write_range(fetched, 0, std::vector<char>(file.begin(), file.begin() + range_bytes), 1);
-		storage.write_range(range_name(fetched, 1), range_bytes, std::vector<char>(second), 1);
+		storage.write_range(fetched, 0, std::vector<char>(file.begin(), file.begin() + range_bytes), 1,
+			Priority::background);
+		storage.write_range(
+			range_name(fetched, 1), range_bytes, std::vector<char>(second), 1, Priority::background);
 		CHECK(holds([&] { return written == 2; }));
 		{
 			HeldStorage held(run.host_speed);  // the name waits for the storage's turn
 			storage.record_object_stored(fetched);
 			CHECK(storage.read_snapshot(fetched) == state && is_gone(name));
-			storage.read_range(range_name(fetched, 1), range_bytes, range_bytes);
+			storage.read_range(range_name(fetched, 1), range_bytes, range_bytes, Priority::background);
 		}
 		CHECK(holds([&] { return read.has_value(); }) && read->ok && read->data == second);
 	}  // what was to be written is written
@@ -930,7 +935,8 @@ TEST(disk_storage_snapshot_pulled_again_has_every_range)
 	};
 	const auto fetch = [&](int32_t range) {
 		const auto begin = file.begin() + range * ptrdiff_t{ range_bytes };
-		stored_objects.write_range(range_name(snapshot, range), std::vector<char>(begin, begin + range_bytes));
+		stored_objects.write_range(range_name(snapshot, range), std::vector<char>(begin, begin + range_bytes),
+			Priority::background);
 	};
 	const auto missing = [&] { return stored_objects.ranges_to_fetch(*stored_objects.find_pull(snapshot), 8); };
 	storage.start(std::move(hooks));

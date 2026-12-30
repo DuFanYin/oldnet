@@ -99,13 +99,8 @@ bool RequestRun::start_step()
 	std::optional<StepJob> job = make_step_job(step, step_inputs_outputs(step));
 	if (!job)
 		return false;
-	if (count_unwritten_steps(step) >= max_unwritten_steps) {
-		if (!kv_cache_.is_blocked_by_storage)
-			storage_blocked_count_++;
-		kv_cache_.is_blocked_by_storage = true;
+	if (waits_for_storage(is_storage_behind(step)))
 		return false;
-	}
-	kv_cache_.is_blocked_by_storage = false;
 	kv_cache_.step.emplace();
 	kv_cache_.step->step = step;
 	// the entry is there: step_inputs_outputs(step) above made it

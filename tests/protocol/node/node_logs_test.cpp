@@ -55,12 +55,12 @@ TEST(node_logs_each_value_of_a_step_once)
 		(LogValues{ { fixture.log, fixture.input }, { fixture.log, fixture.head_sum },
 			{ fixture.log, fixture.output } }));
 	CHECK(fixture.node.logs().find(fixture.log) &&
-		fixture.node.logs().find(fixture.log)->unwritten_values().size() == 3);
+		fixture.node.logs().find(fixture.log)->unwritten_values(LoggedFor::step).size() == 3);
 	CHECK(fixture.lane.run()->log_progress().shared_through == 0 &&
 		fixture.lane.record().log_progress == fixture.lane.run()->log_progress());
 	fixture.finish_log_writes(3);
 	CHECK(fixture.node.logs().find(fixture.log)->contains(fixture.output) &&
-		fixture.node.logs().find(fixture.log)->unwritten_values().empty());
+		fixture.node.logs().find(fixture.log)->unwritten_values(LoggedFor::step).empty());
 	CHECK(fixture.lane.run()->log_progress().shared_through == 0);
 	// b goes before a, which has not ended: a's log stays, and comes back with a
 	fixture.switch_to_request(short_request(request_b, 22));

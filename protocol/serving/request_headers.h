@@ -112,7 +112,7 @@ public:
 	// ---- the headers in the storage
 	bool is_in_storage(const ValueName &name) const;  // written or being written
 	// As Logs::start_read and Logs::finish_read.
-	bool start_read(const ValueName &name, StorageTier tier);
+	bool start_read(const ValueName &name, Priority priority);
 	bool finish_read(const ValueName &name, bool ok, const std::vector<char> &bytes);
 	uint64_t drop_version() const { return drop_version_; }  // grows by one with each dropped header
 
@@ -211,7 +211,7 @@ private:
 	std::optional<LoadedRequest> loaded_;
 	std::vector<ValueName> &arrived_values_;
 	uint32_t lowest_free_request_number_ = 1;
-	std::set<ValueName> reading_;
+	std::map<ValueName, Priority> reading_;  // the highest priority at which a read is in progress
 	uint64_t drop_version_ = 0;
 };
 

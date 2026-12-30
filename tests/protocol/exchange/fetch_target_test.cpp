@@ -152,6 +152,7 @@ TEST(fetch_target_is_found_wherever_the_holders_log_is)
 		moment.choose_target(for_log, skipped_fetch) == target_at(2, TargetRole::holder));
 	MissingValue other_value{ sum_name(world.request, 1, 0, 3) };
 	other_value.priority = Priority::background;
+	other_value.is_for_log = true;
 	other_table.replace_all({ other_value });
 	ask_node(other_table, *other_table.find(other_value.name), 3, 211);
 	CHECK(choose_target(for_log) == target_at(2, TargetRole::holder));
@@ -187,7 +188,7 @@ TEST(fetch_target_spreads_ranges_over_their_holders)
 	CHECK(counts == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));
 }
 
-// A value that a step waits for needs no slot.
+// A value of a step needs no slot. A range does, whatever waits for it.
 TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 {
 	World world(50);  // shard 1: the odd nodes
@@ -209,9 +210,10 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 		full.slots.take_slot(2 + 2 * k, at(205), at(500));
 	CHECK(needs_slot(range(3)) && full.slots.taken_count(at(210)) == slot_count &&
 		choose_target(full, range(3)).node == -1);
-	MissingValue for_step = range(3);
-	for_step.priority = Priority::step;
-	CHECK(!needs_slot(for_step) && choose_target(full, for_step).role == TargetRole::holder);
+	MissingValue awaited_range = range(3);
+	awaited_range.priority = Priority::step;
+	CHECK(needs_slot(awaited_range) && choose_target(full, awaited_range).node == -1);
+	CHECK(!needs_slot(MissingValue{ stage_output_name(world.request, 0, 3) }));
 	// one slot belongs to a node that holds the shard: every range is asked from it, and none from the other
 	// holders
 	AskerAt one(world, 210);
@@ -293,13 +295,16 @@ TEST(fetch_target_is_the_holder_asked_for_the_least)
 	// all holders but one are asked for something, one of them for a log value
 	const ValueName log_value = stage_output_name(world.request, 0, 3),
 			next_log_value = stage_output_name(world.request, 0, 4);
-	log_table.replace_all({ with_priority(Priority::background, log_value), MissingValue{ next_log_value } });
+	const auto for_log = [](const ValueName &name) {
+		return MissingValue{ .name = name, .is_for_log = true, .priority = Priority::background };
+	};
+	log_table.replace_all({ for_log(log_value), MissingValue{ next_log_value } });
 	ask_for_ranges({ 0, 1 });
 	ask_node(log_table, *log_table.find(log_value), first[2], 211);
 	next = ask_for_ranges({ 0, 1, 6 });
 	CHECK(next == (std::vector<int32_t>{ first[0], first[1], first[3] }));
-	// a value that a step waits for does not count
-	log_table.replace_all({ MissingValue{ log_value }, with_priority(Priority::background, next_log_value) });
+	// a value of a step does not count
+	log_table.replace_all({ MissingValue{ log_value }, for_log(next_log_value) });
 	ask_node(log_table, *log_table.find(log_value), first[2], 211);
 	ask_node(log_table, *log_table.find(next_log_value), first[3], 211);
 	ask_for_ranges({ 0, 1 });
@@ -337,7 +342,9 @@ TEST(fetch_target_is_one_of_as_many_nodes_as_the_downlink_takes)
 		CHECK(ask_for_ranges(first_index) == counts);
 	std::vector<MissingValue> log_values;
 	for (int32_t step = 0; step < 5; step++)
-		log_values.push_back(with_priority(Priority::background, stage_output_name(world.request, 0, step)));
+		log_values.push_back(MissingValue{ .name = stage_output_name(world.request, 0, step),
+			.is_for_log = true,
+			.priority = Priority::background });
 	log_table.replace_all(log_values);
 	int32_t node = 31;
 	for (const MissingValue &value : log_values)

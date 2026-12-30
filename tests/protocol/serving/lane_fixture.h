@@ -26,6 +26,8 @@ struct Compute : ComputeSide {
 	void drop_kv_cache(uint32_t) override {}
 	void end_run(uint32_t) override {}
 	void load_shard(int, uint32_t) override {}
+	void drop_load() override { dropped_loads++; }
+	int dropped_loads = 0;
 	std::vector<ValueName> saved_snapshots, loaded_snapshots;  // what it was asked to save and to load
 	void save_kv_cache(uint32_t, const ValueName &snapshot, uint64_t) override
 	{
@@ -40,12 +42,12 @@ struct Storage : tests::NullStorage {
 	// What was asked to be read: table rows, with the tokens they are read by, and ranges.
 	std::vector<std::pair<ValueName, std::vector<int32_t>>> rows;
 	std::vector<ValueName> ranges;
-	void read_range(const ValueName &range, uint64_t, size_t) override { ranges.push_back(range); }
+	void read_range(const ValueName &range, uint64_t, size_t, Priority) override { ranges.push_back(range); }
 	// The ranges asked to be written, each as the storage answers it; what was stored whole and dropped; and the
 	// objects whose written ranges were dropped.
 	std::vector<RangeWritten> writes;
 	std::vector<ValueName> stored_objects, dropped_objects, given_up_objects;
-	void write_range(const ValueName &range, uint64_t, std::vector<char> &&, uint64_t pull) override
+	void write_range(const ValueName &range, uint64_t, std::vector<char> &&, uint64_t pull, Priority) override
 	{
 		writes.emplace_back(range, pull);
 	}
@@ -55,18 +57,15 @@ struct Storage : tests::NullStorage {
 	void drop_written_ranges(const ValueName &object) override { given_up_objects.push_back(object); }
 	RequestMark last_mark;  // the mark asked to be written last
 	void write_mark(const RequestMark &mark) override { last_mark = mark; }
-	// The values appended to logs, each with the tier it was given.
-	std::vector<std::pair<ValueName, StorageTier>> appended;
-	void append_log(const LogId &, const ValueName &name, SharedBytes, StorageTier tier) override
+	// The values appended to logs, each with the priority it was given.
+	std::vector<std::pair<ValueName, Priority>> appended;
+	void append_log(const LogId &, const ValueName &name, SharedBytes, Priority priority) override
 	{
-		appended.emplace_back(name, tier);
+		appended.emplace_back(name, priority);
 	}
 	std::vector<std::pair<LogId, ValueName>> log_reads;
-	void read_log(const LogId &id, const ValueName &name, StorageTier) override
-	{
-		log_reads.emplace_back(id, name);
-	}
-	void read_table_rows(const ValueName &name, int, std::vector<int32_t> &&tokens) override
+	void read_log(const LogId &id, const ValueName &name, Priority) override { log_reads.emplace_back(id, name); }
+	void read_table_rows(const ValueName &name, int, std::vector<int32_t> &&tokens, Priority) override
 	{
 		rows.emplace_back(name, std::move(tokens));
 	}

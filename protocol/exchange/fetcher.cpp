@@ -93,25 +93,38 @@ std::string Fetcher::describe_waiting(LocalPlace local_place, Time now) const
 
 // ---- asking
 
+bool Fetcher::lacks_more_urgent(const MoreForStorage &more_for_storage) const
+{
+	const RequestRun *run = lane_.run();
+	if (run && run->lacks_log_values(holders_.max_stage_log_step(), env_.max_providers()))
+		return true;
+	const auto is_found_nowhere = [&](const MissingValue &missing_value) {
+		const FetchState *fetch = stored_objects_table_.find(missing_value.name);
+		return fetch && fetch->is_found_nowhere();
+	};
+	const std::vector<MissingValue> &values = more_for_storage.missing_values;
+	const bool is_hopeless = !values.empty() && std::ranges::all_of(values, is_found_nowhere);
+	return more_for_storage.priority != Priority::extra_copy && !is_hopeless;
+}
+
 // The order matters: the run's log backfill gets the provider slots that the weights leave, and the headers leave out
-// what the run is fetching. So has_more_urgent_fetch sees what the run asked for at the previous reconcile.
-OutgoingAsks Fetcher::prepare_asks(const ChangeList &changes, const ShardPeers &shard_peers,
-	std::vector<MissingValue> &&more_for_storage, Time now)
+// what the run is fetching. So lacks_more_urgent goes by the other nodes' logs as of the previous reconcile.
+OutgoingAsks Fetcher::prepare_asks(
+	const ChangeList &changes, const ShardPeers &shard_peers, const MoreForStorage &more_for_storage, Time now)
 {
 	OutgoingAsks out;
 
 	const Priority weights_priority = pull_priority(hosted_shard_, shard_peers.should_pull_first_copy());
-	const bool is_run_fetching_background = run_fetch_ && run_fetch_->table.is_fetching(Priority::background);
-	const bool has_more_urgent_fetch = weights_priority == Priority::extra_copy && is_run_fetching_background;
+	const bool has_more_urgent = lacks_more_urgent(more_for_storage);
 	const int provider_count = std::clamp(holders_.count_nodes_to_pull_from(now), 1, env_.max_providers());
 	const WeightsToFetch weights = find_weights_to_fetch(
-		hosted_shard_, stored_objects_table_, provider_count, weights_priority, has_more_urgent_fetch);
+		hosted_shard_, stored_objects_table_, provider_count, weights_priority, has_more_urgent);
 	// What only adds a copy waits for the run, as an extra copy of weights does, and for the weights too.
-	const bool may_start_extra_copy = !is_run_fetching_background && weights.missing_values.empty();
+	const bool may_start = more_for_storage.priority != Priority::extra_copy ||
+		(!has_more_urgent && weights.missing_values.empty());
 	std::vector<MissingValue> missing_values = weights.missing_values;
-	for (MissingValue &missing_value : more_for_storage)
-		if (missing_value.priority != Priority::extra_copy || may_start_extra_copy ||
-			stored_objects_table_.find(missing_value.name))
+	for (const MissingValue &missing_value : more_for_storage.missing_values)
+		if (may_start || stored_objects_table_.find(missing_value.name))
 			missing_values.push_back(missing_value);
 	stored_objects_table_.replace_all(missing_values);
 	ask_due_values(out, LocalPlace::stored_objects, changes.changed_nodes, now);
@@ -143,17 +156,20 @@ void Fetcher::update_run_missing(const ChangeList &changes, int weights_slot_cou
 		hook_->on_nodes_changed(changed_nodes);
 	const std::vector<ValueName> log_backfill =
 		find_log_backfill(env_, run, holders_.max_stage_log_step(), weights_slot_count);
+	holders_.update_is_holding_up(lane_.record().kv_cache_step, now);
+	const Priority backfill_priority = holders_.is_holding_up() ? Priority::step : Priority::background;
 	const RunContext run_context{ .run = run,
 		.hosted_shard = hosted_shard_,
 		.on_demand_values = *on_demand_values_,
 		.request_holder = holders_.request_holder() };
 	std::optional<std::vector<RunInput>> new_inputs;
-	if (run_fetch.key.update(make_missing_values_key(run_context, log_backfill)))
-		new_inputs = list_inputs_with_backfill(run, hosted_shard_, log_backfill);
+	if (run_fetch.key.update(make_missing_values_key(run_context, log_backfill, backfill_priority)))
+		new_inputs = list_inputs_with_backfill(run, hosted_shard_, log_backfill, backfill_priority);
 	run_fetch.inputs.update(run_context, new_inputs ? &*new_inputs : nullptr, changes, run_fetch.table);
 	verify_.check([&] {
 		return run_fetch.table.missing_values() ==
-			find_missing_values(run_context, list_inputs_with_backfill(run, hosted_shard_, log_backfill));
+			find_missing_values(run_context,
+				list_inputs_with_backfill(run, hosted_shard_, log_backfill, backfill_priority));
 	}, "the run's missing values in the table differ from those computed from scratch");
 }
 
@@ -369,19 +385,20 @@ Fetcher::PieceResult Fetcher::take_piece_for(
 	const bool is_due = fetch && fetch->is_due_now();
 	const bool needs_reconcile = result.whole || is_due || fetch_table.is_loss_due(now);
 	if (result.whole)
-		put_value(local_place, piece.name, std::move(*result.whole));
+		put_value(local_place, piece.name, std::move(*result.whole), result.priority);
 	return PieceResult{ .is_used = true, .needs_reconcile = needs_reconcile };
 }
 
-void Fetcher::put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes)
+void Fetcher::put_value(LocalPlace local_place, const ValueName &name, std::vector<char> &&bytes, Priority priority)
 {
 	switch (local_place) {
 	case LocalPlace::stored_objects:
 		if (is_range(name))
-			stored_objects_.write_range(name, std::move(bytes));
+			// What waits for a range waits for its object to be loaded: the writes and the load take turns.
+			stored_objects_.write_range(name, std::move(bytes), std::max(priority, Priority::background));
 		else
 			logs_.put(LogId{ name.request, env_.layout.stage(name.shard()) }, name, share(std::move(bytes)),
-				storage_, StorageTier::write);
+				storage_, LoggedFor::snapshot);
 		break;
 	case LocalPlace::logs:
 		request_headers_.put_value(name, std::move(bytes));

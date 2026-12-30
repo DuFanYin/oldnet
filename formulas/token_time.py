@@ -577,6 +577,52 @@ def giving_others_ms(tokens: int) -> tuple[float, float]:
     return drawn_out, rounds * link.handed_ahead_s() * 1e3
 
 
+def alone_step_ms(tokens: int, mean_nodes: float) -> dict[str, float]:
+    """What a prompt's step of so many tokens takes longer on a middle stage's node that is alone on its shard, the
+    other shards having mean_nodes nodes on average: every node of its stage's other shards and of the next stage's asks
+    it for the step's slices, those not paired with it for what the uplink has left after the paired ones.
+
+    asks: what they say again. When they ask for more than is left, each has an ask waiting behind others' pieces and
+    says it again each retry interval, for as long as the step takes. core: these taken in and the further pieces sent.
+    compute: the step's, drawn out by the core taken. pieces: the core's work on the step's own pieces, drawn out in the
+    same way. handed: at each of the step's rounds what the link has been handed for others, at the most, as often as
+    the uplink has others' pieces."""
+    token = Token(target(tokens=tokens), NAMES)
+    inputs, g = token.inputs, 1
+    step = max(own for own, _ in token.stages(False))  # the pipeline full: the steps come one a longest stage's step
+    own_uplink = step_uplink_ms(target(), tokens)
+    wanted, left = own_uplink * (mean_nodes - 1), step - own_uplink
+    given = min(wanted, left)
+    further_askers = (2 * inputs.P - 1) * (mean_nodes - 1)
+    asks = further_askers * step / inputs.T if wanted > left else 0.0
+    core = asks * inputs.msg + given / inputs.uplink_ms(inputs.piece + inputs.hp) * link.piece_sent_ms()
+    pieces = pieces_core_ms(target(), g, tokens)
+    busy, further = pieces / step + inputs.tk / inputs.tick, core / step
+    drawn_out = 1 / (1 - busy - further) - 1 / (1 - busy)
+    compute = (len(inputs.allreduces[g]) + 2) * inputs.c[g]
+    rounds = 2 * (sum(b > inputs.piece for b in inputs.allreduces[g]) + 1)
+    return dict(
+        asks=asks,
+        core=core,
+        compute=compute * drawn_out,
+        pieces=pieces * drawn_out,
+        handed=rounds * link.handed_ahead_s() * 1e3 * given / left,
+    )
+
+
+def first_token_alone_s(prompt: int, chunk_len: int, mean_nodes: float) -> float:
+    """What a prompt's first token takes longer when every stage has a shard with one node: a step's more
+    (alone_step_ms) for each chunk at one stage and for the last at every further one."""
+    more = alone_step_ms(chunk_len, mean_nodes)
+    steps = math.ceil(prompt / chunk_len) + facts.layout()[0] - 1
+    return steps * (more["compute"] + more["pieces"] + more["handed"]) / 1e3
+
+
+# ... measured in simulation, a prompt of 150 tokens asked for after the kill, by the shards' mean nodes: 640 nodes with
+# 160 destroyed, 1600 left with 1 to 5 a shard
+MEASURED_ALONE_S = {1.5: 0.51, 3.0: 2.98}
+
+
 # The first token of prompts of so many tokens, measured in simulation, 320 nodes (seconds from the request's start)
 MEASURED_FIRST_S = {8: 13.500, 16: 14.169, 18: 14.687, 64: 18.088, 256: 33.715}
 # A prompt's first step, of 8 tokens, on a stage after the first, measured in the same way (a run's own account, ms):
@@ -710,6 +756,17 @@ def main() -> None:
     facts.say("after_loss_handed_s", f"{handed:.2f}", "nodes destroyed, the shards filled: handed ahead, at the most")
     facts.say("after_loss_core_stage_ms", f"{core * 1e3 / G:.1f}", "... the core, a stage: a shard with one node")
     facts.say("after_loss_core_s", f"{core:.3f}", "... the core, half the other shards asking with a node more")
+    for mean_nodes, measured in MEASURED_ALONE_S.items():
+        longer = alone_step_ms(chunk, mean_nodes)
+        facts.say(
+            f"alone_{mean_nodes:g}_step_ms",
+            ",".join(f"{longer[x]:.0f}" for x in ("core", "compute", "pieces", "handed")),
+            "a node alone on its shard, the shards' mean nodes: the core taken; so the step longer by",
+        )
+        facts.say(
+            f"alone_{mean_nodes:g}_s", f"{first_token_alone_s(150, chunk, mean_nodes):.2f}", "... the first token"
+        )
+        facts.say(f"alone_{mean_nodes:g}_measured_s", f"{measured:.2f}", "... measured")
     for k in (1, 2):
         facts.say(f"core_k{k}_s", f"{total_s(token(target(k))):.2f}", "every optimization off")
     d = token(inputs)

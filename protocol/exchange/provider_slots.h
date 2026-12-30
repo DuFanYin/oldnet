@@ -46,7 +46,7 @@ public:
 		else
 			existing->expires_at = expires_at;
 	}
-	// delta: how many more values (below 0: fewer) are asked from the node at a priority that no step waits for.
+	// delta: how many more values (below 0: fewer) that need a slot are asked from the node.
 	void add_asked_count(int32_t node, int delta)
 	{
 		int &count = asked_counts_[node];

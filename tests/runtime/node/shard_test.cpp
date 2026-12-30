@@ -47,7 +47,7 @@ TEST(shard_rows_are_in_their_tables)
 }
 
 // A load that waits for the storage is given up once another is asked. The protocol is told of the newest load alone,
-// once the storage has had the time to read it.
+// once the storage has had the time to read it, and of a load that is dropped not at all.
 TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 {
 	const TinyModel tiny;
@@ -58,7 +58,8 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 	StorageThread storage_thread(spec);
 	// The storage is busy with this until the test lets it go on, however long the loads take the host.
 	std::promise<void> may_go_on;
-	storage_thread.add_job(protocol::StorageTier::others, device_ns(), [busy = may_go_on.get_future().share()] {
+	storage_thread.add_job(StorageAccess::read, protocol::Priority::background, device_ns(),
+		[busy = may_go_on.get_future().share()] {
 		busy.wait();
 		return StorageWork{};
 	}, [](uint64_t) {});
@@ -96,6 +97,9 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 	CHECK(tests::wait_until([&] { return !loads().empty(); }));
 	const uint64_t took = device_ns() - asked_at;
 	CHECK(took >= spec.duration_ns(0, bytes), std::format("{} ns for {} bytes at 2 MB/s", took, bytes));
+	slot->load(0, 3, { .weights = true }, always);
+	CHECK(tests::wait_until([&] { return is_read(3); }));
+	slot->drop_load();
 	slot.reset();
 	CHECK(loads() == std::vector<uint32_t>({ 2 }));
 }

@@ -1,4 +1,5 @@
 // Tests of Lane: values produced for other nodes, values read from a log, and missing table rows.
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -98,6 +99,36 @@ TEST(lane_puts_a_value_read_from_a_log_in_memory_only_if_a_next_step_takes_it)
 	fixture.logs.find(other_log)->record_written(other);
 	CHECK(fixture.lane.run()->advance() && fixture.lane.run()->kv_cache().step &&
 		!fixture.lane.is_blocked_by_storage());
+}
+
+// A run backfills only as many steps as fit in memory beside those of its log that wait to be written, wherever these
+// are. A snapshot to install needs the outputs of earlier steps, so the backfill goes back behind them.
+TEST(lane_backfills_no_more_steps_when_the_backfill_goes_back)
+{
+	OneLane fixture(1);
+	fixture.begin_request();
+	fixture.headers.put_value(request_name(fixture.request),
+		encode_request(Request{ .id = fixture.request, .n_gen = 40, .prompt = { 7 } }));
+	constexpr int32_t peers_logged_through = 30;
+	constexpr int max_steps = 5;
+	const auto first_asked = [&] {
+		const std::vector<ValueName> names =
+			fixture.lane.run()->log_values_to_fetch(peers_logged_through, max_steps);
+		return names.empty() ? no_step : names.front().step;
+	};
+	const LogId id{ fixture.request, 1 };
+	const auto input = [&](int32_t step) { return stage_output_name(fixture.request, 0, step); };
+	for (int32_t step = 0; step < 15; step++)
+		fixture.lane.run()->put_value(input(step), encode_stage_output({ 7 }, std::vector<char>{ 's' }));
+	CHECK(fixture.storage.appended.back().second == Priority::background);
+	for (int32_t step = 0; step < 10; step++)
+		fixture.logs.find(id)->record_written(input(step));
+	CHECK_EQ(first_asked(), no_step);  // steps 10 to 14 are in memory
+	fixture.stored_objects.start_pull(snapshot_name(fixture.request, 1, 8, 0), 10);
+	CHECK_EQ(first_asked(), no_step);
+	fixture.logs.find(id)->record_written(input(12));
+	const std::vector<ValueName> names = fixture.lane.run()->log_values_to_fetch(peers_logged_through, max_steps);
+	CHECK(!names.empty() && std::ranges::all_of(names, [](const ValueName &name) { return name.step == 0; }));
 }
 
 TEST(lane_log_progress_counts_a_backfilled_step_without_its_table_rows)

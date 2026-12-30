@@ -104,6 +104,7 @@ public:
 	void drop_kv_cache(uint32_t run_number) override;
 	void end_run(uint32_t run_number) override;
 	void load_shard(int shard, uint32_t load_epoch) override;
+	void drop_load() override;
 	void save_kv_cache(uint32_t run_number, const protocol::ValueName &snapshot, uint64_t bytes) override;
 	void load_kv_cache(
 		const protocol::RunId &run, uint32_t kv_cache_version, const protocol::ValueName &snapshot) override;

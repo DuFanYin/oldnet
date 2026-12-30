@@ -32,6 +32,7 @@ void Holders::switch_request(const RequestId *request)
 	log_progress_ = PeerLogProgress(env_.layout.G, request ? env_.layout.N : 0);
 	request_holder_ = no_node;
 	has_read_all_ = false;
+	is_holding_up_ = false;
 }
 
 std::vector<int32_t> Holders::update_nodes(const std::vector<int32_t> &changed_nodes, Time now)
@@ -68,6 +69,26 @@ void Holders::update_progress_of(PeerLogProgress &log_progress, int32_t node, Ti
 	const LaneRecord *lane_record = peer ? find_lane_record(*peer, request_id_, now) : nullptr;
 	const int32_t stage = lane_record ? env_.graph.log_stage(peer->node_record) : no_stage;
 	log_progress.set_progress(node, stage, stage != no_stage ? lane_record->log_progress.shared_through : no_step);
+}
+
+void Holders::update_is_holding_up(int32_t kv_cache_step, Time now)
+{
+	const int32_t made = std::max(kv_cache_step, before_first_step);  // no KV cache yet: no step made either
+	is_holding_up_ = max_stage_log_step() > made + 1 && !is_another_past(made, now);
+}
+
+bool Holders::is_another_past(int32_t kv_cache_step, Time now) const
+{
+	const int32_t shard = hosted_shard_.current_shard();
+	if (shard == no_shard)
+		return false;
+	const std::vector<int32_t> nodes =
+		candidates_from_own_offset(MissingValue{ .name = snapshot_name(request_id_, shard, 0, 0) });
+	return std::ranges::any_of(nodes, [&](int32_t node) {
+		const PeerRecord *peer = peer_records_.find_fresh_and_responsive(node, now);
+		const LaneRecord *lane_record = peer ? find_lane_record(*peer, request_id_, now) : nullptr;
+		return lane_record && peer->node_record.shard == shard && lane_record->kv_cache_step > kv_cache_step;
+	});
 }
 
 const PeerRecord *Holders::find_record_of_request(int32_t node) const
@@ -208,7 +229,7 @@ int32_t Holders::counterpart(const MissingValue &missing_value) const
 Pairing Holders::pairing(const MissingValue &missing_value) const
 {
 	const bool is_produced = env_.graph.producer_location(missing_value.name).stage != no_stage;
-	if (missing_value.only_from_likely_holder || !is_produced)
+	if (missing_value.only_from_likely_holder || missing_value.is_for_log || !is_produced)
 		return Pairing::any;
 	const bool has_own_counterpart = counterpart(missing_value) != no_node &&
 		placement_.is_paired_first(missing_value.name, hosted_shard_.current_shard(), env_.id);
@@ -288,12 +309,11 @@ std::vector<int32_t> Holders::all_candidates(const MissingValue &missing_value) 
 
 // ---- a node that can provide the value
 
-// How many values that no step waits for are asked of each node. Empty for a value that a step waits for: a node sends
-// that one before all of those.
+// How many values that need a slot are asked of each node. Empty for a value that needs none.
 static const std::map<int32_t, int> &asked_counts_for(const MissingValue &missing_value, const ProviderSlots &slots)
 {
 	static const std::map<int32_t, int> none;
-	return missing_value.priority == Priority::step ? none : slots.asked_counts();
+	return needs_slot(missing_value) ? slots.asked_counts() : none;
 }
 
 int32_t Holders::choose_holder(const MissingValue &missing_value, const FetchState &fetch, Time now) const
@@ -303,8 +323,8 @@ int32_t Holders::choose_holder(const MissingValue &missing_value, const FetchSta
 		      : choose_unlogged_holder(missing_value, fetch, now);
 }
 
-// Takes a nearby candidate, the node asked last or the counterpart first (CandidateChoice). Values that no step waits
-// for are spread: over nodes that are asked for none yet, until max_providers nodes are asked, and after that to the
+// Takes a nearby candidate, the node asked last or the counterpart first (CandidateChoice). Values that need a slot
+// are spread: over nodes that are asked for none yet, until max_providers nodes are asked, and after that to the
 // node asked for the fewest.
 int32_t Holders::choose_unlogged_holder(const MissingValue &missing_value, const FetchState &fetch, Time now) const
 {
@@ -328,7 +348,7 @@ int32_t Holders::choose_unlogged_holder(const MissingValue &missing_value, const
 // more askers than there are nodes in a row before it that cannot provide. How far a node's log is does not count: by
 // that every asker would choose the same node, and the node, slowed by all of them, would be chosen all the more. Only
 // if none of the max_candidates_looked_at nodes it looks at can provide does it take one by the order of the logs
-// (PeerLogProgress::find_holder). Values that no step waits for are spread as in choose_unlogged_holder.
+// (PeerLogProgress::find_holder). Values that need a slot are spread as in choose_unlogged_holder.
 //
 // If any node can provide the value by its record, this finds one: only the producing and the consuming stage log it.
 int32_t Holders::choose_logged_holder(const MissingValue &missing_value, const Graph::SharedLogStages &stages,

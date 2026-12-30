@@ -116,9 +116,10 @@ struct SimulatedDevice {
 	// ---- its storage (device/storage.h). One queue holds everyone's jobs and runs them a turn at a time.
 	// start: called when the job first gets the storage; returns the ns it takes. done: called once its last turn
 	// has ended. Neither is called inside add_storage_job(), except start by a job that has the storage at once.
+	// step: protocol::storage_step.
 
-	uint64_t add_storage_job(
-		protocol::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done);
+	uint64_t add_storage_job(protocol::Priority priority, std::function<uint64_t()> start,
+		std::function<void()> done, int32_t step = 0);
 	void cancel_storage_job(uint64_t id);
 	void drop_storage_jobs();
 

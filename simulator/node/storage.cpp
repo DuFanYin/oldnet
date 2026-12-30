@@ -83,6 +83,7 @@ void FakeStorage::drop_unwritten()
 	unwritten_logs.clear();
 	std::erase_if(snapshots, [](const auto &snapshot) { return !snapshot.second.is_written; });
 	arriving_snapshots.clear();
+	unwritten_ranges_.clear();
 	lost_log_version++;
 	// The deletes that the process asked for go with it: the next process finds these logs.
 	for (auto &[id, values] : dropping_logs)
@@ -112,16 +113,16 @@ void FakeStorage::lose_logs()
 	lost_log_version++;
 }
 
-uint64_t FakeStorage::add_access_job(StorageTier tier, uint64_t bytes, std::function<void()> done)
+uint64_t FakeStorage::add_access_job(Priority priority, uint64_t bytes, std::function<void()> done)
 {
 	return device_.add_storage_job(
-		tier, [this, bytes] { return device_.spec.storage.duration_ns(1, bytes); }, std::move(done));
+		priority, [this, bytes] { return device_.spec.storage.duration_ns(1, bytes); }, std::move(done));
 }
 
 // ---- the requests' logs and marks
 
 // A name that is written or being written is not written again.
-void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes, StorageTier tier)
+void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes, Priority priority)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	if (any_value(id, name))
@@ -130,7 +131,7 @@ void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes
 	UnwrittenValue &put = unwritten_logs[id][name];
 	put.bytes = env_.log_value_pool.share(id, name, std::move(bytes));
 	put.put_at = env_.queue.now;
-	put.job_id = add_access_job(tier, size, [this, id, name] { on_log_written(id, name); });
+	put.job_id = add_access_job(priority, size, [this, id, name] { on_log_written(id, name); });
 }
 
 void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
@@ -153,7 +154,7 @@ void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
 }
 
 // A value that is not written yet is read from memory.
-void FakeStorage::read_log(const LogId &id, const ValueName &name, StorageTier tier)
+void FakeStorage::read_log(const LogId &id, const ValueName &name, Priority priority)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	if (find_value(unwritten_logs, id, name)) {
@@ -165,13 +166,13 @@ void FakeStorage::read_log(const LogId &id, const ValueName &name, StorageTier t
 		const Bytes bytes = written_value(id, name);
 		return device_.spec.storage.duration_ns(1, bytes ? bytes->size() : 0);
 	};
-	device_.add_storage_job(tier, read_ns, [this, id, name] {
+	device_.add_storage_job(priority, read_ns, [this, id, name] {
 		const Bytes bytes = written_value(id, name);
 		const LogStep read{ .log = id, .step = name.step };
 		if (bytes)
 			pick_unreadable_step(read);
 		give_log_value(id, name, is_unreadable(read) ? nullptr : bytes);
-	});
+	}, storage_step(priority, name));
 }
 
 void FakeStorage::give_log_value(const LogId &id, const ValueName &name, const Bytes &bytes)
@@ -209,7 +210,7 @@ void FakeStorage::drop_log(const LogId &id)
 	if (const auto written = logs.find(id); written != logs.end()) {
 		dropping_logs[id].merge(written->second);
 		logs.erase(written);
-		add_access_job(StorageTier::log, 0, [this, id] {
+		add_access_job(log_write_priority, 0, [this, id] {
 			dropping_logs.erase(id);
 			env_.log_value_pool.drop_unused(id);
 		});
@@ -223,7 +224,7 @@ void FakeStorage::write_mark(const RequestMark &mark)
 	const auto write_ns = [this, mark] {
 		return device_.spec.storage.duration_ns(1, request_mark_bytes * marks.lines_to_write(mark));
 	};
-	device_.add_storage_job(StorageTier::log, write_ns, [this, mark] {
+	device_.add_storage_job(log_write_priority, write_ns, [this, mark] {
 		marks.put(mark);
 		device_.give_noted_answer(
 			[this, mark] { device_.node->input(device_.local_time(), MarkWritten(mark)); });
@@ -233,24 +234,24 @@ void FakeStorage::write_mark(const RequestMark &mark)
 // ---- the weights and the tables
 
 // One read per row. Every node that holds the tables gives the same bytes.
-void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::vector<int32_t> &&)
+void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::vector<int32_t> &&, Priority priority)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	const FakeModel &model = env_.config.model;
 	const uint64_t row_count = model.row_count(token_count), bytes = model.rows_bytes(token_count);
 	const auto read_ns = [this, row_count, bytes] { return device_.spec.storage.duration_ns(row_count, bytes); };
-	device_.add_storage_job(StorageTier::step, read_ns, [this, rows, bytes] {
+	device_.add_storage_job(priority, read_ns, [this, rows, bytes] {
 		std::vector<char> data(bytes, static_cast<char>(rows.stage_or_shard * 7 + rows.step));
 		device_.give_answer([this, rows, data = std::move(data)]() mutable {
 			device_.node->input(device_.local_time(), RowsRead(rows, true, std::move(data)));
 		});
-	});
+	}, storage_step(priority, rows));
 }
 
-void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
+void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes, Priority priority)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	add_access_job(StorageTier::others, bytes, [this, range, bytes] {
+	add_access_job(priority, bytes, [this, range, bytes] {
 		counts.range_read_ns += device_.spec.storage.duration_ns(1, bytes);
 		const bool is_held = is_snapshot(range) ? snapshots.contains(stored_object_name(range)) : holds(range);
 		std::vector<char> data = is_held && is_snapshot(range)
@@ -264,15 +265,22 @@ void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 	});
 }
 
-void FakeStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data, uint64_t pull)
+void FakeStorage::write_range(
+	const ValueName &range, uint64_t, std::vector<char> &&data, uint64_t pull, Priority priority)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	if (is_snapshot(range))
 		take_snapshot_range(range, data);
-	add_access_job(StorageTier::write, data.size(), [this, range, pull] {
-		device_.give_answer(
-			[this, range, pull] { device_.node->input(device_.local_time(), RangeWritten(range, pull)); });
+	unwritten_ranges_[{ range, pull }] = add_access_job(priority, data.size(), [this, range, pull] {
+		unwritten_ranges_.erase({ range, pull });
+		give_range_written(range, pull);
 	});
+}
+
+void FakeStorage::give_range_written(const ValueName &range, uint64_t pull)
+{
+	device_.give_answer(
+		[this, range, pull] { device_.node->input(device_.local_time(), RangeWritten(range, pull)); });
 }
 
 // ---- the snapshots
@@ -341,6 +349,14 @@ void FakeStorage::drop_written_ranges(const ValueName &object)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	arriving_snapshots.erase(object);
+	std::erase_if(unwritten_ranges_, [&](const auto &entry) {
+		const auto &[range, pull] = entry.first;
+		if (stored_object_name(range) != object)
+			return false;
+		device_.cancel_storage_job(entry.second);
+		device_.call_after(Duration{}, [this, range, pull] { give_range_written(range, pull); });
+		return true;
+	});
 }
 
 void FakeStorage::record_object_stored(const ValueName &object)
@@ -358,7 +374,7 @@ void FakeStorage::record_object_stored(const ValueName &object)
 		}
 		fetched->is_written = false;
 		snapshots.try_emplace(object, *fetched);  // one that the compute side saved meanwhile is the same
-		add_access_job(StorageTier::write, 0, [this, object] {
+		add_access_job(Priority::background, 0, [this, object] {
 			if (const auto held = snapshots.find(object); held != snapshots.end())
 				held->second.is_written = true;
 		});
@@ -369,7 +385,7 @@ void FakeStorage::record_object_stored(const ValueName &object)
 	std::set<int> &unwritten = is_shard ? unwritten_weights : unwritten_tables;
 	stored.insert(object.stage_or_shard);
 	unwritten.insert(object.stage_or_shard);
-	add_access_job(StorageTier::write, 0,
+	add_access_job(Priority::background, 0,
 		[&unwritten, stage_or_shard = object.stage_or_shard] { unwritten.erase(stage_or_shard); });
 }
 
@@ -379,7 +395,7 @@ void FakeStorage::raise_incarnation(uint32_t incarnation)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	counts.written_incarnation_count++;
-	add_access_job(StorageTier::write, 0, [this, incarnation] { device_.incarnation = incarnation; });
+	add_access_job(Priority::extra_copy, 0, [this, incarnation] { device_.incarnation = incarnation; });
 }
 
 void FakeStorage::wipe_and_restart()

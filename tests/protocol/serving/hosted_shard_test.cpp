@@ -50,7 +50,7 @@ struct Hosting {
 			objects.push_back(hosted_shard.pull_progress()->object);
 			const uint64_t pull = hosted_shard.pull_progress()->number;
 			for (const ValueName &range : hosted_shard.ranges_to_fetch(64)) {
-				stored_objects.write_range(range, std::vector<char>(8));
+				stored_objects.write_range(range, std::vector<char>(8), Priority::background);
 				stored_objects.record_range_written(RangeWritten(range, pull));
 			}
 		}
@@ -131,4 +131,24 @@ TEST(hosted_shard_a_load_of_a_shard_it_has_left_is_replaced)
 	CHECK(!hosted_shard.should_load());
 	CHECK(!hosted_shard.finish_load(replaced_epoch) && !hosted_shard.is_loaded());
 	CHECK(hosted_shard.finish_load(hosted_shard.load_epoch()) && hosted_shard.loaded_shard() == 1);
+}
+
+// If the storage does not hold the shard that the node was sent to, the load is dropped and that shard pulled at once.
+TEST(hosted_shard_a_load_of_a_shard_it_has_left_does_not_hold_up_the_pull_of_the_next)
+{
+	const Layout layout = make_block_layout(3, 2, 6, 3);  // node 2 stores shards 0 to 2
+	Hosting node(2, layout, make_group_config(layout));
+	node.stored_objects.restore({ 2 }, {});
+	lane_fixture::Compute compute;
+	HostedShard &hosted_shard = node.hosted_shard;
+	hosted_shard.move_to_shard(2);
+	hosted_shard.start_load(compute);
+	const uint32_t dropped_epoch = hosted_shard.load_epoch();
+	CHECK(!hosted_shard.should_drop_load(), "its shard is being loaded");
+	hosted_shard.move_to_shard(1);
+	CHECK(!hosted_shard.should_load() && hosted_shard.should_drop_load());
+	hosted_shard.drop_load(compute);
+	CHECK(compute.dropped_loads == 1 && !hosted_shard.should_drop_load());
+	CHECK(hosted_shard.start_pull() && hosted_shard.is_pulling_own_shard());
+	CHECK(!hosted_shard.finish_load(dropped_epoch) && !hosted_shard.is_loaded());
 }

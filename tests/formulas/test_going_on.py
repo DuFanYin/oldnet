@@ -154,6 +154,25 @@ class PromptChunks(unittest.TestCase):
             self.assertLess(measured, most + 0.06, prompt)
 
 
+class AloneOnItsShard(unittest.TestCase):
+    """A prompt after a kill that left shards of unlike numbers of nodes."""
+
+    def test_nothing_is_added_when_every_shard_has_one_node(self):
+        self.assertEqual(token_time.first_token_alone_s(150, 8, 1), 0)
+
+    def test_the_further_askers_say_their_asks_again_only_when_the_uplink_has_no_room_for_all(self):
+        self.assertEqual(token_time.alone_step_ms(8, 1.5)["asks"], 0)
+        three = token_time.alone_step_ms(8, 3)
+        self.assertGreater(three["asks"], 0)
+        # measured: 127 ms of the core a step more, 600 datagrams more taken in
+        self.assertLess(abs(three["core"] / 127 - 1), 0.3)
+        self.assertLess(abs(three["asks"] / 600 - 1), 0.3)
+
+    def test_the_first_token_is_later_by_what_was_measured(self):
+        for mean_nodes, measured in token_time.MEASURED_ALONE_S.items():
+            self.assertLess(abs(token_time.first_token_alone_s(150, 8, mean_nodes) - measured), 0.25, mean_nodes)
+
+
 class NodeLostAnotherThere(unittest.TestCase):
     """A node lost whose shard has another: the step under way."""
 

@@ -332,6 +332,10 @@ bool Node::take_next_action()
 		hosted_shard_.start_load(compute_);
 		return true;
 	}
+	if (hosted_shard_.should_drop_load()) {
+		hosted_shard_.drop_load(compute_);
+		return true;
+	}
 	if (hosted_shard_.start_pull())
 		return true;
 	// A step needs the weights of the shard the node is on.
@@ -507,10 +511,11 @@ Node::HeldBytes Node::held_bytes() const
 				value.bytes().size();
 	// What the storage has not written yet, unless the run's memory shares its bytes.
 	for (const auto &[id, log] : logs_.all()) {
-		for (const auto &[name, bytes] : log.unwritten_values())
-			if (!lane_.run() || !lane_.run()->values().find(name))
-				held.run_values += bytes;
-		for (const auto &[name, bytes] : log.unwritten_pulled_values())
+		for (LoggedFor logged_for : { LoggedFor::step, LoggedFor::backfill })
+			for (const auto &[name, bytes] : log.unwritten_values(logged_for))
+				if (!lane_.run() || !lane_.run()->values().find(name))
+					held.run_values += bytes;
+		for (const auto &[name, bytes] : log.unwritten_values(LoggedFor::snapshot))
 			held.unwritten_ranges += bytes;
 	}
 	held.unwritten_ranges += stored_objects_.unwritten_bytes();

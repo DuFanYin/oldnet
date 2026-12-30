@@ -42,11 +42,12 @@ struct MissingValue {
 	bool operator==(const MissingValue &) const = default;
 };
 
-// Whether asking for the value takes a provider slot (ProviderSlots): a range, or a value that fills a log, with no
-// step waiting. It is asked of one node at a time, which may hold it already; the ask is never left with a producer.
+// Whether asking for the value takes a provider slot (ProviderSlots): a range, or a value that fills a log. There are
+// more of these than the downlink takes at once, whatever waits for them. It is asked of one node at a time, which may
+// hold it already; the ask is never left with a producer.
 inline bool needs_slot(const MissingValue &missing_value)
 {
-	return missing_value.priority != Priority::step && (missing_value.is_for_log || is_range(missing_value.name));
+	return missing_value.is_for_log || is_range(missing_value.name);
 }
 
 // How the node asked was chosen. candidate: it may hold the value. holder: it is known to hold it. producer: it will
@@ -106,6 +107,8 @@ public:
 	// (no_node: none). While that is the node asked, another such node does not replace it. It counts only in this
 	// incarnation: after a restart the node may hold nothing.
 	int32_t known_holder() const { return known_holder_; }
+	// A whole round has asked every candidate, and none has shown that it holds the value.
+	bool is_found_nowhere() const { return is_found_nowhere_; }
 	const Incarnation &known_holder_incarnation() const { return known_holder_incarnation_; }
 	// The counterpart at the last attempt (Holders::counterpart). is_counterpart_unresponsive: in this round the
 	// ask was left with it, and at the next attempt nothing fresh was known of it. The round passes over it from
@@ -172,12 +175,14 @@ private:
 	Time suspended_until_;       // no_time: not suspended (FetchTable::suspend_until)
 	MissingValue suspended_as_;  // how the value was listed when the suspension began
 	Priority priority_ = Priority::step;
+	bool is_asked_with_slot_ = false;  // needs_slot, as the value was listed when it was last asked for
 	uint32_t window_offset_ = 0, window_length_ = 0;
 	TargetRole role_ = TargetRole::candidate;
 
 	std::vector<int32_t> skipped_nodes_;  // the oldest first
 	Placement::CandidateCursor cursor_;
 	int32_t known_holder_ = no_node;
+	bool is_found_nowhere_ = false;
 	Incarnation known_holder_incarnation_;
 	LastAnswer last_answer_;
 	// Between its last two answers known_holder_ sent nothing of the value, and the queue ahead of the value did
@@ -277,9 +282,6 @@ public:
 	const PieceAssembly *find_assembly(const ValueName &name) const;  // nullptr: no piece arrived yet
 	// Whether every missing partial sum in the sum's group is on its way (true if none is missing).
 	bool are_partial_sums_expected(const FetchState &sum) const;
-	// Whether a value is being asked for at this priority. A value that waits only for a provider slot counts too,
-	// at the priority it is listed with.
-	bool is_fetching(Priority priority) const;
 
 	// ---- asking (Fetcher::ask_value)
 	// The fetches due now, in list order. This also ends the suspension of each fetch whose asked node is among

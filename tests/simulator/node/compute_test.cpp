@@ -325,7 +325,7 @@ TEST(compute_gives_up_the_read_of_a_snapshot_for_a_run_that_is_over)
 	node.compute.end_run(DrivenCompute::run_number);
 	const Time over_at = driven.cluster->env.queue.now;
 	Time done_at;
-	node.device.add_storage_job(StorageTier::others, [] { return common::ms_to_ns(200); },
+	node.device.add_storage_job(Priority::background, [] { return common::ms_to_ns(200); },
 		[&] { done_at = driven.cluster->env.queue.now; });
 	driven.run_until([&] { return done_at.is_set(); });
 	CHECK(done_at - over_at < Duration::from_ms(230),
@@ -354,6 +354,25 @@ TEST(compute_gives_up_a_load_for_a_later_one)
 	CHECK(took_ns >= alone_ns && took_ns < alone_ns + common::ms_to_ns(30),
 		std::format("{:.1f} ms, alone {:.1f}", common::ns_to_ms(took_ns), common::ns_to_ms(alone_ns)));
 	CHECK(driven.reported().empty());
+}
+
+// The storage is free of it after at most a turn, and nothing is answered.
+TEST(compute_drops_a_load_that_nobody_wants)
+{
+	DrivenCompute driven;
+	SimulatedNode &node = driven.node(0);
+	node.compute.load_shard(0, 100);
+	driven.run_for_ms(200);
+	node.compute.drop_load();
+	CHECK(!node.compute.is_loading && !node.compute.is_loaded);
+	const Time dropped_at = driven.cluster->env.queue.now;
+	Time done_at;
+	node.device.add_storage_job(Priority::extra_copy, [] { return common::ms_to_ns(1); },
+		[&] { done_at = driven.cluster->env.queue.now; });
+	driven.run_until([&] { return done_at.is_set(); });
+	CHECK(done_at - dropped_at < Duration::from_ms(31));
+	driven.run_for_ms(6000);
+	CHECK(!node.compute.is_loaded && driven.reported().empty());
 }
 
 // The last stage computes its head rows at the same time as the other shards do, not before them. So with head rows of

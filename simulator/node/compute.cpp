@@ -132,7 +132,7 @@ void FakeCompute::read_rows(FakeStep &step)
 	if (read_ns == 0)
 		return;
 	step.is_reading_rows = true;
-	device_.add_storage_job(StorageTier::step, [read_ns] { return read_ns; },
+	device_.add_storage_job(Priority::step, [read_ns] { return read_ns; },
 		[this, run_number = step.job.run.number, step_number = step.number] {
 		if (FakeStep *reading = find_step(run_number, step_number)) {
 			reading->is_reading_rows = false;
@@ -232,9 +232,17 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	auto done = [this, number = load_number, loaded_shard, epoch] { on_load_end(number, loaded_shard, epoch); };
 	if (read_ns)
 		load_storage_job =
-			device_.add_storage_job(StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
+			device_.add_storage_job(Priority::background, [read_ns] { return read_ns; }, std::move(done));
 	else
 		device_.call_after(Duration{}, std::move(done));
+}
+
+void FakeCompute::drop_load()
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	load_number = ++serial_;
+	device_.cancel_storage_job(load_storage_job);
+	is_loading = false;
 }
 
 void FakeCompute::on_load_end(uint64_t number, int loaded_shard, uint32_t epoch)
@@ -274,7 +282,7 @@ void FakeCompute::save_kv_cache(uint32_t run_number, const ValueName &snapshot, 
 		.bytes = bytes, .position_count = kv_cache->second.position_count, .hash = kv_cache->second.hash
 	};
 	copy_ns_due += copy_ns(bytes);
-	device_.add_storage_job(StorageTier::write,
+	device_.add_storage_job(Priority::extra_copy,
 		[this, bytes] { return device_.spec.storage.duration_ns(1, bytes); }, [this, snapshot, saved] {
 		is_saving_snapshot = false;
 		storage_.snapshots[snapshot] = saved;
@@ -301,7 +309,7 @@ void FakeCompute::load_kv_cache(const RunId &run, uint32_t kv_cache_version, con
 		const auto held = storage_.snapshots.find(snapshot);
 		return device_.spec.storage.duration_ns(1, held != storage_.snapshots.end() ? held->second.bytes : 0);
 	};
-	const uint64_t storage_job = device_.add_storage_job(StorageTier::others, read_ns,
+	const uint64_t storage_job = device_.add_storage_job(Priority::background, read_ns,
 		[this, run, ticket, snapshot, number] { on_kv_cache_read(run, ticket, snapshot, number); });
 	kv_cache_loads[run.number] = KvCacheLoad{ number, storage_job };
 }

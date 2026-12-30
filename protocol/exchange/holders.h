@@ -50,6 +50,10 @@ public:
 	const PeerRecord *find_record_of_request(int32_t node) const;
 	// The farthest log step in this node's own stage (no_step: no node reports one, or this node is on no shard).
 	int32_t max_stage_log_step() const { return log_progress_.max_step(own_stage()); }
+	// Whether the request waits for this node to catch up: its stage's logs are past the step after its KV cache,
+	// and no other node on its shard is farther than it. Called at every reconcile while there is a run.
+	void update_is_holding_up(int32_t kv_cache_step, Time now);
+	bool is_holding_up() const { return is_holding_up_; }
 	// The node last heard to say it has the request (no_node: none).
 	int32_t request_holder() const { return request_holder_; }
 
@@ -99,8 +103,8 @@ public:
 	// none comes first, as for the log backfill.
 	int32_t counterpart(const MissingValue &missing_value) const;
 	// Which node is to give this node the value. Its counterpart, if the pairing gives it that one for itself
-	// (Placement::is_paired_first). Any, for what no step produces (requests, table rows) and what is asked only of
-	// the node that said it has it.
+	// (Placement::is_paired_first). Any, for what no step produces (requests, table rows), what fills a log, and
+	// what is asked only of the node that said it has it.
 	Pairing pairing(const MissingValue &missing_value) const;
 	// Whether the counterpart stands in for another: with failed nodes counted in, the counterpart would be another
 	// node, and one of those left out failed less than a failure timeout ago. Later every asker has taken it as
@@ -163,6 +167,8 @@ private:
 	bool has_slot_for(int32_t endpoint, const MissingValue &missing_value, Time now) const;
 	bool can_be_tried(int32_t endpoint, Time now) const;
 	Candidates candidates_of(const MissingValue &missing_value) const;
+	// On this node's shard there is a node with a KV cache past this step.
+	bool is_another_past(int32_t kv_cache_step, Time now) const;
 	void add_if_new(std::vector<int32_t> &nodes, int32_t endpoint) const;  // if an ask can be sent to it
 	// first: nobody is asked for the value yet. extra: a node already is (next_extra_candidate).
 	enum class Search { first, extra };
@@ -185,6 +191,7 @@ private:
 	PeerLogProgress log_progress_;
 	int32_t request_holder_ = no_node;
 	bool has_read_all_ = false;  // every node heard so far was read once
+	bool is_holding_up_ = false;
 };
 
 }  // namespace protocol

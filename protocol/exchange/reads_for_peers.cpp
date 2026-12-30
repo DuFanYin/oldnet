@@ -31,6 +31,14 @@ void ReadsForPeers::queue_read(const ValueName &name, Priority priority, Time no
 	by_order_.emplace(std::pair{ priority, queued_read->second.order }, name);
 }
 
+bool ReadsForPeers::is_being_read(const ValueName &name, Priority priority) const
+{
+	return std::ranges::any_of(all_priorities, [&](Priority other) {
+		const auto found = other <= priority ? started_.find({ other, name }) : started_.end();
+		return found != started_.end() && !found->second.bytes;
+	});
+}
+
 std::vector<std::map<ReadsForPeers::ReadKey, ReadsForPeers::StartedRead>::iterator> ReadsForPeers::unfinished_reads_of(
 	const ValueName &name)
 {

@@ -99,12 +99,12 @@ public:
 	// Memory budget (max_memory_bytes) of what is read for others. A slice cut from such a value is not counted
 	// here: it lives only while its pieces are on the uplink, and is counted there
 	// (Uplink::max_queue_bytes_per_asker).
-	static uint64_t max_read_bytes(uint64_t range_bytes, uint64_t max_step_value_bytes);
+	static uint64_t max_read_bytes(const GroupConfig &group_config, uint64_t max_step_value_bytes);
 
 private:
 	SharedBytes find_run_bytes(const ValueName &name) const;
 	SharedBytes find_log_bytes(const ValueName &name, Priority priority) const;
-	bool start_range_read(const ValueName &range);  // false: it is not in storage
+	bool start_range_read(const ValueName &range, Priority priority);  // false: it is not in storage
 
 	const Env &env_;
 	const Lane &lane_;

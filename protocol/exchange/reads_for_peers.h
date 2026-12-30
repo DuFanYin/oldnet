@@ -49,36 +49,37 @@ public:
 	// Queues a read for this priority, unless the value is already being read or held for it. If it is queued
 	// already, this is its last ask.
 	void queue_read(const ValueName &name, Priority priority, Time now);
-	// Drops what is no longer needed, then starts the reads that fit. read(name) hands one to the storage; it
-	// returns false if the value is not stored any more. A read that nobody has asked for within
+	// Drops what is no longer needed, then starts the reads that fit. read(name, priority) hands one to the
+	// storage; it returns false if the value is not stored any more. A read that nobody has asked for within
 	// Timing::ask_expires_after is not started.
 	template <class Read> void start_reads(Time now, const Timing &timing, const Link &link, Read &&read)
 	{
 		drop_unused(now, timing.peer_read_retention(link), timing.tick_interval);
-		start_reads_that_fit([&](const ValueName &name, Priority, Time last_asked_at) {
-			return now - last_asked_at <= timing.ask_expires_after(link) && read(name);
+		start_reads_that_fit([&](const ValueName &name, Priority priority, Time last_asked_at) {
+			return now - last_asked_at <= timing.ask_expires_after(link) && read(name, priority);
 		});
 	}
-	// Starts the reads that fit the quotas. While a read of a higher priority waits, none of a lower one starts.
+	// Starts the reads that fit the quotas, those of a higher priority first. One that waits for room in its quota
+	// holds up none of another priority.
 	// read(name, priority, last_asked_at) hands one to the storage. It returns false if the value is not to be
 	// read, and the read is forgotten. A value being read counts as the priority's longest one until it arrives.
-	// One that is already being read for another priority is not read again: the one read serves both.
+	// One that is already being read for a higher priority is not read again. For a lower one it is: that read may
+	// wait long for the storage. Whichever comes first serves all.
 	template <class Read> void start_reads_that_fit(Read &&read)
 	{
-		while (!by_order_.empty()) {
-			const auto [priority_and_order, name] = *by_order_.begin();
-			const Priority priority = priority_and_order.first;
-			if (!has_room(priority))
-				return;
-			const Time last_asked_at = queued_.at({ priority, name }).last_asked_at;
-			by_order_.erase(by_order_.begin());
-			queued_.erase({ priority, name });
-			const bool is_on_its_way = !unfinished_reads_of(name).empty();
-			if (!is_on_its_way && !read(name, priority, last_asked_at))
-				continue;
-			started_[{ priority, name }];
-			used_bytes_[priority] += bytes_while_read(priority);
-		}
+		for (Priority priority : all_priorities)
+			while (has_room(priority)) {
+				const auto first = by_order_.lower_bound({ priority, 0 });
+				if (first == by_order_.end() || first->first.first != priority)
+					break;
+				const ValueName name = first->second;
+				by_order_.erase(first);
+				const Time last_asked_at = queued_.extract({ priority, name }).mapped().last_asked_at;
+				if (!is_being_read(name, priority) && !read(name, priority, last_asked_at))
+					continue;
+				started_[{ priority, name }];
+				used_bytes_[priority] += bytes_while_read(priority);
+			}
 	}
 	// The storage read the value: it is held for each priority it was being read for, and its name is appended to
 	// arrived_values. No effect if it was not being read here.
@@ -126,6 +127,7 @@ private:
 	{
 		return used_bytes_[priority] + bytes_while_read(priority) <= max_bytes(max_value_bytes_[priority]);
 	}
+	bool is_being_read(const ValueName &name, Priority priority) const;  // for this priority or a higher one
 	// The entries of this name that are being read, at most one per priority.
 	std::vector<std::map<ReadKey, StartedRead>::iterator> unfinished_reads_of(const ValueName &name);
 

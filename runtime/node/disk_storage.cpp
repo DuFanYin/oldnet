@@ -335,14 +335,15 @@ void DiskStorage::load_marks()
 
 // Asks the storage's thread. start does the work on the host's files. The time this takes is part of the storage's.
 // Once the storage is to be wiped, neither start nor done runs.
-uint64_t DiskStorage::add_job(StorageTier tier, std::function<StorageWork()> start, std::function<void()> done)
+uint64_t DiskStorage::add_job(StorageAccess access, Priority priority, std::function<StorageWork()> start,
+	std::function<void()> done, int32_t step)
 {
-	return storage_thread_.add_job(tier, device_ns(), [this, start = std::move(start)] {
+	return storage_thread_.add_job(access, priority, device_ns(), [this, start = std::move(start)] {
 		return is_to_be_wiped_ ? StorageWork{} : start();
 	}, [this, done = std::move(done)](uint64_t) {
 		if (!is_to_be_wiped_)
 			done();
-	});
+	}, step);
 }
 
 // The mark comes first, whole and synced: whatever becomes of this process then, the next one wipes the storage.
@@ -366,7 +367,7 @@ void DiskStorage::on_write_failed(const std::string &what)
 void DiskStorage::raise_incarnation(uint32_t incarnation)
 {
 	incarnation_ = incarnation;
-	add_job(StorageTier::write, [this, incarnation] {
+	add_job(StorageAccess::write, Priority::extra_copy, [this, incarnation] {
 		if (!replace_file(dir_ + "/incarnation", std::format("{}\n", incarnation)))
 			on_write_failed(dir_ + "/incarnation");
 		return StorageWork{ .accesses = 1 };
@@ -420,18 +421,30 @@ void DiskStorage::load_snapshots()
 
 void DiskStorage::drop_object(const ValueName &object)
 {
-	add_job(StorageTier::write, [this, object] {
+	add_job(StorageAccess::write, Priority::extra_copy, [this, object] {
 		unlink(snapshot_path(object).c_str());
 		return StorageWork{ .accesses = 1 };
 	}, [] {});
 }
 
-// Of weights and tables no range is in a file (write_range).
+// Of weights and tables no range is in a file (write_range). The file goes before the ranges of a later pull of the
+// object are written, whatever the priority of that pull.
 void DiskStorage::drop_written_ranges(const ValueName &object)
 {
+	{
+		const std::lock_guard<std::mutex> lock(stored_mutex_);
+		std::erase_if(unwritten_ranges_, [&](const auto &entry) {
+			const auto &[range, pull] = entry.first;
+			if (stored_object_name(range) != object)
+				return false;
+			storage_thread_.cancel(entry.second);
+			hooks_.answer(RangeWritten(range, pull));
+			return true;
+		});
+	}
 	if (!is_snapshot(object))
 		return;
-	add_job(StorageTier::write, [this, object] {
+	add_job(StorageAccess::write, Priority::background, [this, object] {
 		unlink((snapshot_path(object) + fetched_suffix).c_str());
 		return StorageWork{ .accesses = 1 };
 	}, [] {});
@@ -442,7 +455,7 @@ void DiskStorage::write_snapshot(
 {
 	const SharedBytes kept = share(std::move(state));
 	const auto is_written = std::make_shared<bool>(false);
-	add_job(StorageTier::write, [this, snapshot, kept, bytes, is_written] {
+	add_job(StorageAccess::write, Priority::extra_copy, [this, snapshot, kept, bytes, is_written] {
 		const std::string path = snapshot_path(snapshot), saving = path + saving_suffix;
 		const planning::SavedStateLength state_bytes = kept->size();
 		const common::FileDescriptor file(open(saving.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644));
@@ -490,16 +503,16 @@ std::optional<std::vector<char>> DiskStorage::read_snapshot(
 	const bool is_read = read_all(file.number(), length.size(), state);
 	posix_fadvise(file.number(), 0, 0, POSIX_FADV_DONTNEED);
 	const uint64_t now = device_ns();
-	const std::optional<uint64_t> ended_at = storage_thread_.wait(StorageTier::others, now,
+	const std::optional<uint64_t> ended_at = storage_thread_.wait(Priority::background, now,
 		StorageWork{ .accesses = 1, .bytes = bytes, .spent_ns = now - began_at }, still_wanted);
 	return is_read && ended_at ? std::optional(std::move(state)) : std::nullopt;
 }
 
-void DiskStorage::read_snapshot_range(const ValueName &range, uint64_t offset, size_t bytes)
+void DiskStorage::read_snapshot_range(const ValueName &range, uint64_t offset, size_t bytes, Priority priority)
 {
 	const auto data = std::make_shared<std::vector<char>>(bytes);
 	const auto is_read = std::make_shared<bool>(false);
-	add_job(StorageTier::others, [this, range, offset, data, is_read] {
+	add_job(StorageAccess::read, priority, [this, range, offset, data, is_read] {
 		const common::FileDescriptor file = open_snapshot(range);
 		*is_read = file.is_open() && read_all(file.number(), offset, *data);
 		if (*is_read)
@@ -510,10 +523,11 @@ void DiskStorage::read_snapshot_range(const ValueName &range, uint64_t offset, s
 	});
 }
 
-void DiskStorage::write_snapshot_range(const ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull)
+std::function<StorageWork()> DiskStorage::snapshot_range_write(
+	const ValueName &range, uint64_t offset, std::vector<char> &&data)
 {
 	const SharedBytes kept = share(std::move(data));
-	add_job(StorageTier::write, [this, range, offset, kept] {
+	return [this, range, offset, kept] {
 		const std::string part = snapshot_path(range) + fetched_suffix;
 		const common::FileDescriptor file(open(part.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644));
 		const bool is_written = file.is_open() &&
@@ -522,7 +536,7 @@ void DiskStorage::write_snapshot_range(const ValueName &range, uint64_t offset, 
 		if (!is_written)
 			on_write_failed(std::format("{} ({} bytes)", part, kept->size()));
 		return StorageWork{ .accesses = 1, .bytes = kept->size() };
-	}, [this, range, pull] { hooks_.answer(RangeWritten(range, pull)); });
+	};
 }
 
 void DiskStorage::name_fetched_snapshot(const ValueName &snapshot)
@@ -531,7 +545,7 @@ void DiskStorage::name_fetched_snapshot(const ValueName &snapshot)
 		const std::lock_guard<std::mutex> lock(stored_mutex_);
 		unnamed_snapshots_.insert(snapshot);
 	}
-	add_job(StorageTier::write, [this, snapshot] {
+	add_job(StorageAccess::write, Priority::background, [this, snapshot] {
 		const std::string path = snapshot_path(snapshot), part = path + fetched_suffix;
 		const common::FileDescriptor file(open(part.c_str(), O_WRONLY | O_CLOEXEC));
 		if (!file.is_open() || !sync_and_name(file, part, path))
@@ -543,11 +557,11 @@ void DiskStorage::name_fetched_snapshot(const ValueName &snapshot)
 }
 
 // The bytes given for weights and tables stand for the range's: they are the same for each read of it.
-void DiskStorage::read_range(const ValueName &range, uint64_t offset, size_t bytes)
+void DiskStorage::read_range(const ValueName &range, uint64_t offset, size_t bytes, Priority priority)
 {
 	if (is_snapshot(range))
-		return read_snapshot_range(range, offset, bytes);
-	add_job(StorageTier::others, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
+		return read_snapshot_range(range, offset, bytes, priority);
+	add_job(StorageAccess::read, priority, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
 		[this, range, bytes] {
 		const bool ok = range.kind == ValueKind::weights ? holds(range.stage_or_shard)
 								 : holds_tables(range.stage_or_shard);
@@ -557,13 +571,27 @@ void DiskStorage::read_range(const ValueName &range, uint64_t offset, size_t byt
 	});
 }
 
-void DiskStorage::write_range(const ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull)
+void DiskStorage::write_range(
+	const ValueName &range, uint64_t offset, std::vector<char> &&data, uint64_t pull, Priority priority)
 {
+	std::function<StorageWork()> write = [bytes = data.size()] {
+		return StorageWork{ .accesses = 1, .bytes = bytes };
+	};
 	if (is_snapshot(range))
-		return write_snapshot_range(range, offset, std::move(data), pull);
-	const uint64_t bytes = data.size();
-	add_job(StorageTier::write, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
-		[this, range, pull] { hooks_.answer(RangeWritten(range, pull)); });
+		write = snapshot_range_write(range, offset, std::move(data));
+	const RangeWritten written(range, pull);
+	const std::lock_guard<std::mutex> lock(stored_mutex_);
+	unwritten_ranges_[{ range, pull }] = add_job(StorageAccess::write, priority, std::move(write), [this, written] {
+		if (take_unwritten_range(written))
+			hooks_.answer(written);
+	});
+}
+
+// False: its pull was given up meanwhile, and the range was answered then.
+bool DiskStorage::take_unwritten_range(const RangeWritten &written)
+{
+	const std::lock_guard<std::mutex> lock(stored_mutex_);
+	return unwritten_ranges_.erase({ written.range, written.pull }) > 0;
 }
 
 // The object is held from now on. The file that says so is written in its turn, with all that is held then.
@@ -576,7 +604,7 @@ void DiskStorage::record_object_stored(const ValueName &object)
 		const std::lock_guard<std::mutex> lock(stored_mutex_);
 		(is_weights ? stored_shards_ : stored_tables_).insert(object.stage_or_shard);
 	}
-	add_job(StorageTier::write, [this, is_weights, object] {
+	add_job(StorageAccess::write, Priority::background, [this, is_weights, object] {
 		const std::string path = dir_ + (is_weights ? "/stores" : "/tables");
 		if (!write_numbers(path, is_weights ? shards() : tables()))
 			on_write_failed(std::format("{} ({} stored)", path, object.str()));
@@ -584,7 +612,8 @@ void DiskStorage::record_object_stored(const ValueName &object)
 	}, [] {});
 }
 
-void DiskStorage::read_table_rows(const ValueName &rows, int token_count, std::vector<int32_t> &&tokens)
+void DiskStorage::read_table_rows(
+	const ValueName &rows, int token_count, std::vector<int32_t> &&tokens, Priority priority)
 {
 	struct Read {
 		std::vector<int32_t> tokens;
@@ -592,7 +621,7 @@ void DiskStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 	};
 	const auto read = std::make_shared<Read>();
 	read->tokens = std::move(tokens);
-	add_job(StorageTier::step, [this, read, stage = rows.stage(), token_count] {
+	add_job(StorageAccess::read, priority, [this, read, stage = rows.stage(), token_count] {
 		read->stored = hooks_.read_rows(stage, token_count, read->tokens);
 		return read->stored
 			? StorageWork{ .accesses = read->stored->row_count, .bytes = read->stored->bytes.size() }
@@ -600,7 +629,7 @@ void DiskStorage::read_table_rows(const ValueName &rows, int token_count, std::v
 	}, [this, read, rows] {
 		const bool is_read = read->stored.has_value();
 		hooks_.answer(RowsRead(rows, is_read, is_read ? std::move(read->stored->bytes) : std::vector<char>{}));
-	});
+	}, storage_step(priority, rows));
 }
 
 // ---- the requests' logs
@@ -623,14 +652,14 @@ std::optional<DiskStorage::Extent> DiskStorage::find_extent(const LogId &log, co
 	return extent ? std::optional(*extent) : std::nullopt;
 }
 
-void DiskStorage::append_log(const LogId &log, const ValueName &name, SharedBytes bytes, StorageTier tier)
+void DiskStorage::append_log(const LogId &log, const ValueName &name, SharedBytes bytes, Priority priority)
 {
 	const std::lock_guard<std::mutex> lock(logs_mutex_);
 	const auto *unwritten = common::find_in(unwritten_, log);
 	if (find_extent(log, name) || (unwritten && unwritten->contains(name)))
 		return;
-	const uint64_t job = add_job(tier, [this, log, name, bytes] { return write_log_value(log, name, *bytes); },
-		[this, log, name, bytes] {
+	const uint64_t job = add_job(StorageAccess::write, priority,
+		[this, log, name, bytes] { return write_log_value(log, name, *bytes); }, [this, log, name, bytes] {
 		if (take_unwritten(log, name, bytes))
 			hooks_.answer(LogWritten(log, name));
 	});
@@ -666,7 +695,7 @@ bool DiskStorage::take_unwritten(const LogId &log, const ValueName &name, const 
 }
 
 // A value that is not written yet is given from memory, at once.
-void DiskStorage::read_log(const LogId &log, const ValueName &name, StorageTier tier)
+void DiskStorage::read_log(const LogId &log, const ValueName &name, Priority priority)
 {
 	SharedBytes in_memory;
 	{
@@ -680,13 +709,13 @@ void DiskStorage::read_log(const LogId &log, const ValueName &name, StorageTier 
 		return;
 	}
 	const auto read = std::make_shared<std::optional<std::vector<char>>>();
-	add_job(tier, [this, log, name, read] {
+	add_job(StorageAccess::read, priority, [this, log, name, read] {
 		*read = read_log_value(log, name);
 		return *read ? StorageWork{ .accesses = 1, .bytes = (*read)->size() } : StorageWork{};
 	}, [this, log, name, read] {
 		const bool ok = read->has_value();
 		hooks_.answer(LogRead(log, name, ok, ok ? std::move(**read) : std::vector<char>()));
-	});
+	}, storage_step(priority, name));
 }
 
 // Nothing if the storage does not hold the value, or if it could not be read.
@@ -718,7 +747,7 @@ void DiskStorage::drop_log(const LogId &log)
 		}
 		dropping_[log]++;
 	}
-	add_job(StorageTier::log, [this, log] {
+	add_job(StorageAccess::write, log_write_priority, [this, log] {
 		unlink(log_path(log).c_str());
 		const std::lock_guard<std::mutex> lock(logs_mutex_);
 		log_index_.erase(log);
@@ -733,7 +762,7 @@ void DiskStorage::drop_log(const LogId &log)
 // The mark is appended, or the file is written again with each requester's last mark alone.
 void DiskStorage::write_mark(const RequestMark &mark)
 {
-	add_job(StorageTier::log, [this, mark] {
+	add_job(StorageAccess::write, log_write_priority, [this, mark] {
 		const bool is_compacting = marks_.should_compact();
 		marks_.put(mark);
 		const std::string path = dir_ + "/requests";

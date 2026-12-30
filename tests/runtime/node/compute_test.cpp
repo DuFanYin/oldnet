@@ -196,10 +196,10 @@ struct ComputeNode {
 		CHECK(bytes > 2 * range_bytes);
 		for (uint64_t at = 0; at < bytes; at += range_bytes) {
 			const ValueName range = range_name(snapshot(step), common::narrow<int32_t>(at / range_bytes));
-			from.storage.read_range(range, at, std::min(range_bytes, bytes - at));
+			from.storage.read_range(range, at, std::min(range_bytes, bytes - at), Priority::background);
 			from.asked_count++;
 			from.wait_for_answers();
-			storage.write_range(range, at, std::move(from.range_read), 1);
+			storage.write_range(range, at, std::move(from.range_read), 1, Priority::background);
 			asked_count++;
 		}
 		wait_for_answers();

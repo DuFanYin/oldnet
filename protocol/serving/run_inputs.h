@@ -32,6 +32,7 @@ struct RunInput {
 	Allreduce allreduce = {};  // Kind::allreduce
 	ValueName name = {};       // Kind::value, Kind::log
 	BlockedSince blocked_since = BlockedSince::first_asked;
+	Priority priority = Priority::step;  // Kind::log
 };
 
 std::vector<RunInput> list_run_inputs(const RequestRun &run, const HostedShard &hosted_shard);
