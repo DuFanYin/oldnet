@@ -161,17 +161,22 @@ class AloneOnItsShard(unittest.TestCase):
         self.assertEqual(token_time.first_token_alone_s(150, 8, 1), 0)
 
     def test_the_further_askers_say_their_asks_again_only_when_the_uplink_has_no_room_for_all(self):
-        self.assertEqual(token_time.alone_step_ms(8, 1.5)["asks"], 0)
-        three = token_time.alone_step_ms(8, 3)
-        self.assertGreater(three["asks"], 0)
-        # measured: 600 datagrams more taken in, a step
-        self.assertLess(abs(three["asks"] / 600 - 1), 0.1)
+        self.assertEqual(token_time.alone_step_ms(8, 1.5, 19)["asks"], 0)
+        # measured at the nodes alone on their shards: 643 taken in more for a step's slices, a step
+        self.assertLess(abs(token_time.alone_step_ms(8, 3, 19)["asks"] / 643 - 1), 0.1)
+
+    def test_the_log_is_asked_by_those_the_uplink_leaves_behind(self):
+        two, three = (token_time.alone_step_ms(8, mean_nodes, 19) for mean_nodes in (2, 3))
+        self.assertLess(two["log_asks"], three["log_asks"] / 2)
+        # measured: 70 a step, from the stage's own nodes and the next stage's
+        self.assertLess(abs(three["log_asks"] / 70 - 1), 0.1)
+        # a prompt of one step leaves nobody behind
+        self.assertEqual(token_time.alone_step_ms(8, 3, 1)["log_asks"], 0)
 
     def test_the_first_token_is_later_by_what_was_measured(self):
         for (mean_nodes, gone), measured in token_time.MEASURED_ALONE_S.items():
             reckoned = token_time.first_token_alone_s(150, 8, mean_nodes, gone)
-            # the asks for the log, which are not reckoned, are a tenth of it at three nodes a shard
-            self.assertLess(abs(reckoned / measured - 1), 0.1 if mean_nodes < 2 else 0.13, mean_nodes)
+            self.assertLess(abs(reckoned / measured - 1), 0.1, mean_nodes)
 
 
 class NodeLostAnotherThere(unittest.TestCase):

@@ -577,41 +577,49 @@ def giving_others_ms(tokens: int) -> tuple[float, float]:
     return drawn_out, rounds * link.handed_ahead_s() * 1e3
 
 
-def alone_step_ms(tokens: int, mean_nodes: float) -> dict[str, float]:
+def alone_step_ms(tokens: int, mean_nodes: float, steps: int) -> dict[str, float]:
     """What a prompt's step of so many tokens takes longer on a middle stage's node that is alone on its shard, the
     other shards having mean_nodes nodes on average: every node of its stage's other shards and of the next stage's asks
     it for the step's slices, those not paired with it for what the uplink has left after the paired ones.
 
     asks: what they say again. When they ask for more than is left, each has an ask waiting behind others' pieces and
     says it again each retry interval, for as long as the step takes, what they make it longer included: the two are
-    solved together. core: these taken in and the further pieces sent. compute: the step's, drawn out by the core taken.
-    pieces: the core's work on the step's own pieces, drawn out in the same way. handed: at each of the step's rounds
-    what the link has been handed for others. An uplink with room for all has none of it waiting.
-    Not reckoned: what the nodes of its stage that are behind ask of its log, of which some wait as well. Measured, 90 a
-    step at three nodes a shard: 15 ms of the core, and the first token later by some 0.3 s."""
+    solved together. log_asks: what the further nodes of its own stage's other shards ask of the stage's log. What the
+    uplink leaves short of their want puts them further behind at each of the prompt's steps, and what is behind by more
+    than the steps they ask ahead they ask of the log. Each asks as many nodes at once as its downlink takes in uplinks,
+    of those that keep up, one a shard. These asks come after all others, so they wait and are said again too.
+    core: all these taken in and the further pieces sent. compute: the step's, drawn out by the core taken. pieces: the
+    core's work on the step's own pieces, drawn out in the same way. handed: at each of the step's rounds what the link
+    has been handed for others. An uplink with room for all has none of it waiting."""
     token = Token(target(tokens=tokens), NAMES)
     inputs, g = token.inputs, 1
-    usual = max(own for own, _ in token.stages(False))  # the pipeline full: the steps come one a longest stage's step
+    stages = token.stages(False)
+    usual = stages[g - 1][1] + stages[g][0]  # the steps come one after the other, each from what the stage before hands
     own_uplink = step_uplink_ms(target(), tokens)
     wanted = own_uplink * (mean_nodes - 1)
     further_askers = (2 * inputs.P - 1) * (mean_nodes - 1)
+    log_askers = (inputs.P - 1) * (mean_nodes - 1) * inputs.down_mbit / inputs.up_mbit / inputs.P
     pieces = pieces_core_ms(target(), g, tokens)
     busy = pieces / usual + inputs.tk / inputs.tick
     compute = (len(inputs.allreduces[g]) + 2) * inputs.c[g]
     rounds = 2 * (sum(b > inputs.piece for b in inputs.allreduces[g]) + 1)
 
     def longer(step: float) -> dict[str, float]:
-        is_full = wanted > step - own_uplink
-        asks = further_askers * step / inputs.T if is_full else 0.0
-        given = min(wanted, step - own_uplink) / inputs.uplink_ms(inputs.piece + inputs.hp)
-        core = asks * inputs.msg + given * link.piece_sent_ms()
+        left = step - own_uplink
+        short = max(0.0, 1 - left / wanted) if wanted else 0.0  # of what the further nodes want
+        behind = max(0.0, 1 - inputs.ahead / (short * steps)) if short else 0.0  # the share of the steps
+        asks = further_askers * step / inputs.T if short else 0.0
+        log_asks = log_askers * step / inputs.T * behind
+        given = min(wanted, left) / inputs.uplink_ms(inputs.piece + inputs.hp)
+        core = (asks + log_asks) * inputs.msg + given * link.piece_sent_ms()
         drawn_out = 1 / (1 - busy - core / step) - 1 / (1 - busy)
-        handed = rounds * link.handed_ahead_s() * 1e3 if is_full else 0.0
-        return dict(asks=asks, core=core, compute=compute * drawn_out, pieces=pieces * drawn_out, handed=handed)
+        handed = rounds * link.handed_ahead_s() * 1e3 if short else 0.0
+        parts = dict(compute=compute * drawn_out, pieces=pieces * drawn_out, handed=handed)
+        return dict(asks=asks, log_asks=log_asks, short=short, core=core, longer=sum(parts.values()), **parts)
 
     more = longer(usual)
     for _ in range(20):
-        more = longer(usual + more["compute"] + more["pieces"] + more["handed"])
+        more = longer(usual + more["longer"])
     return more
 
 
@@ -619,15 +627,17 @@ def first_token_alone_s(prompt: int, chunk_len: int, mean_nodes: float, gone_fir
     """What a prompt's first token takes longer when every stage has a shard with one node: a step's more
     (alone_step_ms) for each chunk at one stage and for the last at every further one; and the request in later by the
     nodes gone before the first one there (request_in_s)."""
-    more = alone_step_ms(chunk_len, mean_nodes)
-    steps = math.ceil(prompt / chunk_len) + facts.layout()[0] - 1
+    chunks = math.ceil(prompt / chunk_len)
+    more = alone_step_ms(chunk_len, mean_nodes, chunks)
+    steps = chunks + facts.layout()[0] - 1
     in_later = request_in_s(gone_first) - request_in_s()
-    return steps * (more["compute"] + more["pieces"] + more["handed"]) / 1e3 + in_later
+    return steps * more["longer"] / 1e3 + in_later
 
 
 # ... measured in simulation, a prompt of 150 tokens asked for after the kill, by the shards' mean nodes, with the nodes
-# gone before the first one the requester found: 640 nodes with half destroyed, 1600 left with 1 to 5 a shard
-MEASURED_ALONE_S = {(1.5, 1): 0.49, (3.0, 0): 3.18}
+# gone before the first one the requester found: 640 nodes with half destroyed; 640 left with 1 to 3 a shard and 960
+# with 1 to 5, the mean of two seeds less that of three with one node a shard. Seeds are up to 0.4 s apart.
+MEASURED_ALONE_S = {(1.5, 1): 0.49, (2.0, 0): 1.72, (3.0, 0): 3.22}
 
 
 # The first token of prompts of so many tokens, measured in simulation, 320 nodes (seconds from the request's start)
@@ -764,13 +774,15 @@ def main() -> None:
     facts.say("after_loss_core_stage_ms", f"{core * 1e3 / G:.1f}", "... the core, a stage: a shard with one node")
     facts.say("after_loss_core_s", f"{core:.3f}", "... the core, half the other shards asking with a node more")
     for (mean_nodes, gone), measured in MEASURED_ALONE_S.items():
-        longer = alone_step_ms(chunk, mean_nodes)
+        longer = alone_step_ms(chunk, mean_nodes, math.ceil(150 / chunk))
         facts.say(
             f"alone_{mean_nodes:g}_step_ms",
             ",".join(f"{longer[x]:.0f}" for x in ("core", "compute", "pieces", "handed")),
             "a node alone on its shard, the shards' mean nodes: the core taken; so the step longer by",
         )
         facts.say(f"alone_{mean_nodes:g}_asks", f"{longer['asks']:.0f}", "... said again, a step")
+        facts.say(f"alone_{mean_nodes:g}_log_asks", f"{longer['log_asks']:.0f}", "... for the stage's log, a step")
+        facts.say(f"alone_{mean_nodes:g}_short", f"{longer['short']:.0%}", "... of the want the uplink leaves short")
         facts.say(
             f"alone_{mean_nodes:g}_s", f"{first_token_alone_s(150, chunk, mean_nodes, gone):.2f}", "... the first token"
         )
