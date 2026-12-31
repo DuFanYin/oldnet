@@ -23,25 +23,16 @@ Provider::Provider(const Env &env, const Verifier &verify, Uplink &uplink, Local
 
 // ---- answering asks
 
-// One answer for a value that was asked for twice in one datagram. "Held" wins over "not held". Of two that say "held",
-// the one by which the value comes sooner wins.
+// One answer for a value that was asked for twice in one datagram: the one by which the asker gets more (Answer::Kind),
+// and of two that send the value, the one by which it comes sooner.
 static Answer merge_answers(const Answer &first, const Answer &second)
 {
-	if (first.is_held != second.is_held)
-		return first.is_held ? first : second;
-	if (!first.is_held) {
-		Answer merged = first;
-		merged.is_ask_kept = first.is_ask_kept || second.is_ask_kept;
-		return merged;
-	}
-	if (first.has_no_place != second.has_no_place)
-		return first.has_no_place ? second : first;
-	if (first.is_preparing != second.is_preparing)
-		return first.is_preparing ? second : first;
+	if (first.kind != second.kind)
+		return first.kind > second.kind ? first : second;
 	return first.bytes_ahead <= second.bytes_ahead ? first : second;
 }
 
-Provider::AnswerResult Provider::answer_asks(const Datagram &datagram, const NodeRecord &node_record, Time now)
+Provider::AnswerResult Provider::answer_asks(const Datagram &datagram, Time now)
 {
 	AnswerResult result;
 	const AskTimes times{ .came_at = now, .read_through = read_through(datagram) };
@@ -52,12 +43,12 @@ Provider::AnswerResult Provider::answer_asks(const Datagram &datagram, const Nod
 		// Each of these asks is handled as if it had been repeated by itself, so that a value produced on
 		// demand stays asked for.
 		for (const Ask &ask : refreshed.repeated_asks)
-			answer_ask(LocalPlace::run, ask, datagram.sender, node_record, times);
+			answer_ask(LocalPlace::run, ask, datagram.sender, times);
 	}
 	std::vector<Answer> &answers = result.answers;
 	for (const Ask &ask : datagram.asks) {
 		const std::optional<LocalPlace> local_place = local_values_.find_local_place(ask.name);
-		const Answer answer = local_place ? answer_ask(*local_place, ask, datagram.sender, node_record, times)
+		const Answer answer = local_place ? answer_ask(*local_place, ask, datagram.sender, times)
 						  : Answer{ .name = ask.name };
 		const bool is_same_value = !answers.empty() && answers.back().name == ask.name;
 		if (is_same_value)
@@ -68,15 +59,14 @@ Provider::AnswerResult Provider::answer_asks(const Datagram &datagram, const Nod
 	return result;
 }
 
-Answer Provider::answer_ask(
-	LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, const AskTimes &times)
+Answer Provider::answer_ask(LocalPlace local_place, const Ask &ask, int32_t asker, const AskTimes &times)
 {
 	if (const SharedBytes bytes = local_values_.find_bytes(local_place, ask.name, ask.priority))
 		return answer_held(local_place, ask, asker, bytes, times);
 	const bool is_produced_for_it = !ask.only_if_held && local_values_.can_produce_on_demand(local_place, ask.name);
 	if (is_produced_for_it || local_values_.is_in_storage(local_place, ask.name))
 		return answer_later(local_place, ask, asker, times);
-	return answer_missing(local_place, ask, asker, node_record, times);
+	return answer_missing(local_place, ask, asker, times);
 }
 
 Answer Provider::answer_held(
@@ -85,7 +75,7 @@ Answer Provider::answer_held(
 	local_values_.record_provided(local_place, ask.name, asker, ask.priority, times.came_at);
 	const uint32_t bytes_ahead = uplink_.enqueue_pieces(asker, ask, bytes, times, env_.config.link);
 	if (bytes_ahead == 0)
-		return Answer{ .name = ask.name, .is_held = true };
+		return Answer{ .name = ask.name, .kind = Answer::Kind::sending };
 	return held_answer(local_place, ask, bytes_ahead);
 }
 
@@ -97,20 +87,20 @@ Answer Provider::answer_held(
 Answer Provider::held_answer(LocalPlace local_place, const Ask &ask, uint32_t bytes_ahead) const
 {
 	if (!uplink_.is_preparing_ahead_of_queue(ask.priority))
-		return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = bytes_ahead };
+		return Answer{ .name = ask.name, .kind = Answer::Kind::sending, .bytes_ahead = bytes_ahead };
 	if (!local_values_.is_read_held_up(local_place, ask.name, ask.priority))
-		return Answer{ .name = ask.name, .is_held = true, .is_preparing = true };
-	return Answer{ .name = ask.name, .is_held = true, .bytes_ahead = std::max(bytes_ahead, 1u) };
+		return Answer{ .name = ask.name, .kind = Answer::Kind::preparing };
+	return Answer{ .name = ask.name, .kind = Answer::Kind::sending, .bytes_ahead = std::max(bytes_ahead, 1u) };
 }
 
 // The ask takes its place on the uplink before the value is here, so what is asked for later goes behind it.
 //
-// If the table is full, nothing is kept, read or produced, and the answer says so (Answer::has_no_place): the asker
+// If the table is full, nothing is kept, read or produced, and the answer says so (Answer::Kind::no_place): the asker
 // goes on to another node at once.
 Answer Provider::answer_later(LocalPlace local_place, const Ask &ask, int32_t asker, const AskTimes &times)
 {
 	if (!promised_asks_[local_place].add(ask, asker, times))
-		return Answer{ .name = ask.name, .is_held = true, .has_no_place = true };
+		return Answer{ .name = ask.name, .kind = Answer::Kind::no_place };
 	// An ask is kept in one table only.
 	if (ProvideHook *hook = hook_for(local_place))
 		hook->drop_ask(ask.name, asker);
@@ -121,8 +111,7 @@ Answer Provider::answer_later(LocalPlace local_place, const Ask &ask, int32_t as
 
 // The answer is "not held". The hook may keep the ask if the run has yet to produce the value. record_ask makes a job
 // of what the run produces on demand but cannot produce yet, and of table rows that lack a token.
-Answer Provider::answer_missing(
-	LocalPlace local_place, const Ask &ask, int32_t asker, const NodeRecord &node_record, const AskTimes &times)
+Answer Provider::answer_missing(LocalPlace local_place, const Ask &ask, int32_t asker, const AskTimes &times)
 {
 	if (ask.only_if_held)
 		return Answer{ .name = ask.name };
@@ -130,11 +119,11 @@ Answer Provider::answer_missing(
 	// The value may have been in storage when it was asked for before.
 	uplink_.release_place(asker, ask.name);
 	ProvideHook *hook = hook_for(local_place);
-	const bool is_ask_kept = hook && hook->try_keep(ask, asker, node_record, times);
+	const bool is_ask_kept = hook && hook->try_keep(ask, asker, times);
 	if (is_ask_kept)
 		// An ask is kept in one table only.
 		promised_asks_[local_place].drop_ask(ask.name, asker);
-	return Answer{ .name = ask.name, .is_ask_kept = is_ask_kept };
+	return Answer{ .name = ask.name, .kind = is_ask_kept ? Answer::Kind::ask_kept : Answer::Kind::not_held };
 }
 
 void Provider::drop_step_asks(int32_t asker, const RequestId &request)
@@ -157,10 +146,10 @@ void Provider::on_run_changed()
 // ---- the kept asks
 
 std::set<int32_t> Provider::answer_kept_asks(
-	LocalPlace local_place, const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now)
+	LocalPlace local_place, const std::vector<ValueName> &held_changed, Time now)
 {
 	std::set<int32_t> unavailable_askers;
-	const std::vector<EndedAsk> ended = take_ended(local_place, held_changed, node_record, now);
+	const std::vector<EndedAsk> ended = take_ended(local_place, held_changed, now);
 	const KeptAskTable::EndedAsk *last_provided = nullptr;
 	// The value of *last_provided: one copy for all who ask for it.
 	SharedBytes bytes;
@@ -192,11 +181,10 @@ std::set<int32_t> Provider::answer_kept_asks(
 }
 
 std::vector<Provider::EndedAsk> Provider::take_ended(
-	LocalPlace local_place, const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now)
+	LocalPlace local_place, const std::vector<ValueName> &held_changed, Time now)
 {
 	std::vector<EndedAsk> ended;
-	for (KeptAskTable::EndedAsk &ended_ask :
-		promised_asks_[local_place].take_ended(held_changed, node_record, now)) {
+	for (KeptAskTable::EndedAsk &ended_ask : promised_asks_[local_place].take_ended(held_changed, now)) {
 		// An asker that stopped repeating its ask has the value or asks another node.
 		const bool is_still_repeated =
 			now - ended_ask.kept_ask.last_asked_at <= env_.timing.ask_expires_after(env_.config.link);
@@ -207,7 +195,7 @@ std::vector<Provider::EndedAsk> Provider::take_ended(
 	// An ask that the hook keeps is repeated only once per refresh interval, so ask_expires_after says nothing
 	// about it.
 	if (ProvideHook *hook = hook_for(local_place))
-		for (KeptAskTable::EndedAsk &ended_ask : hook->take_ended(held_changed, node_record, now))
+		for (KeptAskTable::EndedAsk &ended_ask : hook->take_ended(held_changed, now))
 			ended.push_back({ .should_send = ended_ask.outcome == KeptAskTable::Outcome::available,
 				.ended_ask = std::move(ended_ask) });
 	return ended;

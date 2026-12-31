@@ -103,12 +103,10 @@ double retry_interval_ms(const Settings &settings)
 	return common::ns_to_ms(make_timing(settings).retry_interval(make_group_config(settings, {}).link).ns());
 }
 
-Timing make_timing(const Settings &settings, int P, const GroupConfig &group_config)
+Duration step_uplink_time(const Settings &settings, int P, const GroupConfig &group_config)
 {
-	Timing timing = make_timing(settings);
-	timing.step_uplink_time = Duration::from_ns(static_cast<uint64_t>(
+	return Duration::from_ns(static_cast<uint64_t>(
 		max_step_uplink_bytes(P, group_config, settings.chunk_len) * 8e3 / group_config.link.up_mbit));
-	return timing;
 }
 
 // How long the largest datagram that every path carries occupies the uplink.
@@ -117,7 +115,7 @@ static Duration full_datagram_time(const Timing &timing, const Link &link)
 	return timing.transmit_time(link, static_cast<size_t>(device::min_mtu - device::ip_udp_header_bytes));
 }
 
-Duration Timing::min_answer_comparison_gap(const Link &link, Priority priority) const
+Duration Timing::min_answer_comparison_gap(const Link &link, Priority priority, Duration step_uplink_time) const
 {
 	const Duration wait_behind_step = priority == Priority::step ? Duration{} : step_uplink_time;
 	return tick_interval + full_datagram_time(*this, link) + wait_behind_step;

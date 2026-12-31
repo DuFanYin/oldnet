@@ -228,7 +228,7 @@ private:
 // with their snapshots, and whoever fills a log with one asks the nodes that store the shard (Holders::candidates_of).
 // But for its home shard: a step may wait for a value that a node computed there, and finds it by this alone. Left out,
 // too, is a log that came with snapshots alone (not Log::is_of_own_steps): whoever lacks a log asks the nodes that
-// store its shard whether they have it (Holders::nodes_to_ask_for_log).
+// store its shard whether they have it (CatchUp::update).
 std::vector<int32_t> shards_with_logged_values(
 	const Layout &layout, const GroupConfig &group_config, int32_t node, int32_t shard, const Logs &logs);
 

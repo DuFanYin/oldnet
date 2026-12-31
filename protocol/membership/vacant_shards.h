@@ -74,4 +74,33 @@ struct MoveDecision {
 MoveDecision decide_move(
 	const Env &env, const Membership &membership, int32_t shard, const VacancyMatch &last_match, Time now);
 
+// What a node keeps of this from one look to the next: the other nodes on its shard as it last saw them, its match,
+// and the node on whose word it left its last shard.
+class VacantShards {
+public:
+	VacantShards(const Env &env, const Membership &membership)
+		: env_(env),
+		  membership_(membership)
+	{
+	}
+	// Looks again and decides (decide_move). shard: the one the node is on.
+	MoveDecision decide(int32_t shard, Time now);
+	// The node is on this shard from now on, at its start or by a move: it looks afresh at the others there, and
+	// its match is over.
+	void record_move(int32_t shard, Time now);
+	// Whether what `sender` just said is the word that the node waits for to leave `shard`: a node with a lower id
+	// says, since the match, that it is on the shard.
+	bool is_awaited_word(int32_t sender, int32_t shard) const;
+	const ShardPeers &shard_peers() const { return shard_peers_; }  // as last looked at
+	// the node on whose word it left its last shard (no_node: it has left none)
+	int32_t move_confirmed_by() const { return move_confirmed_by_; }
+
+private:
+	const Env &env_;
+	const Membership &membership_;
+	ShardPeers shard_peers_;
+	VacancyMatch match_;
+	int32_t move_confirmed_by_ = no_node;
+};
+
 }  // namespace protocol

@@ -32,11 +32,12 @@ struct SnapshotNode : SnapshotLane {
 	ProviderSlots slots{ env.max_providers() };
 	Holders holders{ env, verify, membership.peer_records(), membership.placement(), membership.liveness(),
 		hosted_shard, slots };
+	CatchUp catch_up{ env, membership.peer_records(), membership.placement(), hosted_shard, holders };
 	// The names it fetches now for the snapshot being pulled, each as an extra copy.
 	std::vector<ValueName> names_to_fetch()
 	{
 		std::vector<ValueName> names;
-		for (const MissingValue &missing_value : snapshots.values_to_fetch(logs, {}, holders).missing_values) {
+		for (const MissingValue &missing_value : snapshots.values_to_fetch(logs, {}, catch_up).missing_values) {
 			CHECK(missing_value.priority == Priority::extra_copy && needs_slot(missing_value));
 			CHECK_EQ(missing_value.is_for_log(), !is_range(missing_value.name));
 			names.push_back(missing_value.name);
@@ -65,7 +66,7 @@ struct SnapshotPuller : OneFetcher {
 		const ValueName snapshot = snapshot_name(request, shard, 3, 0);
 		snapshots.set_pull(stored_objects, snapshot, snapshot_bytes);
 		prepare_asks();
-		return snapshots.values_to_fetch(logs, shard_peers, fetcher.holders()).priority;
+		return snapshots.values_to_fetch(logs, shard_peers, fetcher.catch_up()).priority;
 	}
 };
 

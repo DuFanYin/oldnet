@@ -59,19 +59,17 @@ void KeptAskTable::drop_ask(const ValueName &name, int32_t asker)
 // An ask becomes finished only when something it depends on changes, so most calls look only at the asks for the names
 // in held_changed and for slices of them. All asks are looked at when what the local place will hold may have changed
 // (LocalValues::WillHoldKey), when the request or a token arrived, or when the oldest ask may have expired.
-std::vector<KeptAskTable::EndedAsk> KeptAskTable::take_ended(
-	const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now)
+std::vector<KeptAskTable::EndedAsk> KeptAskTable::take_ended(const std::vector<ValueName> &held_changed, Time now)
 {
 	// Computed on its own: every call must update the key, whatever the other two conditions say.
-	const bool will_hold_changed =
-		will_hold_key_.update(local_values_.make_will_hold_key(local_place_, node_record));
+	const bool will_hold_changed = will_hold_key_.update(local_values_.make_will_hold_key(local_place_));
 	const bool has_new_header_value = std::any_of(held_changed.begin(), held_changed.end(), is_request_or_token);
 	const bool may_have_expired = earliest_asked_at_.may_have_expired(now, env_.timing.kept_ask_expires_after());
 
 	std::vector<EndedAsk> ended;
 	if (will_hold_changed || has_new_header_value || may_have_expired) {
 		for (auto entry = asks_.begin(); entry != asks_.end();)
-			entry = take_ended_for(entry, node_record, now, ended);
+			entry = take_ended_for(entry, now, ended);
 		earliest_asked_at_.restart();
 		for (const auto &[name, by_asker] : asks_)
 			for (const auto &[asker, ask] : by_asker)
@@ -79,16 +77,16 @@ std::vector<KeptAskTable::EndedAsk> KeptAskTable::take_ended(
 		return ended;
 	}
 	for (const ValueName &name : asked_names(held_changed))
-		take_ended_for(asks_.find(name), node_record, now, ended);
-	verify_none_ended(node_record, now);
+		take_ended_for(asks_.find(name), now, ended);
+	verify_none_ended(now);
 	return ended;
 }
 
 KeptAskTable::ByName::iterator KeptAskTable::take_ended_for(
-	ByName::iterator entry, const NodeRecord &node_record, Time now, std::vector<EndedAsk> &ended)
+	ByName::iterator entry, Time now, std::vector<EndedAsk> &ended)
 {
 	auto &[name, by_asker] = *entry;
-	const bool will_be_here = local_values_.will_hold(local_place_, node_record, name);
+	const bool will_be_here = local_values_.will_hold(local_place_, name);
 	ByPriority<std::optional<bool>> is_here;  // by priority; each is looked up at most once
 	for (auto ask_entry = by_asker.begin(); ask_entry != by_asker.end();) {
 		auto &[asker, ask] = *ask_entry;
@@ -117,12 +115,12 @@ KeptAskTable::Outcome KeptAskTable::outcome_of(const KeptAsk &ask, bool is_here,
 	return now - ask.last_asked_at > env_.timing.kept_ask_expires_after() ? Outcome::expired : Outcome::waiting;
 }
 
-void KeptAskTable::verify_none_ended(const NodeRecord &node_record, Time now) const
+void KeptAskTable::verify_none_ended(Time now) const
 {
 	const ValueName *ended = nullptr;
 	verify_.check([&] {
 		for (const auto &[name, by_asker] : asks_) {
-			const bool will_be_here = local_values_.will_hold(local_place_, node_record, name);
+			const bool will_be_here = local_values_.will_hold(local_place_, name);
 			for (const auto &[asker, ask] : by_asker) {
 				const bool is_here =
 					local_values_.find_bytes(local_place_, name, ask.priority) != nullptr;

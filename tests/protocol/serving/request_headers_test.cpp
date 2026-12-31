@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "protocol/base/bytes.h"
-#include "protocol/base/cached.h"
+#include "protocol/base/change_list.h"
 #include "protocol/base/formats.h"
 #include "protocol/serving/request_headers.h"
 #include "protocol/serving/request_reporter.h"

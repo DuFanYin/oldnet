@@ -94,10 +94,10 @@ TEST(lane_puts_a_value_read_from_a_log_in_memory_only_if_a_next_step_takes_it)
 	for (int32_t step = 0; step < max_unwritten_steps; step++)
 		fixture.logs.put(other_log, stage_output_name(other.request, 0, step), share(std::vector<char>(bytes)),
 			fixture.storage);
-	CHECK(!fixture.lane.run()->advance() && !fixture.lane.run()->kv_cache().step &&
+	CHECK(!fixture.lane.run()->advance() && !fixture.lane.run()->kv_cache().step() &&
 		fixture.lane.is_blocked_by_storage() && fixture.lane.storage_blocked_count() == 1);
 	fixture.logs.find(other_log)->record_written(other);
-	CHECK(fixture.lane.run()->advance() && fixture.lane.run()->kv_cache().step &&
+	CHECK(fixture.lane.run()->advance() && fixture.lane.run()->kv_cache().step() &&
 		!fixture.lane.is_blocked_by_storage());
 }
 
@@ -178,7 +178,7 @@ TEST(lane_reports_missing_table_rows_until_they_are_in_memory)
 	CHECK(!fixture.lane.run()->find_missing_rows() && fixture.changes.run_value_puts.empty());
 	const Log *log = fixture.logs.find(LogId{ fixture.request, 0 });
 	CHECK(!log || !log->contains(rows));
-	CHECK(fixture.lane.run()->advance() && fixture.lane.run()->kv_cache().step &&
+	CHECK(fixture.lane.run()->advance() && fixture.lane.run()->kv_cache().step() &&
 		!fixture.lane.run()->find_missing_rows());
 
 	OneLane with_tables;
@@ -204,10 +204,10 @@ TEST(lane_installs_the_latest_snapshot_that_its_log_is_whole_through)
 	// the log is whole through step 1, not through step 3
 	CHECK(node.compute.loaded_snapshots == std::vector{ node.snapshot(0, 1) });
 	const RequestRun &run = *node.lane.run();
-	CHECK(run.kv_cache().installing_step == 1 && run.kv_cache().last_step == before_first_step);
+	CHECK(run.kv_cache().installing_step() == 1 && run.kv_cache().last_step == before_first_step);
 	CHECK(!run.find_missing_rows(), "no step is next while the snapshot is being loaded");
 	node.lane.run()->on_kv_cache_loaded(1, true);
-	CHECK(run.kv_cache().last_step == 1 && run.kv_cache().installed_step == 1 && !run.kv_cache().installing_step);
+	CHECK(run.kv_cache().last_step == 1 && run.kv_cache().installed_step == 1 && !run.kv_cache().installing_step());
 	CHECK(run.find_missing_rows() && run.find_missing_rows()->step == 2, "the step after the snapshot is next");
 	node.lane.update_record();
 	CHECK_EQ(node.lane.record().kv_cache_step, 1);
@@ -221,14 +221,14 @@ TEST(lane_installs_no_snapshot_while_a_step_is_being_computed)
 	RequestRun &run = *node.lane.run();
 	run.take_own_rows(run.find_missing_rows().value(), { 'r' });
 	node.advance();
-	CHECK(run.kv_cache().step && run.kv_cache().step->step == 0);
+	CHECK(run.kv_cache().step() && run.kv_cache().step()->step == 0);
 	node.stored_objects.record_stored(node.snapshot(0, 1), snapshot_bytes);
 	for (int32_t step = 0; step <= 1; step++) {
 		node.log_output(step);
 		node.log_partial_sum(0, step);
 	}
 	node.advance();
-	CHECK(node.compute.loaded_snapshots.empty() && !run.kv_cache().installing_step);
+	CHECK(node.compute.loaded_snapshots.empty() && !run.kv_cache().installing_step());
 	run.on_step_done(0, {});
 	node.advance();
 	CHECK(node.compute.loaded_snapshots == std::vector{ node.snapshot(0, 1) });
@@ -242,7 +242,7 @@ TEST(lane_installs_no_snapshot_past_the_shared_values_of_its_log)
 	node.log_partial_sum(0, 0);
 	node.log_partial_sum(0, 1);
 	node.advance();
-	CHECK(node.compute.loaded_snapshots.empty() && !node.lane.run()->kv_cache().installing_step,
+	CHECK(node.compute.loaded_snapshots.empty() && !node.lane.run()->kv_cache().installing_step(),
 		"the log lacks the output of step 1");
 	CHECK(node.lane.run()->find_missing_rows() && node.lane.run()->find_missing_rows()->step == 0,
 		"the node computes from the first step instead");
@@ -257,7 +257,7 @@ TEST(lane_installs_no_snapshot_past_its_partial_sums_of_the_handoff)
 	node.log_partial_sum(0, 0);
 	node.log_partial_sum(1, 1);  // of another shard
 	node.advance();
-	CHECK(node.compute.loaded_snapshots.empty() && !node.lane.run()->kv_cache().installing_step,
+	CHECK(node.compute.loaded_snapshots.empty() && !node.lane.run()->kv_cache().installing_step(),
 		"the log lacks the shard's partial sum of step 1");
 }
 
@@ -287,7 +287,7 @@ TEST(lane_installs_no_snapshot_past_the_tokens_of_its_header_on_the_last_stage)
 		}
 		const bool has_every_token = last_token_step == 1;
 		CHECK_EQ(node.compute.loaded_snapshots.size(), has_every_token ? 1u : 0u);
-		CHECK_EQ(node.lane.run()->kv_cache().installing_step.has_value(), has_every_token);
+		CHECK_EQ(node.lane.run()->kv_cache().installing_step().has_value(), has_every_token);
 	}
 }
 
@@ -304,7 +304,7 @@ TEST(lane_goes_on_computing_when_a_snapshot_was_dropped_before_it_was_read)
 	node.lane.run()->on_kv_cache_loaded(1, false);
 	node.advance();
 	const RequestRun &run = *node.lane.run();
-	CHECK(run.kv_cache().last_step == before_first_step && !run.kv_cache().installing_step);
+	CHECK(run.kv_cache().last_step == before_first_step && !run.kv_cache().installing_step());
 	CHECK_EQ(node.compute.loaded_snapshots.size(), 1u);
 	CHECK(run.find_missing_rows() && run.find_missing_rows()->step == 0);
 }

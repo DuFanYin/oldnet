@@ -25,7 +25,7 @@ struct World {
 	const uint64_t retry_interval = timing.retry_interval(config.link).ns();
 	World(int nodes, int32_t id, int stages = 1)
 		: layout(make_block_layout(stages, 1, nodes, 1)),
-		  env(id, layout, config, timing, 0),
+		  env(id, layout, config, timing, 0, Duration{}),
 		  membership(env, changed)
 	{
 	}
@@ -373,9 +373,9 @@ TEST(membership_stamps_every_datagram_later_than_the_last)
 	CHECK(peer_records.records().count(2) == 0);  // none of them wanted an answer
 	datagram.wants_answer = true;
 	const uint64_t asked = (world.membership.stamp_and_record(2, datagram, at(500))).ns();
-	CHECK(asked == 501 && peer_records.records().at(2).unanswered_since == at(501) &&
-		peer_records.records().at(2).last_ask_stamp == at(501));
+	CHECK(asked == 501 && peer_records.records().at(2).ask.unanswered_since == at(501) &&
+		peer_records.records().at(2).ask.last_stamp == at(501));
 	CHECK(world.membership.stamp_and_record(2, datagram, at(900)) == at(900) &&
-		peer_records.records().at(2).unanswered_since == at(501) &&
-		peer_records.records().at(2).last_ask_stamp == at(900));
+		peer_records.records().at(2).ask.unanswered_since == at(501) &&
+		peer_records.records().at(2).ask.last_stamp == at(900));
 }

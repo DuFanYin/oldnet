@@ -84,7 +84,8 @@ struct OneFetcher : lane_fixture::OneLane {
 	void receive_answer(int32_t node, const ValueName &name, bool is_held, bool is_ask_kept = false)
 	{
 		Datagram datagram = make_datagram(node);
-		datagram.answers = { Answer{ name, is_held, 0, false, is_ask_kept } };
+		const Answer::Kind not_held = is_ask_kept ? Answer::Kind::ask_kept : Answer::Kind::not_held;
+		datagram.answers = { Answer{ name, is_held ? Answer::Kind::sending : not_held } };
 		fetcher.record_answers(datagram);
 	}
 	// A piece of a value of `size` bytes arrives from the node.
@@ -101,9 +102,9 @@ struct OneFetcher : lane_fixture::OneLane {
 	{
 		if (lane.run())
 			lane.run()->record_idle_since(at(now));
+		const std::vector<ValueName> held_changed = changes.take_held_changed_of_run();
 		ChangeList since_last = std::exchange(changes, {});
-		since_last.held_changed.insert(since_last.held_changed.end(), since_last.new_header_values.begin(),
-			since_last.new_header_values.end());
+		since_last.held_changed = held_changed;
 		since_last.changed_nodes = membership.take_changed_nodes(at(now));
 		return fetcher.prepare_asks(since_last, shard_peers, more_for_storage, at(now));
 	}

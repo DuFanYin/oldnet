@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "protocol/base/cached.h"
+#include "protocol/base/change_list.h"
 #include "protocol/base/env.h"
 #include "protocol/base/formats.h"
 #include "protocol/serving/hosted_shard.h"
@@ -91,7 +92,7 @@ struct OneLane {
 		Layout used_layout = make_block_layout(2, 1, 5, 1))
 		: layout(std::move(used_layout)),
 		  group_config(std::move(used_config)),
-		  env(id, layout, group_config, Timing{}, 0),
+		  env(id, layout, group_config, Timing{}, 0, Duration{}),
 		  stored_objects(env, storage),
 		  hosted_shard(env, stored_objects),
 		  headers(logs, storage, 2048, changes.new_header_values),

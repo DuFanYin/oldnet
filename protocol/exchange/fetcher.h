@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "protocol/base/cached.h"
+#include "protocol/base/change_list.h"
 #include "protocol/base/env.h"
+#include "protocol/exchange/catch_up.h"
 #include "protocol/exchange/fetch_table.h"
 #include "protocol/exchange/fetch_target.h"
 #include "protocol/exchange/holders.h"
@@ -120,6 +122,7 @@ public:
 	// Each answer goes to the local places that accept its name.
 	void record_answers(const Datagram &datagram);
 	const Holders &holders() const { return holders_; }
+	const CatchUp &catch_up() const { return catch_up_; }
 	// Whether this value is being fetched with a provider slot (needs_slot).
 	bool is_fetched_with_slot(const ValueName &name) const;
 	// nullptr: there is no run
@@ -156,13 +159,16 @@ public:
 	std::string describe_waiting(LocalPlace local_place, Time now) const;
 
 private:
-	// What is fetched for the lane's run. key: what `inputs` was last laid out from.
+	// What is fetched for the lane's run. on_demand_values: what the run produces for other nodes. key: what
+	// `inputs` was last laid out from.
 	struct RunFetch {
-		explicit RunFetch(ProviderSlots *slots)
-			: table(slots)
+		RunFetch(ProviderSlots *slots, const OnDemandValues &on_demand_values_of_run)
+			: table(slots),
+			  on_demand_values(on_demand_values_of_run)
 		{
 		}
 		FetchTable table;
+		const OnDemandValues &on_demand_values;
 		RunInputTable inputs;
 		CacheKey<MissingValuesKey> key;
 	};
@@ -229,10 +235,9 @@ private:
 	StoredObjects &stored_objects_;  // takes complete ranges
 	const HostedShard &hosted_shard_;
 	NodeStorage &storage_;
-	RequestHeaders &request_headers_;                   // takes requests and tokens
-	Logs &logs_;                                        // take the partial sums pulled with a snapshot
-	Lane &lane_;                                        // takes the run's values
-	const OnDemandValues *on_demand_values_ = nullptr;  // nullptr: there is no run
+	RequestHeaders &request_headers_;  // takes requests and tokens
+	Logs &logs_;                       // take the partial sums pulled with a snapshot
+	Lane &lane_;                       // takes the run's values
 	// nullptr: a value without a known holder is asked from one candidate after another.
 	FetchHook *hook_ = nullptr;
 
@@ -241,6 +246,7 @@ private:
 	// still arrive.
 	ProviderSlots slots_{ env_.max_providers() };
 	Holders holders_;
+	CatchUp catch_up_;
 	// What the node pulls into its storage with no step waiting: ranges of weights, of tables and of a snapshot,
 	// and the partial sums that the snapshot is kept with.
 	FetchTable stored_objects_table_{ &slots_ };

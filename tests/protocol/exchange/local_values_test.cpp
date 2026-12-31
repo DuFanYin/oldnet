@@ -22,7 +22,8 @@ SharedBytes make_bytes(size_t n) { return share(std::vector<char>(n, 'v')); }
 
 // Node 0 of the lane fixture, with what it holds for others.
 struct LocalValuesNode : OneLane {
-	LocalValues local_values{ env, lane, headers, logs, hosted_shard, stored_objects, storage,
+	NodeRecord node_record;
+	LocalValues local_values{ env, node_record, lane, headers, logs, hosted_shard, stored_objects, storage,
 		env.config.range_bytes, changes };
 	explicit LocalValuesNode(GroupConfig used_config = make_group_config(make_block_layout(2, 1, 5, 1)),
 		Layout used_layout = make_block_layout(2, 1, 5, 1))
@@ -145,14 +146,12 @@ TEST(local_values_table_rows_are_read_once_and_held_like_a_logged_value)
 	};
 	fixture.put_request();
 	local_values.on_run_changed(&on_demand_values);
-	NodeRecord node_record;
-	node_record.shard = 0;
-	node_record.storage_diff.missing_tables = 1;  // of stage 0
-	CHECK(!is_in_storage(rows) && !local_values.will_hold(LocalPlace::run, node_record, rows));
+	fixture.node_record.shard = 0;
+	fixture.node_record.storage_diff.missing_tables = 1;  // of stage 0
+	CHECK(!is_in_storage(rows) && !local_values.will_hold(LocalPlace::run, rows));
 	fixture.stored_objects.restore({}, { 0 });
-	node_record.storage_diff.missing_tables = 0;
-	CHECK(is_in_storage(rows) && !is_in_storage(next_rows) &&
-		local_values.will_hold(LocalPlace::run, node_record, next_rows) &&
+	fixture.node_record.storage_diff.missing_tables = 0;
+	CHECK(is_in_storage(rows) && !is_in_storage(next_rows) && local_values.will_hold(LocalPlace::run, next_rows) &&
 		!is_in_storage(table_rows_name(other_request, 0, 0)));
 	CHECK(local_values.find_local_place(rows) == LocalPlace::run &&
 		local_values.find_local_place(next_rows) == LocalPlace::run);

@@ -28,7 +28,7 @@ bool is_refresh_confirmed(OneProvider &fixture, int32_t node, const KeptAskRefre
 	Datagram datagram;
 	datagram.sender = node;
 	datagram.kept_ask_refresh = refresh;
-	return fixture.provider.answer_asks(datagram, fixture.node_record, at(fixture.now)).refresh_answer->matches;
+	return fixture.provider.answer_asks(datagram, at(fixture.now)).refresh_answer->matches;
 }
 
 }  // namespace
@@ -397,7 +397,7 @@ TEST(kept_asks_a_holder_without_a_place_is_waited_for_and_no_other_node_keeps_th
 	std::vector<OutgoingAsks::OutgoingAsk> asks = asks_for_it();
 	CHECK(asks.size() == 1 && asks[0].node == 2 && !asks[0].ask->only_if_held);
 	Datagram datagram = fixture.make_datagram(2);
-	datagram.answers = { Answer{ .name = awaited, .is_held = true, .has_no_place = true } };
+	datagram.answers = { Answer{ .name = awaited, .kind = Answer::Kind::no_place } };
 	fixture.fetcher.record_answers(datagram);
 	std::set<int32_t> others;
 	bool is_holder_asked_again = false;
@@ -664,20 +664,20 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 			other_rows = table_rows_name(fixture.request, 1, 0);
 	const auto is_ask_kept = [&](int32_t node, const ValueName &name) {
 		const Answer answer = fixture.receive_ask(node, name);
-		CHECK(!answer.is_held);
-		return answer.is_ask_kept;
+		CHECK(!answer.is_held());
+		return answer.is_ask_kept();
 	};
 	for (int32_t node = 1; node <= max_run_asks; node++)
 		CHECK(is_ask_kept(node, produced));
 	CHECK(!is_ask_kept(max_run_asks + 1, produced) && !is_ask_kept(max_run_asks + 2, produced) &&
 		is_ask_kept(2, produced) && fixture.count_kept_by_hook() == static_cast<size_t>(max_run_asks));
 	for (int32_t node = 1; node <= max_stored_asks; node++)
-		CHECK(fixture.receive_ask(30 + node, stored_rows).is_held);
-	CHECK(fixture.receive_ask(30, other_rows).has_no_place &&
+		CHECK(fixture.receive_ask(30 + node, stored_rows).is_held());
+	CHECK(fixture.receive_ask(30, other_rows).has_no_place() &&
 		fixture.count_kept_by_hook() == static_cast<size_t>(max_run_asks) &&
 		fixture.count_kept(stored_asks) == static_cast<size_t>(max_stored_asks) &&
 		fixture.on_demand_values->all().empty());
-	CHECK(!fixture.receive_ask(1, produced, Priority::step, true).is_ask_kept);
+	CHECK(!fixture.receive_ask(1, produced, Priority::step, true).is_ask_kept());
 	fixture.lane.run()->put_value(produced, encode_stage_output({ 7 }, std::vector<char>(2 * piece_size, 'p')));
 	fixture.local_values.start_reads(at(fixture.now));
 	CHECK(fixture.storage.rows.size() == 1 && fixture.storage.rows[0].first == stored_rows);
@@ -715,7 +715,7 @@ TEST(kept_ask_provider_not_attached_keeps_nothing)
 	Datagram datagram;
 	datagram.sender = 1;
 	datagram.kept_ask_refresh = KeptAskRefresh{ 1, name_digest(produced) };
-	CHECK(!fixture.provider.answer_asks(datagram, fixture.node_record, at(fixture.now)).refresh_answer);
+	CHECK(!fixture.provider.answer_asks(datagram, at(fixture.now)).refresh_answer);
 	fixture.lane.run()->put_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 	CHECK(fixture.answer_kept_asks().empty() && !fixture.uplink.next_wakeup_at());
 }
@@ -730,18 +730,18 @@ TEST(kept_ask_provider_an_ask_is_kept_in_one_table_only)
 	fixture.stored_objects.restore({}, { 0 });
 	const ValueName rows = table_rows_name(fixture.request, 0, 1);  // of the first token generated
 	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
-	CHECK(fixture.receive_ask(1, rows).is_ask_kept && !stored_asks.find(rows, 1) &&
+	CHECK(fixture.receive_ask(1, rows).is_ask_kept() && !stored_asks.find(rows, 1) &&
 		fixture.kept_ask_provider.expected_refresh_from(1) == (KeptAskRefresh{ 1, name_digest(rows) }));
 	fixture.headers.put_value(token_name(fixture.request, 0), encode_token(5));
 	fixture.answer_kept_asks();
-	CHECK(fixture.receive_ask(1, rows).is_held && stored_asks.find(rows, 1) &&
+	CHECK(fixture.receive_ask(1, rows).is_held() && stored_asks.find(rows, 1) &&
 		fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{});
 	const ValueName head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
 	fixture.load_weights();
-	CHECK(fixture.receive_ask(1, head_partial_sum).is_held && stored_asks.find(head_partial_sum, 1) &&
+	CHECK(fixture.receive_ask(1, head_partial_sum).is_held() && stored_asks.find(head_partial_sum, 1) &&
 		fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{});
 	fixture.hosted_shard.start_load(fixture.compute);
-	CHECK(fixture.receive_ask(1, head_partial_sum).is_ask_kept && !stored_asks.find(head_partial_sum, 1) &&
+	CHECK(fixture.receive_ask(1, head_partial_sum).is_ask_kept() && !stored_asks.find(head_partial_sum, 1) &&
 		fixture.kept_ask_provider.expected_refresh_from(1) ==
 			(KeptAskRefresh{ 1, name_digest(head_partial_sum) }));
 }
@@ -758,8 +758,8 @@ TEST(kept_ask_provider_a_refresh_extends_all_asks_of_its_sender)
 			third = stage_output_name(fixture.request, 0, 5),
 			stored_rows = table_rows_name(fixture.request, 0, 0);
 	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalPlace::run);
-	CHECK(fixture.receive_ask(1, first).is_ask_kept && fixture.receive_ask(1, second).is_ask_kept &&
-		fixture.receive_ask(2, first).is_ask_kept && fixture.receive_ask(1, stored_rows).is_held);
+	CHECK(fixture.receive_ask(1, first).is_ask_kept() && fixture.receive_ask(1, second).is_ask_kept() &&
+		fixture.receive_ask(2, first).is_ask_kept() && fixture.receive_ask(1, stored_rows).is_held());
 	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) ==
 			(KeptAskRefresh{ 2, name_digest(first) ^ name_digest(second) }) &&
 		fixture.kept_ask_provider.expected_refresh_from(2) == (KeptAskRefresh{ 1, name_digest(first) }) &&
@@ -768,7 +768,7 @@ TEST(kept_ask_provider_a_refresh_extends_all_asks_of_its_sender)
 	fixture.answer_kept_asks();
 	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) == (KeptAskRefresh{ 1, name_digest(second) }) &&
 		fixture.kept_ask_provider.expected_refresh_from(2) == KeptAskRefresh{});
-	CHECK(fixture.receive_ask(1, third).is_ask_kept && fixture.receive_ask(2, third).is_ask_kept &&
+	CHECK(fixture.receive_ask(1, third).is_ask_kept() && fixture.receive_ask(2, third).is_ask_kept() &&
 		fixture.count_kept_by_hook() == 3 && fixture.count_kept(stored_asks) == 1);
 	const uint64_t expires_after = fixture.timing.kept_ask_expires_after().ns(),
 		       tick = fixture.timing.tick_interval.ns();
@@ -797,7 +797,7 @@ TEST(kept_ask_provider_a_refresh_keeps_an_on_demand_job_alive)
 	OneProvider fixture;
 	fixture.start_run();
 	const ValueName head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
-	CHECK(fixture.receive_ask(1, head_partial_sum).is_ask_kept &&
+	CHECK(fixture.receive_ask(1, head_partial_sum).is_ask_kept() &&
 		fixture.on_demand_values->all().contains(head_partial_sum));
 	const auto advance = [&] {
 		fixture.answer_kept_asks();
@@ -826,7 +826,7 @@ TEST(kept_ask_provider_drops_all_asks_when_the_request_changes)
 	OneProvider fixture;
 	fixture.start_run();
 	const ValueName produced = stage_output_name(fixture.request, 0, 3);
-	CHECK(fixture.receive_ask(1, produced).is_ask_kept && fixture.receive_ask(2, produced).is_ask_kept);
+	CHECK(fixture.receive_ask(1, produced).is_ask_kept() && fixture.receive_ask(2, produced).is_ask_kept());
 	const KeptAskRefresh refresh = fixture.kept_ask_provider.expected_refresh_from(1);
 	fixture.switch_request(RequestId{ 6, 1 });
 	CHECK(fixture.count_kept_by_hook() == 0 && !is_refresh_confirmed(fixture, 1, refresh) &&
@@ -843,7 +843,7 @@ TEST(kept_ask_provider_a_stored_value_goes_only_to_an_asker_that_repeats_its_ask
 		const ValueName stored_value = stage_output_name(other_request, 0, 0),
 				produced = stage_output_name(fixture.request, 0, 3);
 		fixture.put_in_log(LogId{ other_request, 0 }, stored_value, std::vector<char>(piece_size, 'x'));
-		CHECK(fixture.receive_ask(1, stored_value).is_held && fixture.receive_ask(2, produced).is_ask_kept);
+		CHECK(fixture.receive_ask(1, stored_value).is_held() && fixture.receive_ask(2, produced).is_ask_kept());
 		std::map<int32_t, std::set<ValueName>> received;
 		fixture.run_tick(received);
 		CHECK(received.empty() && fixture.storage.log_reads.size() == 1);

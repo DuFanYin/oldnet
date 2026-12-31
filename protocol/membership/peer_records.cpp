@@ -131,7 +131,7 @@ std::optional<Time> PeerRecords::find_connected_until(const Datagram &datagram, 
 	const PeerRecord *peer = find_record(datagram.sender);
 	if (!peer || !has_timed_out(*peer, now))
 		return std::nullopt;
-	const bool answers_the_ask = datagram.echo.time >= peer->unanswered_since;
+	const bool answers_the_ask = datagram.echo.time >= peer->ask.unanswered_since;
 	const bool is_same_incarnation =
 		peer->latest_stamp.time.is_set() && peer->latest_stamp.incarnation == datagram.stamp.incarnation;
 	if (!answers_the_ask || !is_same_incarnation)
@@ -179,28 +179,26 @@ RecordChange PeerRecords::record_datagram(const Datagram &datagram, Time now)
 // An ask sent after the echoed stamp is still unanswered.
 void PeerRecords::record_answer(int32_t endpoint, PeerRecord &peer, Time echo)
 {
-	if (!peer.unanswered_since.is_set() || echo < peer.unanswered_since)
+	if (!peer.ask.unanswered_since.is_set() || echo < peer.ask.unanswered_since)
 		return;
-	clear_ask(endpoint, peer);
-	peer.unanswered_repeats = 0;
-	if (peer.last_ask_stamp > echo) {
-		peer.unanswered_since = peer.last_ask_stamp;
-		retries_.insert({ next_retry_at(peer), endpoint });
-	} else {
-		peer.unanswered_since = no_time;
+	PeerRecord::Ask ask;
+	ask.last_stamp = peer.ask.last_stamp;
+	if (ask.last_stamp > echo) {
+		ask.unanswered_since = ask.last_stamp;
+		ask.state = AskState::repeated;
 	}
+	set_ask(endpoint, peer, ask);
 }
 
 // The endpoint was heard. Its ask is due a retry interval after the last one again, as if none had been repeated: how
 // long an ask waits follows from how long the endpoint has been silent, not from what it left unanswered before.
 void PeerRecords::restart_backoff(int32_t endpoint, PeerRecord &peer)
 {
-	if (peer.unanswered_repeats == 0)
+	if (peer.ask.unanswered_repeats == 0)
 		return;
-	const bool was_in_retries = retries_.erase({ next_retry_at(peer), endpoint }) > 0;
-	peer.unanswered_repeats = 0;
-	if (was_in_retries)
-		retries_.insert({ next_retry_at(peer), endpoint });
+	PeerRecord::Ask ask = peer.ask;
+	ask.unanswered_repeats = 0;
+	set_ask(endpoint, peer, ask);
 }
 
 std::vector<int32_t> PeerRecords::take_time_changes(Time now)
@@ -233,15 +231,12 @@ std::vector<int32_t> PeerRecords::void_timeouts(Time now, Time connected_until)
 	for (auto check = checks_.begin(); check != checks_.end() && check->first <= now; ++check) {
 		const int32_t endpoint = check->second;
 		if (endpoint < nodes_ && has_timed_out(endpoint, now) &&
-			records_by_node_.at(endpoint).unanswered_since >= earliest_voidable_ask)
+			records_by_node_.at(endpoint).ask.unanswered_since >= earliest_voidable_ask)
 			voided.insert(endpoint);
 	}
 	for (int32_t node : voided) {
 		PeerRecord &peer = records_by_node_.at(node);
-		clear_ask(node, peer);
-		peer.unanswered_since = no_time;
-		peer.last_ask_stamp = no_time;
-		peer.unanswered_repeats = 0;
+		set_ask(node, peer, {});
 		schedule_check(node, peer);
 	}
 	return { voided.begin(), voided.end() };
@@ -257,8 +252,8 @@ void PeerRecords::schedule_check(int32_t endpoint, PeerRecord &peer)
 	};
 	const Span spans[] = {
 		{ .from = peer.echo, .length = timing_.failure_timeout },
-		{ .from = peer.unanswered_since, .length = timing_.unresponsive_after(nominal_) },
-		{ .from = peer.unanswered_since, .length = timing_.failure_timeout },
+		{ .from = peer.ask.unanswered_since, .length = timing_.unresponsive_after(nominal_) },
+		{ .from = peer.ask.unanswered_since, .length = timing_.failure_timeout },
 	};
 	Time next;  // no_time: never
 	for (const Span &span : spans) {
@@ -281,17 +276,18 @@ void PeerRecords::schedule_check(int32_t endpoint, PeerRecord &peer)
 void PeerRecords::record_ask(int32_t endpoint, Time stamp)
 {
 	PeerRecord &peer = records_by_node_[endpoint];
-	const bool was_in_retries = retries_.erase({ next_retry_at(peer), endpoint }) > 0;
-	peer.last_ask_stamp = stamp;
-	if (peer.unanswered_since.is_set()) {
-		peer.unanswered_repeats++;
-		if (was_in_retries)
-			retries_.insert({ next_retry_at(peer), endpoint });
+	PeerRecord::Ask ask = peer.ask;
+	ask.last_stamp = stamp;
+	if (ask.unanswered_since.is_set()) {
+		// The timeout keeps running, and the ask stays repeated or not, as it was.
+		ask.unanswered_repeats++;
+		set_ask(endpoint, peer, ask);
 		return;
 	}
-	peer.unanswered_since = stamp;
-	peer.unanswered_repeats = 0;
-	retries_.insert({ next_retry_at(peer), endpoint });
+	ask.unanswered_since = stamp;
+	ask.unanswered_repeats = 0;
+	ask.state = AskState::repeated;
+	set_ask(endpoint, peer, ask);
 	schedule_check(endpoint, peer);
 }
 
@@ -301,24 +297,31 @@ void PeerRecords::record_ask(int32_t endpoint, Time stamp)
 Duration PeerRecords::retry_interval_for(const PeerRecord &peer) const
 {
 	// The bound of 20 only keeps the shift from overflowing.
-	const uint32_t doublings = std::min<uint32_t>(peer.unanswered_repeats, 20);
+	const uint32_t doublings = std::min<uint32_t>(peer.ask.unanswered_repeats, 20);
 	return std::min((uint64_t{ 1 } << doublings) * timing_.retry_interval(nominal_), timing_.refresh_interval);
 }
 
-// Takes the endpoint out of retries_ or timed_out_. Call before its ask fields change: its place there is found by
-// them.
-void PeerRecords::clear_ask(int32_t endpoint, const PeerRecord &peer)
+// The one place that changes an endpoint's ask. Its place in retries_ or timed_out_ is found by the ask's fields: it
+// leaves by the old ones and enters by the new.
+void PeerRecords::set_ask(int32_t endpoint, PeerRecord &peer, const PeerRecord::Ask &ask)
 {
-	if (!retries_.erase({ next_retry_at(peer), endpoint }))
-		timed_out_.erase({ peer.unanswered_since, endpoint });
+	if (peer.ask.state == AskState::repeated)
+		retries_.erase({ next_retry_at(peer), endpoint });
+	if (peer.ask.state == AskState::timed_out)
+		timed_out_.erase({ peer.ask.unanswered_since, endpoint });
+	peer.ask = ask;
+	if (ask.state == AskState::repeated)
+		retries_.insert({ next_retry_at(peer), endpoint });
+	if (ask.state == AskState::timed_out)
+		timed_out_.insert({ ask.unanswered_since, endpoint });
 }
 
 // The endpoint has timed out: update_due_retries() does not return it.
-void PeerRecords::stop_retrying(int32_t endpoint, const PeerRecord &peer)
+void PeerRecords::stop_retrying(int32_t endpoint, PeerRecord &peer)
 {
-	retries_.erase({ next_retry_at(peer), endpoint });
-	if (endpoint < nodes_)
-		timed_out_.insert({ peer.unanswered_since, endpoint });
+	PeerRecord::Ask ask = peer.ask;
+	ask.state = endpoint < nodes_ ? AskState::timed_out : AskState::unrepeated;
+	set_ask(endpoint, peer, ask);
 }
 
 std::vector<int32_t> PeerRecords::update_due_retries(Time now)
@@ -328,7 +331,7 @@ std::vector<int32_t> PeerRecords::update_due_retries(Time now)
 		due.insert(retry->second);
 	std::vector<int32_t> to_ask_again;
 	for (int32_t endpoint : due) {
-		const PeerRecord &peer = records_by_node_.at(endpoint);
+		PeerRecord &peer = records_by_node_.at(endpoint);
 		// take_time_changes() may have taken it out already, but takes out nodes alone, and a requester's own
 		// process never calls it.
 		if (has_timed_out(peer, now))
@@ -342,10 +345,10 @@ std::vector<int32_t> PeerRecords::update_due_retries(Time now)
 bool PeerRecords::is_ask_due(int32_t endpoint, Time now) const
 {
 	const PeerRecord *peer = find_record(endpoint);
-	if (!peer || !peer->last_ask_stamp.is_set())
+	if (!peer || !peer->ask.last_stamp.is_set())
 		return true;
-	return now >= (peer->unanswered_since.is_set() ? next_retry_at(*peer)
-						       : peer->last_ask_stamp + timing_.refresh_interval);
+	return now >= (peer->ask.unanswered_since.is_set() ? next_retry_at(*peer)
+							   : peer->ask.last_stamp + timing_.refresh_interval);
 }
 
 int32_t PeerRecords::next_candidate(
@@ -371,9 +374,12 @@ int32_t PeerRecords::next_candidate(
 void PeerRecords::start_timeout(int32_t endpoint, Time now)
 {
 	PeerRecord &peer = records_by_node_[endpoint];
-	if (peer.unanswered_since.is_set() || is_fresh(peer, now))
+	if (peer.ask.unanswered_since.is_set() || is_fresh(peer, now))
 		return;
-	peer.unanswered_since = now;
+	PeerRecord::Ask ask = peer.ask;
+	ask.unanswered_since = now;
+	ask.state = AskState::unrepeated;
+	set_ask(endpoint, peer, ask);
 	schedule_check(endpoint, peer);
 }
 
@@ -387,7 +393,7 @@ std::vector<int32_t> PeerRecords::forget_timed_out_requesters(Time now)
 			++each;
 			continue;
 		}
-		retries_.erase({ next_retry_at(each->second), requester });
+		set_ask(requester, each->second, {});
 		checks_.erase({ each->second.next_check_at, requester });
 		each = records_by_node_.erase(each);
 		forgotten.push_back(requester);

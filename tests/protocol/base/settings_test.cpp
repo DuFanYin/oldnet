@@ -155,22 +155,19 @@ TEST(settings_count_how_long_a_step_occupies_the_uplink)
 	CHECK(step_uplink_bytes(2, group_config, 1, 8) == wire_bytes(500));
 	CHECK(max_step_uplink_bytes(2, group_config, 8) == up);
 	CHECK(max_step_uplink_bytes(2, make_group_config(settings, {}), 8) == 0);
-	const Timing plain = make_timing(settings);
-	const Timing timing = make_timing(settings, 2, group_config);
-	CHECK(timing.step_uplink_time == ns(static_cast<uint64_t>(up * 400)) &&
-		timing.tick_interval == plain.tick_interval);
+	const Timing timing = make_timing(settings);
+	const Duration step_time = step_uplink_time(settings, 2, group_config);
+	CHECK(step_time == ns(static_cast<uint64_t>(up * 400)));
 
 	// Two answers of a provider are compared only so far apart that it has sent a datagram of the priority. Behind
 	// a step's values that takes longer.
 	const Link &link = group_config.link;
-	CHECK(timing.retry_interval(link) == plain.retry_interval(link));
 	CHECK(timing.peer_read_retention(link) == 2 * timing.retry_interval(link));
-	CHECK(timing.ask_expires_after(link) == plain.ask_expires_after(link));
-	const Duration step_sent = timing.min_answer_comparison_gap(link, Priority::step);
-	const Duration unpaired_sent = timing.min_answer_comparison_gap(link, Priority::unpaired_step);
-	const Duration bulk_sent = timing.min_answer_comparison_gap(link, Priority::background);
-	CHECK(step_sent == plain.min_answer_comparison_gap(link, Priority::step));
+	const Duration step_sent = timing.min_answer_comparison_gap(link, Priority::step, step_time);
+	const Duration unpaired_sent = timing.min_answer_comparison_gap(link, Priority::unpaired_step, step_time);
+	const Duration bulk_sent = timing.min_answer_comparison_gap(link, Priority::background, step_time);
+	CHECK(step_sent == timing.min_answer_comparison_gap(link, Priority::step, {}));
 	CHECK(step_sent < timing.retry_interval(link) - link.one_way_delay);
-	CHECK(unpaired_sent == step_sent + timing.step_uplink_time && bulk_sent == unpaired_sent);
-	CHECK(timing.min_answer_comparison_gap(link, Priority::extra_copy) == bulk_sent);
+	CHECK(unpaired_sent == step_sent + step_time && bulk_sent == unpaired_sent);
+	CHECK(timing.min_answer_comparison_gap(link, Priority::extra_copy, step_time) == bulk_sent);
 }

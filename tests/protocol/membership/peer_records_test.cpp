@@ -108,8 +108,8 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 		peer_records.has_timed_out(5, at(201 + failure_timeout)));
 	// It echoes stamp 300, sent after the ask: the ask is answered, and it is fresh until 300 + failure_timeout.
 	CHECK(peer_records.record_datagram(datagram_from(5, 400, 300, 4), at(any_time)));
-	CHECK(peer_records.records().at(5).unanswered_since == no_time && !peer_records.is_unresponsive(5, at(9000)) &&
-		!peer_records.has_timed_out(5, at(9000)));
+	CHECK(peer_records.records().at(5).ask.unanswered_since == no_time &&
+		!peer_records.is_unresponsive(5, at(9000)) && !peer_records.has_timed_out(5, at(9000)));
 	CHECK(peer_records.find_fresh(5, at(300 + failure_timeout)) &&
 		!peer_records.find_fresh(5, at(301 + failure_timeout)) &&
 		kv_cache_step_of(*peer_records.find_fresh(5, at(350))) == 4);
@@ -124,17 +124,17 @@ TEST(peer_records_judge_by_echoes_and_unanswered_asks)
 	// Its repeats are counted anew: the endpoint was heard.
 	peer_records.record_ask(5, at(1000));
 	CHECK(peer_records.record_datagram(datagram_from(5, 402, 900, 6), at(any_time)) &&
-		peer_records.records().at(5).unanswered_since == at(1000));
+		peer_records.records().at(5).ask.unanswered_since == at(1000));
 	peer_records.record_ask(5, at(1500));
-	CHECK(peer_records.records().at(5).unanswered_since == at(1000) &&
-		peer_records.records().at(5).unanswered_repeats == 1);
+	CHECK(peer_records.records().at(5).ask.unanswered_since == at(1000) &&
+		peer_records.records().at(5).ask.unanswered_repeats == 1);
 	CHECK(peer_records.record_datagram(datagram_from(5, 403, 1200, 6), at(any_time)) &&
-		peer_records.records().at(5).unanswered_since == at(1500) &&
-		peer_records.records().at(5).unanswered_repeats == 0);
+		peer_records.records().at(5).ask.unanswered_since == at(1500) &&
+		peer_records.records().at(5).ask.unanswered_repeats == 0);
 	CHECK(!peer_records.has_timed_out(5, at(1500 + failure_timeout)) &&
 		peer_records.has_timed_out(5, at(1501 + failure_timeout)));
 	CHECK(peer_records.record_datagram(datagram_from(5, 9000, 8800, 6), at(any_time)));
-	CHECK(peer_records.records().at(5).unanswered_since == no_time);
+	CHECK(peer_records.records().at(5).ask.unanswered_since == no_time);
 	CHECK(peer_records.find_fresh(5, at(9000)));
 	CHECK(!peer_records.has_timed_out(5, at(9000)));
 }
@@ -246,7 +246,7 @@ TEST(peer_records_void_the_timeouts_of_a_cut)
 		CHECK(peer_records.void_timeouts(at(now), at(100)) == (std::vector<int32_t>{ 2 }));
 		CHECK(!peer_records.has_timed_out(1, at(now)));
 		CHECK(!peer_records.has_timed_out(2, at(now)));
-		CHECK(peer_records.records().at(2).unanswered_since == no_time);
+		CHECK(peer_records.records().at(2).ask.unanswered_since == no_time);
 		CHECK(peer_records.is_ask_due(2, at(now)));
 		CHECK(peer_records.has_timed_out(12, at(now)));
 		peer_records.record_ask(2, at(now));  // asked anew, it has its whole timeout again
@@ -281,7 +281,7 @@ TEST(peer_records_keep_a_timeout_from_before_the_cut)
 	CHECK(!peer_records.has_timed_out(1, at(now)));
 	CHECK(!peer_records.has_timed_out(2, at(now)));
 	CHECK(peer_records.has_timed_out(4, at(now)));
-	CHECK(peer_records.records().at(4).unanswered_since == at(500));
+	CHECK(peer_records.records().at(4).ask.unanswered_since == at(500));
 }
 
 // A requester that is not fresh times out unless it speaks again.
@@ -290,14 +290,14 @@ TEST(peer_records_forget_a_silent_requester)
 	PeerRecords peer_records(timing, link, 10);
 	CHECK(peer_records.record_datagram(datagram_from(12, 5, 100, 0), at(any_time)));
 	peer_records.start_timeout(12, at(100 + failure_timeout));  // still fresh: no timeout starts
-	CHECK(peer_records.records().at(12).unanswered_since == no_time);
+	CHECK(peer_records.records().at(12).ask.unanswered_since == no_time);
 	peer_records.start_timeout(12, at(101 + failure_timeout));
 	peer_records.start_timeout(12, at(500 + failure_timeout));  // one runs already, from the first call
-	CHECK(peer_records.records().at(12).unanswered_since == at(101 + failure_timeout) &&
+	CHECK(peer_records.records().at(12).ask.unanswered_since == at(101 + failure_timeout) &&
 		!peer_records.has_timed_out(12, at(101 + 2 * failure_timeout)) &&
 		peer_records.has_timed_out(12, at(102 + 2 * failure_timeout)));
 	CHECK(peer_records.record_datagram(datagram_from(12, 6, 200 + failure_timeout, 0), at(any_time)) &&
-		peer_records.records().at(12).unanswered_since == no_time &&
+		peer_records.records().at(12).ask.unanswered_since == no_time &&
 		peer_records.find_fresh(12, at(102 + 2 * failure_timeout)));
 	// A requester that was asked and never answered leaves no repeat behind, which would look for its erased
 	// record.

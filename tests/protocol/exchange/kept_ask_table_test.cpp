@@ -85,20 +85,20 @@ TEST(kept_ask_table_an_ask_ends_as_available_expired_or_unavailable)
 	for (const auto &[name, asker, asked_at] : { std::tuple(three, 3, start + 2), std::tuple(one, 2, start),
 		     std::tuple(two, 1, start + 1), std::tuple(one, 1, start), std::tuple(two, 4, start) })
 		table.add(Ask{ name, 0, 8 }, asker, { .came_at = at(asked_at), .read_through = {} });
-	CHECK(table.take_ended(fixture.take_held_changes(), fixture.node_record, at(start + expires_after)).empty());
+	CHECK(table.take_ended(fixture.take_held_changes(), at(start + expires_after)).empty());
 	fixture.lane.run()->put_value(two, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
 	const std::vector<KeptAskTable::EndedAsk> available =
-		table.take_ended(fixture.take_held_changes(), fixture.node_record, at(start + expires_after));
+		table.take_ended(fixture.take_held_changes(), at(start + expires_after));
 	CHECK(outcomes(available) ==
 			(Outcomes{ { two, 1, KeptAskTable::Outcome::available },
 				{ two, 4, KeptAskTable::Outcome::available } }) &&
 		available[0].kept_ask.last_asked_at == at(start + 1) && available[0].kept_ask.ranges.size() == 1);
 	CHECK(!table.find(two, 1) && !table.find(two, 4) && table.find(one, 1) && table.find(one, 2));
-	CHECK(outcomes(table.take_ended({}, fixture.node_record, at(start + expires_after + 1))) ==
+	CHECK(outcomes(table.take_ended({}, at(start + expires_after + 1))) ==
 		(Outcomes{ { one, 1, KeptAskTable::Outcome::expired }, { one, 2, KeptAskTable::Outcome::expired } }));
-	CHECK(table.take_ended({}, fixture.node_record, at(start + expires_after + 2)).empty() && table.find(three, 3));
+	CHECK(table.take_ended({}, at(start + expires_after + 2)).empty() && table.find(three, 3));
 	fixture.node_record.is_loaded = false;
-	CHECK(outcomes(table.take_ended({}, fixture.node_record, at(start + expires_after + 2))) ==
+	CHECK(outcomes(table.take_ended({}, at(start + expires_after + 2))) ==
 			(Outcomes{ { three, 3, KeptAskTable::Outcome::unavailable } }) &&
 		!table.find(three, 3));
 	// None of the five takes room any more.

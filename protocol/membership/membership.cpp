@@ -42,11 +42,33 @@ bool Membership::raise_incarnation_past_roster()
 
 // ---- what comes in
 
-bool Membership::record_datagram(const Datagram &datagram, Time now)
+// The echo is read before it is cleared: the one that is cleared is the very echo that shows a wiped storage. What is
+// compared with the sender's earlier word is read before the datagram replaces it, and what is compared with its latest
+// word after.
+RecordedDatagram Membership::record_datagram(Datagram &datagram, Time now)
+{
+	RecordedDatagram recorded;
+	recorded.has_raised_incarnation = peer_records_.raise_incarnation_past_echo(datagram);
+	peer_records_.clear_foreign_echo(datagram);
+	const int32_t sender = datagram.sender;
+	const bool is_node = env_.layout.is_node(sender);
+	const auto computed_request = [&] {
+		const PeerRecord *peer = is_node ? peer_records_.find_record(sender) : nullptr;
+		return peer ? peer->lane.request : RequestId{};
+	};
+	recorded.is_latest_word = !peer_records_.is_said_before_latest(datagram);
+	const RequestId computed_before = computed_request();
+	if (may_keep_record_of(sender))
+		recorded.owes_datagram = record_and_note_changes(datagram, now);
+	if (computed_before && computed_request() != computed_before)
+		recorded.left_request = computed_before;
+	recorded.is_superseded = peer_records_.is_superseded(datagram);
+	return recorded;
+}
+
+bool Membership::record_and_note_changes(const Datagram &datagram, Time now)
 {
 	const int32_t sender = datagram.sender;
-	if (!may_keep_record_of(sender))
-		return false;
 	const bool is_node = env_.layout.is_node(sender);
 	// Set if this datagram shows that the network was cut: the network was whole until that time. Must be read
 	// before the datagram is recorded, which clears the ask it answers.

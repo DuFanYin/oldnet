@@ -245,9 +245,9 @@ inline Bytes shared_input_bytes(const ValueName &name)
 // does not, and keeps the ask.
 inline Answer held_answer(const ValueName &name, uint32_t bytes_ahead = 0)
 {
-	return { .name = name, .is_held = true, .bytes_ahead = bytes_ahead };
+	return { .name = name, .kind = Answer::Kind::sending, .bytes_ahead = bytes_ahead };
 }
-inline Answer kept_answer(const ValueName &name) { return { .name = name, .is_ask_kept = true }; }
+inline Answer kept_answer(const ValueName &name) { return { .name = name, .kind = Answer::Kind::ask_kept }; }
 
 // How far a node is with the request it computes, as its lane record says.
 inline LaneRecord begun_record() { return { .kv_cache_step = before_first_step, .has_request = true }; }

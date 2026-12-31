@@ -32,7 +32,7 @@ struct Endpoint {
 	const int32_t id;
 	Incarnation incarnation;
 	const GroupConfig config = make_config();
-	const Env env{ id, layout, config, timing, 0 };
+	const Env env{ id, layout, config, timing, 0, Duration{} };
 	const Graph &graph = env.graph;
 	Placement placement{ graph };
 	Roster roster{ env, placement };
@@ -184,7 +184,7 @@ TEST(roster_lists_only_the_latest_former_shards)
 	const Layout twenty_stages = make_block_layout(20, 1, 20, 1);
 	GroupConfig group_config;
 	group_config.model = ModelShape(twenty_stages.G);
-	const Env env{ 0, twenty_stages, group_config, timing, 0 };
+	const Env env{ 0, twenty_stages, group_config, timing, 0, Duration{} };
 	Placement placement{ env.graph };
 	Roster roster{ env, placement };
 	std::vector<int32_t> held_shards;  // shards 1, 2, ..., the latest first

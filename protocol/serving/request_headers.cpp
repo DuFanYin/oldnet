@@ -113,13 +113,9 @@ void RequestHeaders::switch_to_latest_number(const RequestId &request)
 // The order of the writes must not change: the request itself before the mark that says it is here (put_value), and
 // the mark of a higher number before the earlier header and logs are dropped (switch_to_latest_number). So wherever the
 // process stops, a request that its mark says is here is here, or was being dropped.
-void RequestHeaders::write_mark(RequesterEntry &entry)
+void RequestHeaders::write_mark(const RequesterEntry &entry)
 {
-	const RequestMark mark{ entry.request, entry.first_token_step, entry.n_gen };
-	if (mark == entry.handed_mark)
-		return;
-	entry.handed_mark = mark;
-	storage_.write_mark(mark);
+	storage_.write_mark(RequestMark{ entry.request, entry.first_token_step, entry.n_gen });
 }
 
 bool RequestHeaders::put_value(const ValueName &name, std::vector<char> &&bytes)
@@ -213,19 +209,18 @@ void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::v
 			entries_.try_emplace(mark.request.requester, mark.request.requester).first->second;
 		entry.request = mark.request;
 		unfinished_version_++;
-		entry.handed_mark = mark;
 		entry.written_mark = mark;
 	}
 	for (const StoredLog &log : stored) {
 		if (!is_header_log(log.id))
 			continue;
 		RequesterEntry *entry = find_latest(log.id.request);
-		if (!entry || !entry->handed_mark.has_request()) {
+		if (!entry || !entry->written_mark.has_request()) {
 			drop_header(log.id);
 			continue;
 		}
-		entry->first_token_step = entry->handed_mark.first_token_step;
-		entry->n_gen = entry->handed_mark.n_gen;
+		entry->first_token_step = entry->written_mark.first_token_step;
+		entry->n_gen = entry->written_mark.n_gen;
 		for (const ValueName &name : log.names)
 			if (name.kind == ValueKind::token && entry->add_token(name.step))
 				entry->record_token_written(name.step);
@@ -234,10 +229,8 @@ void RequestHeaders::restore(const std::vector<RequestMark> &marks, const std::v
 	}
 	// The mark can be written although the request was dropped before the storage got to it.
 	for (auto &[requester, entry] : entries_)
-		if (!entry.has_request()) {
-			entry.handed_mark = RequestMark{ entry.request, 0, 0 };
-			entry.written_mark = entry.handed_mark;
-		}
+		if (!entry.has_request())
+			entry.written_mark = RequestMark{ entry.request, 0, 0 };
 	std::set<RequestId> ended;
 	for (const auto &[id, log] : logs_.all())
 		if (!is_unfinished(id.request))

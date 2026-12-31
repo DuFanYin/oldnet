@@ -6,9 +6,11 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "protocol/base/cached.h"
+#include "protocol/base/change_list.h"
 #include "protocol/base/env.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
@@ -29,21 +31,23 @@ namespace protocol {
 struct CurrentStep {
 	int32_t step = 0;
 	StepInputsOutputs inputs_outputs;  // what the step takes and gives on this shard
-	// the all-reduce the step waits at (nullopt: none, the compute side works on it)
-	std::optional<uint8_t> waiting_allreduce;
-	bool is_computing() const { return !waiting_allreduce; }
-	// How many of the values that the step waits for had arrived, in order without a gap, when resume_step last
-	// looked: partial sums, slices of the sum, and at the head's all-reduce the partial sums that this shard
-	// gathers. The next look goes on from there, because none of them is dropped while the step needs it
-	// (Graph::belongs_in_memory).
-	size_t arrived_partial_sum_count = 0, arrived_gathered_count = 0;
-	int arrived_slice_count = 0;
-	void wait_at(uint8_t allreduce)
+	// A wait at an all-reduce. The counts say how many of the values that the step waits for had arrived, in order
+	// without a gap, when resume_step last looked: partial sums, slices of the sum, and at the head's all-reduce
+	// the partial sums that this shard gathers. The next look goes on from there, because none of them is dropped
+	// while the step needs it (Graph::belongs_in_memory).
+	struct Wait {
+		uint8_t allreduce = 0;
+		size_t arrived_partial_sum_count = 0, arrived_gathered_count = 0;
+		int arrived_slice_count = 0;
+	};
+	std::optional<Wait> wait;  // nullopt: the step waits at none, the compute side works on it
+	bool is_computing() const { return !wait; }
+	// the all-reduce the step waits at (nullopt: none)
+	std::optional<uint8_t> waiting_allreduce() const
 	{
-		waiting_allreduce = allreduce;
-		arrived_partial_sum_count = arrived_gathered_count = 0;
-		arrived_slice_count = 0;
+		return wait ? std::optional(wait->allreduce) : std::nullopt;
 	}
+	void wait_at(uint8_t allreduce) { wait = Wait{ .allreduce = allreduce }; }
 	// The all-reduce whose slices the compute side is summing (nullopt: none).
 	std::optional<uint8_t> slicing_allreduce;
 	// At the head's all-reduce: this shard's own argmax, which its partial sum begins with.
@@ -55,7 +59,21 @@ struct KvCacheState {
 	uint32_t version = 0;
 	// The last step it includes (no_step: there is no KV cache; before_first_step: it is empty).
 	int32_t last_step = no_step;
-	std::optional<CurrentStep> step = {};
+	// What the compute side does with it: nothing, a step, or the install of a snapshot, during which no step
+	// starts.
+	struct BetweenSteps {};
+	struct Installing {
+		int32_t step = no_step;  // the snapshot's
+	};
+	std::variant<BetweenSteps, CurrentStep, Installing> activity = {};
+	bool is_between_steps() const { return std::holds_alternative<BetweenSteps>(activity); }
+	const CurrentStep *step() const { return std::get_if<CurrentStep>(&activity); }  // nullptr: none
+	CurrentStep *step() { return std::get_if<CurrentStep>(&activity); }
+	std::optional<int32_t> installing_step() const  // of the snapshot being installed
+	{
+		const Installing *installing = std::get_if<Installing>(&activity);
+		return installing ? std::optional(installing->step) : std::nullopt;
+	}
 	// Since when the compute side has had nothing to do for this KV cache: no step has started, or the step waits
 	// at an all-reduce. nullopt: record_idle_since has not seen it idle since the KV cache was made or last
 	// computed. Whether it is computing now is said by CurrentStep::is_computing.
@@ -64,8 +82,7 @@ struct KvCacheState {
 	CacheKey<int32_t> log_read_key{ no_step };
 	// The next step has all its inputs and waits for the storage (max_unwritten_steps).
 	bool is_blocked_by_storage = false;
-	std::optional<int32_t> installing_step = {};  // of the snapshot being installed: no step starts meanwhile
-	int32_t installed_step = no_step;             // of the last snapshot installed (no_step: none)
+	int32_t installed_step = no_step;  // of the last snapshot installed (no_step: none)
 };
 
 // ---- a request's run
@@ -189,9 +206,6 @@ public:
 		int32_t peers_logged_through, int max_steps, bool is_waited_for) const;
 	// Whether the backfill is not done, even if it asks for nothing until the storage has written more.
 	bool lacks_log_values(int32_t peers_logged_through, int max_steps) const;
-	// Notes how far the log is written, so that log_values_to_fetch does not look at those steps again. This
-	// changes no answer.
-	void record_backfill_start(int32_t peers_logged_through);
 
 private:
 	friend class Lane;  // replaces the KV cache (Lane::drop_kv_cache) and reads the record (Lane::update_record)
@@ -284,13 +298,15 @@ private:
 	};
 	CacheKey<RetainKey> retain_key_;
 	KvCacheState kv_cache_;
-	// Where first_incomplete_step begins at this stage: the logs hold, written, all it looks for in the steps
-	// before first_step. This stays true while it looks for the same, because nothing is ever taken out of a log.
+	// Where first_incomplete_step begins at this stage, as it last found: the logs hold, written, all it looks for
+	// in the steps before first_step. This stays true while it looks for the same, because nothing is ever taken
+	// out of a log.
 	struct BackfillStart {
 		int32_t stage = no_stage;
 		int32_t first_step = 0;
 		int32_t install_target = no_step;  // what it was when this was noted
-	} backfill_start_;
+	};
+	mutable BackfillStart backfill_start_;
 	// The cache of step_inputs_outputs. An entry depends on this key and its step alone. A step takes its entry
 	// with it when it starts.
 	struct StepCacheKey {

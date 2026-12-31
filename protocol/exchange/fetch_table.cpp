@@ -10,36 +10,32 @@ namespace protocol {
 
 FetchState::LostPieces FetchState::take_lost_pieces(Time now)
 {
-	if (!loss_deadline_.is_set() || now < loss_deadline_)
+	if (!loss_.deadline.is_set() || now < loss_.deadline)
 		return {};
-	loss_deadline_ = no_time;
-	return std::exchange(lost_pieces_, {});
+	return std::exchange(loss_, {}).pieces;
 }
 
 void FetchState::start_attempt(int32_t counterpart, Pairing pairing, bool is_counterpart_silent, Time now)
 {
 	if (!missing_since_.is_set())
 		missing_since_ = now;
-	if (is_stalled_)
+	if (last_answer_.is_stalled)
 		skip_node(last_answer_.node);
-	is_stalled_ = false;
-	if (is_asked_past_stop_ && known_holder_ != asked_node_)
+	last_answer_.is_stalled = false;
+	if (is_asked_past_stop_ && known_holder_.node != asked_node_)
 		skip_node(asked_node_);
 	is_asked_past_stop_ = false;
 	// A new counterpart has not failed to answer.
-	is_counterpart_unresponsive_ =
-		(is_counterpart_unresponsive_ || is_counterpart_silent) && counterpart == counterpart_;
+	round_.is_counterpart_unresponsive =
+		(round_.is_counterpart_unresponsive || is_counterpart_silent) && counterpart == counterpart_;
 	counterpart_ = counterpart;
 	pairing_ = pairing;
 }
 
 void FetchState::start_new_round()
 {
-	skipped_nodes_.clear();
-	cursor_ = {};
-	extra_asked_node_ = no_node;
-	is_counterpart_unresponsive_ = false;
-	is_found_nowhere_ = known_holder_ == no_node;
+	round_ = {};
+	is_found_nowhere_ = known_holder_.node == no_node;
 }
 
 void FetchState::skip_node(int32_t node, const Stamp &not_held_at, bool is_full)
@@ -49,15 +45,16 @@ void FetchState::skip_node(int32_t node, const Stamp &not_held_at, bool is_full)
 	const SkippedNode *before = find_skipped(node);
 	const bool has_said_so_before = before && before->not_held_at.time.is_set();
 	unskip_node(node);
-	if (skipped_nodes_.size() == max_remembered_nodes)
-		skipped_nodes_.erase(skipped_nodes_.begin());
-	skipped_nodes_.push_back(
+	std::vector<SkippedNode> &skipped_nodes = round_.skipped_nodes;
+	if (skipped_nodes.size() == max_remembered_nodes)
+		skipped_nodes.erase(skipped_nodes.begin());
+	skipped_nodes.push_back(
 		{ .node = node, .is_full = is_full, .not_held_at = has_said_so_before ? Stamp{} : not_held_at });
 }
 
 void FetchState::unskip_node(int32_t node)
 {
-	std::erase_if(skipped_nodes_, [&](const SkippedNode &skipped) { return skipped.node == node; });
+	std::erase_if(round_.skipped_nodes, [&](const SkippedNode &skipped) { return skipped.node == node; });
 }
 
 void FetchState::record_sender(int32_t node)
@@ -65,7 +62,7 @@ void FetchState::record_sender(int32_t node)
 	unskip_node(node);
 	if (last_answer_.node == node) {
 		last_answer_.has_sent = true;
-		is_stalled_ = false;
+		last_answer_.is_stalled = false;
 	}
 }
 
@@ -73,49 +70,48 @@ void FetchState::record_holder(int32_t node, const Incarnation &incarnation)
 {
 	is_found_nowhere_ = false;
 	// The node asked comes first. Of those asked besides it, the one that said so first stays.
-	const bool is_found_already = known_holder_ != no_node && known_holder_ == extra_asked_node_;
-	if (node == asked_node_ || (known_holder_ != asked_node_ && !is_found_already)) {
-		known_holder_ = node;
-		known_holder_incarnation_ = incarnation;
-	}
+	const bool is_found_already = known_holder_.node != no_node && known_holder_.node == round_.extra_asked_node;
+	if (node == asked_node_ || (known_holder_.node != asked_node_ && !is_found_already))
+		known_holder_ = { .node = node, .incarnation = incarnation };
 }
 
 void FetchState::update_stalled(const Answer &answer, const Stamp &stamp, Duration min_gap)
 {
-	if (answer.is_preparing) {
+	if (answer.is_preparing()) {
 		last_answer_ = {};
-		is_stalled_ = false;
 		return;
 	}
-	const bool is_comparable = last_answer_.node == known_holder_ &&
+	const bool is_comparable = last_answer_.node == known_holder_.node &&
 		last_answer_.stamp.incarnation == stamp.incarnation && last_answer_.priority == priority_;
 	if (is_comparable && stamp.time < last_answer_.stamp.time + min_gap)
 		return;
-	is_stalled_ = is_comparable && !last_answer_.has_sent && answer.bytes_ahead >= last_answer_.bytes_ahead;
-	last_answer_ = LastAnswer{ .node = known_holder_,
+	const bool is_stalled =
+		is_comparable && !last_answer_.has_sent && answer.bytes_ahead >= last_answer_.bytes_ahead;
+	last_answer_ = LastAnswer{ .node = known_holder_.node,
 		.stamp = stamp,
 		.priority = priority_,
 		.bytes_ahead = answer.bytes_ahead,
-		.has_sent = false };
+		.has_sent = false,
+		.is_stalled = is_stalled };
 }
 
-void FetchState::add_switched_from(int32_t node)
+void FetchState::SwitchCost::add_switched_from(int32_t node)
 {
-	const auto found = std::lower_bound(switched_from_.begin(), switched_from_.end(), node);
-	if (found != switched_from_.end() && *found == node)
+	const auto found = std::lower_bound(switched_from.begin(), switched_from.end(), node);
+	if (found != switched_from.end() && *found == node)
 		return;
-	switched_from_.insert(found, node);
-	if (switched_from_.size() <= max_remembered_nodes)
+	switched_from.insert(found, node);
+	if (switched_from.size() <= max_remembered_nodes)
 		return;
-	const bool is_least = switched_from_.front() == node;
-	switched_from_.erase(switched_from_.begin() + (is_least ? 1 : 0));
+	const bool is_least = switched_from.front() == node;
+	switched_from.erase(switched_from.begin() + (is_least ? 1 : 0));
 }
 
-void FetchState::drop_switched_from(int32_t node)
+void FetchState::SwitchCost::drop_switched_from(int32_t node)
 {
-	const auto found = std::lower_bound(switched_from_.begin(), switched_from_.end(), node);
-	if (found != switched_from_.end() && *found == node)
-		switched_from_.erase(found);
+	const auto found = std::lower_bound(switched_from.begin(), switched_from.end(), node);
+	if (found != switched_from.end() && *found == node)
+		switched_from.erase(found);
 }
 
 // ----
@@ -326,9 +322,9 @@ bool FetchTable::verify_due(const std::vector<FetchState *> &due, Time now, Dura
 			const FetchState *fetch = find(missing_value->name);
 			if (!fetch || fetch->position() != FetchState::ListPosition{ group, index })
 				return false;
-			const bool is_suspended = fetch->suspended_until_.is_set();
+			const bool is_suspended = fetch->is_suspended();
 			// collect_due should have ended this suspension.
-			if (is_suspended && fetch->suspended_until_ <= now)
+			if (is_suspended && fetch->suspension_.until <= now)
 				return false;
 			if (is_suspended)
 				suspended_count++;
@@ -382,7 +378,7 @@ std::vector<Ask> FetchTable::prepare_asks(FetchState &fetch, uint32_t window, co
 		missing_pieces.ranges.push_back({ .offset = missing_pieces.first_offset, .size = window });
 	fetch.window_offset_ = missing_pieces.first_offset;
 	fetch.window_length_ = window;
-	fetch.may_still_send_ = true;
+	fetch.switch_cost_.may_still_send = true;
 
 	const bool is_lost_here = lost.sender != no_node && lost.sender == fetch.asked_node_;
 	const bool is_only_parity_group_lost =
@@ -404,34 +400,34 @@ std::vector<Ask> FetchTable::prepare_asks(FetchState &fetch, uint32_t window, co
 
 void FetchTable::suspend_until(FetchState &fetch, Time until)
 {
-	if (fetch.suspended_until_.is_set() && fetch.suspended_until_ <= until)
+	if (fetch.is_suspended() && fetch.suspension_.until <= until)
 		return;
 	std::list<FetchState *> &list = end_suspension(fetch);
-	fetch.suspended_until_ = until;
-	fetch.suspended_as_ = missing_value(fetch);
-	fetch.by_time_entry_ = suspended_by_time_.emplace(until, &fetch);
-	fetch.by_asked_node_entry_ = suspended_by_asked_node_.emplace(fetch.asked_node_, &fetch);
+	fetch.suspension_ = { .until = until,
+		.as = missing_value(fetch),
+		.by_time_entry = suspended_by_time_.emplace(until, &fetch),
+		.by_asked_node_entry = suspended_by_asked_node_.emplace(fetch.asked_node_, &fetch) };
 	suspended_.splice(suspended_.end(), list, fetch.order_entry_);
 }
 
 void FetchTable::limit_suspension(FetchState &fetch, Time deadline)
 {
-	if (fetch.suspended_until_ > deadline)
+	if (fetch.suspension_.until > deadline)
 		suspend_until(fetch, deadline);
 }
 
 bool FetchTable::is_suspension_outdated(const FetchState &fetch) const
 {
-	return fetch.suspended_until_.is_set() && missing_value(fetch) != fetch.suspended_as_;
+	return fetch.is_suspended() && missing_value(fetch) != fetch.suspension_.as;
 }
 
 std::list<FetchState *> &FetchTable::end_suspension(FetchState &fetch)
 {
-	if (!fetch.suspended_until_.is_set())
+	if (!fetch.is_suspended())
 		return by_asked_at_;
-	suspended_by_time_.erase(fetch.by_time_entry_);
-	suspended_by_asked_node_.erase(fetch.by_asked_node_entry_);
-	fetch.suspended_until_ = no_time;
+	suspended_by_time_.erase(fetch.suspension_.by_time_entry);
+	suspended_by_asked_node_.erase(fetch.suspension_.by_asked_node_entry);
+	fetch.suspension_ = {};
 	return suspended_;
 }
 
@@ -443,50 +439,50 @@ void FetchTable::record_answer(
 	FetchState *fetch = find(answer.name);
 	if (!fetch)
 		return;
-	if (answer.is_held)
+	if (answer.is_held())
 		record_held(*fetch, answer, node, stamp, min_gaps[fetch->priority_]);
 	else
-		record_not_held(*fetch, node, stamp, answer.is_ask_kept);
+		record_not_held(*fetch, node, stamp, answer.is_ask_kept());
 }
 
 void FetchTable::record_not_held(FetchState &fetch, int32_t node, const Stamp &stamp, bool is_ask_kept)
 {
-	if (fetch.known_holder_ == node)
-		fetch.known_holder_ = no_node;
+	if (fetch.known_holder_.node == node)
+		fetch.known_holder_ = {};
 	const bool is_asked = fetch.asked_node_ == node;
 	const bool is_asked_as_holder = is_asked && fetch.is_from_holder();
 	// Once for one answer: a second time would count as the node saying so again (FetchState::skip_node).
-	if (is_asked_as_holder || fetch.extra_asked_node_ == node)
+	if (is_asked_as_holder || fetch.round_.extra_asked_node == node)
 		fetch.skip_node(node, stamp);
 	if (!is_asked)
 		return;
 	// A node that keeps the ask sends the value once it has it.
-	fetch.may_still_send_ = is_ask_kept;
-	if (is_asked_as_holder || (!is_ask_kept && fetch.suspended_until_.is_set()))
+	fetch.switch_cost_.may_still_send = is_ask_kept;
+	if (is_asked_as_holder || (!is_ask_kept && fetch.is_suspended()))
 		make_due(fetch);
 }
 
 void FetchTable::record_held(
 	FetchState &fetch, const Answer &answer, int32_t node, const Stamp &stamp, Duration min_gap)
 {
-	if (answer.has_no_place) {
+	if (answer.has_no_place()) {
 		// Nothing comes by this ask, but the node holds the value: what is waited for is a place there.
 		const bool is_asked = fetch.asked_node_ == node;
-		if (is_asked || fetch.extra_asked_node_ == node) {
+		if (is_asked || fetch.round_.extra_asked_node == node) {
 			fetch.record_holder(node, stamp.incarnation);
 			fetch.skip_node(node, {}, true);
 		}
 		if (is_asked) {
-			fetch.may_still_send_ = false;
+			fetch.switch_cost_.may_still_send = false;
 			make_due(fetch);
 		}
 		return;
 	}
 	fetch.record_holder(node, stamp.incarnation);
 	// So that a node that holds the value is asked at once.
-	if (fetch.suspended_until_.is_set())
+	if (fetch.is_suspended())
 		make_due(fetch);
-	if (fetch.known_holder_ == node)
+	if (fetch.known_holder_.node == node)
 		fetch.update_stalled(answer, stamp, min_gap);
 }
 
@@ -533,11 +529,11 @@ FetchTable::PieceResult FetchTable::take_piece(
 void FetchTable::on_piece_added(FetchState &fetch, const PieceAssembly &assembly, Time now)
 {
 	// The value is arriving. The rest of it is asked for one retry interval after this piece.
-	if (fetch.suspended_until_.is_set())
+	if (fetch.is_suspended())
 		restart_retry_interval(fetch, now);
 	// Without a kept parity, nothing of its group is missing.
-	if (!fetch.lost_pieces_.covers_all_missing && !assembly.kept_parity())
-		fetch.loss_deadline_ = no_time;
+	if (!fetch.loss_.pieces.covers_all_missing && !assembly.kept_parity())
+		fetch.loss_ = {};
 	// Except when suspended, a piece does not postpone the next ask: a node may stop sending if it is not asked
 	// again (Timing::ask_expires_after).
 	if (assembly.has_first_half_of_window(fetch.window_offset_, fetch.window_length_))
@@ -565,37 +561,40 @@ static uint32_t count_pieces_in_window(uint32_t offset, uint32_t length, uint32_
 
 void FetchTable::record_switch(FetchState &fetch, int32_t node)
 {
-	const bool may_still_send = fetch.asked_node_ != no_node && fetch.may_still_send_;
+	FetchState::SwitchCost &cost = fetch.switch_cost_;
+	const bool may_still_send = fetch.asked_node_ != no_node && cost.may_still_send;
 	if (may_still_send) {
-		fetch.add_switched_from(fetch.asked_node_);
+		cost.add_switched_from(fetch.asked_node_);
 		duplicate_counts_.switches++;
 		const PieceAssembly *assembly = find_assembly(missing_value(fetch).name);
 		if (assembly && assembly->piece_count() > 0) {
 			duplicate_counts_.left_in_flight += count_pieces_in_window(
 				fetch.window_offset_, fetch.window_length_, assembly->total_bytes());
 		} else {
-			fetch.unsized_switches_++;
-			fetch.unsized_window_ = std::max(fetch.unsized_window_, fetch.window_length_);
+			cost.unsized_switches++;
+			cost.unsized_window = std::max(cost.unsized_window, fetch.window_length_);
 		}
 	}
-	fetch.drop_switched_from(node);
-	fetch.may_still_send_ = false;
+	cost.drop_switched_from(node);
+	cost.may_still_send = false;
 }
 
 void FetchTable::count_unsized_switches(FetchState &fetch, uint32_t total_bytes)
 {
-	if (fetch.unsized_switches_ == 0)
+	FetchState::SwitchCost &cost = fetch.switch_cost_;
+	if (cost.unsized_switches == 0)
 		return;
-	duplicate_counts_.left_in_flight += static_cast<uint64_t>(fetch.unsized_switches_) *
-		count_pieces_in_window(0, fetch.unsized_window_, total_bytes);
-	fetch.unsized_switches_ = 0;
+	duplicate_counts_.left_in_flight += static_cast<uint64_t>(cost.unsized_switches) *
+		count_pieces_in_window(0, cost.unsized_window, total_bytes);
+	cost.unsized_switches = 0;
 }
 
 void FetchTable::count_duplicate(const FetchState &fetch, const Piece &piece, int32_t node)
 {
 	if (piece.parity_count != 0 || node == fetch.asked_node_)
 		return;
-	if (std::binary_search(fetch.switched_from_.begin(), fetch.switched_from_.end(), node))
+	const std::vector<int32_t> &switched_from = fetch.switch_cost_.switched_from;
+	if (std::binary_search(switched_from.begin(), switched_from.end(), node))
 		duplicate_counts_.after_switch++;
 	else
 		duplicate_counts_.from_search++;
@@ -611,10 +610,9 @@ void FetchTable::set_loss_deadline(const ValueName &name, Time deadline, int32_t
 
 void FetchTable::set_loss_deadline(FetchState &fetch, Time deadline, const FetchState::LostPieces &lost_pieces)
 {
-	if (fetch.loss_deadline_.is_set() && fetch.lost_pieces_.covers_all_missing)
+	if (fetch.loss_.deadline.is_set() && fetch.loss_.pieces.covers_all_missing)
 		return;
-	fetch.loss_deadline_ = deadline;
-	fetch.lost_pieces_ = lost_pieces;
+	fetch.loss_ = { .deadline = deadline, .pieces = lost_pieces };
 	lower_next_loss_deadline(deadline);
 }
 
@@ -629,12 +627,12 @@ void FetchTable::make_lost_due(Time now)
 		return;
 	next_loss_deadline_.reset();
 	for (auto &[name, fetch] : states_) {
-		if (!fetch.loss_deadline_.is_set())
+		if (!fetch.loss_.deadline.is_set())
 			continue;
-		if (fetch.loss_deadline_ <= now)
+		if (fetch.loss_.deadline <= now)
 			make_due(fetch);
 		else
-			lower_next_loss_deadline(fetch.loss_deadline_);
+			lower_next_loss_deadline(fetch.loss_.deadline);
 	}
 }
 
@@ -660,7 +658,7 @@ std::string FetchTable::describe_waiting(Time now) const
 			? std::format(", window {}+{}", fetch.window_offset_, fetch.window_length_)
 			: "";
 		std::string skipped;
-		for (const FetchState::SkippedNode &skipped_node : fetch.skipped_nodes_)
+		for (const FetchState::SkippedNode &skipped_node : fetch.round_.skipped_nodes)
 			skipped += std::format("{}{}", skipped.empty() ? ", skips " : " ", skipped_node.node);
 		line += std::format(
 			"; asks {} of {} (for {:.3f} s{}{})", name.str(), fetch.asked_node_, seconds, window, skipped);

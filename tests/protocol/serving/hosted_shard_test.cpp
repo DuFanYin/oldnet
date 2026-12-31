@@ -38,7 +38,7 @@ struct Hosting {
 	StoredObjects stored_objects{ env, storage };
 	HostedShard hosted_shard{ env, stored_objects };
 	Hosting(int32_t node, const Layout &layout, const GroupConfig &group_config)
-		: env(node, layout, group_config, Timing{}, 0)
+		: env(node, layout, group_config, Timing{}, 0, Duration{})
 	{
 	}
 	// Pulls until nothing is left to pull. Returns the objects in order, first the one that was being pulled

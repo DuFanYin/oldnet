@@ -41,12 +41,12 @@ TEST(provider_keeps_a_bounded_number_of_asks_and_serves_every_asker)
 				if (!received[asker].count(name)) {
 					const size_t before = fixture.count_kept(table);
 					const Answer answer = fixture.receive_ask(asker, name);
-					CHECK(answer.is_held && !answer.is_ask_kept);
+					CHECK(answer.is_held() && !answer.is_ask_kept());
 					if (!fixture.local_values.find_bytes(
 						    LocalPlace::stored_objects, name, Priority::step) &&
 						!table.find(name, asker)) {
 						turned_away++;
-						CHECK(before == max_count && answer.has_no_place);
+						CHECK(before == max_count && answer.has_no_place());
 					}
 					max_kept = std::max(max_kept, fixture.count_kept(table));
 				}
@@ -69,19 +69,19 @@ TEST(provider_answers_reading_until_what_leaves_next_is_read)
 			in_memory = stage_output_name(fixture.request, 0, 5);
 	fixture.lane.run()->put_on_demand_value(in_memory, std::vector<char>(100 * piece_size, 'h'));
 	std::map<int32_t, std::set<ValueName>> received;
-	CHECK(fixture.receive_ask(1, one, Priority::background).is_preparing &&
-		fixture.receive_ask(2, two, Priority::background).is_preparing);
-	CHECK(!fixture.receive_ask(3, in_memory).is_preparing && !fixture.receive_ask(4, in_memory).is_preparing);
+	CHECK(fixture.receive_ask(1, one, Priority::background).is_preparing() &&
+		fixture.receive_ask(2, two, Priority::background).is_preparing());
+	CHECK(!fixture.receive_ask(3, in_memory).is_preparing() && !fixture.receive_ask(4, in_memory).is_preparing());
 	// A step waits for this one, so it is behind the values of that priority already provided.
 	const Answer step_answer = fixture.receive_ask(5, two);
-	CHECK(step_answer.is_held && !step_answer.is_preparing && step_answer.bytes_ahead > 100 * piece_size);
+	CHECK(step_answer.is_held() && !step_answer.is_preparing() && step_answer.bytes_ahead > 100 * piece_size);
 	fixture.run_tick(received);  // the read starts
-	CHECK(fixture.receive_ask(2, two, Priority::background).is_preparing);
+	CHECK(fixture.receive_ask(2, two, Priority::background).is_preparing());
 	fixture.run_tick(received);
 	// `one` was read, and its pieces are ahead of `two`.
 	const Answer later_answer = fixture.receive_ask(2, two, Priority::background);
-	CHECK(later_answer.is_held && !later_answer.is_preparing && later_answer.bytes_ahead > 0,
-		std::format("{} {} {}", later_answer.is_held, later_answer.is_preparing, later_answer.bytes_ahead));
+	CHECK(later_answer.is_held() && !later_answer.is_preparing() && later_answer.bytes_ahead > 0,
+		std::format("{} {} {}", later_answer.is_held(), later_answer.is_preparing(), later_answer.bytes_ahead));
 }
 
 // Then the bytes ahead do not become less, as the asker sees from one answer to the next. What is read in turn with the
@@ -92,12 +92,12 @@ TEST(provider_does_not_answer_reading_while_its_own_shard_is_loaded_first)
 	fixture.stored_objects.restore({ 0 }, {});
 	const ValueName extra = weights_name(0, 0), first = weights_name(0, 1);
 	const auto ask = [&] { return fixture.receive_ask(1, extra, Priority::extra_copy, true); };
-	const Answer reading{ .name = extra, .is_held = true, .is_preparing = true };
+	const Answer reading{ .name = extra, .kind = Answer::Kind::preparing };
 	CHECK(ask() == reading);
 	fixture.hosted_shard.start_load(fixture.compute);
 	const Answer held_up = ask();
-	CHECK(held_up.is_held && !held_up.is_preparing && held_up.bytes_ahead > 0 && ask() == held_up);
-	CHECK(fixture.receive_ask(2, first, Priority::background, true).is_preparing);
+	CHECK(held_up.is_held() && !held_up.is_preparing() && held_up.bytes_ahead > 0 && ask() == held_up);
+	CHECK(fixture.receive_ask(2, first, Priority::background, true).is_preparing());
 	fixture.hosted_shard.finish_load(fixture.hosted_shard.load_epoch());
 	CHECK(ask() == reading);
 }
@@ -109,17 +109,17 @@ TEST(provider_answers_that_the_head_partial_sum_is_held_and_being_produced)
 	OneProvider fixture(make_config(100 * piece_size, 101 * piece_size));
 	fixture.start_run();
 	const ValueName head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
-	CHECK(!fixture.receive_ask(3, head_partial_sum).is_held);  // the weights are not loaded
+	CHECK(!fixture.receive_ask(3, head_partial_sum).is_held());  // the weights are not loaded
 	fixture.load_weights();
 	// The job of that ask expires.
 	fixture.on_demand_values->take_expired(
 		at(fixture.now) + 2 * fixture.timing.failure_timeout, fixture.timing.failure_timeout, fixture.verify);
-	CHECK(!fixture.receive_ask(3, head_partial_sum, Priority::step, true).is_held &&
+	CHECK(!fixture.receive_ask(3, head_partial_sum, Priority::step, true).is_held() &&
 		!fixture.on_demand_values->all().contains(head_partial_sum));
 	const Answer answer = fixture.receive_ask(4, head_partial_sum);
-	CHECK(answer.is_held && answer.is_preparing && fixture.on_demand_values->all().contains(head_partial_sum) &&
+	CHECK(answer.is_held() && answer.is_preparing() && fixture.on_demand_values->all().contains(head_partial_sum) &&
 			fixture.on_demand_values->all().at(head_partial_sum).last_asker == 4,
-		std::format("{} {} {}", answer.is_held, answer.is_preparing,
+		std::format("{} {} {}", answer.is_held(), answer.is_preparing(),
 			fixture.on_demand_values->all().contains(head_partial_sum)));
 }
 
@@ -136,14 +136,14 @@ TEST(provider_produces_the_head_partial_sum_only_for_its_shard_and_request)
 	const ValueName own_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1),
 			next_partial_sum = partial_sum_name(next_request, 0, head_allreduce, 1);
 	for (const ValueName &name : { partial_sum_name(fixture.request, 1, head_allreduce, 1), next_partial_sum })
-		CHECK(!fixture.receive_ask(3, name).is_held && fixture.on_demand_values->all().empty(), name.str());
-	CHECK(fixture.receive_ask(3, own_partial_sum).is_held &&
+		CHECK(!fixture.receive_ask(3, name).is_held() && fixture.on_demand_values->all().empty(), name.str());
+	CHECK(fixture.receive_ask(3, own_partial_sum).is_held() &&
 		fixture.on_demand_values->all().contains(own_partial_sum));
 	fixture.stored_objects.restore({}, { 0 });
 	const ValueName rows = table_rows_name(fixture.request, 0, 2);
-	CHECK(!fixture.receive_ask(3, rows).is_held && fixture.on_demand_values->all().contains(rows));
+	CHECK(!fixture.receive_ask(3, rows).is_held() && fixture.on_demand_values->all().contains(rows));
 	fixture.switch_request(next_request);
-	CHECK(!fixture.receive_ask(3, own_partial_sum).is_held && fixture.receive_ask(3, next_partial_sum).is_held);
+	CHECK(!fixture.receive_ask(3, own_partial_sum).is_held() && fixture.receive_ask(3, next_partial_sum).is_held());
 }
 
 // Provider itself keeps these asks, with or without the hook. An ask with only_if_held is sent nothing.
@@ -157,9 +157,9 @@ TEST(provider_sends_the_head_partial_sum_to_every_asker_once_it_is_produced)
 		fixture.load_weights();
 		const ValueName head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
 		const KeptAskTable &table = fixture.provider.promised_asks(LocalPlace::run);
-		CHECK(fixture.receive_ask(3, head_partial_sum).is_held &&
-			fixture.receive_ask(4, head_partial_sum).is_held &&
-			!fixture.receive_ask(2, head_partial_sum, Priority::step, true).is_held);
+		CHECK(fixture.receive_ask(3, head_partial_sum).is_held() &&
+			fixture.receive_ask(4, head_partial_sum).is_held() &&
+			!fixture.receive_ask(2, head_partial_sum, Priority::step, true).is_held());
 		CHECK(table.find(head_partial_sum, 3) && table.find(head_partial_sum, 4) &&
 			fixture.count_kept(table) == 2 && fixture.count_kept_by_hook() == 0);
 		std::map<int32_t, std::set<ValueName>> received;
@@ -196,9 +196,9 @@ TEST(provider_cuts_slices_from_the_whole_value_in_its_log)
 	const std::vector<char> sum{ 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h' };
 	fixture.put_in_log(LogId{ other_request, 0 }, whole, sum);
 	for (int k = 0; k < 3; k++)
-		CHECK(fixture.receive_ask(1 + k, slice_name(whole, k)).is_held);
+		CHECK(fixture.receive_ask(1 + k, slice_name(whole, k)).is_held());
 	// Its log does not have this step.
-	CHECK(!fixture.receive_ask(4, slice_name(sum_name(other_request, 0, 0, 2), 1)).is_held);
+	CHECK(!fixture.receive_ask(4, slice_name(sum_name(other_request, 0, 0, 2), 1)).is_held());
 	std::map<int32_t, std::set<ValueName>> received;
 	fixture.run_tick(received);
 	CHECK(fixture.storage.log_reads ==
@@ -231,7 +231,7 @@ TEST(provider_reads_a_bounded_number_of_bytes_from_its_logs_at_once)
 	for (int k = 0; k < 100 && started < asked.size(); k++) {
 		// Each value is asked for until its read has started.
 		for (size_t i = started; i < asked.size(); i++)
-			CHECK(fixture.receive_ask(1, name(asked[i]), Priority::background).is_held);
+			CHECK(fixture.receive_ask(1, name(asked[i]), Priority::background).is_held());
 		fixture.run_tick(received);
 		for (const auto &[id, n] : fixture.storage.log_reads) {
 			CHECK(started < asked.size() && n == name(asked[started]));
@@ -272,18 +272,18 @@ TEST(provider_gives_what_it_is_to_give_however_much_is_asked_of_what_it_only_hol
 			answers.push_back(fixture.receive_ask(1 + i, name(i), Priority::unpaired_step));
 		return answers;
 	};
-	CHECK(ask_unpaired().front().is_preparing);
+	CHECK(ask_unpaired().front().is_preparing());
 	read_all_that_starts();
 	const std::vector<Answer> answers = ask_unpaired();
 	CHECK(std::ranges::none_of(answers, &Answer::is_preparing) && answers.front().bytes_ahead == 0 &&
 		std::ranges::all_of(answers.begin() + 1, answers.end(), [](const Answer &answer) {
-		return answer.is_held && (answer.bytes_ahead > 0 || answer.has_no_place);
+		return answer.is_held() && (answer.bytes_ahead > 0 || answer.has_no_place());
 	}));
 	const KeptAskTable &kept = fixture.provider.promised_asks(LocalPlace::logs);
-	CHECK(!kept.find(name(count - 1), count) && answers.back().has_no_place);
+	CHECK(!kept.find(name(count - 1), count) && answers.back().has_no_place());
 	// One of the values that wait at the other priority, and one that nobody else asks for.
 	for (const int32_t i : { 0, count }) {
-		CHECK(fixture.receive_ask(100, name(i), Priority::step).is_held && kept.find(name(i), 100));
+		CHECK(fixture.receive_ask(100, name(i), Priority::step).is_held() && kept.find(name(i), 100));
 		read_all_that_starts();
 		CHECK(!kept.find(name(i), 100));
 	}
@@ -329,7 +329,7 @@ TEST(provider_reads_the_next_range_while_one_is_being_sent)
 				datagram.sender = node;
 				datagram.asks = { Ask{ puller.asked_for[0], puller.received_bytes, window_bytes, false,
 					Priority::background } };
-				fixture.provider.answer_asks(datagram, fixture.node_record, at(fixture.now));
+				fixture.provider.answer_asks(datagram, at(fixture.now));
 				puller.asked_bytes = std::min(puller.received_bytes + window_bytes, range_bytes);
 				puller.last_active_at = fixture.now;
 			}

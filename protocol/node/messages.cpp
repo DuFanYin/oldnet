@@ -39,10 +39,6 @@ void Node::receive_datagram(int32_t sender, std::vector<char> &&bytes)
 		return;
 	datagram.sender = sender;
 	counts_.datagrams_in++;
-	// In this order: clear_foreign_echo() clears the very echo that shows the storage was wiped.
-	if (membership_.raise_incarnation_past_echo(datagram))
-		storage_.raise_incarnation(membership_.peer_records().incarnation().number);
-	membership_.peer_records().clear_foreign_echo(datagram);
 	const bool owes_datagram = handle_datagram(std::move(datagram));
 	reconcile();
 	// The two rosters differ, and the sender has been sent nothing since. It gets a datagram with this node's
@@ -62,22 +58,22 @@ bool Node::handle_datagram(Datagram &&datagram)
 		request_reporter_.record_node_heard();
 	// This comes before merge_reports: what the sender says of the requests counts by whether it is alive, and this
 	// very datagram may show that.
-	const RequestId computed_before = request_computed_by(datagram.sender);
-	const bool is_latest_word = !membership_.peer_records().is_said_before_latest(datagram);
-	const bool owes_datagram = membership_.record_datagram(datagram, now_);
+	const RecordedDatagram recorded = membership_.record_datagram(datagram, now_);
+	if (recorded.has_raised_incarnation)
+		storage_.raise_incarnation(membership_.peer_records().incarnation().number);
 	// It computes another request now: its asks for the steps of the one before are dropped.
-	if (computed_before && request_computed_by(datagram.sender) != computed_before)
-		provider_.drop_step_asks(datagram.sender, computed_before);
+	if (recorded.left_request)
+		provider_.drop_step_asks(datagram.sender, recorded.left_request);
 	request_headers_.merge_reports(datagram.sender, datagram.request_reports, datagram.lowest_free_request_number,
-		is_latest_word, [this](int32_t node) { return is_alive(node); });
+		recorded.is_latest_word, [this](int32_t node) { return is_alive(node); });
 	update_request();
-	if (is_latest_word)
+	if (recorded.is_latest_word)
 		for (const RequestReport &report : datagram.request_reports)
 			fetcher_.record_report(datagram.sender, report);
 	if (membership_.raise_incarnation_past_roster())
 		storage_.raise_incarnation(membership_.peer_records().incarnation().number);
 	fetcher_.record_answers(datagram);
-	if (membership_.peer_records().is_superseded(datagram))
+	if (recorded.is_superseded)
 		datagram.asks.clear();
 	if (datagram.wants_answer || !datagram.asks.empty())
 		answer_asks(datagram);
@@ -85,21 +81,9 @@ bool Node::handle_datagram(Datagram &&datagram)
 		send_liveness_ages(datagram.sender);
 	// The node decides at once whether to move, not at its next gossip interval. It does so for no other datagram,
 	// because the matching looks at every node.
-	if (is_awaited_word(datagram))
+	if (vacant_shards_.is_awaited_word(datagram.sender, hosted_shard_.current_shard()))
 		move_if_needed();
-	return owes_datagram;
-}
-
-// The word that the node waits for to leave its shard: a node with a lower id says, since the match, that it is on the
-// shard.
-bool Node::is_awaited_word(const Datagram &datagram) const
-{
-	const bool is_lower_node = env.layout.is_node(datagram.sender) && datagram.sender < env.id;
-	if (!is_lower_node || vacancy_match_.matched_shard == no_shard)
-		return false;
-	const PeerRecord *peer =
-		membership_.peer_records().find_answer_after(datagram.sender, vacancy_match_.matched_at_stamp);
-	return peer && peer->node_record.shard == hosted_shard_.current_shard();
+	return recorded.owes_datagram;
 }
 
 const PeerRecord *Node::find_record(int32_t node) const
@@ -107,12 +91,6 @@ const PeerRecord *Node::find_record(int32_t node) const
 	if (!env.layout.is_node(node))
 		return nullptr;
 	return membership_.peer_records().find_record(node);
-}
-
-RequestId Node::request_computed_by(int32_t node) const
-{
-	const PeerRecord *peer = find_record(node);
-	return peer ? peer->lane.request : RequestId{};
 }
 
 // ---- what it says
@@ -157,7 +135,7 @@ uint64_t Node::count_optimization_fields(const Datagram &datagram) const
 		words += ask.only_if_held && !fetcher_.is_fetched_with_slot(ask.name);
 	}
 	for (const Answer &answer : datagram.answers)
-		words += answer.is_ask_kept;
+		words += answer.is_ask_kept();
 	return words;
 }
 
@@ -271,7 +249,7 @@ void Node::answer_asks(const Datagram &datagram)
 		send_liveness_ages(datagram.sender);
 		return;
 	}
-	Provider::AnswerResult result = provider_.answer_asks(datagram, node_record_, now_);
+	Provider::AnswerResult result = provider_.answer_asks(datagram, now_);
 	if (!datagram.wants_answer)
 		return;
 	// The answers take fewer bytes than the asks did, so there is room for a header.

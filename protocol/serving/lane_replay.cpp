@@ -73,16 +73,22 @@ int32_t RequestRun::first_incomplete_step() const
 {
 	const int32_t target = install_target();
 	const bool is_start_noted = backfill_start_.stage == stage() && backfill_start_.install_target == target;
-	int32_t step = is_start_noted ? backfill_start_.first_step : 0;
 	const auto is_written = [&](const ValueName &name) {
 		const Log *log = logs_.find_log_with(name);
 		return log && !log->is_unwritten(name);
 	};
-	for (; step < loaded_request()->steps.step_count(); step++) {
-		const std::vector<ValueName> names = values_to_backfill(step, target);
-		if (!std::all_of(names.begin(), names.end(), is_written))
-			break;
-	}
+	const auto first_incomplete_from = [&](int32_t step) {
+		for (; step < loaded_request()->steps.step_count(); step++) {
+			const std::vector<ValueName> names = values_to_backfill(step, target);
+			if (!std::all_of(names.begin(), names.end(), is_written))
+				break;
+		}
+		return step;
+	};
+	const int32_t step = first_incomplete_from(is_start_noted ? backfill_start_.first_step : 0);
+	verify_.check([&] { return first_incomplete_from(0) == step; },
+		"the first step that a log lacks is another than from the start that was noted");
+	backfill_start_ = BackfillStart{ stage(), step, target };
 	return step;
 }
 
@@ -112,12 +118,6 @@ LoggedNamesByStep RequestRun::shared_log_names(int32_t stage) const
 bool RequestRun::should_backfill(int32_t peers_logged_through) const
 {
 	return is_on_shard() && loaded_request() && peers_logged_through > last_fetch_ahead_step();
-}
-
-void RequestRun::record_backfill_start(int32_t peers_logged_through)
-{
-	if (should_backfill(peers_logged_through))
-		backfill_start_ = BackfillStart{ stage(), first_incomplete_step(), install_target() };
 }
 
 std::vector<ValueName> RequestRun::log_values_to_fetch(

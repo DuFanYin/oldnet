@@ -58,7 +58,6 @@ std::vector<int32_t> Liveness::take_changes(Time now)
 	}
 	for (int32_t node : std::exchange(revived_, {}))
 		if (reported_failed_[node] && !is_failed(node, now)) {
-			failed_.erase(node);
 			mark_alive(node);
 			changed.push_back(node);
 		}
@@ -79,6 +78,7 @@ std::vector<int32_t> Liveness::take_changes(Time now)
 void Liveness::mark_alive(int32_t node)
 {
 	reported_failed_[node] = 0;
+	failed_.erase(node);
 	expiries_.insert({ fails_at(node), node });
 }
 

@@ -14,6 +14,9 @@ struct Env {
 	const GroupConfig config;
 	const Timing timing;
 	const uint32_t group_id;  // make_group_id of the layout, the configuration and the timing
+	// protocol::step_uplink_time of the settings and the layout: how long a lower priority may wait behind a step.
+	// Like those above it has no default: whoever builds an Env and leaves it out gets a warning.
+	const Duration step_uplink_time;
 	const Graph graph{ layout, config };
 	const Link own_link = config.link;
 

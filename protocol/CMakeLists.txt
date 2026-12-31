@@ -27,6 +27,7 @@ add_library(protocol STATIC
             exchange/fetch_table.cpp
             exchange/missing_values.cpp
             exchange/holders.cpp
+            exchange/catch_up.cpp
             exchange/fetch_target.cpp
             exchange/reads_for_peers.cpp
             exchange/local_values.cpp

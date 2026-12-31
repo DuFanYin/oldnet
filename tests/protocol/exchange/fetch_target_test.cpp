@@ -62,7 +62,6 @@ TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 		lane_record.request = world.request;
 		lane_record.record.kv_cache_step = 3;
 		lane_record.record.log_progress = LogProgress{ 3, before_first_step };
-		world.membership.peer_records().clear_foreign_echo(datagram);
 		world.receive_datagram(datagram, 200);
 	}
 	world.receive_record(5, 1, 2, 150, 200);
@@ -72,7 +71,7 @@ TEST(fetch_target_is_the_next_node_once_one_is_skipped)
 	FetchState &fetch = *table.find(name);
 	uint64_t time = 210;
 	const auto answers = [&](int32_t node, bool is_held) {
-		table.record_answer(Answer{ name, is_held }, node,
+		table.record_answer(Answer{ name, is_held ? Answer::Kind::sending : Answer::Kind::not_held }, node,
 			Stamp{ Incarnation{ 1, static_cast<uint32_t>(node) + 5 }, at(time) }, { ns(1), ns(1), ns(1) });
 	};
 	const auto ask_and_answer = [&](int32_t node, bool is_held) {
@@ -127,7 +126,6 @@ TEST(fetch_target_is_found_wherever_the_holders_log_is)
 		datagram.node_record.is_loaded = is_loaded;
 		datagram.lane.request = world.request;
 		datagram.lane.record.log_progress = LogProgress{ 3, before_first_step };
-		world.membership.peer_records().clear_foreign_echo(datagram);
 		world.receive_datagram(datagram, 200);
 	};
 	reports(2, 0, false);
@@ -174,7 +172,6 @@ TEST(fetch_target_spreads_ranges_over_their_holders)
 	datagram.echo = Stamp{ world.membership.peer_records().incarnation(), at(150) };
 	datagram.node_record.shard = 1;
 	datagram.node_record.storage_diff = world.layout.make_storage_diff(9, {}, {});
-	world.membership.peer_records().clear_foreign_echo(datagram);
 	world.receive_datagram(datagram, 200);
 	AskerAt moment(world, 210);
 	std::map<int32_t, int> counts;
@@ -239,7 +236,7 @@ TEST(fetch_target_has_a_provider_slot_if_the_value_needs_one)
 	FetchState &last_fetch = *table.find(range(3).name);
 	ask_node(table, last_fetch, 23, 205);
 	CHECK(full.choose_target(range(3), last_fetch).node == -1);
-	table.record_answer(Answer{ range(3).name, true }, 23,
+	table.record_answer(Answer{ range(3).name, Answer::Kind::sending }, 23,
 		Stamp{ world.membership.peer_records().last_incarnation(23), at(206) }, { ns(1), ns(1), ns(1) });
 	CHECK(last_fetch.known_holder() == 23 && full.choose_target(range(3), last_fetch).node == -1 &&
 		one.choose_target(range(3), last_fetch).node == 25);
@@ -301,7 +298,7 @@ TEST(fetch_target_is_asked_once_past_the_node_that_waits_for_a_slot)
 
 	fetch.start_new_round();
 	const int32_t holder = ask(full).node;
-	table.record_answer(Answer{ range.name, true }, holder,
+	table.record_answer(Answer{ range.name, Answer::Kind::sending }, holder,
 		Stamp{ world.membership.peer_records().last_incarnation(holder), at(201) }, { ns(1), ns(1), ns(1) });
 	fetch.start_attempt(no_node, Pairing::any, false, at(210));
 	CHECK(others.contains(holder) && !fetch.is_skipped(holder) && fetch.known_holder() == holder);
@@ -483,10 +480,10 @@ TEST(fetch_target_stays_with_the_producer_and_one_node_that_says_it_has_the_valu
 	const auto stays_with_0 = [&] { return choose().node != 2 && fetch.asked_node() == 0; };
 	CHECK(stays_with_0());
 	fetch.set_extra_asked_node(2);
-	answers(2, Answer{ .name = name, .is_held = true, .bytes_ahead = 5000 });
+	answers(2, Answer{ .name = name, .kind = Answer::Kind::sending, .bytes_ahead = 5000 });
 	CHECK(stays_with_0() && fetch.known_holder() == 2);
-	answers(4, Answer{ .name = name, .is_held = true });
-	answers(0, Answer{ .name = name, .is_ask_kept = true });
+	answers(4, Answer{ .name = name, .kind = Answer::Kind::sending });
+	answers(0, Answer{ .name = name, .kind = Answer::Kind::ask_kept });
 	CHECK(stays_with_0() && fetch.known_holder() == 2, "one node at a time gives it besides the producer");
 	answers(2, Answer{ .name = name });
 	CHECK(stays_with_0() && fetch.known_holder() == no_node && fetch.is_skipped(2));

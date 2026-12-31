@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "protocol/exchange/catch_up.h"
 #include "protocol/exchange/fetch_target.h"
 #include "protocol/exchange/holders.h"
 #include "protocol/membership/membership.h"
@@ -51,7 +52,6 @@ inline void receive_record(Membership &membership, const RequestId &request, int
 	// its own roster entry: where it is and what it stores
 	datagram.roster_entries = { RosterEntry{ node, datagram.stamp.incarnation, static_cast<uint32_t>(now), shard,
 		datagram.node_record.storage_diff, {} } };
-	membership.peer_records().clear_foreign_echo(datagram);
 	membership.record_datagram(datagram, at(now));
 }
 
@@ -73,7 +73,7 @@ struct World {
 		int snapshot_every = 0)
 		: layout(make_block_layout(2, shards_per_stage, nodes, shards_per_node)),
 		  group_config(make_group_config(snapshot_every)),
-		  env(id, layout, group_config, timing, 0),
+		  env(id, layout, group_config, timing, 0, Duration{}),
 		  membership(env, changed_nodes),
 		  request{ nodes, 1 }
 	{
@@ -92,7 +92,7 @@ struct World {
 		peers_fixture::receive_record(
 			membership, request, log_step, node, shard, kv_cache_step, echo, now, extra_shard, alive_node);
 	}
-	void receive_datagram(const Datagram &datagram, uint64_t now) { membership.record_datagram(datagram, at(now)); }
+	void receive_datagram(Datagram datagram, uint64_t now) { membership.record_datagram(datagram, at(now)); }
 	std::vector<int32_t> candidates(const ValueName &name, uint64_t now) const;
 };
 
@@ -105,6 +105,7 @@ struct AskerAt {
 	HostedShard hosted_shard;
 	ProviderSlots slots;  // all free, unless the test takes some
 	Holders holders;
+	CatchUp catch_up;
 	AskerAt(const World &in_world, uint64_t at_time, int32_t shard = 1, const Verifier &verify = verify_off)
 		: world(in_world),
 		  now(at_time),
@@ -112,7 +113,9 @@ struct AskerAt {
 		  hosted_shard(in_world.env, stored_objects),
 		  slots(in_world.env.max_providers()),
 		  holders(in_world.env, verify, in_world.membership.peer_records(), in_world.membership.placement(),
-			  in_world.membership.liveness(), hosted_shard, slots)
+			  in_world.membership.liveness(), hosted_shard, slots),
+		  catch_up(in_world.env, in_world.membership.peer_records(), in_world.membership.placement(),
+			  hosted_shard, holders)
 	{
 		hosted_shard.move_to_shard(shard);
 		start_run();
@@ -121,6 +124,7 @@ struct AskerAt {
 	void start_run()
 	{
 		holders.switch_request(&world.request);
+		catch_up.switch_request(&world.request);
 		holders.update_nodes({}, at(now));
 	}
 	// Whom it asks when no hook is attached: as Fetcher::choose_target, except for an input of the head's partial

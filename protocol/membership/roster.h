@@ -95,16 +95,18 @@ private:
 		uint64_t digest = 0;
 		uint64_t changed_in_version = 0;  // version_ when it was last stored
 	};
+	// The entries that changed from `first` to `last` (values of KnownEntry::changed_in_version).
+	struct VersionRange {
+		uint64_t last = 0;
+		uint64_t first = 0;  // 0: no range yet
+	};
 	// What a peer was sent. It has every entry changed up to equal_version. Of those changed later it was sent the
-	// ones from sent_first_version to sent_last_version (values of KnownEntry::changed_in_version).
+	// ones in `sent`.
 	struct PeerSyncState {
-		Incarnation incarnation;     // the peer's, as last heard
-		uint64_t equal_version = 0;  // version_ when the two rosters were last equal (0: never)
-		uint64_t sent_last_version = 0;
-		uint64_t sent_first_version = 0;  // 0: nothing sent yet
-		// sent_last_version and sent_first_version before the last batch, which may be lost
-		uint64_t previous_last_version = 0;
-		uint64_t previous_first_version = 0;
+		Incarnation incarnation;              // the peer's, as last heard
+		uint64_t equal_version = 0;           // version_ when the two rosters were last equal (0: never)
+		VersionRange sent;                    // first 0: nothing sent yet
+		VersionRange sent_before_last_batch;  // `sent` before the last batch, which may be lost
 		// the stamp of the datagram with the last batch (no_time: none since the two were equal)
 		Time sent_stamp;
 		Time sent_at;  // when that datagram was sent

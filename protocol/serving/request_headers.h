@@ -144,8 +144,7 @@ private:
 	// What the node knows of one requester.
 	struct RequesterEntry {
 		RequestId request;         // the latest one
-		RequestMark handed_mark;   // last handed to the storage
-		RequestMark written_mark;  // last written by it
+		RequestMark written_mark;  // the mark that the storage last wrote
 		// Set when the request itself comes: the step that yields its first token, and how many tokens it is to
 		// have (0: the request itself is not here).
 		int32_t first_token_step = 0;
@@ -163,8 +162,7 @@ private:
 
 		explicit RequesterEntry(int32_t requester)
 			: request{ requester, 0 },
-			  handed_mark{ request, 0, 0 },
-			  written_mark(handed_mark)
+			  written_mark{ request, 0, 0 }
 		{
 		}
 		void start_request(const RequestId &next);      // nothing of `next` is here yet
@@ -194,7 +192,9 @@ private:
 	bool fill_entry_from(RequesterEntry &entry, const std::vector<char> &bytes);
 	bool put_token(RequesterEntry &entry, const ValueName &name, const std::vector<char> &bytes);
 	void add_to_queue(const RequesterEntry &entry);  // requires the request itself here and its mark written
-	void write_mark(RequesterEntry &entry);          // hands the mark to the storage, if it has changed
+	// Hands the entry's mark to the storage: the request, and whether it is here. Each caller has just changed one
+	// of the two.
+	void write_mark(const RequesterEntry &entry);
 	// If every token is written, marks the request as complete and drops its logs. Returns whether it did.
 	bool complete_if_all_written(const RequesterEntry &entry);
 	void keep_in_memory(const ValueName &name, SharedBytes bytes);  // if it is of the request being computed

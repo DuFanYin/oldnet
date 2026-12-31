@@ -13,6 +13,7 @@ add_executable(protocol-tests
                protocol/base/names_test.cpp
                protocol/base/formats_test.cpp
                protocol/base/cached_test.cpp
+               protocol/base/change_list_test.cpp
                protocol/base/request_steps_test.cpp
                protocol/base/reduce_test.cpp
                protocol/base/settings_test.cpp
@@ -25,6 +26,7 @@ add_executable(protocol-tests
                protocol/exchange/fetch_table_test.cpp
                protocol/exchange/missing_values_test.cpp
                protocol/exchange/holders_test.cpp
+               protocol/exchange/catch_up_test.cpp
                protocol/exchange/fetcher_test.cpp
                protocol/exchange/fetch_target_test.cpp
                protocol/exchange/provider_slots_test.cpp

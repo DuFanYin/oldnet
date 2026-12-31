@@ -122,6 +122,13 @@ std::vector<SpareNode> match(const Layout &layout, const IndexedVector<NodePlace
 	return spare_nodes;
 }
 
+// Whether the node has said, in answer to something sent after stamp `since`, that it is on the shard.
+bool has_confirmed_shard(const Membership &membership, int32_t node, int32_t shard, Time since)
+{
+	const PeerRecord *answer = membership.peer_records().find_answer_after(node, since);
+	return answer && answer->node_record.shard == shard;
+}
+
 }  // namespace
 
 IndexedVector<int32_t> match_spare_nodes(const Layout &layout, const IndexedVector<NodePlace> &placed)
@@ -156,9 +163,7 @@ ShardPeers find_shard_peers(const Env &env, const Membership &membership, int32_
 			continue;
 		if (found.lowest_alive_below_self == no_node || node < found.lowest_alive_below_self)
 			found.lowest_alive_below_self = node;
-		const PeerRecord *answer = membership.peer_records().find_answer_after(node, since);
-		const bool says_so = answer && answer->node_record.shard == shard;
-		if (says_so &&
+		if (has_confirmed_shard(membership, node, shard, since) &&
 			(found.lowest_confirmed_below_self == no_node || node < found.lowest_confirmed_below_self))
 			found.lowest_confirmed_below_self = node;
 	}
@@ -203,6 +208,30 @@ MoveDecision decide_move(
 	else
 		decision.shard_to_move_to = vacant;
 	return decision;
+}
+
+MoveDecision VacantShards::decide(int32_t shard, Time now)
+{
+	const MoveDecision decision = decide_move(env_, membership_, shard, match_, now);
+	shard_peers_ = decision.shard_peers;
+	match_ = decision.match;
+	return decision;
+}
+
+void VacantShards::record_move(int32_t shard, Time now)
+{
+	move_confirmed_by_ = shard_peers_.lowest_confirmed_below_self;
+	// By an empty list the node would take itself for the only one on the shard until it next looks, and pull the
+	// weights as the copy that the shard waits for.
+	shard_peers_ = find_shard_peers(env_, membership_, shard, {}, now);
+	match_ = {};
+}
+
+bool VacantShards::is_awaited_word(int32_t sender, int32_t shard) const
+{
+	const bool is_lower_node = env_.layout.is_node(sender) && sender < env_.id;
+	return is_lower_node && match_.matched_shard != no_shard &&
+		has_confirmed_shard(membership_, sender, shard, match_.matched_at_stamp);
 }
 
 }  // namespace protocol

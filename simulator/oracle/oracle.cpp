@@ -334,7 +334,7 @@ void Oracle::check_not_idle(int node)
 	const bool has_kv_cache = lane.run() && lane_record.has_request && lane_record.kv_cache_step != no_step;
 	const bool computes = lane_record.computing_step != no_step ||
 		simulated_node.compute.steps.contains(lane.run_number()) ||
-		(lane.run() && lane.run()->kv_cache().installing_step);
+		(lane.run() && lane.run()->kv_cache().installing_step());
 	if (!has_kv_cache || computes)
 		return;
 	const uint32_t request = request_of(node);
@@ -475,7 +475,7 @@ void Oracle::check_no_idle_wait(int node)
 			// Its stamp may be a few ns ahead of the clock, as no two stamps of a node are the same.
 			const PeerRecord *peer = process.membership().peer_records().find_record(asked_node);
 			const Time last_asked_at =
-				std::max({ seen_since, fetch.last_asked_at(), peer ? peer->last_ask_stamp : Time() });
+				std::max({ seen_since, fetch.last_asked_at(), peer ? peer->ask.last_stamp : Time() });
 			if (now <= last_asked_at + longest || !reported_waits_.insert({ node, name }).second)
 				continue;
 			idle_waits.push_back(std::format(

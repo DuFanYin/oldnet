@@ -12,10 +12,11 @@ static ByPriority<uint64_t> max_value_bytes(uint64_t range_bytes, uint64_t max_s
 	return { { max_step_value_bytes, max_step_value_bytes, range_bytes, range_bytes } };
 }
 
-LocalValues::LocalValues(const Env &env, const Lane &lane, RequestHeaders &headers, Logs &logs,
-	const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage,
+LocalValues::LocalValues(const Env &env, const NodeRecord &node_record, const Lane &lane, RequestHeaders &headers,
+	Logs &logs, const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage,
 	uint64_t max_step_value_bytes, ChangeList &changes)
 	: env_(env),
+	  node_record_(node_record),
 	  lane_(lane),
 	  request_headers_(headers),
 	  logs_(logs),
@@ -134,13 +135,13 @@ bool LocalValues::can_give(const ValueName &name, Priority priority) const
 			can_produce_on_demand(*local_place, name));
 }
 
-bool LocalValues::will_hold(LocalPlace local_place, const NodeRecord &node_record, const ValueName &name) const
+bool LocalValues::will_hold(LocalPlace local_place, const ValueName &name) const
 {
 	if (is_in_storage(local_place, name))
 		return true;
 	return local_place == LocalPlace::run && on_demand_values_ &&
 		(on_demand_values_->can_produce(name) || on_demand_values_->is_missing_row_tokens(name) ||
-			env_.graph.will_produce(env_.id, node_record, lane_.record(), name));
+			env_.graph.will_produce(env_.id, node_record_, lane_.record(), name));
 }
 
 bool LocalValues::is_read_held_up(LocalPlace local_place, const ValueName &name, Priority priority) const
@@ -150,7 +151,7 @@ bool LocalValues::is_read_held_up(LocalPlace local_place, const ValueName &name,
 	return is_in_storage(local_place, name) && (is_behind_load || reads.is_waiting_for_room(priority));
 }
 
-LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const
+LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place) const
 {
 	switch (local_place) {
 	case LocalPlace::stored_objects:
@@ -158,8 +159,8 @@ LocalValues::WillHoldKey LocalValues::make_will_hold_key(LocalPlace local_place,
 	case LocalPlace::logs:
 		return WillHoldKey{ .storage_version = logs_.drop_version() + request_headers_.drop_version() };
 	case LocalPlace::run:
-		return WillHoldKey{ .shard = node_record.shard,
-			.is_loaded = node_record.is_loaded,
+		return WillHoldKey{ .shard = node_record_.shard,
+			.is_loaded = node_record_.is_loaded,
 			.has_request = lane_.loaded_request() != nullptr,
 			.lane_record = lane_.record() };
 	}

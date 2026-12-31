@@ -148,11 +148,10 @@ private:
 class KeptAskProvider : public ProvideHook {
 public:
 	KeptAskProvider(const Env &env, const Verifier &verify, const LocalValues &local_values);
-	bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, const AskTimes &times) override;
+	bool try_keep(const Ask &ask, int32_t asker, const AskTimes &times) override;
 	void drop_ask(const ValueName &name, int32_t asker) override;
 	RefreshResult check_refresh(const KeptAskRefresh &refresh, int32_t asker) const override;
-	std::vector<KeptAskTable::EndedAsk> take_ended(
-		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now) override;
+	std::vector<KeptAskTable::EndedAsk> take_ended(const std::vector<ValueName> &held_changed, Time now) override;
 	void drop_step_asks(int32_t asker, const RequestId &request) override;
 	void on_run_changed() override;
 

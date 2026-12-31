@@ -140,7 +140,7 @@ TEST(held_memory_of_the_liveness)
 
 TEST(held_memory_of_the_roster)
 {
-	const Env env{ 0, layout, config, timing, 0 };
+	const Env env{ 0, layout, config, timing, 0, Duration{} };
 	Placement placement(env.graph);
 	for (int32_t node = 0; node < layout.N; node++)  // so that what follows takes nothing more in `placement`
 		placement.update_node(node, (layout.home_shard(node) + 1) % layout.S, { 0, 1, 2, 3, 4, 5, 6, 7 },

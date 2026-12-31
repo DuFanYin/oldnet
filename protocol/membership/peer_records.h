@@ -15,13 +15,26 @@
 
 namespace protocol {
 
+// Whether an endpoint owes an answer, and whether the ask is repeated.
+enum class AskState : uint8_t {
+	answered,    // it owes none
+	repeated,    // it owes one, and the ask is repeated with backoff (PeerRecords::update_due_retries)
+	timed_out,   // a node that was found to have timed out: the ask is no longer repeated
+	unrepeated,  // a requester that owes one and is not asked again: its timeout was started, or it has timed out
+};
+
 struct PeerRecord {
-	Time unanswered_since;  // since when it owes an answer: an ask's stamp, or start_timeout() (no_time: none)
-	Time last_ask_stamp;    // the stamp of the latest ask to it (no_time: none)
-	// repeats of an unanswered ask since the endpoint was last heard: each doubles the retry interval
-	uint32_t unanswered_repeats = 0;
-	// the first requester in its latest Datagram::request_reports (no_node: none yet)
-	int32_t last_reported_requester = no_node;
+	// The ask that it owes an answer to. PeerRecords changes it in one place (set_ask), with the endpoint's place
+	// among the retries or the timed-out nodes, which is found by these fields.
+	struct Ask {
+		Time unanswered_since;  // since when it owes an answer: an ask's stamp, or start_timeout() (no_time:
+					// none)
+		Time last_stamp;        // the stamp of the latest ask to it (no_time: none)
+		// repeats of an unanswered ask since the endpoint was last heard: each doubles the retry interval
+		uint32_t unanswered_repeats = 0;
+		AskState state = AskState::answered;
+	};
+	Ask ask;
 	// the latest stamp of this endpoint that it echoed, on this endpoint's clock (no_time: none)
 	Time echo;
 	Stamp record_stamp;   // its own stamp on the datagram with that echo
@@ -29,6 +42,8 @@ struct PeerRecord {
 	Time latest_came_at;  // when the datagram with that stamp reached this endpoint, on its clock
 	NodeRecord node_record;
 	NamedLaneRecord lane;  // a node's lane; a requester's own request
+	// the first requester in its latest Datagram::request_reports (no_node: none yet)
+	int32_t last_reported_requester = no_node;
 	// when to check it next for a change by time alone (PeerRecords::take_time_changes; no_time: not scheduled)
 	Time next_check_at;
 };
@@ -163,6 +178,14 @@ public:
 	// backoff interval is over (at most a refresh interval, so a timed-out node is still tried); or if it answered,
 	// and a refresh interval has passed since it was asked.
 	bool is_ask_due(int32_t endpoint, Time now) const;
+	// Whether to ask the endpoint now for what it has not said since the stamp `since`: it was not asked after
+	// that, or an ask to it is due.
+	bool is_ask_due_since(int32_t endpoint, Time since, Time now) const
+	{
+		const PeerRecord *peer = find_record(endpoint);
+		const bool was_asked = peer && peer->ask.last_stamp > since;
+		return !was_asked || is_ask_due(endpoint, now);
+	}
 	// The next candidate to ask for a value, in rotation, whatever each said: the first after `last_asked` in the
 	// candidates' order, wrapping around. If `last_asked` is no candidate, it starts at index `rotation_offset`
 	// modulo their number. An unresponsive candidate is skipped until an ask to it is due (is_ask_due). no_node:
@@ -207,8 +230,9 @@ private:
 	// How long it has owed an answer (0: it owes none).
 	static Duration unanswered_time(const PeerRecord &peer, Time now)
 	{
-		return peer.unanswered_since.is_set() && now > peer.unanswered_since ? now - peer.unanswered_since
-										     : Duration{};
+		return peer.ask.unanswered_since.is_set() && now > peer.ask.unanswered_since
+			? now - peer.ask.unanswered_since
+			: Duration{};
 	}
 	bool has_timed_out(const PeerRecord &peer, Time now) const
 	{
@@ -224,19 +248,19 @@ private:
 	}
 
 	Duration retry_interval_for(const PeerRecord &peer) const;
-	Time next_retry_at(const PeerRecord &peer) const { return peer.last_ask_stamp + retry_interval_for(peer); }
+	Time next_retry_at(const PeerRecord &peer) const { return peer.ask.last_stamp + retry_interval_for(peer); }
 	void record_answer(int32_t endpoint, PeerRecord &peer, Time echo);
 	void restart_backoff(int32_t endpoint, PeerRecord &peer);
-	void clear_ask(int32_t endpoint, const PeerRecord &peer);
-	void stop_retrying(int32_t endpoint, const PeerRecord &peer);
+	void set_ask(int32_t endpoint, PeerRecord &peer, const PeerRecord::Ask &ask);
+	void stop_retrying(int32_t endpoint, PeerRecord &peer);
 	void schedule_check(int32_t endpoint, PeerRecord &peer);
 
 	std::map<int32_t, PeerRecord> records_by_node_;
 	const Link nominal_;
 	Time last_stamp_;
-	// The endpoints with an unanswered ask that is still repeated, by when to repeat it.
+	// The endpoints whose ask is repeated (AskState::repeated), by when to repeat it.
 	std::set<std::pair<Time, int32_t>> retries_;
-	// The nodes found to have timed out (stop_retrying), by PeerRecord::unanswered_since.
+	// The nodes found to have timed out (AskState::timed_out), by PeerRecord::Ask::unanswered_since.
 	std::set<std::pair<Time, int32_t>> timed_out_;
 	// The endpoints by when to check them next (PeerRecord::next_check_at).
 	std::set<std::pair<Time, int32_t>> checks_;

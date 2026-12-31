@@ -22,7 +22,8 @@ Fetcher::Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer
 	  request_headers_(headers),
 	  logs_(logs),
 	  lane_(lane),
-	  holders_(env, verify, peer_records, placement, liveness, hosted_shard, slots_)
+	  holders_(env, verify, peer_records, placement, liveness, hosted_shard, slots_),
+	  catch_up_(env, peer_records, placement, hosted_shard, holders_)
 {
 }
 
@@ -30,11 +31,13 @@ void Fetcher::on_run_changed(const OnDemandValues *on_demand_values)
 {
 	if (run_fetch_)
 		earlier_duplicate_counts_ += run_fetch_->table.duplicate_counts();
-	run_fetch_.reset();
-	on_demand_values_ = on_demand_values;
 	if (on_demand_values)
-		run_fetch_.emplace(&slots_);
-	holders_.switch_request(on_demand_values ? &lane_.request() : nullptr);
+		run_fetch_.emplace(&slots_, *on_demand_values);
+	else
+		run_fetch_.reset();
+	const RequestId *request = on_demand_values ? &lane_.request() : nullptr;
+	holders_.switch_request(request);
+	catch_up_.switch_request(request);
 	if (hook_)
 		hook_->on_run_changed();
 }
@@ -154,19 +157,15 @@ void Fetcher::update_run_missing(OutgoingAsks &out, const ChangeList &changes, i
 	const std::vector<int32_t> changed_nodes = holders_.update_nodes(changes.changed_nodes, now);
 	if (hook_)
 		hook_->on_nodes_changed(changed_nodes);
-	holders_.update_is_holding_up(
-		lane_.record().kv_cache_step, request_headers_.last_token_step(lane_.request()), now);
-	for (int32_t node : holders_.nodes_to_ask_how_far(now))
-		out.add_probe(node);
-	for (int32_t node : holders_.nodes_to_ask_for_log(lane_.record().log_progress.shared_through,
+	for (int32_t node : catch_up_.update(lane_.record().kv_cache_step, lane_.record().log_progress.shared_through,
 		     request_headers_.last_token_step(lane_.request()), now))
 		out.add_probe(node);
 	const std::vector<ValueName> log_backfill = find_log_backfill(
-		env_, run, holders_.max_stage_log_step(), weights_slot_count, holders_.is_holding_up());
-	const Priority backfill_priority = holders_.is_holding_up() ? Priority::step : Priority::background;
+		env_, run, holders_.max_stage_log_step(), weights_slot_count, catch_up_.is_holding_up());
+	const Priority backfill_priority = catch_up_.is_holding_up() ? Priority::step : Priority::background;
 	const RunContext run_context{ .run = run,
 		.hosted_shard = hosted_shard_,
-		.on_demand_values = *on_demand_values_,
+		.on_demand_values = run_fetch.on_demand_values,
 		.request_holder = holders_.request_holder() };
 	std::optional<std::vector<RunInput>> new_inputs;
 	if (run_fetch.key.update(make_missing_values_key(run_context, log_backfill, backfill_priority)))
@@ -430,11 +429,12 @@ void Fetcher::put_value(LocalPlace local_place, const ValueName &name, FetchTabl
 }
 
 // By priority: how far apart two answers of a node must be to be compared (FetchTable::record_answer).
-static ByPriority<Duration> min_answer_comparison_gaps(const Timing &timing, const Link &link)
+static ByPriority<Duration> min_answer_comparison_gaps(const Env &env)
 {
 	ByPriority<Duration> min_gaps;
 	for (Priority priority : all_priorities)
-		min_gaps[priority] = timing.min_answer_comparison_gap(link, priority);
+		min_gaps[priority] =
+			env.timing.min_answer_comparison_gap(env.config.link, priority, env.step_uplink_time);
 	return min_gaps;
 }
 
@@ -443,7 +443,7 @@ void Fetcher::record_answers(const Datagram &datagram)
 	const FetchHook::AnswerSource source{
 		.node = datagram.sender, .incarnation = datagram.stamp.incarnation, .echo = datagram.echo.time
 	};
-	const ByPriority<Duration> min_gaps = min_answer_comparison_gaps(env_.timing, env_.config.link);
+	const ByPriority<Duration> min_gaps = min_answer_comparison_gaps(env_);
 	for (const Answer &answer : datagram.answers)
 		for (LocalPlace local_place : all_local_places) {
 			FetchTable *fetch_table = find_table(local_place);

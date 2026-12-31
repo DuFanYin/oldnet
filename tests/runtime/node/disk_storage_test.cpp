@@ -912,7 +912,7 @@ TEST(disk_storage_snapshot_pulled_again_has_every_range)
 	const Layout layout = make_block_layout(1, 2, 2, 2);
 	GroupConfig group_config = lane_fixture::with_snapshots(layout);
 	group_config.range_bytes = range_bytes;
-	const Env env(0, layout, group_config, Timing{}, 0);
+	const Env env(0, layout, group_config, Timing{}, 0, Duration{});
 	const std::vector<char> state = bytes(12000, 's'), file = snapshot_file(state, file_bytes);
 	std::mutex mutex;
 	std::vector<RangeWritten> answers;

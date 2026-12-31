@@ -14,12 +14,13 @@ namespace {
 Env make_env(const Layout &layout, const ModelShape &model, const Settings &settings, int32_t id)
 {
 	const GroupConfig group_config = make_group_config(settings, model);
-	const Timing timing = make_timing(settings, layout.P, group_config);
+	const Timing timing = make_timing(settings);
 	return Env{ .id = id,
 		.layout = layout,
 		.config = group_config,
 		.timing = timing,
-		.group_id = make_group_id(layout, group_config, timing) };
+		.group_id = make_group_id(layout, group_config, timing),
+		.step_uplink_time = step_uplink_time(settings, layout.P, group_config) };
 }
 
 void print_mismatch(int32_t node, const std::string &what)
@@ -45,12 +46,13 @@ Node::Node(const Layout &layout, const ModelShape &model, const Settings &settin
 	  request_headers_(logs_, storage_, env.config.n_ctx, changes_.new_header_values),
 	  request_reporter_(layout.N),
 	  lane_(env, verifier_, hosted_shard_, compute_, storage_, logs_, request_headers_, stored_objects_, changes_),
-	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, stored_objects_, storage_,
+	  local_values_(env, node_record_, lane_, request_headers_, logs_, hosted_shard_, stored_objects_, storage_,
 		  max_step_value_bytes(env.config.model, settings.chunk_len), changes_),
 	  provider_(env, verifier_, uplink_, local_values_),
 	  fetcher_(env, verifier_, membership_.peer_records(), membership_.placement(), membership_.liveness(),
 		  stored_objects_, hosted_shard_, storage_, request_headers_, logs_, lane_),
-	  snapshots_(env, verifier_, stored_objects_, hosted_shard_, request_headers_, lane_)
+	  snapshots_(env, verifier_, stored_objects_, hosted_shard_, request_headers_, lane_),
+	  vacant_shards_(env, membership_)
 {
 	if (make_optimizations(settings).kept_asks) {
 		provider_.attach(&kept_ask_provider_.emplace(env, verifier_, local_values_));
@@ -68,9 +70,8 @@ void Node::start(Time now, Incarnation incarnation, const std::set<int32_t> &sto
 	const std::vector<StoredLog> stored_logs = storage_.stored_logs();
 	logs_.restore(stored_logs);
 	request_headers_.restore(storage_.stored_marks(), stored_logs);
-	hosted_shard_.move_to_shard(env.layout.home_shard(env.id));
-	// As in move_to_shard: it has heard nobody yet, and takes the others to be where the layout has them.
-	shard_peers_ = find_shard_peers(env, membership_, hosted_shard_.current_shard(), {}, now);
+	// It has heard nobody yet, and takes the others to be where the layout has them.
+	move_to_shard(env.layout.home_shard(env.id));
 	refresh_at_ = gossip_at_ = now;
 	// It goes on from what its storage holds.
 	reconcile();
@@ -174,7 +175,7 @@ bool Node::take(SnapshotSaved &saved)
 bool Node::take(KvCacheLoaded &loaded)
 {
 	RequestRun *run = current_run(loaded.ticket, AnswerScope::kv_cache);
-	if (!run || run->kv_cache().installing_step != loaded.ticket.step)
+	if (!run || run->kv_cache().installing_step() != loaded.ticket.step)
 		return false;
 	if (!loaded.ok && stored_objects_.holds(loaded.snapshot)) {
 		storage_.wipe_and_restart();
@@ -285,7 +286,6 @@ void Node::reconcile()
 	}
 	if (RequestRun *run = lane_.run()) {
 		run->record_idle_since(now_);
-		run->record_backfill_start(fetcher_.holders().max_stage_log_step());
 		drop_unneeded_values(*run);
 		on_demand_values_->start_ready_jobs();
 	}
@@ -300,29 +300,22 @@ void Node::reconcile()
 	// which reads the placement: taking it writes there which nodes have failed.
 	ChangeList taken_changes;
 	if (lane_.run()) {
-		// the run's values, then those that came into its header's memory, then the table rows that were read:
-		// the run is asked for these, though they are read with the values of the logs
-		taken_changes.held_changed = ChangeList::take(changes_.held_changed);
-		for (const ValueName &name : ChangeList::take(changes_.new_header_values))
-			taken_changes.held_changed.push_back(name);
-		for (const ValueName &name : changes_.logs_read_for_peers)
-			if (name.kind == ValueKind::table_rows)
-				taken_changes.held_changed.push_back(name);
-		tell_value_will_not_come(
-			provider_.answer_kept_asks(LocalPlace::run, taken_changes.held_changed, node_record_, now_));
+		taken_changes.held_changed = changes_.take_held_changed_of_run();
+		tell_value_will_not_come(provider_.answer_kept_asks(LocalPlace::run, taken_changes.held_changed, now_));
 	}
 	tell_value_will_not_come(provider_.answer_kept_asks(
-		LocalPlace::stored_objects, ChangeList::take(changes_.ranges_read_for_peers), node_record_, now_));
-	tell_value_will_not_come(provider_.answer_kept_asks(
-		LocalPlace::logs, ChangeList::take(changes_.logs_read_for_peers), node_record_, now_));
+		LocalPlace::stored_objects, ChangeList::take(changes_.ranges_read_for_peers), now_));
+	tell_value_will_not_come(
+		provider_.answer_kept_asks(LocalPlace::logs, ChangeList::take(changes_.logs_read_for_peers), now_));
 	taken_changes.changed_nodes = membership_.take_changed_nodes(now_);
 	verifier_.check([&] { return membership_.find_liveness_mismatch(now_) == no_node; }, [&] {
 		return std::format("node {} has failed by the placement but not by the liveness, or the reverse",
 			membership_.find_liveness_mismatch(now_));
 	});
 	taken_changes.run_value_puts = ChangeList::take(changes_.run_value_puts);
-	send_asks(fetcher_.prepare_asks(taken_changes, shard_peers_,
-		snapshots_.values_to_fetch(logs_, shard_peers_, fetcher_.holders()), now_));
+	const ShardPeers &shard_peers = vacant_shards_.shard_peers();
+	send_asks(fetcher_.prepare_asks(
+		taken_changes, shard_peers, snapshots_.values_to_fetch(logs_, shard_peers, fetcher_.catch_up()), now_));
 	use_free_uplink();
 }
 
@@ -383,7 +376,6 @@ bool Node::update_request()
 		request = lane_.request();
 	if (!lane_.switch_request(request))
 		return false;
-	changes_.clear_run();
 	// What belongs to a run is made and dropped with it, in this one place.
 	if (const RequestRun *run = lane_.run())
 		on_demand_values_.emplace(*run, hosted_shard_, compute_);
@@ -415,7 +407,7 @@ RequestRun *Node::current_run(const Ticket &ticket, AnswerScope scope)
 	if (ticket.kv_cache_version != kv_cache.version)
 		return nullptr;
 	const bool is_of_scope =
-		scope == AnswerScope::kv_cache || (kv_cache.step && kv_cache.step->step == ticket.step);
+		scope == AnswerScope::kv_cache || (kv_cache.step() && kv_cache.step()->step == ticket.step);
 	return is_of_scope ? run : nullptr;
 }
 
@@ -426,10 +418,7 @@ RequestRun *Node::current_run(const Ticket &ticket, AnswerScope scope)
 // in the middle of a step.
 void Node::move_if_needed()
 {
-	const MoveDecision decision =
-		decide_move(env, membership_, hosted_shard_.current_shard(), vacancy_match_, now_);
-	shard_peers_ = decision.shard_peers;
-	vacancy_match_ = decision.match;
+	const MoveDecision decision = vacant_shards_.decide(hosted_shard_.current_shard(), now_);
 	if (decision.node_to_confirm != no_node)
 		send_probe(decision.node_to_confirm);
 	if (decision.shard_to_move_to == no_shard)
@@ -442,11 +431,7 @@ void Node::move_to_shard(int32_t shard)
 {
 	lane_.drop_kv_cache();
 	hosted_shard_.move_to_shard(shard);
-	move_confirmed_by_ = shard_peers_.lowest_confirmed_below_self;
-	// Those of the shard it is on now. By an empty list it would take itself for the only node there until it
-	// next looks, and pull the weights as the copy that the shard waits for.
-	shard_peers_ = find_shard_peers(env, membership_, shard, {}, now_);
-	vacancy_match_ = {};
+	vacant_shards_.record_move(shard, now_);
 }
 
 // ---- what is read of it
@@ -467,8 +452,8 @@ NodeState Node::state() const
 	state.kv_cache_version = lane_.run() ? lane_.run()->kv_cache().version : 0;
 	state.installed_step = lane_.run() ? lane_.run()->kv_cache().installed_step : no_step;
 	state.lane_record = lane_.record();
-	if (lane_.run() && lane_.run()->kv_cache().step && lane_.run()->kv_cache().step->waiting_allreduce)
-		state.waiting_allreduce = *lane_.run()->kv_cache().step->waiting_allreduce;
+	if (lane_.run() && lane_.run()->kv_cache().step() && lane_.run()->kv_cache().step()->waiting_allreduce())
+		state.waiting_allreduce = *lane_.run()->kv_cache().step()->waiting_allreduce();
 	return state;
 }
 

@@ -320,7 +320,7 @@ WordCounts count_words(const OneNode &fixture)
 			counted.slot_asks += ask.only_if_held && is_with_slot;
 		}
 		for (const Answer &answer : datagram.answers)
-			counted.kept_answers += answer.is_ask_kept;
+			counted.kept_answers += answer.is_ask_kept();
 	}
 	return counted;
 }

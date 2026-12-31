@@ -30,8 +30,10 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 		min_gaps[priority] = ns(min_gap);
 		const auto answers = [&](int32_t node, uint64_t time, bool is_held, uint32_t bytes_ahead = 0,
 					     uint32_t incarnation = 1) {
-			table.record_answer(Answer{ name, is_held, bytes_ahead }, node,
-				Stamp{ Incarnation{ incarnation, static_cast<uint32_t>(node) }, at(time) }, min_gaps);
+			table.record_answer(
+				Answer{ name, is_held ? Answer::Kind::sending : Answer::Kind::not_held, bytes_ahead },
+				node, Stamp{ Incarnation{ incarnation, static_cast<uint32_t>(node) }, at(time) },
+				min_gaps);
 		};
 		const auto receive = [&](int32_t node, uint32_t index, uint32_t incarnation, uint64_t now) {
 			return table.take_piece(
@@ -79,8 +81,8 @@ TEST(fetch_table_skips_a_node_that_does_not_send)
 		answers(6, 10 + min_gap, true, 2000, 2);
 		CHECK(skips_known_holder(fetch));
 		// it is reading: it is kept, and the next answer is compared with none before
-		table.record_answer(
-			Answer{ name, true, 0, true }, 6, Stamp{ Incarnation{ 2, 6 }, at(10 + 2 * min_gap) }, min_gaps);
+		table.record_answer(Answer{ name, Answer::Kind::preparing }, 6,
+			Stamp{ Incarnation{ 2, 6 }, at(10 + 2 * min_gap) }, min_gaps);
 		CHECK(!skips_known_holder(fetch) && fetch.known_holder() == 6);
 		answers(6, 10 + 3 * min_gap, true, 2000, 2);
 		CHECK(!skips_known_holder(fetch));
@@ -324,8 +326,8 @@ TEST(fetch_table_starts_an_attempt_by_skipping_a_stalled_node)
 	FetchState &fetch = *table.find(name);
 	ask_node(table, fetch, 3, 50);
 	for (uint64_t time : std::initializer_list<uint64_t>{ 10, 20 })
-		table.record_answer(
-			Answer{ name, true, 5 }, 3, Stamp{ Incarnation{ 1, 3 }, at(time) }, { ns(1), ns(1), ns(1) });
+		table.record_answer(Answer{ name, Answer::Kind::sending, 5 }, 3, Stamp{ Incarnation{ 1, 3 }, at(time) },
+			{ ns(1), ns(1), ns(1) });
 	fetch.start_attempt(5, Pairing::counterpart, false, at(100));
 	CHECK(fetch.take_lost_pieces(at(100)).sender == no_node && fetch.missing_since() == at(100) &&
 		fetch.is_skipped(3) && fetch.counterpart() == 5 && !fetch.is_counterpart_unresponsive());
@@ -378,7 +380,7 @@ TEST(fetch_table_skips_at_once_a_holder_that_has_no_place)
 {
 	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
 	const ByPriority<Duration> min_gaps{ ns(1), ns(1), ns(1) };
-	const Answer no_place{ .name = name, .is_held = true, .has_no_place = true };
+	const Answer no_place{ .name = name, .kind = Answer::Kind::no_place };
 	FetchTable table;
 	table.replace_all({ MissingValue{ name } });
 	FetchState &fetch = *table.find(name);
@@ -409,16 +411,16 @@ TEST(fetch_table_remembers_only_the_last_skipped_nodes)
 	for (int i = 0; i < max_nodes; i++) {  // each is asked as a holder and says it does not hold the value
 		ask_node(table, fetch, 100 + i, 10 + static_cast<uint64_t>(i), TargetRole::holder, 100);
 		table.record_answer(
-			Answer{ name, false }, 100 + i, Stamp{ Incarnation{ 1, 3 }, at(500) }, { ns(1), ns(1), ns(1) });
+			Answer{ name }, 100 + i, Stamp{ Incarnation{ 1, 3 }, at(500) }, { ns(1), ns(1), ns(1) });
 	}
 	CHECK(skipped_nodes(fetch).size() == static_cast<size_t>(max_nodes) && fetch.is_skipped(100) &&
 		fetch.is_skipped(100 + max_nodes - 1));
 	ask_node(table, fetch, 7, 90, TargetRole::holder, 100);
-	table.record_answer(Answer{ name, false }, 7, Stamp{ Incarnation{ 1, 3 }, at(500) }, { ns(1), ns(1), ns(1) });
+	table.record_answer(Answer{ name }, 7, Stamp{ Incarnation{ 1, 3 }, at(500) }, { ns(1), ns(1), ns(1) });
 	CHECK(skipped_nodes(fetch).size() == static_cast<size_t>(max_nodes) && !fetch.is_skipped(100) &&
 		fetch.is_skipped(101) && fetch.is_skipped(7));
 	// skipped already: no other node is dropped for it
-	table.record_answer(Answer{ name, false }, 7, Stamp{ Incarnation{ 1, 3 }, at(600) }, { ns(1), ns(1), ns(1) });
+	table.record_answer(Answer{ name }, 7, Stamp{ Incarnation{ 1, 3 }, at(600) }, { ns(1), ns(1), ns(1) });
 	CHECK(fetch.is_skipped(101));
 }
 
@@ -456,12 +458,12 @@ TEST(fetch_table_records_the_role_of_the_node_asked)
 	table.replace_all({ MissingValue{ name } });
 	FetchState &fetch = *table.find(name);
 	const auto answers_not_held = [&](bool is_ask_kept) {
-		table.record_answer(Answer{ name, false, 0, false, is_ask_kept }, 3,
+		table.record_answer(Answer{ name, is_ask_kept ? Answer::Kind::ask_kept : Answer::Kind::not_held }, 3,
 			Stamp{ Incarnation{ 1, 3 }, at(500) }, { ns(1), ns(1), ns(1) });
 	};
 	const auto answers_held = [&](uint64_t time) {
-		table.record_answer(
-			Answer{ name, true, 5 }, 3, Stamp{ Incarnation{ 1, 3 }, at(time) }, { ns(1), ns(1), ns(1) });
+		table.record_answer(Answer{ name, Answer::Kind::sending, 5 }, 3, Stamp{ Incarnation{ 1, 3 }, at(time) },
+			{ ns(1), ns(1), ns(1) });
 	};
 	CHECK(ask_node(table, fetch, 3, 600, TargetRole::soon_producer, 100) ==
 		(std::vector<Ask>{ Ask{ name, 0, 100 } }));
@@ -631,7 +633,7 @@ TEST(fetch_table_counts_the_duplicates_from_switching_providers)
 	ask_node(table, fetch, 3, 40, TargetRole::soon_producer, 2 * one_piece);
 	CHECK(fetch.window_offset() == 2 * one_piece && has_counts(1, 3, 1, 1));
 	// node 3 does not hold the value but keeps the ask: it sends the value once it has it
-	table.record_answer(Answer{ name, false, 0, false, true }, 3, Stamp{ Incarnation{ 1, 3 }, at(200) }, min_gaps);
+	table.record_answer(Answer{ name, Answer::Kind::ask_kept }, 3, Stamp{ Incarnation{ 1, 3 }, at(200) }, min_gaps);
 	ask_node(table, fetch, 6, 50);
 	CHECK(has_counts(2, 5, 1, 1));
 	// the value is complete: what comes after does not count

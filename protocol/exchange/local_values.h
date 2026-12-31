@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-#include "protocol/base/cached.h"
+#include "protocol/base/change_list.h"
 #include "protocol/base/env.h"
 #include "protocol/base/names.h"
 #include "protocol/exchange/reads_for_peers.h"
@@ -40,10 +40,12 @@ bool can_use(LocalPlace local_place, const ValueName &name, const Lane &lane, co
 
 class LocalValues {
 public:
-	// max_step_value_bytes: the longest value that it reads for a step (protocol::max_step_value_bytes). changes:
-	// the node's change list, which gets the name of each value read from storage for others.
-	LocalValues(const Env &env, const Lane &lane, RequestHeaders &headers, Logs &logs,
-		const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage,
+	// node_record: what the node says of itself, which will_hold goes by. The node keeps it and sets it at each
+	// reconcile, so it is as of the last one. max_step_value_bytes: the longest value that it reads for a step
+	// (protocol::max_step_value_bytes). changes: the node's change list, which gets the name of each value read
+	// from storage for others.
+	LocalValues(const Env &env, const NodeRecord &node_record, const Lane &lane, RequestHeaders &headers,
+		Logs &logs, const HostedShard &hosted_shard, const StoredObjects &stored_objects, NodeStorage &storage,
 		uint64_t max_step_value_bytes, ChangeList &changes);
 	// The lane's run was replaced (nullptr: it ended).
 	void on_run_changed(OnDemandValues *on_demand_values) { on_demand_values_ = on_demand_values; }
@@ -68,7 +70,7 @@ public:
 	bool can_give(const ValueName &name, Priority priority) const;
 	// Whether the local place has or will have a value that is not in memory: it is in storage, or, for the run, it
 	// is produced on demand, or the run will come to it as it computes or gets a token (Graph::will_produce).
-	bool will_hold(LocalPlace local_place, const NodeRecord &node_record, const ValueName &name) const;
+	bool will_hold(LocalPlace local_place, const ValueName &name) const;
 	// While this is the same, no name of the local place for which will_hold() was true has become false.
 	struct WillHoldKey {
 		int32_t shard = no_shard;
@@ -78,7 +80,7 @@ public:
 		uint64_t storage_version = 0;
 		bool operator==(const WillHoldKey &) const = default;
 	};
-	WillHoldKey make_will_hold_key(LocalPlace local_place, const NodeRecord &node_record) const;
+	WillHoldKey make_will_hold_key(LocalPlace local_place) const;
 
 	// Whether the read of a stored value asked for at this priority has to wait: until what was read for others has
 	// left, or until the storage has loaded this node's own shard, which goes before it.
@@ -111,6 +113,7 @@ private:
 	bool start_range_read(const ValueName &range, Priority priority);  // false: it is not in storage
 
 	const Env &env_;
+	const NodeRecord &node_record_;  // this node's own
 	const Lane &lane_;
 	RequestHeaders &request_headers_;  // used to read stored requests and tokens
 	Logs &logs_;

@@ -97,8 +97,8 @@ class ProvideHook {
 public:
 	virtual ~ProvideHook() = default;
 	// Node `asker` asks for such a value. Returns whether the ask is kept, which the answer says
-	// (Answer::is_ask_kept). node_record: this node's own.
-	virtual bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, const AskTimes &times) = 0;
+	// (Answer::Kind::ask_kept).
+	virtual bool try_keep(const Ask &ask, int32_t asker, const AskTimes &times) = 0;
 	// Provider keeps this ask itself from here on, because the value can be read from storage or produced on
 	// demand. No effect if the hook does not keep it.
 	virtual void drop_ask(const ValueName &name, int32_t asker) = 0;
@@ -112,7 +112,7 @@ public:
 	// Removes and returns the kept asks that are finished (KeptAskTable::take_ended). Provider sends the values
 	// that are here.
 	virtual std::vector<KeptAskTable::EndedAsk> take_ended(
-		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now) = 0;
+		const std::vector<ValueName> &held_changed, Time now) = 0;
 	// `asker` does not compute this request any more: its asks about the request's steps are dropped. Its asks for
 	// the request itself and for tokens stay.
 	virtual void drop_step_asks(int32_t asker, const RequestId &request) = 0;

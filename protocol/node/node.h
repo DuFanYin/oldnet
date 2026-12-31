@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "protocol/base/cached.h"
+#include "protocol/base/change_list.h"
 #include "protocol/base/env.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/names.h"
@@ -124,7 +125,7 @@ public:
 	// the shard it is on now, also in the middle of an input
 	int32_t current_shard() const { return hosted_shard_.current_shard(); }
 	// the node on whose word it left its last shard (no_node: it has left none)
-	int32_t move_confirmed_by() const { return move_confirmed_by_; }
+	int32_t move_confirmed_by() const { return vacant_shards_.move_confirmed_by(); }
 	Counts counts() const;
 	// what it waits for, on one line: its KV cache and step, what it asks for and whom it asked
 	std::string describe_waiting() const;
@@ -233,11 +234,8 @@ private:
 	void receive_datagram(int32_t sender, std::vector<char> &&bytes);
 	// true: a datagram should go back to the sender, for the roster (Roster::record_datagram)
 	bool handle_datagram(Datagram &&datagram);
-	bool is_awaited_word(const Datagram &datagram) const;
-	// What is known of a node (nullptr: it is no node, or was neither heard nor asked), and the request it says it
-	// computes.
+	// What is known of a node (nullptr: it is no node, or was neither heard nor asked).
 	const PeerRecord *find_record(int32_t node) const;
-	RequestId request_computed_by(int32_t node) const;
 
 	// How far this node has the log of the stage that the endpoint says it is on (NamedLaneRecord).
 	std::optional<OtherStageLog> find_log_of_stage_of(int32_t endpoint) const;
@@ -293,7 +291,9 @@ private:
 	Uplink uplink_;
 	Counts counts_;
 	Time now_;
-	NodeRecord node_record_;  // what it says of itself, as of its last reconcile
+	// What it says of itself, as of its last reconcile. What it will hold for others is judged by the same
+	// (LocalValues::will_hold).
+	NodeRecord node_record_;
 	StoredObjects stored_objects_;
 	HostedShard hosted_shard_;
 	Logs logs_;
@@ -317,10 +317,7 @@ private:
 	CacheKey<OwnEntryKey> own_entry_key_;  // of the entry as last computed
 	// when the current refresh interval and gossip interval began
 	Time refresh_at_, gossip_at_;
-	ShardPeers shard_peers_;  // the other nodes on its shard, as last looked at
-	// The vacant shard it is matched to, and since when.
-	VacancyMatch vacancy_match_;
-	int32_t move_confirmed_by_ = no_node;
+	VacantShards vacant_shards_;  // whether it leaves its shard
 };
 
 }  // namespace protocol

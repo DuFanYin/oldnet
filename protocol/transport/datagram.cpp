@@ -417,11 +417,19 @@ static_assert(held_no_place == max_bytes_ahead + 1);
 
 uint32_t encode_answer_state(const Answer &answer)
 {
-	if (!answer.is_held)
-		return answer.is_ask_kept ? not_held_kept : not_held;
-	if (answer.has_no_place)
+	switch (answer.kind) {
+	case Answer::Kind::not_held:
+		return not_held;
+	case Answer::Kind::ask_kept:
+		return not_held_kept;
+	case Answer::Kind::no_place:
 		return held_no_place;
-	return answer.is_preparing ? held_preparing : answer.bytes_ahead;
+	case Answer::Kind::preparing:
+		return held_preparing;
+	case Answer::Kind::sending:
+		break;
+	}
+	return answer.bytes_ahead;
 }
 
 template <class Sink> void Writer<Sink>::put_answers(const std::vector<Answer> &answers)
@@ -439,12 +447,13 @@ std::vector<Answer> Reader::answers()
 	for (int remaining = get<uint8_t>(); remaining > 0 && ok; remaining--) {
 		Answer answer;
 		answer.name = name();
-		const uint32_t bytes_ahead = get<uint32_t>();
-		answer.is_held = bytes_ahead <= held_preparing;
-		answer.bytes_ahead = bytes_ahead <= max_bytes_ahead ? bytes_ahead : 0;
-		answer.is_preparing = bytes_ahead == held_preparing;
-		answer.has_no_place = bytes_ahead == held_no_place;
-		answer.is_ask_kept = bytes_ahead == not_held_kept;
+		const uint32_t state = get<uint32_t>();
+		answer.kind = state == not_held   ? Answer::Kind::not_held
+			: state == not_held_kept  ? Answer::Kind::ask_kept
+			: state == held_no_place  ? Answer::Kind::no_place
+			: state == held_preparing ? Answer::Kind::preparing
+						  : Answer::Kind::sending;
+		answer.bytes_ahead = state <= max_bytes_ahead ? state : 0;
 		answers.push_back(answer);
 	}
 	return answers;

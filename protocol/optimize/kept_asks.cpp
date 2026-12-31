@@ -379,8 +379,8 @@ void KeptAskFetcher::on_answer(LocalPlace local_place, const Answer &answer, con
 {
 	const FetchState *fetch = fetcher_.find_table(local_place)->find(answer.name);
 	const bool is_left_there = fetch && fetch->asked_node() == source.node && !fetch->is_from_holder();
-	if (is_left_there && !answer.is_held)
-		set_kept_answer(local_place, answer.name, answer.is_ask_kept ? source : AnswerSource{});
+	if (is_left_there && !answer.is_held())
+		set_kept_answer(local_place, answer.name, answer.is_ask_kept() ? source : AnswerSource{});
 }
 
 void KeptAskFetcher::on_answer(const KeptAskRefresh::Answer &answer, const AnswerSource &source)
@@ -478,9 +478,9 @@ ByPriority<size_t> KeptAskProvider::max_counts(const Layout &layout, const Group
 	return { { of_one_a_shard, (askers_per_shard - 1) * of_one_a_shard, 0, 0 } };
 }
 
-bool KeptAskProvider::try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, const AskTimes &times)
+bool KeptAskProvider::try_keep(const Ask &ask, int32_t asker, const AskTimes &times)
 {
-	if (!local_values_.will_hold(LocalPlace::run, node_record, ask.name) || !asks_.add(ask, asker, times))
+	if (!local_values_.will_hold(LocalPlace::run, ask.name) || !asks_.add(ask, asker, times))
 		return false;
 	names_by_asker_[asker].insert(ask.name);
 	return true;
@@ -526,10 +526,9 @@ ProvideHook::RefreshResult KeptAskProvider::check_refresh(const KeptAskRefresh &
 	return result;
 }
 
-std::vector<KeptAskTable::EndedAsk> KeptAskProvider::take_ended(
-	const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now)
+std::vector<KeptAskTable::EndedAsk> KeptAskProvider::take_ended(const std::vector<ValueName> &held_changed, Time now)
 {
-	std::vector<KeptAskTable::EndedAsk> ended = asks_.take_ended(held_changed, node_record, now);
+	std::vector<KeptAskTable::EndedAsk> ended = asks_.take_ended(held_changed, now);
 	for (const KeptAskTable::EndedAsk &ended_ask : ended)
 		erase_name(ended_ask.name, ended_ask.asker);
 	return ended;

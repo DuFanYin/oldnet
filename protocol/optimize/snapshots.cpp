@@ -141,7 +141,7 @@ void Snapshots::update_pull(StoredObjects &stored_objects)
 		snapshot ? env_.graph.snapshot_bytes(*snapshot, lane_.loaded_request()->steps) : 0);
 }
 
-MoreForStorage Snapshots::values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const Holders &holders) const
+MoreForStorage Snapshots::values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const CatchUp &catch_up) const
 {
 	MoreForStorage out;
 	const StoredObjects::PullProgress *pull = pull_progress();
@@ -149,7 +149,7 @@ MoreForStorage Snapshots::values_to_fetch(Logs &logs, const ShardPeers &shard_pe
 		return out;
 	const ValueName &snapshot = pull->object;
 	const int32_t stage = env_.layout.stage(snapshot.shard());
-	out.priority = pull_priority(snapshot, shard_peers, holders);
+	out.priority = pull_priority(snapshot, shard_peers, catch_up);
 	const int max_names = common::narrow<int>(max_fetched_names(env_.config));
 	const std::vector<ValueName> lacking = log_values_to_fetch(logs, snapshot, max_names);
 	// However slow the storage is, no more than max_names are in memory.
@@ -198,12 +198,12 @@ std::vector<ValueName> Snapshots::log_values_to_fetch(Logs &logs, const ValueNam
 }
 
 Priority Snapshots::pull_priority(
-	const ValueName &snapshot, const ShardPeers &shard_peers, const Holders &holders) const
+	const ValueName &snapshot, const ShardPeers &shard_peers, const CatchUp &catch_up) const
 {
 	const bool is_first_on_shard = shard_peers.lowest_alive_below_self == no_node;
 	if (snapshot.shard() != hosted_shard_.current_shard() || !is_first_on_shard)
 		return Priority::extra_copy;
-	return holders.is_none_past(snapshot.step - 1) ? Priority::step : Priority::extra_copy;
+	return catch_up.is_none_past(snapshot.step - 1) ? Priority::step : Priority::extra_copy;
 }
 
 // ---- memory budget

@@ -15,6 +15,22 @@
 
 namespace protocol {
 
+// What a datagram was found to be as it was recorded (Membership::record_datagram), against what its sender had said
+// before.
+struct RecordedDatagram {
+	// Its echo showed that the storage was wiped, and this node is in a later incarnation now: the caller must give
+	// the storage the number (NodeStorage::raise_incarnation).
+	bool has_raised_incarnation = false;
+	bool owes_datagram = false;  // one should go back now for the rosters' sake (Roster::record_datagram)
+	// The sender had said nothing later that came before this (PeerRecords::is_said_before_latest): what it says of
+	// things that change stands.
+	bool is_latest_word = false;
+	bool is_superseded = false;  // PeerRecords::is_superseded: what it asks for here, it has asked for again
+	// The request that the sender, a node, computed by what it said before, and no longer does (none: it computes
+	// the same one, or computed none).
+	RequestId left_request;
+};
+
 class Membership {
 public:
 	// changed: the list to which an endpoint is added when what is known of it changes (ChangeList::changed_nodes).
@@ -29,14 +45,10 @@ public:
 
 	void start_process(Time now, const Incarnation &incarnation) { peer_records_.start_process(now, incarnation); }
 	void set_reading_lag(Duration waited) { peer_records_.set_reading_lag(waited); }  // PeerRecords
-	// If the storage was wiped, the node may start with an incarnation number that others already know. These two
-	// detect that, from a datagram's echo and from another node's roster entry for this node, and move to a later
-	// incarnation. They return whether this node's incarnation changed. The caller must then give the storage the
-	// number (NodeStorage::raise_incarnation).
-	bool raise_incarnation_past_echo(const Datagram &datagram)
-	{
-		return peer_records_.raise_incarnation_past_echo(datagram);
-	}
+	// If the storage was wiped, the node may start with an incarnation number that others already know. That shows
+	// in a datagram's echo, which record_datagram looks at, and in another node's roster entry for this node: by
+	// such an entry this moves to a later incarnation, and returns whether it did. The caller must then give the
+	// storage the number (NodeStorage::raise_incarnation).
 	bool raise_incarnation_past_roster();
 	// Sets this node's own roster entry (Roster::set_own_entry), under its current incarnation. Returns whether the
 	// entry changed.
@@ -48,11 +60,12 @@ public:
 
 	// ---- what comes in
 	// Records a datagram from another endpoint: what it says of itself and of its lane, its liveness ages and its
-	// roster entries. Call PeerRecords::clear_foreign_echo on it first. A requester beyond
-	// GroupConfig::max_requesters is ignored. If the datagram shows that the network was cut, the timeouts that the
-	// cut may have caused are voided (PeerRecords::void_timeouts). Returns whether a datagram should go back now
-	// for the rosters' sake (Roster::record_datagram).
-	bool record_datagram(const Datagram &datagram, Time now);
+	// roster entries. Its echo comes first: one of another process of this node shows a wiped storage
+	// (PeerRecords::raise_incarnation_past_echo), and one that is not of this node's incarnation is cleared in the
+	// datagram (PeerRecords::clear_foreign_echo). A requester beyond GroupConfig::max_requesters is ignored. If the
+	// datagram shows that the network was cut, the timeouts that the cut may have caused are voided
+	// (PeerRecords::void_timeouts).
+	RecordedDatagram record_datagram(Datagram &datagram, Time now);
 	// Forgets the requesters that have timed out (PeerRecords::forget_timed_out_requesters). Called once per
 	// refresh interval.
 	void forget_timed_out_requesters(Time now);
@@ -106,6 +119,8 @@ public:
 
 private:
 	bool may_keep_record_of(int32_t endpoint) const;
+	// Returns whether a datagram should go back now (Roster::record_datagram).
+	bool record_and_note_changes(const Datagram &datagram, Time now);
 
 	PeerRecords peer_records_;
 	Liveness liveness_;    // updated by every datagram that PeerRecords records

@@ -64,6 +64,7 @@ bool Lane::switch_request(const std::optional<RequestId> &request)
 		run_.emplace(RunId{ ++run_counter_, request_id_ }, ++version_counter_, env_, verify_, hosted_shard_,
 			compute_, storage_, logs_, request_headers_, stored_objects_, changes_, storage_blocked_count_);
 	request_headers_.load_request(request);
+	changes_.clear_run();
 	return true;
 }
 
@@ -77,7 +78,7 @@ bool RequestRun::advance()
 		start_empty_kv_cache();
 		return true;
 	}
-	if (kv_cache_.installing_step)
+	if (kv_cache_.installing_step())
 		return false;
 	// spec/decisions/log-replay: InstallSnapshot
 	if (install_snapshot())
@@ -101,7 +102,7 @@ void Lane::drop_kv_cache()
 
 void RequestRun::record_idle_since(Time now)
 {
-	if (kv_cache_.step && kv_cache_.step->is_computing())
+	if (kv_cache_.step() && kv_cache_.step()->is_computing())
 		kv_cache_.idle_since.reset();
 	else if (!kv_cache_.idle_since)  // a KV cache just made counts like one whose computing has just stopped
 		kv_cache_.idle_since = now;
@@ -123,8 +124,8 @@ LaneRecord RequestRun::make_record() const
 	lane_record.has_request = request_headers_.is_in_storage(request_name(id_.request));
 	lane_record.kv_cache_step = kv_cache_.last_step;
 	lane_record.log_progress = log_progress();
-	if (kv_cache_.step)
-		lane_record.computing_step = kv_cache_.step->step;
+	if (kv_cache_.step())
+		lane_record.computing_step = kv_cache_.step()->step;
 	return lane_record;
 }
 
@@ -137,11 +138,11 @@ std::string RequestRun::describe_waiting() const
 		const int32_t first = tokens.begin()->first, last = tokens.rbegin()->first;
 		line += std::format(", tokens of steps {} to {} ({})", first, last, tokens.size());
 	}
-	if (kv_cache_.step) {
-		line += std::format(
-			", step {} {}", kv_cache_.step->step, kv_cache_.step->is_computing() ? "running" : "waiting");
-		if (!kv_cache_.step->is_computing())
-			line += std::format(" at all-reduce {}", *kv_cache_.step->waiting_allreduce);
+	if (kv_cache_.step()) {
+		line += std::format(", step {} {}", kv_cache_.step()->step,
+			kv_cache_.step()->is_computing() ? "running" : "waiting");
+		if (!kv_cache_.step()->is_computing())
+			line += std::format(" at all-reduce {}", *kv_cache_.step()->waiting_allreduce());
 	}
 	return line;
 }

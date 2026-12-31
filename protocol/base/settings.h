@@ -205,9 +205,6 @@ struct Timing {
 	Duration gossip_interval = Duration::from_ms(Settings{}.gossip_interval_ms);
 	// ns: a node is woken at most this long after the time it asked for
 	Duration max_wakeup_delay = Duration::from_ms(1);
-	// ns: how long what a node gives of one step at Priority::step occupies its uplink at the busiest stage
-	// (max_step_uplink_bytes); a lower priority may wait this long behind it
-	Duration step_uplink_time{};
 
 	// ---- how long an ask lasts, and when it is repeated
 	// A kept ask expires this long after it was last repeated. Its asker repeats it every refresh interval, so one
@@ -251,8 +248,10 @@ struct Timing {
 			static_cast<double>(bytes + device::ip_udp_header_bytes) * 8e3 / link.up_mbit));
 	}
 	// Two answers of a provider are compared only if they are at least this far apart. By then the uplink of a
-	// provider that is sending has sent a queued datagram of the priority, so Answer::bytes_ahead has shrunk.
-	Duration min_answer_comparison_gap(const Link &link, Priority priority) const;
+	// provider that is sending has sent a queued datagram of the priority, so Answer::bytes_ahead has shrunk. A
+	// priority below Priority::step may wait behind a step's values for step_uplink_time
+	// (protocol::step_uplink_time).
+	Duration min_answer_comparison_gap(const Link &link, Priority priority, Duration step_uplink_time) const;
 	// How much earlier an ask may say that its asker has read (protocol::read_through) than it has: the stamp that
 	// it echoes was given before that datagram left the link, which may have come late by a jitter, and the time
 	// since is told in whole ms.
@@ -283,8 +282,9 @@ Optimizations make_optimizations(const Settings &settings);
 Timing make_timing(const Settings &settings);
 // ms: Timing::retry_interval with these settings, over the link they give every node
 double retry_interval_ms(const Settings &settings);
-// Also sets step_uplink_time, for P shards per stage and steps of the settings' chunk_len tokens.
-Timing make_timing(const Settings &settings, int P, const GroupConfig &group_config);
+// How long what a node gives of one step at Priority::step occupies its uplink at the busiest stage
+// (max_step_uplink_bytes), for P shards per stage and steps of the settings' chunk_len tokens.
+Duration step_uplink_time(const Settings &settings, int P, const GroupConfig &group_config);
 
 // ---- what a step puts on an uplink
 

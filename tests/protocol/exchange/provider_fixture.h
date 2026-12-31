@@ -40,17 +40,17 @@ struct OneProvider : lane_fixture::OneLane {
 	const Link &link = env.config.link;
 	Uplink uplink;
 	std::optional<OnDemandValues> on_demand_values;
+	NodeRecord node_record;
 	LocalValues local_values;
 	Provider provider;
 	KeptAskProvider kept_ask_provider;
-	NodeRecord node_record;
 	uint64_t now = common::s_to_ns(1);
 	explicit OneProvider(GroupConfig used_config = make_config(GroupConfig{}.range_bytes, 0),
 		uint64_t max_value_bytes = 100 * piece_size, Layout used_layout = make_block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(used_config), std::move(used_layout)),
 		  uplink(env.timing, env.config.link, 0, max_value_bytes),
-		  local_values(env, lane, headers, logs, hosted_shard, stored_objects, storage, env.config.range_bytes,
-			  changes),
+		  local_values(env, node_record, lane, headers, logs, hosted_shard, stored_objects, storage,
+			  env.config.range_bytes, changes),
 		  provider(env, verify, uplink, local_values),
 		  kept_ask_provider(env, verify, local_values)
 	{
@@ -86,7 +86,7 @@ struct OneProvider : lane_fixture::OneLane {
 		datagram.sender = node;
 		datagram.asks = { Ask{ name, 0, 0, only_if_held, priority } };
 		recorded_asks.emplace(node, name);
-		return provider.answer_asks(datagram, node_record, at(now)).answers.at(0);
+		return provider.answer_asks(datagram, at(now)).answers.at(0);
 	}
 	// How many of recorded_asks this table keeps.
 	size_t count_kept(const KeptAskTable &table) const
@@ -107,16 +107,7 @@ struct OneProvider : lane_fixture::OneLane {
 	}
 	// The names of the run that came to be held or were dropped since the last call, table rows read from its
 	// storage included.
-	std::vector<ValueName> take_held_changes()
-	{
-		std::vector<ValueName> held_changed = ChangeList::take(changes.held_changed);
-		for (const ValueName &name : ChangeList::take(changes.new_header_values))
-			held_changed.push_back(name);
-		for (const ValueName &name : changes.logs_read_for_peers)
-			if (name.kind == ValueKind::table_rows)
-				held_changed.push_back(name);
-		return held_changed;
-	}
+	std::vector<ValueName> take_held_changes() { return changes.take_held_changed_of_run(); }
 	// Looks at the kept asks, as a node does in its reconcile. Returns the nodes to tell that their value will not
 	// come.
 	std::set<int32_t> answer_kept_asks()
@@ -124,12 +115,10 @@ struct OneProvider : lane_fixture::OneLane {
 		const std::vector<ValueName> held_changed = take_held_changes();
 		std::set<int32_t> unavailable_askers;
 		if (lane.run())
-			unavailable_askers =
-				provider.answer_kept_asks(LocalPlace::run, held_changed, node_record, at(now));
-		provider.answer_kept_asks(LocalPlace::stored_objects, ChangeList::take(changes.ranges_read_for_peers),
-			node_record, at(now));
+			unavailable_askers = provider.answer_kept_asks(LocalPlace::run, held_changed, at(now));
 		provider.answer_kept_asks(
-			LocalPlace::logs, ChangeList::take(changes.logs_read_for_peers), node_record, at(now));
+			LocalPlace::stored_objects, ChangeList::take(changes.ranges_read_for_peers), at(now));
+		provider.answer_kept_asks(LocalPlace::logs, ChangeList::take(changes.logs_read_for_peers), at(now));
 		return unavailable_askers;
 	}
 	std::map<std::pair<int32_t, ValueName>, std::vector<char>> sent_bytes;  // the bytes sent, by receiver and name

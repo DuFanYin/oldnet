@@ -674,8 +674,7 @@ TEST(node_answers_whether_it_holds_a_value_or_keeps_the_ask)
 	fixture.switch_to_request(short_request(request_b, 22));
 	CHECK(!fixture.lane.is_in_memory(fixture.input) && fixture.node.logs().find(fixture.log) &&
 		fixture.node.logs().find(fixture.log)->contains(fixture.input));
-	CHECK(ask_for({ fixture.input }) ==
-		(Answers{ { .name = fixture.input, .is_held = true, .is_preparing = true } }));
+	CHECK(ask_for({ fixture.input }) == (Answers{ { .name = fixture.input, .kind = Answer::Kind::preparing } }));
 	CHECK(fixture.storage.log_reads.size() == 1);
 	fixture.finish_log_read(fixture.log, fixture.input, stage_output_bytes(11, 'a'));
 	CHECK(ask_for({ fixture.input, other }) == (Answers{ held_answer(fixture.input), Answer{ other } }));
@@ -726,8 +725,7 @@ TEST(node_reads_three_logged_values_at_a_time)
 		const std::vector<Answer> answers = hear_ask(node, three);
 		CHECK(answers.size() == 3);
 		for (size_t index = 0; index < 3; index++)
-			CHECK(answers[index] ==
-				(Answer{ .name = three[index], .is_held = true, .is_preparing = true }));
+			CHECK(answers[index] == (Answer{ .name = three[index], .kind = Answer::Kind::preparing }));
 	}
 	CHECK(hear_ask(7, { logged_values[3] }).size() == 1);
 	const LogValues first_reads{ { log, logged_values[2] }, { log, logged_values[0] }, { log, logged_values[1] } };

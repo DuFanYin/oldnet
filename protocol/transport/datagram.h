@@ -39,20 +39,27 @@ struct Ask {
 // What a node says about a value it was asked for, in the datagram that answers the ask. The asker decides by it whom
 // to ask next: it stays with a holder that sends pieces or whose bytes_ahead shrinks from one answer to the next.
 struct Answer {
+	// What the node says of the value, from the least to the most that the asker gets by it. In the last three it
+	// holds the value, in memory or in storage, or produces it on demand for this ask.
+	enum class Kind : uint8_t {
+		not_held,  // the answer means only that the ask was heard
+		ask_kept,  // it does not hold the value, keeps the ask, and will send the value once it has it
+		// It keeps as many asks as it can, and nothing is kept, read or sent for this one. How many bytes are
+		// ahead would not tell the asker that none of them makes way for it.
+		no_place,
+		// A value that is still being read from storage or produced on demand, this one or one before it,
+		// leaves next. Such an answer is not compared with others.
+		preparing,
+		sending,  // bytes_ahead leave its uplink before the value
+	};
 	ValueName name;
-	// It holds the value, in memory or in storage, or produces it on demand for this ask.
-	bool is_held = false;
-	// Only if is_held: the bytes of the ask's priority that leave its uplink first, max_bytes_ahead at most.
+	Kind kind = Kind::not_held;
+	// Only if sending: the bytes of the ask's priority that leave its uplink first, max_bytes_ahead at most.
 	uint32_t bytes_ahead = 0;
-	// Only if is_held: a value that is still being read from storage or produced on demand, this one or one before
-	// it, leaves next. Such an answer is not compared with others.
-	bool is_preparing = false;
-	// Only if not is_held: the node keeps the ask and will send the value once it has it. If neither is set, the
-	// answer means only that the ask was heard.
-	bool is_ask_kept = false;
-	// Only if is_held: the node keeps as many asks as it can, and nothing is kept, read or sent for this one.
-	// How many bytes are ahead would not tell the asker that none of them makes way for it.
-	bool has_no_place = false;
+	bool is_held() const { return kind >= Kind::no_place; }
+	bool is_ask_kept() const { return kind == Kind::ask_kept; }
+	bool has_no_place() const { return kind == Kind::no_place; }
+	bool is_preparing() const { return kind == Kind::preparing; }
 	bool operator==(const Answer &) const = default;
 };
 
@@ -60,9 +67,9 @@ struct Answer {
 constexpr uint32_t max_bytes_ahead = UINT32_MAX - 4;
 
 // Repeats in one word all the asks that the sender left with the receiver and that the receiver confirmed keeping
-// (Answer::is_ask_kept): their count and the xor of their names' digests (name_digest). If the receiver keeps the same
-// ones for the sender, each of them counts as repeated. If not, nothing changes, and the sender repeats its asks one by
-// one.
+// (Answer::Kind::ask_kept): their count and the xor of their names' digests (name_digest). If the receiver keeps the
+// same ones for the sender, each of them counts as repeated. If not, nothing changes, and the sender repeats its asks
+// one by one.
 struct KeptAskRefresh {
 	uint16_t count = 0;
 	uint32_t digest = 0;

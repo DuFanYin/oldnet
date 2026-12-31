@@ -57,9 +57,8 @@ public:
 	bool add(const Ask &ask, int32_t asker, const AskTimes &times);
 	void drop_ask(const ValueName &name, int32_t asker);  // no effect if it is not kept
 	// Removes and returns the finished asks, by name and then by asker. held_changed: the names that came to be
-	// held or were dropped since the last call. node_record: this node's own.
-	std::vector<EndedAsk> take_ended(
-		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, Time now);
+	// held or were dropped since the last call.
+	std::vector<EndedAsk> take_ended(const std::vector<ValueName> &held_changed, Time now);
 	// Drops what `asker` asked about the steps of this request, and returns the names. Its asks for the request
 	// itself and for tokens stay: its headers may still lack them.
 	std::vector<ValueName> drop_step_asks(int32_t asker, const RequestId &request);
@@ -92,10 +91,9 @@ private:
 	// is_here: the value is in memory for the ask's priority. will_be_here: see LocalValues::will_hold.
 	Outcome outcome_of(const KeptAsk &ask, bool is_here, bool will_be_here, Time now) const;
 	// Moves the ended asks for this name to `ended`. Returns the entry after it.
-	ByName::iterator take_ended_for(
-		ByName::iterator entry, const NodeRecord &node_record, Time now, std::vector<EndedAsk> &ended);
+	ByName::iterator take_ended_for(ByName::iterator entry, Time now, std::vector<EndedAsk> &ended);
 	// To verify: no ask in the table is finished.
-	void verify_none_ended(const NodeRecord &node_record, Time now) const;
+	void verify_none_ended(Time now) const;
 
 	const Env &env_;
 	const Verifier &verify_;

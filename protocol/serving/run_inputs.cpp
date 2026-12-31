@@ -18,29 +18,29 @@ std::vector<RunInput> list_run_inputs(const RequestRun &run, const HostedShard &
 		return inputs;
 	// All of the current step's all-reduces, not only the one it waits at: other nodes may be ahead of this one and
 	// have their partial sums.
-	if (kv_cache.step)
-		for (const Allreduce &allreduce : kv_cache.step->inputs_outputs.allreduces) {
-			const bool is_waited_for = kv_cache.step->waiting_allreduce == allreduce.number;
+	if (kv_cache.step())
+		for (const Allreduce &allreduce : kv_cache.step()->inputs_outputs.allreduces) {
+			const bool is_waited_for = kv_cache.step()->waiting_allreduce() == allreduce.number;
 			const BlockedSince blocked_since =
 				is_waited_for ? BlockedSince::compute_stopped : BlockedSince::not_blocking;
 			inputs.push_back(RunInput{ .kind = Kind::allreduce,
-				.step = kv_cache.step->step,
+				.step = kv_cache.step()->step,
 				.allreduce = allreduce,
 				.blocked_since = blocked_since });
 		}
 	// The all-reduces of the node's own stage are asked for one step ahead, so that one lost ask does not hold a
 	// step up. The head's is not: its partial sums are produced from the last stage's output of that step.
 	int32_t early_step = no_step;
-	if (!kv_cache.step)
+	if (!kv_cache.step())
 		early_step = kv_cache.last_step + 1;
 	else if (has_all_stage_sums(run))
-		early_step = kv_cache.step->step + 1;
+		early_step = kv_cache.step()->step + 1;
 	for (int32_t step = kv_cache.last_step + 1;
 		step <= kv_cache.last_step + fetch_ahead_steps && step < request->steps.step_count(); step++) {
-		if (kv_cache.step && kv_cache.step->step >= step)
+		if (kv_cache.step() && kv_cache.step()->step >= step)
 			continue;
 		const StepInputsOutputs &inputs_outputs = run.step_inputs_outputs(step);
-		const bool is_stopped_for = !kv_cache.step && step == kv_cache.last_step + 1;
+		const bool is_stopped_for = !kv_cache.step() && step == kv_cache.last_step + 1;
 		const BlockedSince blocked_since =
 			is_stopped_for ? BlockedSince::compute_stopped : BlockedSince::not_blocking;
 		if (inputs_outputs.input)
@@ -71,9 +71,9 @@ RunInputsKey make_run_inputs_key(const RequestRun &run, const HostedShard &hoste
 	key.loaded_shard = hosted_shard.loaded_shard();
 	key.request_id = run.request();
 	key.kv_cache_step = kv_cache.last_step;
-	if (kv_cache.step) {
-		key.computing_step = kv_cache.step->step;
-		key.waiting_allreduce = kv_cache.step->waiting_allreduce;
+	if (kv_cache.step()) {
+		key.computing_step = kv_cache.step()->step;
+		key.waiting_allreduce = kv_cache.step()->waiting_allreduce();
 	}
 	key.has_all_stage_sums = has_all_stage_sums(run);
 	return key;
@@ -82,9 +82,9 @@ RunInputsKey make_run_inputs_key(const RequestRun &run, const HostedShard &hoste
 bool has_all_stage_sums(const RequestRun &run)
 {
 	const KvCacheState &kv_cache = run.kv_cache();
-	if (!kv_cache.step)
+	if (!kv_cache.step())
 		return false;
-	const std::vector<Allreduce> &allreduces = kv_cache.step->inputs_outputs.allreduces;
+	const std::vector<Allreduce> &allreduces = kv_cache.step()->inputs_outputs.allreduces;
 	return std::all_of(allreduces.begin(), allreduces.end(), [&](const Allreduce &allreduce) {
 		const bool is_of_own_stage =
 			allreduce.partial_sum_stage == run.stage() && allreduce.number != head_allreduce;

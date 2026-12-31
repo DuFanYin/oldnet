@@ -84,7 +84,8 @@ private:
 
 	IndexedVector<Time> last_known_alive_;  // by node
 	Time last_echo_at_;                     // when the last echo was heard (no_time: never)
-	// As of the last take_changes(). Every node is in expiries_ or in failed_.
+	// As of the last take_changes(). Every node is in expiries_ or in failed_: mark_alive and mark_failed move it,
+	// and reported_failed_ with it.
 	IndexedVector<uint8_t> reported_failed_;       // by node: whether it had failed
 	std::set<std::pair<Time, int32_t>> expiries_;  // the nodes not failed, by when to check each next
 	std::set<int32_t> failed_;

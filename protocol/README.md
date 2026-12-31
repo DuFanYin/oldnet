@@ -59,6 +59,7 @@ not either, and `node` does not include `requester`.
 | `base/` | layout, names, request_steps, bytes, memory, overloaded, reduce, allreduce_load, settings | value | shards and nodes; a request's id and the names of its values; how tokens are divided into steps; shared bytes, and what containers take of the memory; the arithmetic of an all-reduce and what it puts on a node; the times and sizes all nodes go by |
 | | formats | value | the bytes of the three values whose content the protocol reads: a stage output, a token, a request |
 | | cached | mechanism | cached results |
+| | change_list | mechanism | what changed since the node last reconciled its state, a list for each kind of thing |
 | | graph | rule | about a request's values, from the layout and the group config alone: who produces one, which shards may hold it, what a step takes and gives, what a node holds by its record |
 | | env | value | what stays the same as long as a node lives; built once and read by reference |
 | `io/` | network, compute, storage, request_marks | interface | what the protocol asks of each, and what each answers |
@@ -71,7 +72,7 @@ not either, and `node` does not include `requester`.
 | | placement | cache | who is on which shard, each asker's counterpart, the order in which candidates are tried |
 | | roster | state | where each node is said to be, and what its storage holds |
 | | membership | part | owns the four above; which node to gossip with next |
-| | vacant_shards | rule | which spare node goes to a shard with no node on it, and whether this node should leave its own |
+| | vacant_shards | state + rule | which spare node goes to a shard with no node on it, and whether this node should leave its own; its match, and the other nodes on its shard as last looked at |
 | `serving/` | run_values | state | the values a run holds whole in memory |
 | | stored_objects | state | what the storage holds whole and gives in ranges: weights, tables, snapshots of KV caches; and what is being pulled into it |
 | | hosted_shard | state | the shard the node is on, and which weights are loaded; which weights and tables its storage is to hold |
@@ -86,6 +87,7 @@ not either, and `node` does not include `requester`.
 | | fetch_table | state | each missing value and how far fetching it is, with the pieces that have arrived |
 | | peer_log_progress | cache | how far each node's log of the request is |
 | | holders | rule + cache | who holds a value, who will produce it, and whom to ask for it |
+| | catch_up | state | while the node is behind with its request: whether the request waits for it, and whom it asks how far they are |
 | | missing_values | rule + cache | what the weights, the headers, the logs and the run lack, as one list of values to ask for |
 | | local_values | part | where a named value is on this node, and how it is got for a node that asks |
 | | kept_ask_table | state | the asks of others whose values are not in memory yet |
@@ -120,7 +122,7 @@ One function judges each decision. The step that cannot be taken back happens in
 
 | Decision | Judged by | Done only in |
 |---|---|---|
-| leave to fill a vacant shard | vacant_shards | `HostedShard::move_to_shard`, called by `Node::move_to_shard` and, for the first shard, `Node::start` |
+| leave to fill a vacant shard | vacant_shards | `HostedShard::move_to_shard`, called by `Node::move_to_shard`, which `Node::start` calls for the first shard |
 | which request to compute | request_headers | `Lane::switch_request` |
 | drop the KV cache | lane, node | `Lane::drop_kv_cache` |
 | make the KV cache from a snapshot | lane | `RequestRun::install_snapshot` |
@@ -134,16 +136,20 @@ One function judges each decision. The step that cannot be taken back happens in
 ## Cached results
 
 The work for one input is bounded, whatever the number of nodes or the length of the request. So a result computed from
-state is kept, and repaired only where the state changed. There are two forms and no others (`base/cached.h`):
+state is kept, and repaired only where the state changed. There are two forms (`base/cached.h`):
 
 - **Recomputed whole.** The result is kept under a key made of the versions of the units it reads (`CacheKey`). As long
   as the key is the same, nothing is computed again.
 - **Repaired in part.** The rule is a pure function, and what is kept is an index. The index changes in one way only: it
   is told *these changed*.
 
-A node has one list of changes (`ChangeList`): which nodes' records changed, which values came into memory or left it,
-which values began or stopped arriving, which were read from storage. Whoever changes state notes it there.
-`Node::reconcile` is the one place that takes the list, each kind at a fixed point.
+One result is kept in another way: where the search for the first step that a log lacks last ended
+(`RequestRun::first_incomplete_step`). It is kept under a key, as in the first form, but the search goes on from there
+instead of starting again: a step that it passed stays written while the key is the same.
+
+A node has one list of changes (`ChangeList`, `base/change_list.h`): which nodes' records changed, which values came
+into memory or left it, which values began or stopped arriving, which were read from storage. Whoever changes state
+notes it there. `Node::reconcile` is the one place that takes the list, each kind at a fixed point.
 
 With `Settings::verify` on, every result kept under a key is computed again and compared each time, and every index is
 compared with its rule right after a repair. A difference is written to standard error and stops the process. The unit

@@ -95,7 +95,7 @@ bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_in
 		sync_state = PeerSyncState{};
 	sync_state.incarnation = incarnation;
 	sync_state.has_been_heard = true;
-	if (sync_state.sent_first_version == 0)
+	if (sync_state.sent.first == 0)
 		start_from_latest(sync_state);
 
 	merge_entries(sync_state, datagram.roster_entries);
@@ -130,7 +130,7 @@ bool Roster::record_datagram(const Datagram &datagram, const Incarnation &own_in
 // up to here, that still holds afterwards.
 void Roster::merge_entries(PeerSyncState &sync_state, const std::vector<RosterEntry> &entries)
 {
-	const bool was_told_all = sync_state.sent_last_version == version_;
+	const bool was_told_all = sync_state.sent.last == version_;
 	for (const RosterEntry &received : entries) {
 		if (!env_.layout.is_node(received.node) || received.node == env_.id)
 			continue;
@@ -139,7 +139,7 @@ void Roster::merge_entries(PeerSyncState &sync_state, const std::vector<RosterEn
 			put_entry(received);
 	}
 	if (was_told_all)
-		sync_state.sent_last_version = version_;
+		sync_state.sent.last = version_;
 }
 
 // Handles entries for this node that another node keeps. From then on this node has its own entry in the roster, so
@@ -169,17 +169,16 @@ void Roster::reissue_own_entry(const std::vector<RosterEntry> &entries)
 
 bool Roster::has_unsent_entries(const PeerSyncState &sync_state) const
 {
-	if (sync_state.sent_last_version < version_)
+	if (sync_state.sent.last < version_)
 		return true;
 	const auto next = by_last_change_.upper_bound(sync_state.equal_version);
-	return next != by_last_change_.end() && next->first < sync_state.sent_first_version;
+	return next != by_last_change_.end() && next->first < sync_state.sent.first;
 }
 
 // As if nothing was sent since the two were equal: the next batch begins with the latest entries.
 void Roster::start_from_latest(PeerSyncState &sync_state) const
 {
-	sync_state.sent_last_version = version_;
-	sync_state.sent_first_version = version_ + 1;
+	sync_state.sent = { .last = version_, .first = version_ + 1 };
 }
 
 std::vector<RosterEntry> Roster::entries_to_send(int32_t to, size_t room, Time now, bool is_fresh_and_responsive)
@@ -191,20 +190,17 @@ std::vector<RosterEntry> Roster::entries_to_send(int32_t to, size_t room, Time n
 	const bool was_owed = std::exchange(sync_state.is_datagram_owed, false);
 	if (sync_state.equal_version == version_ || !(was_owed || is_fresh_and_responsive))
 		return {};
-	if (sync_state.sent_first_version == 0)
+	if (sync_state.sent.first == 0)
 		start_from_latest(sync_state);
 	// The last batch is still on its way.
 	if (!sync_state.is_batch_unreported && sync_state.is_unechoed() &&
 		now - sync_state.sent_at < env_.retry_interval())
 		return {};
 	// The last batch was never sent, or was lost: it is sent again.
-	if (sync_state.is_batch_unreported || sync_state.is_unechoed()) {
-		sync_state.sent_last_version = sync_state.previous_last_version;
-		sync_state.sent_first_version = sync_state.previous_first_version;
-	}
+	if (sync_state.is_batch_unreported || sync_state.is_unechoed())
+		sync_state.sent = sync_state.sent_before_last_batch;
 
-	const uint64_t old_last_version = sync_state.sent_last_version;
-	const uint64_t old_first_version = sync_state.sent_first_version;
+	const VersionRange sent_before = sync_state.sent;
 	std::vector<RosterEntry> entries;
 	const auto add_if_fits = [&](int32_t node) {
 		const RosterEntry &entry = entries_.at(node).entry;
@@ -218,20 +214,19 @@ std::vector<RosterEntry> Roster::entries_to_send(int32_t to, size_t room, Time n
 	};
 	// First the entries changed since the last batch, earliest first. Then the older ones, latest first, back to
 	// when the two rosters were equal.
-	auto later = by_last_change_.upper_bound(sync_state.sent_last_version);
+	auto later = by_last_change_.upper_bound(sync_state.sent.last);
 	for (; later != by_last_change_.end() && add_if_fits(later->second); ++later)
-		sync_state.sent_last_version = later->first;
+		sync_state.sent.last = later->first;
 	if (later == by_last_change_.end())
-		for (auto earlier = by_last_change_.lower_bound(sync_state.sent_first_version);
+		for (auto earlier = by_last_change_.lower_bound(sync_state.sent.first);
 			earlier != by_last_change_.begin();) {
 			--earlier;
 			if (earlier->first <= sync_state.equal_version || !add_if_fits(earlier->second))
 				break;
-			sync_state.sent_first_version = earlier->first;
+			sync_state.sent.first = earlier->first;
 		}
 	if (!entries.empty()) {
-		sync_state.previous_last_version = old_last_version;
-		sync_state.previous_first_version = old_first_version;
+		sync_state.sent_before_last_batch = sent_before;
 		sync_state.is_batch_unreported = true;
 	}
 	return entries;

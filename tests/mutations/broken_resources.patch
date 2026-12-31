@@ -12,15 +12,15 @@
 diff --git a/protocol/exchange/fetcher.cpp b/protocol/exchange/fetcher.cpp
 --- a/protocol/exchange/fetcher.cpp
 +++ b/protocol/exchange/fetcher.cpp
-@@ -158,8 +158,8 @@
- 		lane_.record().kv_cache_step, request_headers_.last_token_step(lane_.request()), now);
- 	for (int32_t node : holders_.nodes_to_ask_how_far(now))
+@@ -160,8 +160,8 @@
+ 	for (int32_t node : catch_up_.update(lane_.record().kv_cache_step, lane_.record().log_progress.shared_through,
+ 		     request_headers_.last_token_step(lane_.request()), now))
  		out.add_probe(node);
 -	const std::vector<ValueName> log_backfill = find_log_backfill(
--		env_, run, holders_.max_stage_log_step(), weights_slot_count, holders_.is_holding_up());
+-		env_, run, holders_.max_stage_log_step(), weights_slot_count, catch_up_.is_holding_up());
 +	const std::vector<ValueName> log_backfill = find_log_backfill(env_, run, holders_.max_stage_log_step(), 0,
-+		holders_.is_holding_up());  // broken: its shard's weights take no place first
- 	const Priority backfill_priority = holders_.is_holding_up() ? Priority::step : Priority::background;
++		catch_up_.is_holding_up());  // broken: its shard's weights take no place first
+ 	const Priority backfill_priority = catch_up_.is_holding_up() ? Priority::step : Priority::background;
  	const RunContext run_context{ .run = run,
  		.hosted_shard = hosted_shard_,
 diff --git a/protocol/exchange/reads_for_peers.cpp b/protocol/exchange/reads_for_peers.cpp

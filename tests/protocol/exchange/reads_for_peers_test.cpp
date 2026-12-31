@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-#include "protocol/base/cached.h"
+#include "protocol/base/change_list.h"
 #include "protocol/exchange/reads_for_peers.h"
 #include "tests/check.h"
 #include "tests/protocol/times.h"

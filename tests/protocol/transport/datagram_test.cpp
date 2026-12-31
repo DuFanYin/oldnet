@@ -86,9 +86,9 @@ Datagram datagram_with_every_part()
 	datagram.first_age_node = 0x1234;
 	datagram.liveness_ages = { 1, 0, age_unknown };
 	datagram.answers = { Answer{ partial_sum_name(r1, 300, 41, 12) },
-		Answer{ slice_name(sum_name(r1, 18, 7, 12), 15), true, 123456 },
-		Answer{ partial_sum_name(r1, 300, 41, 13), false, 0, false, true },
-		Answer{ stage_output_name(r1, 2, 13), true, 0, true } };
+		Answer{ slice_name(sum_name(r1, 18, 7, 12), 15), Answer::Kind::sending, 123456 },
+		Answer{ partial_sum_name(r1, 300, 41, 13), Answer::Kind::ask_kept },
+		Answer{ stage_output_name(r1, 2, 13), Answer::Kind::preparing } };
 	datagram.kept_ask_refresh = KeptAskRefresh{ 517, 0xfeedbeef };
 	datagram.kept_ask_refresh_answer = KeptAskRefresh::Answer{ true, 0x01020304 };
 	return datagram;
@@ -148,20 +148,20 @@ TEST(datagram_decodes_to_what_was_encoded)
 	// but being read; held with no place for the ask
 	Datagram with_answers = datagram;
 	with_answers.answers = { Answer{ partial_sum_name(r1, 300, 41, 12) },
-		Answer{ slice_name(sum_name(r1, 18, 7, 12), 15), true, 123456 },
-		Answer{ stage_output_name(r1, 2, 12), true, 0 },
-		Answer{ partial_sum_name(r1, 300, 41, 13), false, 0, false, true },
-		Answer{ stage_output_name(r1, 2, 13), true, 0, true },
-		Answer{ .name = stage_output_name(r1, 2, 14), .is_held = true, .has_no_place = true } };
+		Answer{ slice_name(sum_name(r1, 18, 7, 12), 15), Answer::Kind::sending, 123456 },
+		Answer{ stage_output_name(r1, 2, 12), Answer::Kind::sending },
+		Answer{ partial_sum_name(r1, 300, 41, 13), Answer::Kind::ask_kept },
+		Answer{ stage_output_name(r1, 2, 13), Answer::Kind::preparing },
+		Answer{ .name = stage_output_name(r1, 2, 14), .kind = Answer::Kind::no_place } };
 	decoded = decode(encode(with_answers, group_id), group_id).value();
 	CHECK(decoded == with_answers);
 	CHECK(decoded.answers[1].bytes_ahead == 123456);
-	CHECK(!decoded.answers[0].is_held);
-	CHECK(decoded.answers[2].is_held);
-	CHECK(!decoded.answers[2].is_preparing);
-	CHECK(decoded.answers[3].is_ask_kept);
-	CHECK(decoded.answers[4].is_preparing);
-	CHECK(decoded.answers[5].has_no_place && decoded.answers[5].is_held);
+	CHECK(!decoded.answers[0].is_held());
+	CHECK(decoded.answers[2].is_held());
+	CHECK(!decoded.answers[2].is_preparing());
+	CHECK(decoded.answers[3].is_ask_kept());
+	CHECK(decoded.answers[4].is_preparing());
+	CHECK(decoded.answers[5].has_no_place() && decoded.answers[5].is_held());
 	CHECK(datagram_bytes(with_answers) == datagram_bytes(datagram) + 1 + 6 * answer_bytes &&
 		datagram_bytes(with_answers) == encode(with_answers, group_id).size());
 	// a refresh of the kept asks, and the answer to one
@@ -412,7 +412,7 @@ TEST(datagram_that_names_what_is_outside_the_layout_is_found)
 	const Layout layout = make_block_layout(2, 2, 8, 1);
 	GroupConfig group_config;
 	group_config.model = ModelShape(layout.G);
-	const Env env(0, layout, group_config, Timing{}, 0);
+	const Env env(0, layout, group_config, Timing{}, 0, Duration{});
 	const auto is_valid = [&](const Datagram &datagram) {
 		return has_valid_names_and_shards(layout, env.graph, datagram);
 	};
@@ -422,7 +422,7 @@ TEST(datagram_that_names_what_is_outside_the_layout_is_found)
 	datagram.node_record.shard = layout.S - 1;
 	datagram.node_record.storage_diff = make_diff(0, { layout.S - 1 });
 	datagram.asks = { Ask{ known, 0, 0 } };
-	datagram.answers = { Answer{ known, true, 0 } };
+	datagram.answers = { Answer{ known, Answer::Kind::sending } };
 	datagram.roster_entries = { RosterEntry{
 		1, Incarnation{ 1, 5 }, 0, 0, make_diff(0, { 0 }), { 0, layout.S - 1 } } };
 	CHECK(is_valid(datagram) && is_valid(Datagram{}));
@@ -436,7 +436,7 @@ TEST(datagram_that_names_what_is_outside_the_layout_is_found)
 		return is_valid(changed_datagram);
 	};
 	CHECK(!is_within_after([&](Datagram &changed) { changed.asks.push_back(Ask{ unknown, 0, 0 }); }));
-	CHECK(!is_within_after([&](Datagram &changed) { changed.answers.push_back(Answer{ unknown, false, 0 }); }));
+	CHECK(!is_within_after([&](Datagram &changed) { changed.answers.push_back(Answer{ unknown }); }));
 	CHECK(!is_within_after([&](Datagram &changed) { changed.node_record.shard = layout.S; }) &&
 		is_within_after([&](Datagram &changed) { changed.node_record.shard = -1; }));
 	CHECK(!is_within_after(

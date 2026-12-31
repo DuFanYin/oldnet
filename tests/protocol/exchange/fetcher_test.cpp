@@ -384,7 +384,7 @@ TEST(fetcher_records_each_answer_of_a_datagram_once)
 	const auto hear_answers = [&](const std::vector<ValueName> &names) {
 		Datagram datagram = asker.make_datagram(0);
 		for (const ValueName &name : names)
-			datagram.answers.push_back(Answer{ .name = name, .is_ask_kept = true });
+			datagram.answers.push_back(Answer{ .name = name, .kind = Answer::Kind::ask_kept });
 		asker.fetcher.record_answers(datagram);
 	};
 	hear_answers({ first });
@@ -476,7 +476,7 @@ TEST(fetcher_backfills_as_for_a_step_while_the_request_waits_for_this_node)
 	OneFetcher at_the_end(2, layout, OneLane::make_group_config(layout));
 	at_the_end.start_run();
 	at_the_end.receive_record(3, 0, 0);
-	CHECK(backfill_priorities(at_the_end).empty() && !at_the_end.fetcher.holders().is_holding_up());
+	CHECK(backfill_priorities(at_the_end).empty() && !at_the_end.fetcher.catch_up().is_holding_up());
 }
 
 // A node is asked for no more of the backfill at once than it keeps asks for. What is beyond waits for it, and is not
