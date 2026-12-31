@@ -49,6 +49,28 @@ TEST(allreduce_wait_takes_only_what_it_waits_for)
 	CHECK(!wait.give(value, WholeSum{}) && !wait.give(value, PartialSumSlices{ 1, {} }));
 }
 
+// A slice that was taken is given to the step's thread even if the sum came before that thread took it: the protocol
+// waits for the slice's sum. If the step is left, the slice is dropped.
+TEST(allreduce_wait_gives_a_slice_it_took_before_the_sum_that_came_after_it)
+{
+	Request request;
+	AllreduceWait &wait = request.wait;
+	const AllreduceWait::WaitedValue value{ 3, 1, 7 };
+	CHECK(wait.begin(5, value));
+	CHECK(wait.give(value, PartialSumSlices{ 2, {} }) && wait.give(value, WholeSum{}));
+	std::optional<AllreduceInput> came = wait.wait();
+	CHECK(came && AllreduceWait::is_slice(*came));
+	came = wait.wait();
+	CHECK(came && std::holds_alternative<WholeSum>(*came));
+
+	CHECK(wait.begin(6, value) && wait.give(value, PartialSumSlices{ 2, {} }));
+	{
+		const std::lock_guard<std::mutex> lock(request.mutex);
+		request.first_wanted_op = 7;
+	}
+	CHECK(!wait.wait());
+}
+
 // An op asked for later that leaves the step ends its wait with nothing, from another thread, and the wait of an
 // op that is left does not begin.
 TEST(allreduce_wait_ends_with_nothing_if_its_step_is_left)

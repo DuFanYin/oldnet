@@ -55,8 +55,8 @@ struct PartialSums {
 	std::vector<std::vector<char>> partial_sums;
 };
 // Slice `slice` of each of the stage's partial sums, in rank order and equal in size, except that the one of rank
-// `slice` has its own bytes first. The compute side sums them and answers the summed slice (SumComputed). The step
-// keeps waiting for the whole sum.
+// `slice` has its own bytes first. The compute side sums them and answers the summed slice (SumComputed), also when
+// the whole sum comes before it has begun to. The step keeps waiting for the whole sum.
 struct PartialSumSlices {
 	int slice = 0;
 	std::vector<std::vector<char>> slices;

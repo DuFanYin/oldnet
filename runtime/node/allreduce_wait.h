@@ -59,17 +59,18 @@ public:
 	}
 
 	// The step's thread. A slice: the wait goes on. The sum or the partial sums, or nothing, as the op is left:
-	// it has ended.
+	// it has ended. A slice that was taken comes before what ends the wait, whichever the thread finds first: the
+	// protocol gives no other slice until this one's sum is answered.
 	std::optional<protocol::AllreduceInput> wait()
 	{
 		std::unique_lock<std::mutex> lock(mutex_);
 		changed_.wait(lock, [&] { return last_ || slice_ || op_number_ < first_wanted_op_; });
-		if (last_ || op_number_ < first_wanted_op_) {
-			is_waiting_ = false;
-			slice_.reset();
-			return take(last_);
-		}
-		return take(slice_);
+		const bool is_left = op_number_ < first_wanted_op_;
+		if (slice_ && !is_left)
+			return take(slice_);
+		is_waiting_ = false;
+		slice_.reset();
+		return take(last_);
 	}
 
 	static bool is_slice(const protocol::AllreduceInput &input)
