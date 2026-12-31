@@ -7,8 +7,8 @@
 //        [--graph-cap MIB|none] [--division F1,F2,..] [--core in,out,ps,instructions] [--set NAME=VALUE]..
 //
 // - Layout: the data's S / P stages of P shards, k nodes a shard (default 1) and s nodes besides (default 0), each
-//   storing C shards (default 8; make_block_layout). --division gives the first layer of each stage after the first;
-//   without it the planning divides the layers.
+//   storing C shards (default 32, the target layout's; make_block_layout). --division gives the first layer of each
+//   stage after the first; without it the planning divides the layers.
 // - Device: the compute node's (device/spec.h). Its memory is what a node may use of it, or M MiB; its socket limits
 //   and its cap on kept graphs are its own, the cap unless --graph-cap says another. --core gives its core: ns to take
 //   in a datagram, ns to send one, ps an instruction, instructions to take in a message (the device's own profile

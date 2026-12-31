@@ -220,7 +220,8 @@ struct Timing {
 	// lost or left unanswered. Chosen by hand. Losses alone do that with the loss rate to the fourth power; more
 	// intervals make a peer that is gone cost longer.
 	static constexpr uint64_t retry_intervals_before_given_up = 4;
-	// A peer that leaves an ask unanswered for this long is unresponsive: no value is asked of it until it answers.
+	// A peer that leaves an ask unanswered for this long is unresponsive: until it answers, a value is asked of it
+	// only when an ask to it is due (PeerRecords::is_ask_due).
 	Duration unresponsive_after(const Link &link) const
 	{
 		return retry_intervals_before_given_up * retry_interval(link);

@@ -9,6 +9,7 @@
 //   expected    requester, ask, tokens       the tokens that the requester's ask-th request is to give
 //   bound       detect_s, pull_s, max_pulls, load_s, token_s, chunk_s   how long a recovery may take (RecoveryBound)
 //   part        name, took_s, due_s, node, shard, request   a part of a recovery, at the time it ended (MeasuredPart)
+//   unjudged    name, reason, count          how many parts of that name were not judged, and why (MeasuredParts)
 //   problem     kind, text                   what its judges found wrong (Problem), at the time of `end`
 //   end         the result line's values, taken_back, taken_back_for_others, duplicated   its last event
 //                                            (duplicated: the datagrams that the network gave twice)

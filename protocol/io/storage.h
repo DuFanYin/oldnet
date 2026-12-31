@@ -37,8 +37,8 @@ struct StoredSnapshot {
 // - unpaired_step: steps wait for these too, but no bound of a step holds for them: what is read for the steps of any
 //   other node, and what a log is given to write (log_write_priority). They are done in the order they were asked, so
 //   neither holds up the other for longer than what waits of it.
-// - background: a shard loaded, a snapshot read to make a KV cache from, and the first copies that nodes pull: read
-//   for another node, or written.
+// - background: a shard loaded, a snapshot read to make a KV cache from, and what a node writes of the first copy that
+//   it pulls. (What is read for another node has the priority of that node's ask.)
 // - extra_copy: copies of these beyond the first, read or written, and the snapshots that the node saves.
 //
 // The next step waits for the values and marks put in the logs: with max_unwritten_steps (protocol/serving/log.h) not

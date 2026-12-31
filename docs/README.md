@@ -1,6 +1,6 @@
-# The design
+# The documents
 
-A language model is far larger than any one node, so it is cut into shards and spread over many. The nodes may be destroyed at any time, most of them at once. The request that is being computed must still complete, with the tokens it would have had if nothing had failed, and as fast as the nodes that are left allow.
+A language model is far larger than any one node, so it is cut into shards and spread over many. Any of the nodes may be destroyed at any time, many of them at once. The request that is being computed must still complete, with the tokens it would have had if nothing had failed.
 
 Everything in the design follows from one fact and one rule.
 
@@ -9,17 +9,35 @@ Everything in the design follows from one fact and one rule.
 
 So no node is needed for its role. What a request needs is one copy of each shard's weights in the storage of some surviving node, and as many surviving nodes as there are shards. Every other node is a spare, and any spare can take over any shard.
 
-These documents say how the program does that, for a reader of the code. They give the rules and the reasons. The exact conditions stand in the headers they name, beside the code that applies them. What was measured is not given here. The repository's [`README.md`](../README.md) names the commands that print it.
+The documents give the rules and the reasons. The exact conditions stand in the code they name. What was measured is not written in them: each number comes out of a command, and [`running.md`](running.md) says which.
+
+## What to read
+
+Read `protocol/model.md` first. The rest of `protocol/` can be read in any order, but `recovery.md` uses the words of `values.md`, `membership.md` and `requests.md`. In `verification/`, begin with `overview.md`.
 
 | document | the question it answers |
 |---|---|
-| [`model.md`](model.md) | What is computed, what is a value, and why does the request survive when most of the nodes are destroyed? |
-| [`values.md`](values.md) | How does a node get a value it lacks from nodes that may be gone, slow or behind? |
-| [`membership.md`](membership.md) | How does a node know who is there and where, and how does a shard with no node get one? |
-| [`requests.md`](requests.md) | How does a request come in, get its tokens out, and end, with no node in charge of it? |
-| [`recovery.md`](recovery.md) | What happens between a failure and the next token, and what does each part of that time consist of? |
-| [`optimizations.md`](optimizations.md) | Which plain rule does each optimization replace, and what holds when it is off or wrong? |
-| [`experiments.md`](experiments.md) | What do the specifications, the simulation and the emulation each show, and what holds them together? |
+| **`protocol/`: Yith, its rules and the reasons for them** | |
+| [`model.md`](protocol/model.md) | What is computed, what is a value, and why does a request survive the loss of every spare? |
+| [`values.md`](protocol/values.md) | How does a node get a value it lacks from nodes that may be gone, slow or behind? |
+| [`membership.md`](protocol/membership.md) | How does a node know who is there and where, and how does a shard with no node get one? |
+| [`requests.md`](protocol/requests.md) | How does a request come in, get its tokens out, and end, with no node in charge of it? |
+| [`recovery.md`](protocol/recovery.md) | What happens between a failure and the next token, and what does each part of that time consist of? |
+| [`optimizations.md`](protocol/optimizations.md) | Which plain rule does each optimization replace, and what holds when it is off or wrong? |
+| **`verification/`: how it is known to work** | |
+| [`overview.md`](verification/overview.md) | What does each of the four ways of checking show, what can it not show, and what ties them together? |
+| [`formulas.md`](verification/formulas.md) | What should survival, time, memory and recovery come to, worked out before anything is run? |
+| [`simulator.md`](verification/simulator.md) | How is a whole network run in one process, what in it is made up, and how is a run judged? |
+| [`emulator.md`](verification/emulator.md) | How is one host made into many small machines, and what does a run of real processes show? |
+| [`playback.md`](verification/playback.md) | What does a run write, what reads it, and what does the page that plays it back show? |
+| **To use it, and to read the code** | |
+| [`running.md`](running.md) | How is it set up and run, and which command prints which number? |
 | [`code.md`](code.md) | Where in the code is each part of the design? |
 
-Read `model.md` first. The five after it can be read in any order, but `recovery.md` uses the words of the three before it.
+Three more stand beside the code they are about.
+
+| document | what it has |
+|---|---|
+| [`protocol/README.md`](../protocol/README.md) | how the protocol's code is divided: every unit, where each decision is made, and where a new thing belongs |
+| [`spec/README.md`](../spec/README.md) | the TLA+ models: what each checks, what it takes for granted, and how to run them; each model has a README of its own |
+| [`experiments/playback/timeline.md`](../experiments/playback/timeline.md) | the file that the playback page reads, and how the page folds events into the state of a run |

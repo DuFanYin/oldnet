@@ -60,7 +60,8 @@ A node, from its events:
 | `dropped` | it has no KV cache of the request that it still computes |
 | `stop`, `cont` (the experiment's) | its process is stopped, and serves nobody until it goes on |
 
-What a node's core does, a millisecond at a time (`core`), the timeline leaves out, for the page does not draw it.
+The timeline leaves out what the page does not draw: what a node's core does, a millisecond at a time (`core`), and what
+the run says of itself for whoever judges it (`expected`, `bound`, `problem`, `part`, `unjudged`).
 
 The experiment's `on` is a mark of what was done; the node's own `start` is what the fold takes. `cut` and `heal`
 are the cuts of the network that hold now. `request`, `token` and `done` are a requester's.
@@ -80,8 +81,7 @@ What follows from these is not in a timeline; the fold derives it:
 
 A timeline of another version is refused: it is made again of the run's record.
 
-Going back in time folds again from a state kept every 4,096 events, not from the start: 220,000 events of 1,600
-nodes fold in 30 to 50 ms from the start, and in 2 to 5 ms from a state kept.
+Going back in time folds again from a state kept every 4,096 events, not from the start.
 
 `tests/experiments/playback/page_test.js` tests the fold with node, and runs the whole page over a timeline with nothing to draw
 on; `tests/experiments/playback/test_page.py` gives it a simulated run's.

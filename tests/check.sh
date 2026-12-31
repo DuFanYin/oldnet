@@ -52,7 +52,7 @@
 #             or that only hand a call on; callbacks; the class Node's members), each made of what shape.out lists:
 #             said, never judged, so always a PASS (tests/shape.py)
 #   numbers   the model's code: every module of it runs and prints each number its write-up cites as cited
-#             (tests/cited_numbers.py; a few seconds, on build/'s programs)
+#             (tests/cited_numbers.py, on build/'s programs)
 #   ruff      the Python's lint
 #   format    the Python laid out as ruff format lays it out, and the C++ as clang-format 21.1.8 does (.clang-format;
 #             uvx fetches that version at its first use, into its own cache: the container has no clang-format)

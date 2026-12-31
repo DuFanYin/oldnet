@@ -4,15 +4,16 @@ the device, the network  as device-info --device gives them: rates, latencies, s
 what follows of them     how many nodes a downlink takes ranges of at once (what an uplink carries, so many times);
                          what a datagram has room for
 the layout               a shard's weights, the least and the most over the stages, and what the fullest storage holds
-                         by the layout: its shards' weights, its stage's tables, a longest request's log; and how many
-                         shards more it has room for (a shard pulled is never dropped), each as heavy as the heaviest
+                         by the layout: its shards' weights, its stage's tables, a longest request's log, its
+                         snapshots; and how many shards more it has room for (a shard pulled is never dropped), each as
+                         heavy as the heaviest
 """
 
 from . import facts, link, stored_shards
 
 
 def stored_gb() -> tuple[float, ...]:
-    """(weights, tables, logs) of the fullest storage"""
+    """(weights, tables, logs, snapshots) of the fullest storage"""
     return tuple(x / 1e9 for x in stored_shards.fullest())
 
 

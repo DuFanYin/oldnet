@@ -170,8 +170,9 @@ are kept too.
 
 A fourth, **snapshots of the KV cache** (`GroupConfig::snapshot_every`, 0: none), is the group's too: it says which
 values exist. After every so many steps the nodes on a shard have their compute side save the KV cache as a named value
-in the storage. Every node that the layout has store the shard's weights pulls the latest one, and the shard's partial
-sums of the handoff up to it, which go into its log of the shard's stage. A node that comes to a shard, or comes back,
+in the storage. Every node that the layout has store the shard's weights pulls the latest one with all that installing
+it takes: what all nodes of the shard's stage log alike, and the shard's partial sums of the handoff up to it, which go
+into its log of that stage. A node that comes to a shard, or comes back,
 makes its KV cache from the latest snapshot that its log is whole up to, and replays only the steps after it. One thing
 of it is the core's and no optimization: a snapshot is installed only where the stage's log is whole up to its step, in
 the values that every node of the stage logs and in the shard's own partial sums, and at the last stage only where the
