@@ -36,11 +36,11 @@ An asked node answers at once, whether it can give the value or not (`Answer`, `
 |---|---|
 | held; so many bytes leave the uplink first | stays, as long as pieces arrive or the bytes ahead shrink from one answer to the next |
 | held; it is being read or produced | stays: this is said only of work that ends by itself, not of a read that waits behind other work |
-| held; no place for the ask | goes on to another node at once |
+| held; no place for the ask | counts it as a holder and goes on with the round at once; for the rest of the round it asks only for what is held |
 | not held; the ask is kept | leaves the ask there ([`optimizations.md`](optimizations.md)) |
 | not held | goes on to another node; asks this one again in the same round only if a later record of it shows the value |
 
-A long queue that moves is no reason to leave. A queue that stands still is. A **round** ends when every candidate was tried, and then a new one begins, in which a node that was skipped is asked again.
+A long queue that moves is no reason to leave. A queue that stands still is. A **round** ends when every candidate was tried, and then a new one begins, in which a node that was skipped is asked again. A holder that has no place for the ask is waited for: a place comes free as that holder gives. For the rest of that round the ask is left with no node that lacks the value. It is not left with one that will produce it, and the other candidates are asked only for what they hold, which finds a holder that the asker did not know of.
 
 An ask is never owed a value. If the provider is gone or silent, nothing needs to be undone: the ask goes to another node, and what has arrived of the value stays, because the rest is the same from anywhere.
 
@@ -63,6 +63,7 @@ Every wait on one other node ends after a time that follows from the link and th
 | the node asked is silent | it counts as **unresponsive**, and another is asked | `retry_intervals_before_given_up` retry intervals |
 | an unresponsive node is back | an ask to it falls due: the interval between them doubles while it is silent, up to a refresh interval | a refresh interval, or at once when it says something |
 | the holder's queue stands still | the round goes on without it | two answers that can be compared |
+| a holder has no place for the ask | the other candidates are asked for what they hold alone, then the holders again | a retry interval after the round |
 | the ask is left with the producer, and another node has the value already | the other node is asked besides | two refresh intervals from when the value holds up a step |
 | the node is not known alive by anyone | it counts as failed, and is no longer asked | the failure timeout |
 

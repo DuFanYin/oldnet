@@ -16,8 +16,9 @@
 
 namespace protocol {
 
-// The fetching side. Its questions about a value are asked only while no node to ask is known to hold the value, and
-// only if the value needs no slot (needs_slot).
+// The fetching side. Its questions about a value are asked only while no node to ask is known to hold the value, none
+// that holds it is waited for to have a place (FetchState::has_full_holder), and only if the value needs no slot
+// (needs_slot).
 class FetchHook {
 public:
 	virtual ~FetchHook() = default;

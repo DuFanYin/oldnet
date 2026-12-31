@@ -42,7 +42,7 @@ void FetchState::start_new_round()
 	is_found_nowhere_ = known_holder_ == no_node;
 }
 
-void FetchState::skip_node(int32_t node, const Stamp &not_held_at)
+void FetchState::skip_node(int32_t node, const Stamp &not_held_at, bool is_full)
 {
 	// Asked once more by a later record, it has said again that it does not hold the value: the round is done
 	// with it.
@@ -51,7 +51,8 @@ void FetchState::skip_node(int32_t node, const Stamp &not_held_at)
 	unskip_node(node);
 	if (skipped_nodes_.size() == max_remembered_nodes)
 		skipped_nodes_.erase(skipped_nodes_.begin());
-	skipped_nodes_.push_back({ .node = node, .not_held_at = has_said_so_before ? Stamp{} : not_held_at });
+	skipped_nodes_.push_back(
+		{ .node = node, .is_full = is_full, .not_held_at = has_said_so_before ? Stamp{} : not_held_at });
 }
 
 void FetchState::unskip_node(int32_t node)
@@ -395,7 +396,7 @@ std::vector<Ask> FetchTable::prepare_asks(FetchState &fetch, uint32_t window, co
 		asks.push_back(Ask{ .name = missing.name,
 			.offset = common::narrow<uint32_t>(range.offset),
 			.length = common::narrow<uint32_t>(range.size),
-			.only_if_held = needs_slot(missing),
+			.only_if_held = needs_slot(missing) || fetch.has_full_holder(),
 			.priority = fetch.priority_,
 			.is_for_lost_bytes = is_for_lost_bytes });
 	return asks;
@@ -469,10 +470,12 @@ void FetchTable::record_held(
 	FetchState &fetch, const Answer &answer, int32_t node, const Stamp &stamp, Duration min_gap)
 {
 	if (answer.has_no_place) {
-		// Nothing comes by this ask. Of the next round its word says nothing.
+		// Nothing comes by this ask, but the node holds the value: what is waited for is a place there.
 		const bool is_asked = fetch.asked_node_ == node;
-		if (is_asked || fetch.extra_asked_node_ == node)
-			fetch.skip_node(node);
+		if (is_asked || fetch.extra_asked_node_ == node) {
+			fetch.record_holder(node, stamp.incarnation);
+			fetch.skip_node(node, {}, true);
+		}
 		if (is_asked) {
 			fetch.may_still_send_ = false;
 			make_due(fetch);

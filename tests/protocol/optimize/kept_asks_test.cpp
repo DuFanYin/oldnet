@@ -378,6 +378,44 @@ TEST(kept_asks_other_holders_are_looked_for_while_a_step_waits)
 	}
 }
 
+// Node 2 holds the value by its record, and has no place for the ask. What is waited for is a place: the ask is not
+// left with node 0, which would produce the value. The round goes on, and each of the other candidates is asked only
+// for what it holds, so none keeps the ask. Once the round is over node 2 is asked again.
+TEST(kept_asks_a_holder_without_a_place_is_waited_for_and_no_other_node_keeps_the_ask)
+{
+	OneFetcher fixture;
+	fixture.start_run();
+	const ValueName awaited = stage_output_name(fixture.request, 0, 0);
+	const auto asks_for_it = [&] {
+		fixture.receive_record(2, 1, 0);
+		std::vector<OutgoingAsks::OutgoingAsk> asks;
+		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : fixture.prepare_asks().all)
+			if (outgoing_ask.ask && outgoing_ask.ask->name == awaited)
+				asks.push_back(outgoing_ask);
+		return asks;
+	};
+	std::vector<OutgoingAsks::OutgoingAsk> asks = asks_for_it();
+	CHECK(asks.size() == 1 && asks[0].node == 2 && !asks[0].ask->only_if_held);
+	Datagram datagram = fixture.make_datagram(2);
+	datagram.answers = { Answer{ .name = awaited, .is_held = true, .has_no_place = true } };
+	fixture.fetcher.record_answers(datagram);
+	std::set<int32_t> others;
+	bool is_holder_asked_again = false;
+	for (int attempt = 0; attempt < 40 && !is_holder_asked_again; attempt++) {
+		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : asks_for_it()) {
+			if (outgoing_ask.node == 2) {
+				is_holder_asked_again = true;
+				continue;
+			}
+			CHECK(outgoing_ask.ask->only_if_held, std::format("node {}", outgoing_ask.node));
+			others.insert(outgoing_ask.node);
+			fixture.receive_answer(outgoing_ask.node, awaited, false);
+		}
+		fixture.now += fixture.retry_interval;
+	}
+	CHECK(is_holder_asked_again && !others.empty(), std::format("{} others asked", others.size()));
+}
+
 // Node 2 is asked first, because its record says that it holds the value. The round skips it: it says that it does not,
 // or that it does and then sends nothing. The ask is left with node 0, which keeps it and is behind, so at every retry
 // interval the next candidate of the round is asked. After all the others node 2 is asked again. If it said that it

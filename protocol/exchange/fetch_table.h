@@ -95,10 +95,16 @@ public:
 
 	// ---- which node may be asked next
 	// Whether this round is done with the node: it said it holds the value but made no progress with it
-	// (is_stalled_), or it was asked as a holder and said it does not hold it, or it was asked while the round
-	// stopped before another (set_is_asked_past_stop). Of more than max_remembered_nodes
-	// such nodes the oldest is forgotten, and may be asked again in the round.
+	// (is_stalled_), or it holds the value and had no place for the ask, or it was asked as a holder and said it
+	// does not hold it, or it was asked while the round stopped before another (set_is_asked_past_stop). Of more
+	// than max_remembered_nodes such nodes the oldest is forgotten, and may be asked again in the round.
 	bool is_skipped(int32_t node) const { return find_skipped(node) != nullptr; }
+	// Whether the round is done with a node because that node, which holds the value, had no place for the ask
+	// (Answer::has_no_place). Then what is waited for is a place, which comes free as that node gives. So for the
+	// rest of the round the ask is left with no node that lacks the value: not with one that will produce it
+	// (Fetcher::choose_target), and the other candidates are asked only for what they hold (prepare_asks), which
+	// finds a holder that this node did not know of.
+	bool has_full_holder() const { return std::ranges::any_of(skipped_nodes_, &SkippedNode::is_full); }
 	// The same for a node whose record, with this stamp, shows it to hold the value. Its answer that it does not
 	// hold it was of the moment it was given: a record of a later moment stands, and the node is asked again at
 	// once, not when the round is over. If it then says the same, the round is done with it: by a record that
@@ -165,10 +171,11 @@ private:
 		uint32_t bytes_ahead = 0;            // bytes of that priority queued ahead of the value
 		bool has_sent = false;               // a piece of the value came from it since
 	};
-	// not_held_at: the stamp of its answer that it does not hold the value (no_time: it is skipped for another
-	// reason).
+	// is_full: it holds the value and had no place for the ask. not_held_at: the stamp of its answer that it does
+	// not hold the value (no_time: it is skipped for another reason).
 	struct SkippedNode {
 		int32_t node = no_node;
+		bool is_full = false;
 		Stamp not_held_at;
 	};
 	const SkippedNode *find_skipped(int32_t node) const
@@ -183,7 +190,7 @@ private:
 	};
 
 	const ListPosition &position() const { return positions_.front(); }
-	void skip_node(int32_t node, const Stamp &not_held_at = {});
+	void skip_node(int32_t node, const Stamp &not_held_at = {}, bool is_full = false);
 	void unskip_node(int32_t node);
 	void record_sender(int32_t node);  // a piece of the value came from the node
 	// the node sent a piece or said it holds the value
@@ -327,7 +334,8 @@ public:
 	// If that node sent the lost pieces, they are asked for as lost (Ask::is_for_lost_bytes). If only the kept
 	// parity's group was lost, that group alone is asked for, because the rest may still be in flight. A value that
 	// needs a slot is asked with Ask::only_if_held: a node that kept the ask would send the value after its slot
-	// has expired. Records in the fetch the window that is asked for.
+	// has expired. So is a value of which a holder had no place for the ask (FetchState::has_full_holder). Records
+	// in the fetch the window that is asked for.
 	std::vector<Ask> prepare_asks(FetchState &fetch, uint32_t window, const FetchState::LostPieces &lost);
 	// The node asked keeps the ask, and there is nothing to tell it: the fetch is not due before `until`. If it is
 	// suspended already, the earlier time wins. The suspension ends sooner if the value is asked for again, a piece
@@ -345,8 +353,8 @@ public:
 	// The node does not hold the value: if it was asked as a holder, the round skips it, and the value is due at
 	// once. Otherwise the ask stays with it, and a suspension ends unless it keeps the ask (Answer::is_ask_kept).
 	//
-	// The node holds the value but has no place for the ask (Answer::has_no_place): the round skips it, and the
-	// value is due at once.
+	// The node holds the value but has no place for the ask (Answer::has_no_place): it counts as a holder, the
+	// round skips it (FetchState::has_full_holder), and the value is due at once, for the next node that holds it.
 	//
 	// The node holds the value: it becomes the known holder, unless the node asked is one already. The next attempt
 	// skips a known holder that has made no progress since its previous answer: it sent no piece of the value, not

@@ -371,8 +371,9 @@ TEST(fetch_table_skips_a_node_that_said_no_until_it_says_more_of_itself)
 	CHECK(fetch.asked_node() == 5 && fetch.is_skipped(7) && !fetch.is_still_skipped(7, stamp_of(7, 41)));
 }
 
-// A node that holds the value and has no place for the ask sends nothing by it: the round goes on without it at once,
-// and comes back to it no sooner than the next round.
+// A node that holds the value and has no place for the ask sends nothing by it. It counts as a holder, and the round
+// goes on without it at once and comes back to it in the next one. A node that says it does not hold the value is
+// skipped too, but nothing is waited for at it.
 TEST(fetch_table_skips_at_once_a_holder_that_has_no_place)
 {
 	const ValueName name = stage_output_name(RequestId{ 9, 1 }, 0, 3);
@@ -383,15 +384,19 @@ TEST(fetch_table_skips_at_once_a_holder_that_has_no_place)
 	FetchState &fetch = *table.find(name);
 	ask_node(table, fetch, 3, 50);
 	CHECK(!fetch.is_due_now());
+	CHECK(!fetch.has_full_holder());
 	table.record_answer(no_place, 3, Stamp{ Incarnation{ 1, 3 }, at(20) }, min_gaps);
-	CHECK(fetch.is_skipped(3) && fetch.is_due_now() && fetch.known_holder() == no_node);
+	CHECK(fetch.is_skipped(3) && fetch.is_due_now() && fetch.known_holder() == 3 && fetch.has_full_holder());
 	CHECK(fetch.is_still_skipped(3, Stamp{ Incarnation{ 1, 3 }, at(21) }));
 	ask_node(table, fetch, 5, 60, TargetRole::soon_producer);
 	fetch.set_extra_asked_node(7);
 	table.record_answer(no_place, 7, Stamp{ Incarnation{ 1, 7 }, at(30) }, min_gaps);
 	CHECK(fetch.is_skipped(7) && fetch.asked_node() == 5 && !fetch.is_due_now());
 	fetch.start_new_round();
-	CHECK(skipped_nodes(fetch).empty());
+	CHECK(skipped_nodes(fetch).empty() && !fetch.has_full_holder());
+	ask_node(table, fetch, 3, 70, TargetRole::holder);
+	table.record_answer(Answer{ name }, 3, Stamp{ Incarnation{ 1, 3 }, at(40) }, min_gaps);
+	CHECK(fetch.is_skipped(3) && !fetch.has_full_holder());
 }
 
 TEST(fetch_table_remembers_only_the_last_skipped_nodes)

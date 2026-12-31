@@ -202,10 +202,11 @@ private:
 	// Asks each of these nodes but excluded_node whether it is there, if that is due (Holders::should_probe).
 	void probe_nodes(OutgoingAsks &out, const std::vector<int32_t> &nodes, int32_t excluded_node, Time now) const;
 	// The node to ask: a holder (choose_provider), which a value that is due soon does not take; else nobody, for
-	// a sum that this node adds up while all its partial sums are on their way; else the producer the hook
-	// chooses, unless the value needs a slot; else, for an input of the head's partial sum, the node that asked for
-	// that partial sum, while it can be asked; else the next candidate of the round. If the value is asked only
-	// from its likely holder, none but the first applies.
+	// a sum that this node adds up while all its partial sums are on their way; else the producer the hook chooses,
+	// unless the value needs a slot or a holder had no place for the ask (FetchState::has_full_holder); else, for
+	// an input of the head's partial sum, the node that asked for that partial sum, while it can be asked; else
+	// the next candidate of the round. If the value is asked only from its likely holder, none but the first
+	// applies.
 	FetchTarget choose_target(const Attempt &attempt) const;
 	// The same, and stores how far the round came. A finished round starts again once a retry interval has passed
 	// since a node was last asked.

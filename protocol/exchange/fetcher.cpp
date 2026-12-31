@@ -297,7 +297,10 @@ FetchTarget Fetcher::choose_target(const Attempt &attempt) const
 	// The sum is being added up here.
 	if (missing_value.can_be_summed_here && is_due_soon)
 		return FetchTarget();
-	if (hook_ && !needs_slot(missing_value)) {
+	// A node that holds the value had no place for the ask (FetchState::has_full_holder): what is waited for is a
+	// place, so the ask is not left with a node that will produce the value. The round goes on, for a holder that
+	// this node does not know of, and asks only for what is held (FetchTable::prepare_asks).
+	if (hook_ && !needs_slot(missing_value) && !fetch.has_full_holder()) {
 		const FetchHook::ProducerChoice choice =
 			hook_->choose_producer(attempt.local_place, missing_value, fetch, now);
 		if (choice.node != no_node)
