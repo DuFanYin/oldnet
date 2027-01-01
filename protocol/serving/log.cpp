@@ -243,6 +243,7 @@ void Logs::restore(const std::vector<StoredLog> &stored)
 	for (const StoredLog &log : stored)
 		if (!is_header_log(log.id))
 			use_log(log.id).restore(log.names);
+	held_version_++;
 }
 
 Log &Logs::use_log(const LogId &id)
@@ -263,6 +264,7 @@ void Logs::put(const LogId &id, const ValueName &name, SharedBytes bytes, NodeSt
 	if (log.is_first_of_group(name) || (logged_for != LoggedFor::snapshot && !log.is_of_own_steps()))
 		version_++;
 	log.append(name, std::move(bytes), storage, logged_for);
+	held_version_++;
 }
 
 void Logs::drop_logs_through(const RequestId &request, NodeStorage &storage)
@@ -275,6 +277,7 @@ void Logs::drop_logs_through(const RequestId &request, NodeStorage &storage)
 		it->second.drop(storage);
 		it = logs_.erase(it);
 		drop_version_++;
+		held_version_++;
 		version_++;
 	}
 }

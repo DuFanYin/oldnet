@@ -194,6 +194,8 @@ public:
 	uint64_t version() const { return version_; }
 	// Grows by one with each dropped log. Whoever has recorded that a log holds a value must check again then.
 	uint64_t drop_version() const { return drop_version_; }
+	// Grows with every value put and every log dropped: while it stays, the logs hold the same values.
+	uint64_t held_version() const { return held_version_; }
 
 	// Starts reading a value from the storage, unless a read of it is in progress at this priority or a higher one.
 	// Otherwise both go on, and whoever waits takes the first. False: no log holds the value.
@@ -215,6 +217,7 @@ private:
 	std::map<LogId, Log> logs_;
 	std::map<ValueName, Priority> reading_;  // the highest priority at which a read is in progress
 	uint64_t drop_version_ = 0;
+	uint64_t held_version_ = 0;
 	uint64_t use_count_ = 0;
 	uint64_t version_ = 0;
 };

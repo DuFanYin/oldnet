@@ -505,10 +505,13 @@ TEST(logs_say_how_far_the_log_of_another_stage_is_whole)
 	CHECK_EQ(through(), 1);
 	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs).empty());
 	CHECK(shards_with_logged_values(layout, no_snapshots, 0, 0, logs) == std::vector<int32_t>{ 2 });
-	const uint64_t version = logs.version();
+	const uint64_t version = logs.version(), held_version = logs.held_version();
 	logs.put(LogId{ r1, 1 }, stage_output_name(r1, 1, 2), bytes('b'), storage, LoggedFor::backfill);
 	CHECK(shards_with_logged_values(layout, with_snapshots, 0, 0, logs) == std::vector<int32_t>{ 2 });
-	CHECK(logs.version() > version);
+	CHECK(logs.version() > version && logs.held_version() == held_version + 1);
+	// what the logs hold changes with a value put, not with one put again
+	logs.put(LogId{ r1, 1 }, stage_output_name(r1, 1, 2), bytes('b'), storage, LoggedFor::backfill);
+	CHECK_EQ(logs.held_version(), held_version + 1);
 	Logs restarted;
 	restarted.restore({ StoredLog{ LogId{ r1, 1 }, { stage_output_name(r1, 1, 0) } },
 		StoredLog{ LogId{ r1, 2 }, { stage_output_name(r1, 2, 0) } } });

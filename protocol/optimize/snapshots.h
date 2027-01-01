@@ -98,8 +98,9 @@ public:
 	// What to fetch now for the snapshot being pulled: first what installing it takes of the log and the log lacks
 	// (log_values_to_fetch), then its ranges; at most max_fetched_names with those that wait to be written. So a
 	// node that holds a snapshot can install it. As what a step waits for only where the node's own shard does: it
-	// is the first there and no other is past that step. Else, as a copy.
-	MoreForStorage values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const CatchUp &catch_up) const;
+	// is the first there and no other is past that step. Else, as a copy. What the log lacks is looked for again
+	// only when something that it follows from has changed (LogValuesKey).
+	MoreForStorage values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const CatchUp &catch_up);
 
 	// ---- memory budget
 	// The most values fetched at once for the snapshot being pulled: as many as ranges of weights.
@@ -148,6 +149,17 @@ private:
 		bool operator==(const PullKey &) const = default;
 	};
 	PullKey make_pull_key() const;
+	// What log_values_to_fetch reads: the snapshot, the request that the lane computes, the shard that the node is
+	// on, and what the logs hold.
+	struct LogValuesKey {
+		ValueName snapshot;
+		RequestId request;  // of the lane's loaded request
+		int32_t current_shard = no_shard;
+		uint64_t held_version = 0;  // Logs::held_version
+		bool operator==(const LogValuesKey &) const = default;
+	};
+	// log_values_to_fetch, computed again only when its key has changed.
+	const std::vector<ValueName> &lacking_log_values(Logs &logs, const ValueName &snapshot, int max_names);
 
 	const Env &env_;
 	const Verifier &verify_;
@@ -158,6 +170,8 @@ private:
 	std::optional<ValueName> pulled_snapshot_;  // the one set last; its pull may be over (pull_progress)
 	CacheKey<DropKey> settled_drop_key_;        // the last key with which drop_unneeded found nothing to do
 	CacheKey<PullKey> settled_pull_key_;        // the last key with which update_pull found nothing to do
+	CacheKey<LogValuesKey> log_values_key_;     // the key that lacking_log_values_ was computed for
+	std::vector<ValueName> lacking_log_values_;
 };
 
 }  // namespace protocol

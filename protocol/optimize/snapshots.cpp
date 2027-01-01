@@ -141,7 +141,23 @@ void Snapshots::update_pull(StoredObjects &stored_objects)
 		snapshot ? env_.graph.snapshot_bytes(*snapshot, lane_.loaded_request()->steps) : 0);
 }
 
-MoreForStorage Snapshots::values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const CatchUp &catch_up) const
+const std::vector<ValueName> &Snapshots::lacking_log_values(Logs &logs, const ValueName &snapshot, int max_names)
+{
+	const RequestHeaders::LoadedRequest *request = lane_.loaded_request();
+	const LogValuesKey key{ .snapshot = snapshot,
+		.request = request ? request->id : RequestId{},
+		.current_shard = hosted_shard_.current_shard(),
+		.held_version = logs.held_version() };
+	if (log_values_key_.update(key))
+		lacking_log_values_ = log_values_to_fetch(logs, snapshot, max_names);
+	else
+		verify_.check([&] {
+			return lacking_log_values_ == log_values_to_fetch(logs, snapshot, max_names);
+		}, "what the logs lack for the snapshot being pulled has changed though nothing that it follows from has");
+	return lacking_log_values_;
+}
+
+MoreForStorage Snapshots::values_to_fetch(Logs &logs, const ShardPeers &shard_peers, const CatchUp &catch_up)
 {
 	MoreForStorage out;
 	const StoredObjects::PullProgress *pull = pull_progress();
@@ -151,7 +167,7 @@ MoreForStorage Snapshots::values_to_fetch(Logs &logs, const ShardPeers &shard_pe
 	const int32_t stage = env_.layout.stage(snapshot.shard());
 	out.priority = pull_priority(snapshot, shard_peers, catch_up);
 	const int max_names = common::narrow<int>(max_fetched_names(env_.config));
-	const std::vector<ValueName> lacking = log_values_to_fetch(logs, snapshot, max_names);
+	const std::vector<ValueName> &lacking = lacking_log_values(logs, snapshot, max_names);
 	// However slow the storage is, no more than max_names are in memory.
 	const int room = std::max(max_names - logs.count_unwritten_pulled_values(), 0);
 	for (const ValueName &name : lacking | std::views::take(room))

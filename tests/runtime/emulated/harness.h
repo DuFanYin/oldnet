@@ -55,9 +55,11 @@ inline MatmulCosts measured(const Weights &weights, ggml_backend_t backend, int 
 	return measure_matmul_costs(backend, tensors, cols, n_used);
 }
 
-// This thread retires n instructions in user mode, and up to some thousands more.
+// This thread retires n instructions in user mode, and up to some thousands more. It counts them, so a host that does
+// not let the thread count its instructions fails the test here.
 inline void retire(uint64_t n)
 {
+	CHECK(thread_counters().can_count_instructions());
 	volatile uint64_t x = 0;
 	const uint64_t end = thread_instructions() + n;
 	while (thread_instructions() < end)

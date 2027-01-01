@@ -464,7 +464,7 @@ void Oracle::check_no_idle_wait(int node)
 			const MissingValue &missing_value = table->missing_value(fetch);
 			if (missing_value.can_be_summed_here && table->are_partial_sums_expected(fetch))
 				continue;
-			if (process.membership().liveness().is_failed(asked_node, now) ||
+			if (process.membership().is_unreachable(asked_node, now) ||
 				!can_be_given_now(node, asked_node, name, fetch.priority()) ||
 				!is_still_to_ask(process, fetch, missing_value, asked_node, now))
 				continue;
