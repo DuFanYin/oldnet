@@ -5,6 +5,7 @@ experiments.playback.site: the page's directory made of runs' outputs, and made 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
 
+import gzip
 import io
 import json
 import subprocess
@@ -172,15 +173,15 @@ class Site(unittest.TestCase):
             texts = ("--said", d / "other.json", d / "said.json")
             made = self.make(d / "page", d / "a.events", "--version", "c0de", *texts)
             self.assertEqual(made.returncode, 0, made.stderr)
-            made = self.make(d / "page", d / "b.events", d / "page" / "runs" / "a.timeline")
+            made = self.make(d / "page", d / "b.events", d / "page" / "runs" / "a.timeline.gz")
             self.assertEqual(made.returncode, 0, made.stderr)
             self.assertEqual({p.name for p in d.iterdir() if p.is_dir()}, {"page"})
             for f in playback.PAGE.iterdir():
                 self.assertEqual((d / "page" / f.name).read_bytes(), f.read_bytes())
             runs = json.loads((d / "page" / "runs.json").read_text())["runs"]
-            self.assertEqual([run["file"] for run in runs], ["runs/b.timeline", "runs/a.timeline"])
+            self.assertEqual([run["file"] for run in runs], ["runs/b.timeline.gz", "runs/a.timeline.gz"])
             self.assertEqual([run["prompt"] for run in runs], [{"tokens": 7}, {"tokens": 7}])
-            first = [json.loads((d / "page" / run["file"]).read_text().splitlines()[0]) for run in runs]
+            first = [json.loads(gzip.open(d / "page" / run["file"], "rt").readline()) for run in runs]
             self.assertEqual(first[0]["prompt"], {"tokens": 7})
             self.assertEqual((first[1]["prompt"]["answer"], first[1]["version"]), (["one", "two"], "c0de"))
 

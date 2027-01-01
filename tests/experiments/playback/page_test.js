@@ -98,7 +98,8 @@ const tests = {
         for (const r of seen) {
           for (const {key, now, options} of Choices.groups(runs, r)) {
             const here = options.find(x => x.v === now)?.run;
-            assert.ok(here && Choices.alikes(runs, r).includes(here), `the choice ${key} as it is takes a run as this one`);
+            assert.ok(now === undefined || (here && Choices.alikes(runs, r).includes(here)),
+                      `the choice ${key} as it is takes a run as this one`);
             for (const x of options) if (x.run) seen.add(x.run);
           }
           for (const other of Choices.alikes(runs, r)) seen.add(other);

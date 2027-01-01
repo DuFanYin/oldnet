@@ -90,7 +90,7 @@
       x.names = !x.run && x.v !== Infinity && (next || last) ? [] : [[`${x.at}%`, last ? 'after' : next ? 'before' : '', x.v === Infinity ? MOST : '']];
       if (x.v === Infinity) x.names.push(['MAX', 'over', MOST]);
     }
-    return bar('destroyed', now, points, chosen.scene.destroyed, most);
+    return bar('destroyed', now, points, chosen.scene?.destroyed ?? 0, most);
   }
 
   function drawChoices() {
@@ -112,7 +112,7 @@
     for (const group of Choices.groups(runs, chosen)) {
       const {key, title, label, now, options} = group;
       if (key === 'nodes') add(`${title}<b>${chosen.nodes}</b>`, nodesBar(group));
-      else if (key === 'destroyed') add(`${title}<b>${chosen.scene.destroyed}%</b>`, destroyedBar(group));
+      else if (key === 'destroyed') add(`${title}<b>${chosen.scene?.destroyed ?? 0}%</b>`, destroyedBar(group));
       else add(title, buttons(options.map(({v, run}) => button(label(v), v === now, run, NONE))));
     }
     // each by its number, its arguments when pointed at
@@ -137,8 +137,11 @@
   const play = r => show(r, async () => {
     const answer = await fetch(r.file);
     if (!answer.ok) throw new Error(`the server answered ${answer.status} ${answer.statusText}`);
-    return answer.text();
+    return textOf(answer.body, r.file);
   });
+  // a timeline's text, of the bytes of its file: compressed (a name that ends in .gz, as site.py writes them) or not
+  const textOf = (bytes, name) =>
+    new Response(name.endsWith('.gz') ? bytes.pipeThrough(new DecompressionStream('gzip')) : bytes).text();
 
   function load(text) {
     p = Timeline.parse(text);
@@ -150,11 +153,11 @@
     // whose data it is, at the foot of the left column: a simulation's, or an emulation's
     const [is, name, what] = Choices.DATA[p.run.source] ?? ['', String(p.run.source ?? 'unknown').toUpperCase(), ''];
     $('#data').className = is;
-    $('#data').hidden = new Set(runs.map(r => r.source)).size > 1;          // (it is one of the choices then)
+    $('#data').hidden = runs.length > 0;                    // (it is one of the choices then)
     $('#data b').textContent = name;
     $('#data').title = [what, p.run.version, p.run.command].filter(Boolean).join('\n');
     drawSpeed();
-    said = null;
+    said = null; drawn = null;
     for (const id of ['#c-stopped', '#c-cuts']) $(id).parentElement.hidden = !p.others.length;      // few runs have them
     // a run opens standing still, where the address says or else as its first request is made (its nodes are up by
     // then): PLAY plays it from there
@@ -513,14 +516,19 @@
     tip.style.top = `${Math.min(pointer[1] + 14, h - tip.offsetHeight - 4)}px`;
   }
 
-  // --- every frame --------------------------------------------------------------------------------------------
+  // --- every frame: drawn when what it shows is not what the frame before showed. A run that stands, with nothing
+  // pointed at anew, is drawn once ---------------------------------------------------------------------------------
   let before = performance.now();
+  let drawn = null;                         // what the last frame drawn was of (shows())
+  const shows = plays => [t, plays, rate(), pointer, axisHover, ring.clientWidth, ring.clientHeight, axis.clientWidth,
+                          axis.clientHeight, devicePixelRatio, visualViewport?.scale].join(' ');
   function step(now) {
     const dt = Math.min(0.1, Math.max(0, (now - before) / 1000));
     before = now;
     if (!p) return;
     const plays = playing && !moved;
     moved = false;
+    if (!playing && shows(plays) === drawn) return;
     if (playing) {
       t += dt * rate();
       if (t >= p.duration) { t = p.duration; playing = false; showPlaying(); }
@@ -535,6 +543,7 @@
     drawBlow();
     drawAnswer(r);
     drawAxis();
+    drawn = shows(plays);
   }
   requestAnimationFrame(function frame(now) { step(now); requestAnimationFrame(frame); });
 
@@ -546,7 +555,7 @@
     const f = e.dataTransfer.files[0];
     if (!f) return;
     runs = [];                              // it is the one run now
-    show({file: f.name}, () => f.text());
+    show({file: f.name}, () => textOf(f.stream(), f.name));
   });
   const packed = document.getElementById('packed');
   if (packed) {

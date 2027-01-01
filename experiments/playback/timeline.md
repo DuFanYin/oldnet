@@ -94,8 +94,8 @@ Plain HTML, CSS and JavaScript, drawn on a canvas; no framework, no build, nothi
     uv run -m experiments.playback.site out/ run.events runs/runtime/<run> run.timeline ...
 
 `pack` writes the page and a timeline as one HTML file that opens with no server and no network. `site` writes a
-directory for a file server: the page, the runs' timelines, and the list of them the page's choices are made of (a
-run is chosen by what it is of, an option at a time). To put other runs in place of those a page offers is the same
+directory for a file server: the page, the runs' timelines, compressed (`.timeline.gz`: the page reads either), and
+the list of them the page's choices are made of (a run is chosen by what it is of, an option at a time). To put other runs in place of those a page offers is the same
 command again, on the same directory, with the runs' own outputs: it makes their timelines, and replaces the directory
 whole.
 
