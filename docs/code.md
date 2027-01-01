@@ -13,7 +13,7 @@ The design is in `protocol/`, all of it and nothing else. The other parts are th
 | `runtime/` | `compute-node` and `requester`: the protocol and the model joined in a real process; in `runtime/emulated/`, the time of a small device ([`verification/emulator.md`](verification/emulator.md)) |
 | `simulator/` | the protocol in one process, on simulated devices; the oracle ([`verification/simulator.md`](verification/simulator.md)) |
 | `emulator/` | namespaces, links and cgroups that make processes on one host into nodes on a network ([`verification/emulator.md`](verification/emulator.md)) |
-| `formulas/` | the mathematical model ([`verification/formulas.md`](verification/formulas.md)) |
+| `formulas/` | the mathematical model ([`design/formulas.md`](design/formulas.md)) |
 | `experiments/` | runs of real processes, what is read of any run, and the playback page ([`verification/playback.md`](verification/playback.md)); the model against llama.cpp |
 | `spec/` | the specifications in TLA+ ([`spec/README.md`](../spec/README.md)) |
 | `tests/` | the unit tests, and the checks of the code's structure |

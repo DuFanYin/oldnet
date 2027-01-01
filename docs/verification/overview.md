@@ -19,7 +19,7 @@ The rules also have broken variants, each with one thing changed, and a named pr
 
 Each section of the model is a program that works out some numbers from the facts of the layout, the device and the network. The odds that a request can still be completed after a random loss are counted exactly. The time of a token, the parts of a recovery, the bytes on a link and in a memory follow from formulas. One section works out how little time the devices and the network would leave for a token by the best way found, with nothing of the protocol's own work in it. So a run is compared with a number that does not come from it, and one that completes but takes longer than its formula says has something to explain.
 
-Not every number is derived. Some, the time of a token among them, are also measured in simulation, and sections that build on such a number say so. [`formulas.md`](formulas.md) has the sections.
+Not every number is derived. Some, the time of a token among them, are also measured in simulation, and sections that build on such a number say so. [`../design/formulas.md`](../design/formulas.md) has the sections.
 
 ## The simulator
 
@@ -40,7 +40,7 @@ The tokens are compared with a reference: the same split of the layers, computed
 - **One set of facts.** The device and the network are described once (`device/`), and the simulator, the planning, the emulator and the formulas take them from there. The formulas also take the plan of a layout from the program that makes it, and where a formula reckons a number that a program computes too, it asserts that the two agree.
 - **The formulas against runs.** `experiments.record.measured` reads from the records of runs the numbers that the formulas are held against. `tests/cited_numbers.py` runs every section and checks that it still prints each number listed in `formulas/cited.tsv`, so a changed fact cannot pass unseen.
 - **From the specifications to the code** there is no proof. Comments in the code name the model that a rule comes from, and the oracle checks on every simulated run those of the specifications' properties that a run can show.
-- **The checks are checked.** `tests/mutations/` holds changes that break the program on purpose, and `tests/check.sh` makes sure that a unit test, the oracle, a recovery's time or a run's tokens give each of them away.
+- **The checks are checked.** `tests/mutations/` holds changes that break the program on purpose, and `tests/check.py` makes sure that a unit test, the oracle, a recovery's time or a run's tokens give each of them away.
 
 ## What none of them shows
 

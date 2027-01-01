@@ -13,7 +13,7 @@ The documents give the rules and the reasons. The exact conditions stand in the 
 
 ## What to read
 
-Read `protocol/model.md` first. The rest of `protocol/` can be read in any order, but `recovery.md` uses the words of `values.md`, `membership.md` and `requests.md`. In `verification/`, begin with `overview.md`.
+Read `protocol/model.md` first. The rest of `protocol/` can be read in any order, but `recovery.md` uses the words of `values.md`, `membership.md` and `requests.md`. In `verification/`, begin with `overview.md`. `design/` holds the argument behind the protocol and is read in the order of the table: the claim, the choices, the rules, the proof.
 
 | document | the question it answers |
 |---|---|
@@ -26,10 +26,15 @@ Read `protocol/model.md` first. The rest of `protocol/` can be read in any order
 | [`optimizations.md`](protocol/optimizations.md) | Which plain rule does each optimization replace, and what holds when it is off or wrong? |
 | **`verification/`: how it is known to work** | |
 | [`overview.md`](verification/overview.md) | What does each of the four ways of checking show, what can it not show, and what ties them together? |
-| [`formulas.md`](verification/formulas.md) | What should survival, time, memory and recovery come to, worked out before anything is run? |
 | [`simulator.md`](verification/simulator.md) | How is a whole network run in one process, what in it is made up, and how is a run judged? |
 | [`emulator.md`](verification/emulator.md) | How is one host made into many small machines, and what does a run of real processes show? |
 | [`playback.md`](verification/playback.md) | What does a run write, what reads it, and what does the page that plays it back show? |
+| **`design/`: what is claimed, and why the design is this one** | |
+| [`thesis.md`](design/thesis.md) | What exactly is claimed, under which premises, and what is not claimed? |
+| [`choices.md`](design/choices.md) | Which nine choices give the design its shape, and what does each cost? |
+| [`rules.md`](design/rules.md) | What must the protocol do: the principle, what a node may conclude about others, who decides what, and what is guaranteed? |
+| [`proof.md`](design/proof.md) | Why is the bound necessary, why does a feasible world complete the request, and what is left unproved? |
+| [`formulas.md`](design/formulas.md) | What should survival, time, memory and recovery come to, worked out before anything is run, and what has each formula been checked against? |
 | **To use it, and to read the code** | |
 | [`running.md`](running.md) | How is it set up and run, and which command prints which number? |
 | [`code.md`](code.md) | Where in the code is each part of the design? |
@@ -39,5 +44,5 @@ Three more stand beside the code they are about.
 | document | what it has |
 |---|---|
 | [`protocol/README.md`](../protocol/README.md) | how the protocol's code is divided: every unit, where each decision is made, and where a new thing belongs |
-| [`spec/README.md`](../spec/README.md) | the TLA+ models: what each checks, what it takes for granted, and how to run them; each model has a README of its own |
+| [`spec/README.md`](../spec/README.md) | the TLA+ models: what each checks, what it takes for granted, what checking them found, and how to run them |
 | [`experiments/playback/timeline.md`](../experiments/playback/timeline.md) | the file that the playback page reads, and how the page folds events into the state of a run |
