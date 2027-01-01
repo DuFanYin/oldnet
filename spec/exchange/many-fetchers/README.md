@@ -42,5 +42,5 @@ Each broken variant, in `broken/ManyFetchersBroken.tla`, swapped in by a configu
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/many-fetchers/worlds/3-fetchers-2-nodes
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/many-fetchers/worlds/3-fetchers-2-nodes
 ```

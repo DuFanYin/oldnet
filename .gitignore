@@ -1,7 +1,6 @@
 # Tracked: code, configs, docs and figures only.
 
-# Local-only notes: plans, design choices, research (in Chinese). What the
-# project produces (code, configs, docs/, docs/figures/) is tracked.
+# Working notes, kept out of the repository
 /local/
 
 # Run state and raw output; conclusions go into docs/
@@ -10,9 +9,8 @@
 # Built binaries
 build/
 
-# Independent clones (llama.cpp) and the guest kernel tree
+# Independent clones (llama.cpp)
 /third_party/
-/kernel/
 
 # Python
 /.venv/

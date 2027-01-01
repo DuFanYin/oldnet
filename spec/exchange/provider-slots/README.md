@@ -95,5 +95,5 @@ Each broken variant, in `broken/ProviderSlotsBroken.tla`, swapped in by a config
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/provider-slots/worlds/2-nodes-1-slot
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/provider-slots/worlds/2-nodes-1-slot
 ```

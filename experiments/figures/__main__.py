@@ -7,7 +7,6 @@ from experiments.figures.style import OUT
 
 FIGURES = {  # by the file each writes
     "arch": diagrams.fig_architecture,
-    "hardware": diagrams.fig_hardware,
     "wan": diagrams.fig_wan,
     "cpu_share": emulator_checks.fig_cpu,
     "scheduling": emulator_checks.fig_scheduling,

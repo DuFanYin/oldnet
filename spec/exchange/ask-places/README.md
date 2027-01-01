@@ -40,5 +40,5 @@ Each broken variant, in `broken/AskPlacesBroken.tla`, swapped in by a configurat
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/ask-places/worlds/1-place-of-each-kind
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/ask-places/worlds/1-place-of-each-kind
 ```

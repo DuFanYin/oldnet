@@ -90,8 +90,8 @@ One clause of the gossip is no rule of these properties: the node asked answers 
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/roster/worlds/3-nodes-1-restart-1-move
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/roster/worlds/4-nodes-2-kills-1-move -lncheck final
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/roster/worlds/3-nodes-1-restart-1-move
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/roster/worlds/4-nodes-2-kills-1-move -lncheck final
 ```
 
 `run.sh` ([../../README.md](../../README.md)) runs TLC at `nice 19` on the CPUs in `TLC_CPUS`.

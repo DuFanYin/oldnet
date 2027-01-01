@@ -51,5 +51,5 @@ The second variant is what the model itself was when first written, as `Fetch` h
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/fetch-several/worlds/2-values-2-nodes
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/fetch-several/worlds/2-values-2-nodes
 ```

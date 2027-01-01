@@ -82,5 +82,5 @@ What is left is a node that answers and is killed then, before the other has gon
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh decisions/vacant-shards/worlds/3-nodes-2-shards-1-kill
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh decisions/vacant-shards/worlds/3-nodes-2-shards-1-kill
 ```

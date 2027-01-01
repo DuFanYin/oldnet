@@ -233,8 +233,8 @@ Three larger worlds with snapshots were stopped after 15 minutes, nothing violat
 ## Running
 
 ```
-TLC_CPUS=0-7,32-39 spec/run.sh decisions/log-replay/worlds/2-stages-of-2-shards-5-nodes-1-misjudged
-TLC_CPUS=0-7,32-39 spec/run.sh decisions/log-replay/broken/keeps-last-handoff-only
+TLC_CPUS=0-7 spec/run.sh decisions/log-replay/worlds/2-stages-of-2-shards-5-nodes-1-misjudged
+TLC_CPUS=0-7 spec/run.sh decisions/log-replay/broken/keeps-last-handoff-only
 ```
 
 inside the container, from the repository's root.

@@ -66,5 +66,5 @@ Each broken variant, in `broken/NodeLivenessBroken.tla`, swapped in by a configu
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh evidence/node-liveness/worlds/3-nodes-2-kills-untimely
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh evidence/node-liveness/worlds/3-nodes-2-kills-untimely
 ```

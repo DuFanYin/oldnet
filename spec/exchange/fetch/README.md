@@ -85,7 +85,7 @@ One of the fetcher's choices is no rule of these properties: among the nodes tha
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/fetch/worlds/3-nodes-1-cut-1-lost
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/fetch/worlds/3-nodes-1-cut-1-lost
 ```
 
 `run.sh` ([../../README.md](../../README.md)) runs TLC at `nice 19` on the CPUs in `TLC_CPUS`.

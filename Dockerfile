@@ -1,7 +1,6 @@
-# Environment for OldNet: many emulated small nodes (network namespaces,
-# veth, tc netem or eBPF + fq, cgroups) and microvm nodes on one host
-# without sudo. KVM, tun and vhost-net come in with --device; see
-# README.md (Setup). No build context is needed: docker build -t oldnet:26.04 - < Dockerfile
+# Environment for OldNet: the build, the checks, and many emulated small nodes (network namespaces, veth, tc netem,
+# cgroups) on one host without sudo. How the container is made and run: docs/running.md.
+# No build context is needed: docker build -t oldnet:26.04 - < Dockerfile
 FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive

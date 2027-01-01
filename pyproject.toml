@@ -1,7 +1,7 @@
 [project]
 name = "oldnet"
 version = "0.1.0"
-description = "Emulate one LLM split across many small, slow machines on a network, on one host"
+description = "An inference system for a large language model that keeps running while its nodes are destroyed"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

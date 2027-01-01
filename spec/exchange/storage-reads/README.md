@@ -69,5 +69,5 @@ That the fetcher asks for the pieces it lacks alone, and that what a node reads 
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/storage-reads/worlds/2-nodes-1-lost
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/storage-reads/worlds/2-nodes-1-lost
 ```

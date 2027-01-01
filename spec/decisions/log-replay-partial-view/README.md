@@ -127,8 +127,8 @@ Tried and not caught: no violation of what the world checks (the configurations 
 ## Running
 
 ```
-TLC_CPUS=0-7,32-39 spec/run.sh decisions/log-replay-partial-view/worlds/2-stages-3-nodes-1-fault
-TLC_CPUS=0-7,32-39 spec/run.sh decisions/log-replay-partial-view/broken/reports-high-water-mark-and-waits
+TLC_CPUS=0-7 spec/run.sh decisions/log-replay-partial-view/worlds/2-stages-3-nodes-1-fault
+TLC_CPUS=0-7 spec/run.sh decisions/log-replay-partial-view/broken/reports-high-water-mark-and-waits
 ```
 
 inside the container, from the repository's root (`run.sh` takes an 8 GB heap).

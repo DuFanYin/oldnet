@@ -82,5 +82,5 @@ Writing the model found two things:
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh evidence/peer-records/worlds/1-lost
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh evidence/peer-records/worlds/1-lost
 ```

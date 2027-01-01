@@ -69,5 +69,5 @@ The first run of the model found one thing in the rule itself: an ask by name th
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/kept-asks/worlds/2-nodes-1-planned-1-lost-1-slow-1-withdrawal
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/kept-asks/worlds/2-nodes-1-planned-1-lost-1-slow-1-withdrawal
 ```

@@ -61,5 +61,5 @@ Three of these rules save time or work alone, and `Fetched` holds without them (
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/on-demand-values/worlds/2-producers-1-fetcher-1-kill-1-lost
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/on-demand-values/worlds/2-producers-1-fetcher-1-kill-1-lost
 ```

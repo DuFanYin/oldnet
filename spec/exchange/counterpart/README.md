@@ -41,5 +41,5 @@ That costs time alone: the counterpart is no more than the first one asked, and 
 ## Running
 
 ```
-docker exec -w $PWD oldnet env TLC_CPUS=0-7,32-39 spec/run.sh exchange/counterpart/worlds/1-asking-shard-2-spares
+docker exec -w $PWD oldnet env TLC_CPUS=0-7 spec/run.sh exchange/counterpart/worlds/1-asking-shard-2-spares
 ```
