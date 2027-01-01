@@ -35,7 +35,7 @@ class Options:
     """P: the shards of a stage; N: the nodes. prompts: as they were said, a request each. start: by request (from 0)
     when it starts, the others at once. device: the emulated device's lines, or the host's (device.py). cpus None: to be
     chosen. node_mem None: the device's, or none on the host; node_mem_fits: the least the plan fits, to be found.
-    node_storage None: by the requests' tokens. graph_cap: MiB, or "none\""""
+    node_storage None: by the requests' tokens. node_holds None: by the plan. graph_cap: MiB, or "none\""""
 
     stages: int
     P: int
@@ -60,6 +60,7 @@ class Options:
     storage_mbs: float
     storage_ms: float
     node_storage: float | None
+    node_holds: float | None
     node_mem: float | None
     node_mem_fits: bool
     graph_cap: str
@@ -215,6 +216,15 @@ def parser() -> argparse.ArgumentParser:
         help="emulated: a node's storage, a "
         "memory file system of this size at most (default: twice what its requests' logs can come to, "
         "storage_each())",
+    )
+    ap.add_argument(
+        "--node-holds",
+        type=float,
+        default=None,
+        metavar="MIB",
+        help="emulated: what a node and its storage are taken to hold at the most when the run is weighed against "
+        "the host's available memory, where runs of the layout were measured (default: its stage's planned peak and "
+        "what its storage comes to hold, which a short run does not reach)",
     )
     ap.add_argument(
         "--loss",
@@ -397,6 +407,7 @@ def options_of(given: argparse.Namespace) -> Options:
         storage_mbs=storage_mbs,
         storage_ms=storage_ms,
         node_storage=given.node_storage,
+        node_holds=given.node_holds,
         node_mem=node_mem,
         node_mem_fits=node_mem_fits,
         graph_cap=graph_cap,

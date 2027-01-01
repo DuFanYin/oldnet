@@ -67,15 +67,19 @@ def main(argv: list[str] | None = None) -> int:
 
 def share_of(o: Options, cpus: NodeCpus, budget: RunBudget, tokens: int) -> HostShare:
     """What an emulated run whose requests have so many tokens in all takes of the host. Held at the most: a node its
-    stage's peak and what its storage comes to hold, which is memory too; a requester and a probe end, of which each of
-    the nodes' threads has one, no more than a node is let"""
+    stage's peak and what its storage comes to hold, which is memory too, or what the run was told a node holds; a
+    requester and a probe end, of which each of the nodes' threads has one, no more than a node is let"""
     if budget.memory is None:
         raise RuntimeError(f"--emulate {o.emulate}: a device without a memory")
     storage = storage_each(tokens, budget.text) if o.node_storage is None else o.node_storage
-    stages = stage_bytes_of(budget.text)
-    nodes = sum(stages[stage_of(i, o.stages, o.P)]["peak"] for i in range(o.N))
-    others = len(o.prompts) + len(cpus.cpus())
-    holds = nodes + (o.N * stored_of(tokens, budget.text) + others * budget.memory) * MIB
+    others = (len(o.prompts) + len(cpus.cpus())) * budget.memory * MIB
+    if o.node_holds is None:
+        stages = stage_bytes_of(budget.text)
+        peaks = sum(stages[stage_of(i, o.stages, o.P)]["peak"] for i in range(o.N))
+        nodes = peaks + o.N * stored_of(tokens, budget.text) * MIB
+    else:
+        nodes = o.N * o.node_holds * MIB
+    holds = nodes + others
     return HostShare(cpus, budget.memory, storage, round(holds))
 
 
