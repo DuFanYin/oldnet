@@ -125,8 +125,7 @@ double replay_step_s(const ModelShape &shape, int stage, int P, double compute_s
 		step_answers(shape, stage).stretches * work.answer_delay_s;
 
 	const double tick_s = settings.tick_ms / 1e3;
-	// An ask is repeated at the first tick after the retry interval.
-	const double ask_interval_s = std::ceil(retry_interval_ms(settings) / settings.tick_ms - 1e-9) * tick_s;
+	const double ask_interval_s = ticks_until_asked_again(settings) * tick_s;
 	const double ask_s = common::ns_to_s(core.message_in_ns() + core.datagram_out_ns);
 	const double busy_share =
 		common::ns_to_s(core.ns_of(work.tick_instructions)) / tick_s + (P - 1) * ask_s / ask_interval_s;

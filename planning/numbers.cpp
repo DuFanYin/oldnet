@@ -26,7 +26,7 @@ double weights_pull_s(
 	if (range <= 0)
 		return 0;
 	const double sent_s = pull_s(range, conditions.up_mbit);
-	const double retry_interval_s = 2 * conditions.one_way_delay_s + conditions.tick_s;
+	const double retry_interval_s = conditions.retry_interval_s();
 	const double held_s =
 		protocol::ReadsForPeers::range_held_s(range_read_s, sent_s, retry_interval_s, conditions.tick_s);
 	const double late_held_s = conditions.tick_s > 0 ? held_s * (1 + scan_late_s / conditions.tick_s) : held_s;
@@ -60,9 +60,9 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen)
 {
 	Numbers result;
 	const double failure_timeout_s = chosen.timeout_s, refresh_interval_s = chosen.refresh_interval_s;
-	// An answer has come by a round trip and a tick. A node that left three asks unanswered (sent at 0, 1 and
-	// 3 retry intervals) is unresponsive from the fourth on, and no value is asked of it.
-	const double retry_interval_s = 2 * conditions.one_way_delay_s + conditions.tick_s;
+	// A node that left three asks unanswered (sent at 0, 1 and 3 retry intervals) is unresponsive from the fourth
+	// on, and no value is asked of it.
+	const double retry_interval_s = conditions.retry_interval_s();
 	result.retry_interval_s = retry_interval_s;
 	// The least: a node that heard nothing for a refresh interval and four retry intervals stops judging the others
 	// until it hears again. The most: to wait for a silent node longer than its replacement takes is a loss,

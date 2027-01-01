@@ -108,7 +108,7 @@ static double sent_range_bytes(const RunFacts &facts, double range_bytes)
 	const auto bytes = static_cast<uint64_t>(range_bytes);
 	const double lost = lone_loss_share(facts);
 	const double asked_again = count_pieces(bytes) * lost * (1 - std::pow(1 - lost, max_parity_group(facts)));
-	return sent_bytes(facts, bytes) + asked_again * (piece_bytes + beside_piece) / (1 - facts.lost_share());
+	return sent_bytes(facts, bytes) + asked_again * planning::piece_datagram_bytes / (1 - facts.lost_share());
 }
 
 // What a node takes of a step from others: its input, and its sums.
@@ -197,10 +197,9 @@ planning::RecoveryBound recovery_bound_of(const RunFacts &facts, const RecoveryR
 
 // ---- the rates of a recovery
 
-// At the first tick after the retry interval.
 static double asked_again_after_s(const Settings &settings)
 {
-	return std::ceil(retry_interval_ms(settings) / settings.tick_ms) * settings.tick_ms / 1e3;
+	return ticks_until_asked_again(settings) * settings.tick_ms / 1e3;
 }
 
 // That a run of so many pieces lacks one still once its parity is there, or should be: two of them are lost.
@@ -283,8 +282,7 @@ static IndexedVector<RecoveryRates::Storage> storage_rates(const RunFacts &facts
 // The bytes sent for each byte of a value: with the headers of each piece, and with lost pieces sent again.
 static double sent_per_byte(const RunFacts &facts)
 {
-	return static_cast<double>(piece_bytes + piece_header_bytes + device::ip_udp_header_bytes) / piece_bytes /
-		(1 - facts.lost_share());
+	return planning::piece_datagram_bytes / piece_bytes / (1 - facts.lost_share());
 }
 
 static planning::ProtocolWork protocol_work_of(const FakeModel &fake_model)
@@ -485,7 +483,7 @@ RecoveryRates rates_of(const RunFacts &facts)
 	RecoveryRates rates;
 	rates.sent_per_byte = sent_per_byte(facts);
 	rates.core_work = core_work_of(facts);
-	rates.core_work.sent_per_weights_piece = sent_per_range_byte * piece_bytes / (piece_bytes + beside_piece);
+	rates.core_work.sent_per_weights_piece = sent_per_range_byte * piece_bytes / planning::piece_datagram_bytes;
 	rates.timeout_s = settings.failure_timeout_ms / 1e3;
 	rates.spread_s = planning::gossip_spread_s(
 		layout.N, settings.gossip_interval_ms / 1e3, facts.conditions.one_way_delay_s);
@@ -507,7 +505,7 @@ RecoveryRates rates_of(const RunFacts &facts)
 		if (storage.duration_ns(1, piece_bytes) > slowest_storage.duration_ns(1, piece_bytes))
 			slowest_storage = storage;
 	}
-	rates.first_answer_s = 2 * facts.conditions.one_way_delay_s + facts.conditions.tick_s;
+	rates.first_answer_s = facts.conditions.retry_interval_s();
 	rates.stage_count = layout.G;
 	rates.max_providers = make_group_config(settings, {}).link.max_providers();  // as the protocol goes by it
 	// The nodes of two stages may have the value. The one that asks is one of them.

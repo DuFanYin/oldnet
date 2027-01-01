@@ -28,6 +28,8 @@ struct Conditions {
 	// ---- the link and the device
 	double one_way_delay_s = 0.024;  // the longest a datagram takes one way
 	double tick_s = 0.025;           // the protocol is called at least this often
+	// An answer has come by then: a round trip and a tick (protocol::Timing::retry_interval).
+	double retry_interval_s() const { return 2 * one_way_delay_s + tick_s; }
 	double up_mbit = 20;
 	double loss = 0.001;  // fraction of datagrams lost
 	// ---- the model on the layout
@@ -108,12 +110,14 @@ Numbers numbers(const Conditions &conditions, const Chosen &chosen);
 // more (Karp et al., Randomized rumor spreading, 2000; measured to hold here with 321 to 1601 nodes).
 double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_delay_s);
 
-// Seconds that `bytes` bytes take on an uplink that is never idle: a piece a datagram, headers included.
+// A whole piece in its datagram, headers included.
+inline constexpr double piece_datagram_bytes =
+	protocol::piece_bytes + protocol::piece_header_bytes + device::ip_udp_header_bytes;
+
+// Seconds that `bytes` bytes take on an uplink that is never idle: a piece a datagram.
 inline double pull_s(double bytes, double up_mbit)
 {
-	return bytes / protocol::piece_bytes *
-		(protocol::piece_bytes + protocol::piece_header_bytes + device::ip_udp_header_bytes) * 8.0 /
-		(up_mbit * 1e6);
+	return bytes / protocol::piece_bytes * piece_datagram_bytes * 8.0 / (up_mbit * 1e6);
 }
 
 // Seconds to pull `bytes` bytes of weights from the only node left that stores them, in ranges of range_bytes, over the

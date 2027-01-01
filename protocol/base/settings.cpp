@@ -103,6 +103,12 @@ double retry_interval_ms(const Settings &settings)
 	return common::ns_to_ms(make_timing(settings).retry_interval(make_group_config(settings, {}).link).ns());
 }
 
+// (An interval of a whole number of ticks is that many, whatever the division rounds to.)
+double ticks_until_asked_again(const Settings &settings)
+{
+	return std::ceil(retry_interval_ms(settings) / settings.tick_ms - 1e-9);
+}
+
 Duration step_uplink_time(const Settings &settings, int P, const GroupConfig &group_config)
 {
 	return Duration::from_ns(static_cast<uint64_t>(

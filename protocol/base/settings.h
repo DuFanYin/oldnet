@@ -282,6 +282,9 @@ Optimizations make_optimizations(const Settings &settings);
 Timing make_timing(const Settings &settings);
 // ms: Timing::retry_interval with these settings, over the link they give every node
 double retry_interval_ms(const Settings &settings);
+// How many ticks go by until an ask that was not answered is repeated: it is at the first tick that finds the retry
+// interval over.
+double ticks_until_asked_again(const Settings &settings);
 // How long what a node gives of one step at Priority::step occupies its uplink at the busiest stage
 // (max_step_uplink_bytes), for P shards per stage and steps of the settings' chunk_len tokens.
 Duration step_uplink_time(const Settings &settings, int P, const GroupConfig &group_config);
