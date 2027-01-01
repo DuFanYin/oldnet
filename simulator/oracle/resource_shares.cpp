@@ -240,7 +240,7 @@ void ResourceShares::add_first_copies()
 void ResourceShares::add_loads()
 {
 	for (int node : facts_.connected_nodes)
-		if (facts_.truth.cluster.nodes[node].compute.is_loading)
+		if (facts_.truth.cluster.nodes[node].compute.weights == FakeCompute::Weights::loading)
 			on_storage_[node].push_back({ Work::load, Priority::background, 1 });
 }
 

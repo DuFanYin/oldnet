@@ -459,7 +459,7 @@ static common::Line storage_counts(const SimulatedNode &simulated_node)
 {
 	const SimulatedDevice &device = simulated_node.device;
 	common::Line storage("counts storage");
-	storage.put("storage_waited_ns", device.storage_wait_ns - simulated_node.counted_before.storage_wait_ns);
+	storage.put("storage_waited_ns", device.storage_wait_ns() - simulated_node.counted_before.storage_wait_ns);
 	if (device.node) {
 		const Node::StoredBytes stored = device.node->stored_bytes();
 		storage.put("stored_weights_bytes", stored.weights)

@@ -677,7 +677,7 @@ def step_pieces(inputs: TokenInputs, stage: int, tokens: int = 1) -> tuple[float
 
 def pieces_core_ms(inputs: TokenInputs, stage: int, tokens: int = 1) -> float:
     """what those take of the node's core (planning::step_pieces_core, by which a simulation's oracle knows a prompt's
-    work from a token's; build_test.cpp holds the two together)"""
+    work from a token's; run_rates_test.cpp holds the two together)"""
     taken, sent = step_pieces(inputs, stage, tokens)
     return taken * inputs.pc + sent * link.piece_sent_ms()
 

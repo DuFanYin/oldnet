@@ -18,6 +18,7 @@
 #include "simulator/oracle/recovery_rates.h"
 #include "simulator/oracle/step_schedule.h"
 #include "simulator/run/build.h"
+#include "simulator/run/run_rates.h"
 #include "tests/simulator/harness.h"
 #include "tests/simulator/oracle/harness.h"
 
@@ -856,7 +857,7 @@ TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
 	of_two.stores(13, { 4 });
 	CHECK(of_two.measured_once(RecoveryPart::pulled, 13, 12.5 + 0.5), of_two.str());
 	HandSetCluster while_loading(slow_storage);
-	while_loading.sim->nodes[12].compute.is_loading = true;
+	while_loading.sim->nodes[12].compute.weights = FakeCompute::Weights::loading;
 	pulled_after(while_loading, 13);
 	CHECK(while_loading.measured_once(RecoveryPart::pulled, 13, 10 * 2.75 / 2 + 0.5), while_loading.str());
 }
@@ -922,7 +923,7 @@ TEST(recovery_pace_allows_a_load_more_time_for_what_its_storage_gives)
 				cluster.restart_wiped(5);
 			}
 			cluster.restart(4);
-			cluster.sim->nodes[4].compute.is_loading = true;
+			cluster.sim->nodes[4].compute.weights = FakeCompute::Weights::loading;
 			cluster.sim->nodes[4].compute.shard = 4;
 			cluster.pass(seconds);
 		};
@@ -997,9 +998,9 @@ TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 	slow_storage.storage_by_device_kind[0].bytes_per_s = 20;
 	HandSetCluster beside_load(slow_storage);
 	beside_load.stores(4, {});
-	beside_load.sim->nodes[4].compute.is_loading = true;
+	beside_load.sim->nodes[4].compute.weights = FakeCompute::Weights::loading;
 	beside_load.pass(5);
-	beside_load.sim->nodes[4].compute.is_loading = false;
+	beside_load.sim->nodes[4].compute.weights = FakeCompute::Weights::loaded;
 	beside_load.pass(15);
 	beside_load.stores(4, all);
 	CHECK(beside_load.measured_once(RecoveryPart::refilled, 20, 5 + due_s), beside_load.str());

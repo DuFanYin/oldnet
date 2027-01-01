@@ -5,8 +5,8 @@ a step replayed    t_r: the stage's step on the node alone (stage_ms + stage_ops
                    compute ends and as each value of the step is read of the log; the last stage, its rows of the
                    head too. The compute has what the core's other work leaves: the ticks and, where no other node of
                    the shard is there, the asks of the others of its stage, each T again, for what it has yet to make
-                   (planning::replay_step_s, which a simulation's oracle times a catch-up by; build_test.cpp holds the
-                   two the same)
+                   (planning::replay_step_s, which a simulation's oracle times a catch-up by; run_rates_test.cpp holds
+                   the two the same)
 the request still  t = R + n t_r: no other node of the shard has its KV cache there
 going on           t = (R + n t_r) / (1 - t_r / t_token): another node of the shard computes on
 the log filled     the values a step takes (log.inputs) of m others of the stage, in the background; for a snapshot

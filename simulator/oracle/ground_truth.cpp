@@ -94,7 +94,8 @@ int GroundTruth::current_shard(int node) const { return cluster.nodes[node].devi
 int GroundTruth::loaded_shard(int node) const
 {
 	const FakeCompute &compute = cluster.nodes[node].compute;
-	const bool computes = cluster.is_running(node) && compute.is_loaded && compute.shard == current_shard(node);
+	const bool computes = cluster.is_running(node) && compute.weights == FakeCompute::Weights::loaded &&
+		compute.shard == current_shard(node);
 	return computes ? compute.shard : no_shard;
 }
 

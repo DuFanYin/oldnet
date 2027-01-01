@@ -14,8 +14,8 @@
 
 #include "common/numbers.h"
 #include "protocol/base/names.h"
-#include "simulator/run/build.h"
 #include "simulator/run/run.h"
+#include "simulator/run/run_rates.h"
 #include "simulator/scenarios/suite.h"
 
 using namespace protocol;
@@ -76,7 +76,7 @@ struct Prediction {
 	// Times that nodes go from a request to an earlier one (nullopt: not predicted).
 	std::optional<int> put_off_count = 0;
 	// nullptr: nothing follows from the run's pace. first_request_due_s: by when the first request's last token is
-	// due (longest_unharmed_request_s, run/build.h). first_request_takes_s: the same, from the request's start.
+	// due (longest_unharmed_request_s, run/run_rates.h). first_request_takes_s: the same, from the request's start.
 	Deadlines (*deadlines_from_pace)(double first_request_due_s, double first_request_takes_s) = nullptr;
 	// From the given seed on. The prediction is for each of them.
 	int seed_count = 1;

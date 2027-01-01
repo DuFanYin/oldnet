@@ -283,6 +283,8 @@ ORDER = {
     ),
     "simulator/run": (
         "options",
+        "run_facts",
+        "run_rates",
         "build",
         "report",
         "account",

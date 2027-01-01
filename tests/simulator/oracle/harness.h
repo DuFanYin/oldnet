@@ -139,8 +139,7 @@ struct HandSetCluster {
 	{
 		FakeCompute &compute = sim->nodes[node].compute;
 		compute.shard = sim->env.layout.home_shard(node);
-		compute.is_loaded = true;
-		compute.is_loading = false;
+		compute.weights = FakeCompute::Weights::loaded;
 		pace.on_input_handled(node, false);
 	}
 	void kill(const std::set<int> &nodes)

@@ -85,7 +85,7 @@ TEST(resource_shares_give_a_first_copy_before_a_further_one)
 TEST(resource_shares_of_a_storage_that_loads)
 {
 	Asked asked;
-	asked.cluster.sim->nodes[provider].compute.is_loading = true;
+	asked.cluster.sim->nodes[provider].compute.weights = FakeCompute::Weights::loading;
 	const ResourceShares shares = asked.now();
 	CHECK_EQ(shares.storage_share(provider, Work::copy, Priority::step), 1);
 	CHECK_EQ(shares.storage_share(provider, Work::copy, Priority::background), 0.5);
@@ -146,7 +146,7 @@ TEST(resource_shares_count_the_outputs_that_a_snapshot_needs)
 	asked.cluster.log_through(all, 5);
 	asked.cluster.reach_step(all, 5);
 	SimulatedNode &node = asked.cluster.sim->nodes[4];
-	node.compute.is_loaded = false;
+	node.compute.weights = FakeCompute::Weights::none;
 	const RequestId id{ .requester = asked.cluster.sim->env.layout.N, .number = 1 };
 	for (auto &[log, by_name] : node.storage.logs)
 		std::erase_if(by_name, [](const auto &entry) {
@@ -188,12 +188,12 @@ TEST(resource_shares_leave_what_the_steps_do_not_take)
 	CHECK(is_near(two.storage_share(provider, Work::load, Priority::background), 0.7));
 	// A node that has not loaded its shard makes no steps, and takes their logs in beside its load.
 	FakeCompute &compute = asked.cluster.sim->nodes[4].compute;
-	compute.is_loaded = false;
+	compute.weights = FakeCompute::Weights::none;
 	const ResourceShares while_loading = asked.now();
 	CHECK_EQ(while_loading.storage_share(4, Work::copy, Priority::step), 1);
 	CHECK(is_near(while_loading.storage_share(4, Work::load, Priority::background), 0.8));
 	CHECK(is_near(while_loading.storage_share(4, Work::copy, Priority::extra_copy), 0.8));
-	compute.is_loaded = true;
+	compute.weights = FakeCompute::Weights::loaded;
 	asked.cluster.kill({ 12, 21 });
 	CHECK(is_near(asked.now().given_bytes_per_s(provider, Work::copy, Priority::step, 1), 8));
 }
@@ -230,7 +230,7 @@ TEST(resource_shares_of_a_node_that_takes)
 	CHECK_EQ(taken_per_s(free, Priority::background, { 15, 0, 15 }, 3), 20);  // its storage
 	CHECK_EQ(free.log_bytes_taken_per_s(60, 2), 20);                          // two at once
 	CHECK_EQ(free.log_bytes_taken_per_s(30, 2), 15);
-	asked.cluster.sim->nodes[provider].compute.is_loading = true;
+	asked.cluster.sim->nodes[provider].compute.weights = FakeCompute::Weights::loading;
 	const ResourceShares loading = asked.now();
 	CHECK_EQ(taken_per_s(loading, Priority::background, { 10, 10 }, 2), 10);
 	CHECK_EQ(taken_per_s(loading, Priority::extra_copy, { 10, 10 }, 2), 0);

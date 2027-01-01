@@ -28,7 +28,7 @@ NodeTotals node_totals(const SimulatedCluster &cluster)
 	NodeTotals totals;
 	for (const SimulatedNode &simulated_node : cluster.nodes) {
 		totals.written_incarnation_count += simulated_node.storage.counts.written_incarnation_count;
-		totals.storage_wait_ns += simulated_node.device.storage_wait_ns;
+		totals.storage_wait_ns += simulated_node.device.storage_wait_ns();
 		totals.remote_row_step_count += simulated_node.compute.counts.remote_row_step_count;
 		totals.dropped_step_answer_count += simulated_node.compute.counts.dropped_step_answer_count;
 	}

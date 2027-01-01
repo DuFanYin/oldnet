@@ -123,7 +123,7 @@ TEST(storage_writes_and_deletes_a_log_while_a_shard_loads)
 	CHECK(!storage.dropping_logs.empty());
 	driven.wait(Duration::from_ms(30));
 	CHECK(storage.dropping_logs.empty());
-	CHECK(driven.node.compute.is_loading);
+	CHECK(driven.node.compute.weights == FakeCompute::Weights::loading);
 	driven.node.power_off();
 	CHECK(driven.holds({}));
 }
@@ -233,12 +233,13 @@ TEST(storage_takes_turns_between_a_load_and_a_read_for_another_node)
 	node.start();
 	const Time started_at = sim->env.queue.now;
 	sim->run_until(started_at + Duration::from_s(0.5));
-	CHECK(node.compute.is_loading);
+	CHECK(node.compute.weights == FakeCompute::Weights::loading);
 	Time read_at;
 	const Time asked_at = sim->env.queue.now;
 	node.device.add_storage_job(Priority::background,
 		[&] { return options.device.storage.duration_ns(1, 1 << 20); }, [&] { read_at = sim->env.queue.now; });
-	sim->run_until(started_at + Duration::from_s(30), [&] { return !node.compute.is_loading; });
+	sim->run_until(started_at + Duration::from_s(30),
+		[&] { return node.compute.weights != FakeCompute::Weights::loading; });
 	CHECK(read_at > asked_at + Duration::from_ms(52) && read_at < asked_at + Duration::from_ms(160),
 		std::format("{:.1f} ms", common::ns_to_ms((read_at - asked_at).ns())));
 	CHECK(sim->env.queue.now - started_at > Duration::from_s(1.55) &&

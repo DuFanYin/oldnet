@@ -9,6 +9,7 @@
 #include "common/numbers.h"
 #include "simulator/oracle/oracle.h"
 #include "simulator/run/build.h"
+#include "simulator/run/run_rates.h"
 #include "tests/simulator/harness.h"
 
 using namespace protocol;

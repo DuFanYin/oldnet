@@ -158,6 +158,8 @@ add_executable(simulator-tests
                simulator/oracle/recovery_pace_test.cpp
                simulator/oracle/oracle_test.cpp
                simulator/run/options_test.cpp
+               simulator/run/run_facts_test.cpp
+               simulator/run/run_rates_test.cpp
                simulator/run/build_test.cpp
                simulator/run/events_test.cpp
                simulator/scenarios/random_test.cpp

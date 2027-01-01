@@ -35,13 +35,16 @@ struct FakeComputeState {
 		bool is_head_job = false;  // job.hidden_state is the head's input, job.token_count is 1
 		uint64_t number = 0;
 		int allreduces_done = 0;  // of the stage's own
-		uint8_t allreduce = 0;    // the one it waits at; handoff_allreduce: the handoff of the stage before
-		size_t own_bytes = 0;     // how many bytes of its partial sum there are own
-		uint64_t hash = 0;        // of the step so far
-		bool is_ready = false;    // it wants the core
-		bool is_waiting = false;  // at an all-reduce
+		// At an all-reduce, for its sum.
+		struct Wait {
+			uint8_t allreduce = 0;  // handoff_allreduce: the handoff of the stage before
+			size_t own_bytes = 0;   // how many bytes of its partial sum there are own
+		};
+		std::optional<Wait> wait;
+		uint64_t hash = 0;      // of the step so far
+		bool is_ready = false;  // it wants the core
 		bool is_reading_rows = false;
-		bool has_begun = false;
+		bool has_begun = false;  // never said of a head job
 		// What is computed next. head_rows: the last stage's layers are done and the head's input is given.
 		// handoff_partial_sum: the stage's output is produced and given.
 		enum class Part { layers, handoff_partial_sum, head_rows };
@@ -63,20 +66,24 @@ struct FakeComputeState {
 	uint64_t copy_ns_due = 0;         // the core's time for copying KV caches, added to the next stretch
 	bool is_saving_snapshot = false;  // a saved state waits for the storage to write it
 	bool is_hung = false;             // the `hang` fault: nothing more is computed
-	bool is_busy = false, is_loading = false;
-	uint64_t load_storage_job = 0;  // of the last load asked for
-	bool is_loaded = false;
+	enum class Weights : uint8_t { none, loading, loaded };
+	Weights weights = Weights::none;  // of its shard
+	uint64_t load_storage_job = 0;    // of the last load asked for
+	uint64_t load_number = 0;         // the end of a load with an older number does nothing
 	// Whether its storage held its stage's tables when the load began. If so, it reads the rows of its steps
 	// itself. If not, the rows come with each step, even if its storage has obtained the tables since.
 	bool are_tables_loaded = false;
-	uint64_t stretch_number = 0, load_number = 0;  // a timer with an older number does nothing
-	uint32_t running_run = 0;                      // while is_busy: the run of the stretch, then its step
-	uint64_t running_step_number = 0;
-	int32_t running_step = protocol::no_step;        // ... as the request numbers it
+	// What the core computes of a step, or what is left of it after an interruption.
+	struct Stretch {
+		uint64_t number = 0;  // a timer with an older number does nothing
+		uint32_t run = 0;
+		uint64_t step_number = 0;
+		int32_t step = protocol::no_step;  // as the request numbers it
+		Time since;
+		uint64_t duration_ns = 0;  // with the core to itself
+	};
+	std::optional<Stretch> stretch;                  // nullopt: the core computes nothing
 	int32_t last_reported_step = protocol::no_step;  // by write_core_event()
-	// The part of the stretch being computed: when it began, and how long it takes with the core to itself.
-	Time running_since;
-	uint64_t running_ns = 0;
 };
 
 class FakeCompute : public FakeComputeState, public protocol::ComputeSide {
@@ -120,8 +127,8 @@ private:
 	void schedule();
 	void give_cpu();
 	void write_core_event();
-	FakeStep *find_first_ready();  // of those that want the core (nullptr: none)
-	FakeStep *find_computing();    // whose stretch is, or was last, computed (nullptr: it is dropped)
+	FakeStep *find_first_ready();                      // of those that want the core (nullptr: none)
+	FakeStep *find_computing(const Stretch &of_step);  // nullptr: the step is dropped
 	void begin_stretch(FakeStep &step);
 	void interrupt(FakeStep &step);
 	uint64_t stretch_ns(const FakeStep &step) const;  // its next stretch, with the core to itself

@@ -44,7 +44,7 @@ struct SimulateOptions {
 	// The nominal device (memory 0: not checked).
 	device::DeviceSpec device = device::make_duo256m();
 	std::vector<std::string> kinds;  // --kind, each as given (device/kinds.h)
-	std::vector<int> slow_nodes;     // --slow (slow_node_times, build.cpp)
+	std::vector<int> slow_nodes;     // --slow (slow_node_times, run_facts.cpp)
 
 	// ---- the settings and the model
 	protocol::Settings settings;

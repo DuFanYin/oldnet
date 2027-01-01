@@ -53,6 +53,11 @@ struct ModelOnLayout {
 	// after_output_ns before the end of the last two (0: only at the end).
 	double compute_stretch_ns(int stage, int token_count, const device::DeviceSlowdown &device_slowdown = {}) const;
 	double after_output_ns(int stage, int token_count, const device::DeviceSlowdown &device_slowdown = {}) const;
+	// Of a whole step, without its waits.
+	double compute_s(int stage, int token_count, const device::DeviceSlowdown &device_slowdown = {}) const
+	{
+		return compute_stretch_ns(stage, token_count, device_slowdown) * compute_stretch_count(stage) / 1e9;
+	}
 	// What a datagram carries, which decides what it costs a core (InputInstructions).
 	enum class DatagramContent : uint8_t { message, piece, bulk_piece };
 	DatagramContent content_of(const std::vector<char> &datagram) const;

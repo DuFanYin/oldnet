@@ -129,7 +129,8 @@ struct SimulatedDevice {
 	WorkMeter meter;  // the protocol's own work
 	// core_charged_ns: the work of the protocol and the kernel. The others: of the inputs that waited for the core.
 	uint64_t core_charged_ns = 0, core_wait_count = 0, core_wait_ns = 0, max_core_wait_ns = 0;
-	uint64_t storage_wait_ns = 0;  // how long its storage's jobs waited for one another
+	// How long its storage's jobs waited for one another.
+	uint64_t storage_wait_ns() const { return storage_.counts().waited_ns; }
 
 	// ---- counted of its process alone (SimulatedNode::start begins them)
 

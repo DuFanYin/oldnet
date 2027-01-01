@@ -78,8 +78,8 @@ TEST(device_ends_a_step_later_by_the_work_charged_during_it)
 		const auto sim = build(options, 1);
 		SimulatedNode &node = sim->nodes[0];
 		sim->run_until(
-			Time::from_s(60), [&] { return node.compute.is_busy && node.compute.running_step == 4; });
-		CHECK(node.compute.is_busy);
+			Time::from_s(60), [&] { return node.compute.stretch && node.compute.stretch->step == 4; });
+		CHECK(node.compute.stretch);
 		sim->run_until(sim->env.queue.now + Duration::from_ms(5));
 		node.device.charge_core(work_ns);
 		const uint64_t steps = node.compute.counts.step_count();

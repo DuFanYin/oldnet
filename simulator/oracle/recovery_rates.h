@@ -1,5 +1,5 @@
-// What sets the pace of a recovery, from the run's facts (rates_of, simulator/run/build.h): how fast bytes move, and
-// how long each thing takes when nothing else uses the links, the storages and the devices.
+// What sets the pace of a recovery, from the run's facts (rates_of, simulator/run/run_rates.h): how fast bytes move,
+// and how long each thing takes when nothing else uses the links, the storages and the devices.
 #pragma once
 #include <cstddef>
 

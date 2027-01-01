@@ -35,6 +35,7 @@
 #include "simulator/run/protocol_cost.h"
 #include "simulator/run/roster_convergence.h"
 #include "simulator/run/run.h"
+#include "simulator/run/run_rates.h"
 
 using namespace protocol;
 

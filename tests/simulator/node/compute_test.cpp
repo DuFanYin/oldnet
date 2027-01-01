@@ -38,7 +38,7 @@ struct DrivenCompute {
 		cluster->env.numbers_in_run[run.request] = request;
 		run_for_ms(1000);
 		for (const SimulatedNode &node : cluster->nodes)
-			CHECK(node.compute.is_loaded);
+			CHECK(node.compute.weights == FakeCompute::Weights::loaded);
 	}
 
 	SimulatedNode &node(int id) { return cluster->nodes[id]; }
@@ -73,7 +73,7 @@ struct DrivenCompute {
 	void wait_at_first_allreduce()
 	{
 		node(0).compute.compute_step(make_job(0));
-		run_until([&] { return node(0).compute.steps.at(run_number).is_waiting; });
+		run_until([&] { return node(0).compute.steps.at(run_number).wait.has_value(); });
 	}
 	// The partial sums of both shards of stage 0 at that all-reduce.
 	std::vector<std::vector<char>> first_partial_sums() const
@@ -128,7 +128,7 @@ TEST(compute_adds_partial_sums_once_the_core_is_free)
 	driven.node(0).device.charge_core(common::ms_to_ns(50));
 	driven.give(PartialSums(driven.first_partial_sums()));
 	driven.run_for_ms(40);
-	CHECK(driven.node(0).compute.steps.at(DrivenCompute::run_number).is_waiting);
+	CHECK(driven.node(0).compute.steps.at(DrivenCompute::run_number).wait);
 	driven.run_until([&] { return driven.node(0).compute.steps.empty(); });
 	CHECK(driven.reported().empty());
 }
@@ -148,7 +148,7 @@ TEST(compute_reports_a_step_asked_while_its_shard_loads)
 {
 	DrivenCompute driven;
 	driven.restart(driven.node(0));
-	CHECK(driven.node(0).compute.is_loading);
+	CHECK(driven.node(0).compute.weights == FakeCompute::Weights::loading);
 	driven.node(0).compute.compute_step(driven.make_job(0));
 	driven.check_reported("node 0: WRONG: request 1 step 0 asked of the compute side without its shard loaded");
 }
@@ -200,7 +200,7 @@ TEST(compute_reports_no_table_rows_given_to_a_node_without_the_tables)
 	SimulatedNode &node = driven.node(0);
 	node.storage.tables.clear();
 	driven.restart(node);
-	driven.run_until([&] { return node.compute.is_loaded; });
+	driven.run_until([&] { return node.compute.weights == FakeCompute::Weights::loaded; });
 	CHECK(!node.compute.are_tables_loaded);
 	const StepJob job = driven.make_job(0);
 	const uint64_t rows_bytes = driven.cluster->env.config.model.rows_bytes(job.token_count);
@@ -345,12 +345,12 @@ TEST(compute_gives_up_a_load_for_a_later_one)
 	CHECK(alone_ns > common::ms_to_ns(1000));
 	node.compute.load_shard(0, 100);
 	driven.run_for_ms(200);
-	CHECK(node.compute.is_loading);
+	CHECK(node.compute.weights == FakeCompute::Weights::loading);
 	const Time asked_at = driven.cluster->env.queue.now;
 	node.compute.load_shard(0, 101);
-	driven.run_until([&] { return !node.compute.is_loading; });
+	driven.run_until([&] { return node.compute.weights != FakeCompute::Weights::loading; });
 	const uint64_t took_ns = (driven.cluster->env.queue.now - asked_at).ns();
-	CHECK(node.compute.is_loaded);
+	CHECK(node.compute.weights == FakeCompute::Weights::loaded);
 	CHECK(took_ns >= alone_ns && took_ns < alone_ns + common::ms_to_ns(30),
 		std::format("{:.1f} ms, alone {:.1f}", common::ns_to_ms(took_ns), common::ns_to_ms(alone_ns)));
 	CHECK(driven.reported().empty());
@@ -364,7 +364,7 @@ TEST(compute_drops_a_load_that_nobody_wants)
 	node.compute.load_shard(0, 100);
 	driven.run_for_ms(200);
 	node.compute.drop_load();
-	CHECK(!node.compute.is_loading && !node.compute.is_loaded);
+	CHECK(node.compute.weights == FakeCompute::Weights::none);
 	const Time dropped_at = driven.cluster->env.queue.now;
 	Time done_at;
 	node.device.add_storage_job(Priority::extra_copy, [] { return common::ms_to_ns(1); },
@@ -372,7 +372,7 @@ TEST(compute_drops_a_load_that_nobody_wants)
 	driven.run_until([&] { return done_at.is_set(); });
 	CHECK(done_at - dropped_at < Duration::from_ms(31));
 	driven.run_for_ms(6000);
-	CHECK(!node.compute.is_loaded && driven.reported().empty());
+	CHECK(node.compute.weights != FakeCompute::Weights::loaded && driven.reported().empty());
 }
 
 // The last stage computes its head rows at the same time as the other shards do, not before them. So with head rows of

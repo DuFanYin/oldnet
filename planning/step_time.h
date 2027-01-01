@@ -18,7 +18,7 @@
 namespace planning {
 
 // What a model asks of the nodes of a layout, by stage. A plan makes it from the model's data (demands_of), a
-// simulation from its profile (simulator/run/build.cpp).
+// simulation from its profile (simulator/run/run_facts.cpp).
 struct Demands {
 	protocol::ModelShape shape;  // the bytes that stages exchange and store
 	// Seconds that a step of one token takes on the nominal device: reading memory, and computing beyond that.

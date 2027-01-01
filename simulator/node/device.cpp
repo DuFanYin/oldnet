@@ -98,9 +98,7 @@ void SimulatedDevice::start_storage_turn()
 	StorageCalls &calls = storage_calls_[next->id];
 	if (!next->has_begun)
 		storage_.begin(next->id, calls.start ? calls.start() : 0);
-	const uint64_t waited_before = storage_.counts().waited_ns;
 	const device::StorageQueue::Turn turn = storage_.take_turn(next->id, next->starts_at);
-	storage_wait_ns += storage_.counts().waited_ns - waited_before;
 	storage_free_at_ = Time::from_ns(turn.ends_at);
 	std::function<void()> done;  // empty: more turns follow
 	if (turn.is_last) {

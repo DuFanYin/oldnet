@@ -30,6 +30,8 @@ add_library(simulator STATIC
             oracle/recovery_pace.cpp
             oracle/oracle.cpp
             run/options.cpp
+            run/run_facts.cpp
+            run/run_rates.cpp
             run/build.cpp
             run/report.cpp
             run/account.cpp

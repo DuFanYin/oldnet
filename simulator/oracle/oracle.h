@@ -61,7 +61,7 @@ struct Problem {
 	std::string text;
 };
 
-// The longest a recovery may take, of this run's facts (recovery_bound_of, simulator/run/build.h).
+// The longest a recovery may take, of this run's facts (recovery_bound_of, simulator/run/run_rates.h).
 using planning::RecoveryBound;
 
 struct Oracle final : ClusterWatcher {
