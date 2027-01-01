@@ -269,6 +269,7 @@ void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes, Pri
 	});
 }
 
+// A range whose pull was given up meanwhile was answered then (drop_written_ranges).
 void FakeStorage::write_range(
 	const ValueName &range, uint64_t, std::vector<char> &&data, uint64_t pull, Priority priority)
 {
@@ -277,8 +278,8 @@ void FakeStorage::write_range(
 	if (is_snapshot(range))
 		take_snapshot_range(range, data);
 	unwritten_ranges_[{ range, pull }] = add_access_job(priority, data.size(), [this, range, pull] {
-		unwritten_ranges_.erase({ range, pull });
-		give_range_written(range, pull);
+		if (unwritten_ranges_.erase({ range, pull }) > 0)
+			give_range_written(range, pull);
 	});
 }
 

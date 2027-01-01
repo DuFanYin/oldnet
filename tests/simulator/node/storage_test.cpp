@@ -204,6 +204,24 @@ TEST(storage_writes_no_range_of_a_pull_given_up)
 	CHECK(is_written && driven.cluster->env.queue.now - asked_at < Duration::from_ms(28));
 }
 
+// On a storage that takes no time, too: the node takes as many inputs as for a range that is written.
+TEST(storage_answers_a_range_of_a_pull_given_up_once)
+{
+	SimulateOptions options = without_requests();
+	options.device.storage = {};
+	const auto charged_ns = [&](bool is_given_up) {
+		const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
+		cluster->run_until(Time::from_s(1));
+		SimulatedNode &node = cluster->nodes[0];
+		node.storage.write_range(weights_name(1, 0), 0, std::vector<char>(1 << 10), 1, Priority::extra_copy);
+		if (is_given_up)
+			node.storage.drop_written_ranges(weights_name(1, 0));
+		cluster->run_until(Time::from_s(2));
+		return node.device.core_charged_ns;
+	};
+	CHECK_EQ(charged_ns(true), charged_ns(false));
+}
+
 // But a job is done only when the node runs again.
 TEST(storage_goes_on_while_its_node_is_stopped)
 {
