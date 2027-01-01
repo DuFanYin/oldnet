@@ -13,7 +13,7 @@
 namespace simulator {
 
 // What the protocol's own work costs per input, in instructions. These are averages counted on one run of a layout
-// (tests/work_counts.sh), not the counts of the run itself: virtual time must not depend on the host.
+// (tests/simulations.py), not the counts of the run itself: virtual time must not depend on the host.
 //   message        a datagram that says something
 //   tick           a tick
 //   answer         an answer of the compute side or the storage
@@ -28,7 +28,7 @@ struct InputInstructions {
 // The made-up model that the nodes compute. The defaults are for tests on small layouts, which no shard of the real
 // model would fit. A layout of the real model takes its numbers from a profile (read_model_profile).
 struct FakeModel {
-	// Counted on the small layout's run of tests/work_counts.sh; bulk_piece on the same run with a node wiped.
+	// Counted on the small layout's run of tests/simulations.py; bulk_piece on the same run with a node wiped.
 	InputInstructions input_instructions = { .message = 15800,
 		.tick = 11800,
 		.answer = 53700,

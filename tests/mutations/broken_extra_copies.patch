@@ -1,4 +1,4 @@
-# The protocol broken on purpose: a further copy of weights is pulled as the first of a shard is. tests/check.sh wipes the
+# The protocol broken on purpose: a further copy of weights is pulled as the first of a shard is. tests/check.py wipes the
 # nodes of a shard, and leaves two others with its weights: the first copy shares their uplinks with the further ones,
 # and the oracle must say that it was pulled too slowly.
 diff --git a/protocol/exchange/missing_values.h b/protocol/exchange/missing_values.h

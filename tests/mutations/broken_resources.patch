@@ -1,4 +1,4 @@
-# The protocol broken on purpose where it shares its resources, in four ways; tests/check.sh builds the protocol's unit
+# The protocol broken on purpose where it shares its resources, in four ways; tests/check.py builds the protocol's unit
 # tests with all of them, and each must fail its test.
 # A node's link down: what comes for no step that waits asks at most so many links up at once, its shard's weights
 # first. Broken, its shard's weights take no place first: its log is filled past what they leave

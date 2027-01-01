@@ -1,6 +1,6 @@
 # The protocol broken on purpose: what a node reads for others has one room for all the classes, and the least urgent
 # goes in first, so that what a step waits for has no place of its own. Where a shard's nodes are wiped at once
-# (tests/check.sh) the first copy waits behind the further ones, and the oracle must say that it was pulled too slowly.
+# (tests/check.py) the first copy waits behind the further ones, and the oracle must say that it was pulled too slowly.
 diff --git a/protocol/exchange/reads_for_peers.h b/protocol/exchange/reads_for_peers.h
 --- a/protocol/exchange/reads_for_peers.h
 +++ b/protocol/exchange/reads_for_peers.h

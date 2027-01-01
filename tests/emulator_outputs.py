@@ -1,5 +1,5 @@
 """tests/emulator_outputs.py <out dir>: the emulator's standard outputs, which a change that keeps its behaviour must
-leave as they are, byte for byte (tests/check.sh's emu step compares them with a base): what it lays out for the
+leave as they are, byte for byte (tests/check.py's emu step compares them with a base): what it lays out for the
 configs the code makes, on two made-up hosts; what it does to the kernel bringing some of them up and down (every ip
 and tc batch, every write under /sys, the other commands, the burners' command lines, the state files) and taking a
 bring-up that fails back down; each node's launch command line; the configs' TOML; a cut's lines; what its command

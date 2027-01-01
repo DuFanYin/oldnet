@@ -141,6 +141,7 @@ class Course(unittest.TestCase):
 
         with (
             mock.patch.object(launchers.lifecycle, "emulated", emulated),
+            mock.patch.object(launchers, "need_latency_probe"),
             mock.patch.object(launch, "argv", argv),
             mock.patch.object(launchers, "calibrate", return_value=Costs(3.5, ("product 1", "calibrated here"))),
             mock.patch.object(launchers.netns, "cut", lambda cluster, no, *_: cuts.append(("cut", no))),

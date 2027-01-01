@@ -1,4 +1,4 @@
-# The static checks of this project's C++ (clang-tidy reads this file for every source file under it). tests/check.sh
+# The static checks of this project's C++ (clang-tidy reads this file for every source file under it). tests/check.py
 # runs them over every source file, and none may report:
 #   run-clang-tidy-21 -p build -quiet '/(common|device|model|...)/.*\.cpp$'
 # Two groups are taken whole, bugprone-* and performance-*, and four single checks of conversions, destructors and

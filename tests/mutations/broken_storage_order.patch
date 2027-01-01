@@ -1,4 +1,4 @@
-# A node's storage broken on purpose: what nothing waits for goes first, and what a step waits for last. tests/check.sh
+# A node's storage broken on purpose: what nothing waits for goes first, and what a step waits for last. tests/check.py
 # wipes the two nodes of a shard on slow storages: each loads its weights behind the further copies that it writes, and
 # the oracle must say that they loaded them too slowly.
 diff --git a/device/storage.h b/device/storage.h

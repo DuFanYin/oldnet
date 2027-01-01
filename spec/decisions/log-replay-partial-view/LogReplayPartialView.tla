@@ -113,7 +113,7 @@ LayoutEntry(n) == <<HomeShard(n), {}>>
 -----------------------------------------------------------------------------
 \* The rules a broken variant swaps out.
 
-\* rule: the roster says which stages' logs a node keeps away from its place (it may say less: see the README)
+\* rule: the roster says which stages' logs a node keeps away from its place (it may say less, which only costs time)
 ListsLogElsewhere(m, n, g) == g \in roster[m][n][2]
 \* whom m may ask for a value of stage g: the layout's nodes of the stage, and those m's roster says are on it or
 \* keep its log. Only whom to ask: whether one holds the value is its answer

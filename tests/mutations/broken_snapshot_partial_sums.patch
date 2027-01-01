@@ -1,4 +1,4 @@
-# A node that installs a snapshot broken on purpose; tests/check.sh builds the protocol's unit tests with it.
+# A node that installs a snapshot broken on purpose; tests/check.py builds the protocol's unit tests with it.
 # A node's KV cache is made from a snapshot only where its stage's log is whole up to the snapshot's step, in the values
 # that every node of the stage logs and in its own shard's partial sums of the handoff: the next stage asks it for the
 # partial sum of any step that its KV cache includes, and it can compute none of them again. Broken, it does not wait

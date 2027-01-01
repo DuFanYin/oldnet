@@ -1,4 +1,4 @@
-# Nodes broken on purpose, in two ways; tests/check.sh builds the simulator with both.
+# Nodes broken on purpose, in two ways; tests/check.py builds the simulator with both.
 # Two requests of one number are not both queued: of the two, a node queues the smaller requester's alone, and the
 # other's is computed by none. Two requesters that take the same number at once (the suite's u12): one is never done,
 # and the oracle must say that it stands still.

@@ -22,7 +22,7 @@ module-root = ""
 # Use the container's own Python, never a downloaded one.
 python-preference = "only-system"
 # The environment holds every group's tools at once: `uv sync` installs them all, and no `uv run` takes one group's
-# out to put another's in. The checks (tests/check.sh) do not sync at all: the working trees of the repository share
+# out to put another's in. The checks (tests/check.py) do not sync at all: the working trees of the repository share
 # one .venv, and each finds the repository's packages in its own tree, from the directory it runs in.
 default-groups = "all"
 

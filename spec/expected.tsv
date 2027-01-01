@@ -1,10 +1,10 @@
-# What TLC finds of every configuration, for run.sh to hold a run against. Tab-separated:
+# What TLC finds of every configuration, for run.py to hold a run against. Tab-separated:
 # configuration
 # result: "holds"; the property that must fail; or "unfinished": stopped, with nothing violated until then
 # distinct states, and depth (which differs by a step or two with the number of workers): of a run to the end, or as far as
 #   it was run; "-" where a property fails
-# seconds: about how long it takes, by which run.sh picks; of an unfinished one, after how long it is stopped
-# text: what was checked, as run.sh numbers it; --changed tells the lines where that is not today's
+# seconds: about how long it takes, by which run.py picks; of an unfinished one, after how long it is stopped
+# text: what was checked, as run.py numbers it; --changed tells the lines where that is not today's
 decisions/vacant-shards/broken/any-old-word	NoMoveOnWordBeforeKill	-	-	1	a91e6d9ac4
 decisions/vacant-shards/broken/counts-failed-nodes	Filled	-	-	2	2e8becf4c3
 decisions/vacant-shards/broken/node-with-more-progress-stays	NoMoveVacatesShard	-	-	1	d60a04cca3

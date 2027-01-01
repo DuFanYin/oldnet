@@ -18,7 +18,7 @@ void print_protocol_cost(const SimulatedCluster &cluster);
 std::vector<std::string> check_protocol_cost(const SimulatedCluster &cluster, double max_core_percent, bool has_faults);
 // The problems: an input of some kind, or a piece sent, is charged more than max_percent_apart percent above or below
 // the instructions that the run counted for one on average (below 0: nothing is checked). A kind of which fewer than a
-// hundred came is not judged. For the run that a layout's InputInstructions are counted on (tests/work_counts.sh):
+// hundred came is not judged. For the run that a layout's InputInstructions are counted on (tests/simulations.py):
 // another run's inputs do other work.
 std::vector<std::string> check_charged_work(const SimulatedCluster &cluster, double max_percent_apart);
 

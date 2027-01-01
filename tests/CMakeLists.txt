@@ -6,7 +6,7 @@
 
 # protocol-tests: the layout, the names and the datagram, the value graph, the judgements on records
 # built by hand, what a node hears and holds at most, whose values it takes (the rest of a node's behaviour: the
-# simulator's runs, tests/check.sh)
+# simulator's runs, tests/check.py)
 add_executable(protocol-tests
                main.cpp
                protocol/base/layout_test.cpp
@@ -63,6 +63,7 @@ add_executable(protocol-tests
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 
+if(REAL_PROCESSES)
 # model-tests: the model's parts that need no model file, and what the planning reckons of them
 add_executable(model-tests
                main.cpp
@@ -86,6 +87,7 @@ add_executable(kv-cache-check
                model/costs/kv_cache_check.cpp
                ${CMAKE_SOURCE_DIR}/experiments/llama/model_check/local_nodes.cpp)
 target_link_libraries(kv-cache-check PRIVATE model protocol)
+endif()
 
 # planning-tests: the planning on made-up data, no model: the data as a file, what a layout's layers cost a node, their
 # division, a layout's budget, the ranges of the numbers chosen, how long a step takes, how long a recovery may take
@@ -100,6 +102,7 @@ add_executable(planning-tests
 target_link_libraries(planning-tests PRIVATE planning)
 add_test(NAME planning-tests COMMAND planning-tests)
 
+if(REAL_PROCESSES)
 # runtime-tests: the runtime's parts that need no model file, a small device emulated, the device's facts, the run's
 # clock
 add_executable(runtime-tests
@@ -136,6 +139,7 @@ add_executable(runtime-tests
                device/device_lines_test.cpp)
 target_link_libraries(runtime-tests PRIVATE emulated)
 add_test(NAME runtime-tests COMMAND runtime-tests)
+endif()
 
 # simulator-tests: the simulator's parts on runs built by hand: the simulated network, the made-up model, the moments a
 # fault is aimed at, what the oracle takes for true and what it says, a run's settings by its plan, the faults a seed

@@ -1,4 +1,4 @@
-# Nodes broken on purpose: every all-reduce's sum, but the head's, one unit in the last place up. tests/check.sh --local
+# Nodes broken on purpose: every all-reduce's sum, but the head's, one unit in the last place up. tests/check.py --local
 # builds the nodes with it, and the run must fail: its tokens are not the reference's.
 diff --git a/runtime/node/compute.cpp b/runtime/node/compute.cpp
 --- a/runtime/node/compute.cpp
