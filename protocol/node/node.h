@@ -215,6 +215,7 @@ private:
 	// whether the answer was taken, and the node reconciles for one that was.
 	bool take(PartialSumComputed &partial_sum);
 	bool take(SumComputed &sum);
+	bool take(SliceSumComputed &sum);
 	bool take(StageOutputComputed &output);
 	bool take(StepDone &done);
 	bool take(HeadPartialSumComputed &head);

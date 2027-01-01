@@ -251,7 +251,8 @@ TEST(compute_reports_slices_of_two_sizes)
 {
 	DrivenCompute driven;
 	driven.wait_at_first_allreduce();
-	driven.give(PartialSumSlices(0, { std::vector<char>(64), std::vector<char>(72) }));
+	driven.node(0).compute.add_slices(
+		driven.run_number, 0, 0, 0, 0, { std::vector<char>(64), std::vector<char>(72) });
 	driven.check_reported(
 		"node 0: WRONG: request 1 step 0 all-reduce 0: the slices given cannot be slice 0 of one sum, their sizes are "
 		"64, 72 and 0 bytes of it are the rank's own");

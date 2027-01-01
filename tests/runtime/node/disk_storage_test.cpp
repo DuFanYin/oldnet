@@ -189,8 +189,7 @@ struct ToldAnswers {
 
 }  // namespace
 
-// A value of a log is read from memory until it is written, and then from the log's file. A name that is appended again
-// is not written again.
+// A value of a log is read from memory until it is written, and then from the log's file.
 TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 {
 	const Run run;
@@ -205,8 +204,7 @@ TEST(disk_storage_reads_a_value_from_memory_until_it_is_written)
 	HeldStorage held(run.host_speed);
 	storage.append_log(log, a, share(std::vector<char>(va)), log_write_priority);
 	storage.append_log(log, b, share(std::vector<char>(vb)), log_write_priority);
-	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);     // from memory
-	storage.append_log(log, a, share(bytes(5000, 'x')), log_write_priority);  // put again: not written again
+	CHECK(told.read(storage, log, b) == vb && told.written_count() == 0);  // from memory
 	storage.append_log(log, c, share(std::vector<char>(vc)), log_write_priority);
 	held.release();
 	told.wait_for_written(3);
@@ -465,7 +463,6 @@ TEST(disk_storage_finds_the_whole_values_of_its_logs_as_it_starts)
 			stored_logs[0].names == std::vector<ValueName>{ c } && stored_logs[1].id == log &&
 			stored_logs[1].names == (std::vector<ValueName>{ a, b }));
 		CHECK(told.read(storage, log, b) == bytes(4000, 'b'));
-		storage.append_log(log, a, share(bytes(3000, 'x')), log_write_priority);  // written already: not again
 		storage.append_log(log, c, share(bytes(500, 'c')), log_write_priority);
 		told.wait_for_written(1);
 		CHECK(told.written == std::vector<ValueName>{ c });

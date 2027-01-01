@@ -171,17 +171,56 @@ void FakeCompute::give_allreduce_input(
 	FakeStep *waiting = find_waiting(run_number, kv_cache_version, step, allreduce);
 	std::visit(Overloaded{
 			   [&](PartialSums &given) { add(waiting, step, allreduce, given.partial_sums); },
-			   // Only the step says how many bytes of a slice are own.
-			   [&](PartialSumSlices &given) {
-		if (waiting)
-			add_slice(*waiting, common::narrow<size_t>(given.slice), given.slices);
-	},
 			   [&](WholeSum &given) {
 		if (waiting)
 			take_sum(*waiting, given.sum);
 	},
 		   },
 		input);
+}
+
+// Of a step that the run no longer computes nothing is added: its answer would be dropped.
+void FakeCompute::add_slices(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce, int slice,
+	std::vector<std::vector<char>> &&slices)
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	const auto found = steps.find(run_number);
+	if (found == steps.end())
+		return;
+	const StepJob &job = found->second.job;
+	if (job.kv_cache_version != kv_cache_version || job.step != step)
+		return;
+	const size_t of_slice = common::narrow<size_t>(slice);
+	const std::optional<size_t> own_bytes = own_bytes_at(job, allreduce);
+	if (!own_bytes || !are_slices_of_one_sum(slices, of_slice, *own_bytes)) {
+		env_.record.record_failed_check(device_.name(),
+			std::format("request {} step {} all-reduce {}: the slices given cannot be slice {} of one sum, "
+				    "their sizes are {} and {} bytes of it are the rank's own",
+				env_.number_in_run(job.run.request), step, allreduce, slice, describe_sizes(slices),
+				own_bytes.value_or(0)));
+		return;
+	}
+	const auto add_whole = [](char *out, const std::vector<const char *> &whole_slices, size_t size) {
+		sum_range(out, whole_slices, 0, size);
+	};
+	std::vector<char> sum = sum_partial_sums_with(slices, slices[of_slice].size() - *own_bytes, add_whole).value();
+	when_core_is_free([this, ticket = ticket_of(job), allreduce, slice, sum = std::move(sum)]() mutable {
+		device_.give_answer([this, ticket, allreduce, slice, sum = std::move(sum)]() mutable {
+			device_.node->input(
+				device_.local_time(), SliceSumComputed(ticket, allreduce, slice, std::move(sum)));
+		});
+	});
+}
+
+// How many bytes of the step's partial sum of an all-reduce are its own (nullopt: it has none that goes in slices).
+std::optional<size_t> FakeCompute::own_bytes_at(const StepJob &job, uint8_t allreduce) const
+{
+	if (allreduce == handoff_allreduce)
+		return 0;
+	const int stage = env_.layout.stage(shard);
+	if (allreduce >= env_.model.stage_allreduce_count(stage))
+		return std::nullopt;
+	return env_.model.shape.stages[stage].allreduces[allreduce].of_tokens(job.token_count).own;
 }
 
 // The run's head rows use no KV cache and stay.
@@ -728,29 +767,6 @@ std::expected<std::vector<char>, std::string> FakeCompute::sum_of(
 	if (sum && sum->size() < 8)
 		sum->resize(8);
 	return sum;
-}
-
-// The step still waits for the whole sum.
-void FakeCompute::add_slice(const FakeStep &waiting, size_t slice, const std::vector<std::vector<char>> &slices)
-{
-	const uint8_t allreduce = waiting.wait->allreduce;
-	const size_t own_bytes = waiting.wait->own_bytes;
-	if (allreduce == head_allreduce || !are_slices_of_one_sum(slices, slice, own_bytes)) {
-		env_.record.record_failed_check(device_.name(),
-			std::format("request {} step {} all-reduce {}: the slices given cannot be slice {} of one sum, "
-				    "their sizes are {} and {} bytes of it are the rank's own",
-				env_.number_in_run(waiting.job.run.request), waiting.job.step, allreduce, slice,
-				describe_sizes(slices), own_bytes));
-		return;
-	}
-	const size_t added = slices[slice].size() - own_bytes;
-	const auto add_whole = [](char *out, const std::vector<const char *> &whole_slices, size_t size) {
-		sum_range(out, whole_slices, 0, size);
-	};
-	std::vector<char> sum = sum_partial_sums_with(slices, added, add_whole).value();
-	when_core_is_free([this, ticket = ticket_of(waiting.job), allreduce, sum = std::move(sum)]() mutable {
-		give_sum(ticket, allreduce, std::move(sum));
-	});
 }
 
 void FakeCompute::take_sum(FakeStep &waiting, const std::vector<char> &sum)

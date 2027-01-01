@@ -114,6 +114,7 @@ struct Compute : ComputeSide {
 	void compute_step(StepJob &&job) override { jobs.push_back(std::move(job)); }
 	void compute_head(const RunId &, int32_t step, Bytes &&) override { head_steps.push_back(step); }
 	void give_allreduce_input(uint32_t, uint32_t, int32_t, uint8_t, AllreduceInput &&) override {}
+	void add_slices(uint32_t, uint32_t, int32_t, uint8_t, int, std::vector<std::vector<char>> &&) override {}
 	void drop_kv_cache(uint32_t run_number) override { dropped_kv_caches.push_back(run_number); }
 	void end_run(uint32_t run_number) override { ended_runs.push_back(run_number); }
 	// The snapshots it was asked to save, each with its size, and to load, each with the ticket of its answer.

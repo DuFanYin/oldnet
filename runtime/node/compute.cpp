@@ -32,7 +32,7 @@ static std::span<const float> floats_in(const std::vector<char> &bytes)
 static uint64_t copied_bytes(const std::vector<char> &state) { return 2 * state.size(); }
 
 // An event as the holder of the CPU changes: the step that is computed, this node's or, with the head's rows, another's
-// (-1: none). A slice added while its step waits is not said.
+// (-1: none). A slice added is not said.
 class RealCompute::CoreEvents {
 public:
 	explicit CoreEvents(int32_t step)
@@ -160,18 +160,18 @@ RealCompute::RealCompute(const RunPlan &plan, int id, InputGate &gate, DiskStora
 	if (plan.threads == 1)
 		step_backend_.emplace(1);
 	ops_thread_ = std::thread([this] { do_ops(); });
-	head_thread_ = std::thread([this] { compute_heads(); });
+	others_thread_ = std::thread([this] { do_jobs_for_others(); });
 }
 
 RealCompute::~RealCompute()
 {
 	slot_.stop();  // a load under way yields the CPU, which the ops' thread may wait for
 	{
-		const std::lock_guard<std::mutex> lock(head_mutex_);
+		const std::lock_guard<std::mutex> lock(others_mutex_);
 		is_stopping_ = true;
 	}
-	head_changed_.notify_all();
-	head_thread_.join();
+	others_changed_.notify_all();
+	others_thread_.join();
 	push(DropKvCache{});
 	{
 		const std::lock_guard<std::mutex> lock(ops_mutex_);
@@ -270,10 +270,23 @@ void RealCompute::load_snapshot(
 void RealCompute::compute_head(const RunId &run, int32_t step, std::vector<char> &&input)
 {
 	{
-		const std::lock_guard<std::mutex> lock(head_mutex_);
-		head_jobs_.push_back({ run, step, asked_load_epoch_, std::move(input) });
+		const std::lock_guard<std::mutex> lock(others_mutex_);
+		jobs_for_others_.push_back(HeadJob{ run, step, asked_load_epoch_, std::move(input) });
 	}
-	head_changed_.notify_all();
+	others_changed_.notify_all();
+}
+
+void RealCompute::add_slices(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce, int slice,
+	std::vector<std::vector<char>> &&slices)
+{
+	if (run_number_ != run_number)
+		return;
+	{
+		const std::lock_guard<std::mutex> lock(others_mutex_);
+		jobs_for_others_.push_back(SliceJob{ { asked_load_epoch_, run_number, kv_cache_version, step },
+			allreduce, slice, std::move(slices) });
+	}
+	others_changed_.notify_all();
 }
 
 void RealCompute::give_allreduce_input(
@@ -287,6 +300,13 @@ void RealCompute::drop_kv_cache(uint32_t run_number)
 {
 	if (run_number_ != run_number)
 		return;
+	{
+		const std::lock_guard<std::mutex> lock(others_mutex_);
+		std::erase_if(jobs_for_others_, [&](const JobForOthers &job) {
+			const SliceJob *slices = std::get_if<SliceJob>(&job);
+			return slices && slices->ticket.run_number == run_number;
+		});
+	}
 	push(DropKvCache{});
 	run_number_.reset();
 }
@@ -294,8 +314,11 @@ void RealCompute::drop_kv_cache(uint32_t run_number)
 void RealCompute::end_run(uint32_t run_number)
 {
 	{
-		const std::lock_guard<std::mutex> lock(head_mutex_);
-		std::erase_if(head_jobs_, [&](const HeadJob &job) { return job.run.number == run_number; });
+		const std::lock_guard<std::mutex> lock(others_mutex_);
+		std::erase_if(jobs_for_others_, [&](const JobForOthers &job) {
+			const HeadJob *head = std::get_if<HeadJob>(&job);
+			return head && head->run.number == run_number;
+		});
 	}
 	drop_kv_cache(run_number);
 }
@@ -313,33 +336,58 @@ void RealCompute::load_shard(int shard, uint32_t load_epoch)
 	});
 }
 
-// ---------------------------------------------------------------- the head's thread
+// ---------------------------------------------------------------- the thread of what other nodes wait for
 
-// The rows of one head at a time, on the shard of the load epoch that they were asked for in. If another is loaded or
-// loading by now there are none: the protocol has dropped what it asked of the shard before.
-void RealCompute::compute_heads()
+// One job at a time, on the shard of the load epoch that it was asked for in. If another is loaded or loading by now
+// nothing is done: the protocol has dropped what it asked of the shard before.
+void RealCompute::do_jobs_for_others()
 {
 	for (;;) {
-		HeadJob job;
+		JobForOthers job;
 		{
-			std::unique_lock<std::mutex> lock(head_mutex_);
-			head_changed_.wait(lock, [&] { return is_stopping_ || !head_jobs_.empty(); });
+			std::unique_lock<std::mutex> lock(others_mutex_);
+			others_changed_.wait(lock, [&] { return is_stopping_ || !jobs_for_others_.empty(); });
 			if (is_stopping_)
 				return;
-			job = std::move(head_jobs_.front());
-			head_jobs_.pop_front();
+			job = std::move(jobs_for_others_.front());
+			jobs_for_others_.pop_front();
 		}
-		std::vector<char> best;
-		slot_.with_cpu(cpu_turn_order(1), [&](ShardSlot::ShardOnCpu &shard) {
-			if (!shard.runner() || shard.load_epoch() != job.load_epoch || !shard.model()->shard().has_head)
-				return;
-			const CoreEvents events(job.step);
-			best = best_of_head(shard, floats_in(job.input), job.run.request, job.step);
-		});
-		if (!best.empty())
-			answer(HeadPartialSumComputed(
-				{ job.load_epoch, job.run.number, 0, job.step }, std::move(best)));
+		std::visit(Overloaded{ [&](const HeadJob &head) { compute_head_rows(head); },
+				   [&](const SliceJob &slices) { add_slices_of(slices); } },
+			job);
 	}
+}
+
+void RealCompute::compute_head_rows(const HeadJob &job)
+{
+	std::vector<char> best;
+	slot_.with_cpu(cpu_turn_order(1), [&](ShardSlot::ShardOnCpu &shard) {
+		if (!shard.runner() || shard.load_epoch() != job.load_epoch || !shard.model()->shard().has_head)
+			return;
+		const CoreEvents events(job.step);
+		best = best_of_head(shard, floats_in(job.input), job.run.request, job.step);
+	});
+	if (!best.empty())
+		answer(HeadPartialSumComputed({ job.load_epoch, job.run.number, 0, job.step }, std::move(best)));
+}
+
+// Every slice is as long as what is added of it, but the one of the job's rank, which has its own bytes first.
+void RealCompute::add_slices_of(const SliceJob &job)
+{
+	const size_t count = job.slices.size(), slice = common::narrow<size_t>(job.slice);
+	if (count < 2 || slice >= count) {
+		log_wrong("run {} step {} all-reduce {}: slice {} of {} partial sums", job.ticket.run_number,
+			job.ticket.step, job.allreduce, job.slice, count);
+		return;
+	}
+	const size_t added_bytes = job.slices[(slice + 1) % count].size();
+	std::vector<char> sum;
+	slot_.with_cpu(cpu_turn_order(1), [&](ShardSlot::ShardOnCpu &shard) {
+		if (shard.runner() && shard.load_epoch() == job.ticket.load_epoch)
+			sum = add_partial_sums(shard, job.ticket, job.allreduce, added_bytes, job.slices);
+	});
+	if (!sum.empty())
+		answer(SliceSumComputed(job.ticket, job.allreduce, job.slice, std::move(sum)));
 }
 
 // ---------------------------------------------------------------- whoever holds the CPU
@@ -552,46 +600,35 @@ std::optional<std::vector<char>> RealCompute::wait_for_sum(
 	answer(PartialSumComputed(step.ticket, allreduce, std::move(partial_sum)));
 	std::optional<AllreduceInput> input;
 	CoreEvents::log_idle();
-	step.cpu_wait_ns += step.shard.with_cpu_released([&](auto with_cpu) {
-		for (;;) {
-			std::optional<AllreduceInput> came = allreduce_wait_.wait();
-			if (!came || !AllreduceWait::is_slice(*came)) {
-				input = std::move(came);
-				return;
-			}
-			with_cpu([&] {
-				const PartialSumSlices &given = std::get<PartialSumSlices>(*came);
-				const size_t slice_bytes = slice_range(added_bytes, given.slice, plan_.layout.P).size;
-				add_partial_sums(step, allreduce, slice_bytes, given.slices);
-			});
-		}
-	});
+	step.cpu_wait_ns += step.shard.with_cpu_released([&] { input = allreduce_wait_.wait(); });
 	CoreEvents::log(step.job.step);
 	if (!input)
 		return std::nullopt;
 	if (WholeSum *whole = std::get_if<WholeSum>(&*input))
 		return std::move(whole->sum);
-	return add_partial_sums(step, allreduce, added_bytes, std::get<PartialSums>(*input).partial_sums);
+	// The protocol gets the sum too, once the device has it.
+	std::vector<char> sum = add_partial_sums(
+		step.shard, step.ticket, allreduce, added_bytes, std::get<PartialSums>(*input).partial_sums);
+	if (!sum.empty())
+		answer(SumComputed(step.ticket, allreduce, std::vector<char>(sum)));
+	return sum;
 }
 
-// Adds the partial sums of an all-reduce, or a slice of each, and gives the sum to the protocol too, once the device
-// has it. added_bytes: of each, how many are added. Empty (logged): they cannot be.
-std::vector<char> RealCompute::add_partial_sums(
-	const Step &step, uint8_t allreduce, size_t added_bytes, const std::vector<std::vector<char>> &partial_sums)
+std::vector<char> RealCompute::add_partial_sums(const ShardSlot::ShardOnCpu &shard, const Ticket &ticket,
+	uint8_t allreduce, size_t added_bytes, const std::vector<std::vector<char>> &partial_sums)
 {
 	std::expected<std::vector<char>, std::string> sum;
-	step.shard.runner()->work_outside_step([&] {
+	shard.runner()->work_outside_step([&] {
 		sum = allreduce == head_allreduce ? best_argmax(partial_sums)
 						  : sum_partial_sums(partial_sums, added_bytes);
 		const size_t sum_bytes = sum ? sum->size() : 0;
 		return (partial_sums.size() + 1) * sum_bytes;  // read, and written
 	});
 	if (!sum || sum->empty()) {
-		log_wrong("request {} step {} all-reduce {}: {}", step.job.run.request.str(), step.job.step, allreduce,
+		log_wrong("run {} step {} all-reduce {}: {}", ticket.run_number, ticket.step, allreduce,
 			sum.error_or(""));
 		return {};
 	}
-	answer(SumComputed(step.ticket, allreduce, std::vector<char>(*sum)));
 	return std::move(*sum);
 }
 

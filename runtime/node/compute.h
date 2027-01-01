@@ -32,11 +32,11 @@
 namespace runtime {
 
 // One thread does what the protocol asks of its run, in order: its steps and its snapshots. It alone makes and drops
-// the KV cache, so the next run's is made once the last one's is gone. The head's rows that other nodes' steps ask for
-// are computed on another thread, because a step may be waiting at an all-reduce. Whichever computes holds the node's
-// CPU, and with it the shard (ShardSlot::ShardOnCpu); a step yields it while it waits at an all-reduce, and between
-// two ops to head rows that go first. Dropping the KV cache and loading a shard leave what was asked before: a step
-// under way stops at its next all-reduce, and the read of a snapshot is given up.
+// the KV cache, so the next run's is made once the last one's is gone. What other nodes wait for, the head's rows for
+// their steps and the slices of a sum, is done on another thread, because a step may be waiting at an all-reduce.
+// Whichever computes holds the node's CPU, and with it the shard (ShardSlot::ShardOnCpu); a step yields it while it
+// waits at an all-reduce, and between two ops to head rows that go first. Dropping the KV cache and loading a shard
+// leave what was asked before: a step under way stops at its next all-reduce, and the read of a snapshot is given up.
 class RealCompute final : public protocol::ComputeSide {
 public:
 	// storage_thread: the node's, where a load waits its turn. make_device: makes what a loaded shard's steps are
@@ -53,6 +53,8 @@ public:
 	void compute_head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
 	void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce,
 		protocol::AllreduceInput &&input) override;
+	void add_slices(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce, int slice,
+		std::vector<std::vector<char>> &&slices) override;
 	void drop_kv_cache(uint32_t run_number) override;
 	void end_run(uint32_t run_number) override;
 	void load_shard(int shard, uint32_t load_epoch) override;
@@ -101,6 +103,13 @@ private:
 		uint32_t load_epoch = 0;  // it was asked for in
 		std::vector<char> input;
 	};
+	struct SliceJob {  // a slice of each partial sum of an all-reduce, to add
+		protocol::Ticket ticket;
+		uint8_t allreduce = 0;
+		int slice = 0;
+		std::vector<std::vector<char>> slices;
+	};
+	using JobForOthers = std::variant<HeadJob, SliceJob>;
 
 	// Where a step's time goes, by the steps done to their end. The time between steps is the rest.
 	// - compute_ns: computing, on a small device its waits for its memory and its storage too.
@@ -133,8 +142,6 @@ private:
 	std::optional<int32_t> choose_token(Step &step, const std::vector<float> &head_input);
 	std::optional<std::vector<char>> wait_for_sum(
 		Step &step, uint8_t allreduce, std::vector<char> &&partial_sum, size_t added_bytes);
-	std::vector<char> add_partial_sums(const Step &step, uint8_t allreduce, size_t added_bytes,
-		const std::vector<std::vector<char>> &partial_sums);
 	void lose_kv_cache(const Step &step);
 	void make_kv_cache(ShardSlot::ShardOnCpu &shard);  // an empty one of the shard's model, if there is none
 	// state: what the storage read of the snapshot (nothing: it could not).
@@ -143,12 +150,18 @@ private:
 		const SnapshotLoad &load, const std::optional<std::vector<char>> &state, ShardSlot::ShardOnCpu &shard);
 	void count_step(const Step &step, const model::StepTimes &times);
 
-	// ---- the head's thread
-	void compute_heads();
+	// ---- the thread of what other nodes wait for
+	void do_jobs_for_others();
+	void compute_head_rows(const HeadJob &job);
+	void add_slices_of(const SliceJob &job);
 
 	// ---- whoever holds the CPU
 	std::vector<char> best_of_head(const ShardSlot::ShardOnCpu &shard, std::span<const float> input,
 		const protocol::RequestId &request, int32_t step);
+	// The sum of the partial sums of an all-reduce, or of a slice of each. added_bytes: of each, how many are
+	// added. Empty (logged): they cannot be added.
+	std::vector<char> add_partial_sums(const ShardSlot::ShardOnCpu &shard, const protocol::Ticket &ticket,
+		uint8_t allreduce, size_t added_bytes, const std::vector<std::vector<char>> &partial_sums);
 	void record_graphs(const ShardSlot::ShardOnCpu &shard);
 
 	void answer(protocol::ComputeAnswer &&answer);  // to the protocol: an input at the gate, on the loop's thread
@@ -189,11 +202,11 @@ private:
 	std::unique_ptr<model::KvCache> kv_cache_;  // the ops' thread's
 	std::thread ops_thread_;
 
-	std::mutex head_mutex_;  // head_jobs_, is_stopping_
-	std::condition_variable head_changed_;
-	std::deque<HeadJob> head_jobs_;
+	std::mutex others_mutex_;  // jobs_for_others_, is_stopping_
+	std::condition_variable others_changed_;
+	std::deque<JobForOthers> jobs_for_others_;
 	bool is_stopping_ = false;
-	std::thread head_thread_;
+	std::thread others_thread_;
 
 	StepCounts decode_counts_, prompt_counts_;
 	mutable std::mutex graphs_mutex_;

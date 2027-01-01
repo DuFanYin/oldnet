@@ -70,18 +70,13 @@ public:
 		model::Runner *runner() const { return slot_.runner_.get(); }
 		uint32_t load_epoch() const { return slot_.load_epoch_; }
 
-		// Runs f without the CPU (a wait at an all-reduce), and takes the CPU again. f may have it for a while:
-		// with_cpu(g) runs g with it. Returns the ns that the CPU was waited for.
+		// Runs f without the CPU (a wait at an all-reduce), and takes the CPU again. Returns the ns that the
+		// CPU was waited for.
 		template <class F> uint64_t with_cpu_released(F &&f)
 		{
-			uint64_t waited_ns = 0;
 			cpu_.release();
-			f([&](auto &&g) {
-				waited_ns += cpu_.take();
-				g();
-				cpu_.release();
-			});
-			return waited_ns + cpu_.take();
+			f();
+			return cpu_.take();
 		}
 		bool is_outranked() const { return slot_.cpu_.is_outranked(); }  // cheap: asked between ops
 		void yield() { slot_.cpu_.yield(); }                             // to the claim before this one

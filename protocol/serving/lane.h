@@ -140,6 +140,7 @@ public:
 	// cache; for on_partial_sum and on_step_done, also to the current step.
 	void on_partial_sum(int32_t step, uint8_t allreduce, std::vector<char> &&partial_sum);
 	void on_sum(int32_t step, uint8_t allreduce, std::vector<char> &&sum);
+	void on_slice_sum(int32_t step, uint8_t allreduce, int slice, std::vector<char> &&sum);
 	void on_stage_output(int32_t step, std::vector<char> &&hidden_state);
 	void on_step_done(int32_t step, const StepResult &result);
 	// The compute side installed the snapshot of `step`, or could not (ok is false): the KV cache is then as it

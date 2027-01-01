@@ -655,9 +655,6 @@ std::optional<DiskStorage::Extent> DiskStorage::find_extent(const LogId &log, co
 void DiskStorage::append_log(const LogId &log, const ValueName &name, SharedBytes bytes, Priority priority)
 {
 	const std::lock_guard<std::mutex> lock(logs_mutex_);
-	const auto *unwritten = common::find_in(unwritten_, log);
-	if (find_extent(log, name) || (unwritten && unwritten->contains(name)))
-		return;
 	const uint64_t job = add_job(StorageAccess::write, priority,
 		[this, log, name, bytes] { return write_log_value(log, name, *bytes); }, [this, log, name, bytes] {
 		if (take_unwritten(log, name, bytes))

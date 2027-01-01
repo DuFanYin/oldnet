@@ -54,14 +54,7 @@ struct WholeSum {
 struct PartialSums {
 	std::vector<std::vector<char>> partial_sums;
 };
-// Slice `slice` of each of the stage's partial sums, in rank order and equal in size, except that the one of rank
-// `slice` has its own bytes first. The compute side sums them and answers the summed slice (SumComputed), also when
-// the whole sum comes before it has begun to. The step keeps waiting for the whole sum.
-struct PartialSumSlices {
-	int slice = 0;
-	std::vector<std::vector<char>> slices;
-};
-using AllreduceInput = std::variant<WholeSum, PartialSums, PartialSumSlices>;
+using AllreduceInput = std::variant<WholeSum, PartialSums>;
 
 // The compute side works on one run at a time: its steps, and the head for other nodes' steps. While a step waits at an
 // all-reduce, the head must still be computed, because another stage waits for it.
@@ -83,20 +76,27 @@ struct ComputeSide {
 	//   the head;
 	// - StepDone.
 	//
-	// What the step is given at an all-reduce may be answered with SumComputed in between (AllreduceInput).
+	// The partial sums that the step is given at an all-reduce are answered with SumComputed in between
+	// (AllreduceInput).
 	virtual void compute_step(StepJob &&job) = 0;
 	// Computes this shard's rows of the head for a node of the last stage. hidden_state: the hidden state of the
 	// last stage's output of `step`, without the tokens before it. Answers HeadPartialSumComputed with the best
 	// entry, 8 bytes. It uses no KV cache: nodes at other stages are asked for it, whatever they hold of the
 	// request and whether or not a step is being computed.
 	virtual void compute_head(const RunId &run, int32_t step, std::vector<char> &&hidden_state) = 0;
-	// The input for the all-reduce the step waits at. Ignored if it does not match the run's KV cache version, step
-	// and all-reduce, or if the step's wait has already ended.
+	// The input for the all-reduce the step waits at: the step goes on with it. Ignored if it does not match the
+	// run's KV cache version, step and all-reduce, or if the step's wait has already ended.
 	virtual void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step,
 		uint8_t allreduce, AllreduceInput &&input) = 0;
-	// Drops the run's KV cache and the work that belongs to it: a step, an all-reduce's input. An answer of that
-	// work that still comes has a stale ticket. compute_head() work belongs to the run and not to a KV cache: it is
-	// still done and answered.
+	// Sums slice `slice` of the partial sums of an all-reduce of the step, for the other nodes of the stage, and
+	// answers SliceSumComputed. slices: that slice of each partial sum, in rank order and equal in size, except
+	// that the one of rank `slice` has its own bytes first. It is no input of the step, which waits for the whole
+	// sum as before, and it is summed whether the step still waits or not.
+	virtual void add_slices(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce,
+		int slice, std::vector<std::vector<char>> &&slices) = 0;
+	// Drops the run's KV cache and the work that belongs to it: a step, an all-reduce's input, slices to sum. An
+	// answer of that work that still comes has a stale ticket. compute_head() work belongs to the run and not to a
+	// KV cache: it is still done and answered.
 	virtual void drop_kv_cache(uint32_t run_number) = 0;
 	// The run is over: all its work is dropped, compute_head() work too.
 	virtual void end_run(uint32_t run_number) = 0;
@@ -137,10 +137,17 @@ struct PartialSumComputed {
 	uint8_t allreduce = 0;
 	std::vector<char> bytes;
 };
-// The sum of an all-reduce, or the summed slice, added up from what the step was given.
+// The sum of an all-reduce, added up from the partial sums that the step was given.
 struct SumComputed {
 	Ticket ticket;
 	uint8_t allreduce = 0;
+	std::vector<char> bytes;
+};
+// A slice of the sum of an all-reduce (ComputeSide::add_slices).
+struct SliceSumComputed {
+	Ticket ticket;
+	uint8_t allreduce = 0;
+	int slice = 0;
 	std::vector<char> bytes;
 };
 struct StageOutputComputed {
@@ -177,7 +184,7 @@ struct KvCacheLoaded {
 	ValueName snapshot;
 	bool ok = true;
 };
-using ComputeAnswer = std::variant<PartialSumComputed, SumComputed, StageOutputComputed, StepDone,
+using ComputeAnswer = std::variant<PartialSumComputed, SumComputed, SliceSumComputed, StageOutputComputed, StepDone,
 	HeadPartialSumComputed, KvCacheLost, ShardLoaded, SnapshotSaved, KvCacheLoaded>;
 
 }  // namespace protocol

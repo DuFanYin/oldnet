@@ -13,7 +13,6 @@
 using namespace runtime;
 using protocol::AllreduceInput;
 using protocol::PartialSums;
-using protocol::PartialSumSlices;
 using protocol::WholeSum;
 
 namespace {
@@ -28,8 +27,7 @@ struct Request {  // whose step waits
 }  // namespace
 
 // Given before the wait began, for another KV cache, step or all-reduce, or after the sum was taken, it is not taken.
-// Slices to add come while the step waits and do not end the wait. A second slice before the first is taken, or a
-// second sum, is not taken either.
+// A second sum is not taken either.
 TEST(allreduce_wait_takes_only_what_it_waits_for)
 {
 	Request request;
@@ -40,35 +38,10 @@ TEST(allreduce_wait_takes_only_what_it_waits_for)
 	CHECK(wait.begin(5, value));
 	for (const AllreduceWait::WaitedValue &other : { other_step, other_kv_cache, other_allreduce })
 		CHECK(!wait.give(other, WholeSum{}));
-	CHECK(wait.give(value, PartialSumSlices{ 2, {} }) && !wait.give(value, PartialSumSlices{ 3, {} }));
-	std::optional<AllreduceInput> came = wait.wait();
-	CHECK(came && AllreduceWait::is_slice(*came) && std::get<PartialSumSlices>(*came).slice == 2);
-	CHECK(wait.give(value, WholeSum{}) && !wait.give(value, WholeSum{}));
-	came = wait.wait();
+	CHECK(wait.give(value, WholeSum{}) && !wait.give(value, PartialSums{}));
+	const std::optional<AllreduceInput> came = wait.wait();
 	CHECK(came && std::holds_alternative<WholeSum>(*came));
-	CHECK(!wait.give(value, WholeSum{}) && !wait.give(value, PartialSumSlices{ 1, {} }));
-}
-
-// A slice that was taken is given to the step's thread even if the sum came before that thread took it: the protocol
-// waits for the slice's sum. If the step is left, the slice is dropped.
-TEST(allreduce_wait_gives_a_slice_it_took_before_the_sum_that_came_after_it)
-{
-	Request request;
-	AllreduceWait &wait = request.wait;
-	const AllreduceWait::WaitedValue value{ 3, 1, 7 };
-	CHECK(wait.begin(5, value));
-	CHECK(wait.give(value, PartialSumSlices{ 2, {} }) && wait.give(value, WholeSum{}));
-	std::optional<AllreduceInput> came = wait.wait();
-	CHECK(came && AllreduceWait::is_slice(*came));
-	came = wait.wait();
-	CHECK(came && std::holds_alternative<WholeSum>(*came));
-
-	CHECK(wait.begin(6, value) && wait.give(value, PartialSumSlices{ 2, {} }));
-	{
-		const std::lock_guard<std::mutex> lock(request.mutex);
-		request.first_wanted_op = 7;
-	}
-	CHECK(!wait.wait());
+	CHECK(!wait.give(value, WholeSum{}));
 }
 
 // An op asked for later that leaves the step ends its wait with nothing, from another thread, and the wait of an

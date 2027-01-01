@@ -98,7 +98,7 @@ struct NodeStorage {
 	// ---- the requests' logs and marks
 	// Appends a value to a log, at log_write_priority for a value of a step, or at Priority::background for one
 	// backfilled or pulled with a snapshot. The values of a step are written in the order they were appended. A
-	// name appended again is not written again. The bytes are shared, not copied: they stay alive until written,
+	// name is appended to a log once. The bytes are shared, not copied: they stay alive until written,
 	// whatever the node drops meanwhile. Answers LogWritten for each value written; there is none if the log is
 	// dropped first.
 	virtual void append_log(const LogId &log, const ValueName &value, SharedBytes bytes, Priority priority) = 0;

@@ -24,6 +24,7 @@ struct Compute : ComputeSide {
 	void compute_step(StepJob &&) override {}
 	void compute_head(const RunId &, int32_t step, std::vector<char> &&) override { heads.push_back(step); }
 	void give_allreduce_input(uint32_t, uint32_t, int32_t, uint8_t, AllreduceInput &&) override {}
+	void add_slices(uint32_t, uint32_t, int32_t, uint8_t, int, std::vector<std::vector<char>> &&) override {}
 	void drop_kv_cache(uint32_t) override {}
 	void end_run(uint32_t) override {}
 	void load_shard(int, uint32_t) override {}

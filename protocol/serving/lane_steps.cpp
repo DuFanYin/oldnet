@@ -168,8 +168,8 @@ void RequestRun::resume_with(AllreduceInput &&input)
 }
 
 // In slices (Allreduce::is_sliced), the node of rank r gives the compute side slice r of every partial sum, once they
-// are here, and on_sum takes slice r of the sum. Once every slice of the sum is here, they are joined into the sum, and
-// the next call of resume_step goes on with that.
+// are here, and on_slice_sum takes slice r of the sum. Once every slice of the sum is here, they are joined into the
+// sum, and the next call of resume_step goes on with that.
 bool RequestRun::resume_sliced_step(const Allreduce &allreduce)
 {
 	CurrentStep &current_step = *kv_cache_.step();
@@ -197,8 +197,8 @@ bool RequestRun::resume_sliced_step(const Allreduce &allreduce)
 	for (const ValueName &partial_sum : allreduce.partial_sums)
 		partial_sums.push_back(*find_slice(slice_name(partial_sum, rank)));
 	current_step.slicing_allreduce = allreduce.number;
-	compute_.give_allreduce_input(id_.number, kv_cache_.version, current_step.step, allreduce.number,
-		PartialSumSlices(rank, std::move(partial_sums)));
+	compute_.add_slices(
+		id_.number, kv_cache_.version, current_step.step, allreduce.number, rank, std::move(partial_sums));
 	return true;
 }
 
@@ -231,16 +231,17 @@ void RequestRun::on_partial_sum(int32_t step, uint8_t allreduce, std::vector<cha
 
 void RequestRun::on_sum(int32_t step, uint8_t allreduce, std::vector<char> &&sum)
 {
+	put_value(sum_name(id_.request, env_.graph.partial_sum_stage(stage(), allreduce), allreduce, step),
+		std::move(sum));
+}
+
+void RequestRun::on_slice_sum(int32_t step, uint8_t allreduce, int slice, std::vector<char> &&sum)
+{
 	const ValueName name = sum_name(id_.request, env_.graph.partial_sum_stage(stage(), allreduce), allreduce, step);
+	put_value(slice_name(name, slice), std::move(sum));
 	CurrentStep *current_step = kv_cache_.step();
-	const bool is_slice =
-		current_step && current_step->step == step && current_step->slicing_allreduce == allreduce;
-	if (is_slice) {
+	if (current_step && current_step->step == step && current_step->slicing_allreduce == allreduce)
 		current_step->slicing_allreduce.reset();
-		put_value(slice_name(name, env_.layout.rank(hosted_shard_.current_shard())), std::move(sum));
-	} else {
-		put_value(name, std::move(sum));
-	}
 }
 
 void RequestRun::on_stage_output(int32_t step, std::vector<char> &&hidden_state)

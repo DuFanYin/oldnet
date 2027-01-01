@@ -10,8 +10,8 @@ diff --git a/runtime/node/compute.cpp b/runtime/node/compute.cpp
  #include <cstring>
  #include <expected>
  #include <type_traits>
-@@ -586,6 +587,12 @@
- 	step.shard.runner()->work_outside_step([&] {
+@@ -621,6 +622,12 @@
+ 	shard.runner()->work_outside_step([&] {
  		sum = allreduce == head_allreduce ? best_argmax(partial_sums)
  						  : sum_partial_sums(partial_sums, added_bytes);
 +		if (allreduce != head_allreduce && sum &&

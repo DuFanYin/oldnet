@@ -118,6 +118,14 @@ bool Node::take(SumComputed &sum)
 	return run != nullptr;
 }
 
+bool Node::take(SliceSumComputed &sum)
+{
+	RequestRun *run = current_run(sum.ticket, AnswerScope::kv_cache);
+	if (run)
+		run->on_slice_sum(sum.ticket.step, sum.allreduce, sum.slice, std::move(sum.bytes));
+	return run != nullptr;
+}
+
 bool Node::take(StageOutputComputed &output)
 {
 	RequestRun *run = current_run(output.ticket, AnswerScope::kv_cache);

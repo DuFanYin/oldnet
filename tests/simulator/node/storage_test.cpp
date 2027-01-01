@@ -73,8 +73,9 @@ TEST(storage_keeps_the_logged_values_it_has_written_until_a_wipe)
 	CHECK(driven.holds({ output }));
 	CHECK_EQ(storage.written_value(log, output)->size(), 100000);
 
-	// A name that is written is not written again. The sum is not written yet when the process goes.
+	// A name that is appended again is told, and not written. The sum is not written yet when the process goes.
 	storage.append_log(log, output, value(100000, 'x'), log_write_priority);
+	CHECK_EQ(driven.cluster->env.record.failed_checks.size(), 1);
 	storage.append_log(log, driven.sum, value(10, 'b'), log_write_priority);
 	driven.node.power_off();
 	driven.wait(Duration::from_s(1));

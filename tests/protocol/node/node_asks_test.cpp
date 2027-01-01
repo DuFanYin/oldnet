@@ -427,6 +427,21 @@ TEST(node_asks_for_its_stages_partial_sums_one_step_ahead)
 	CHECK(asked_of_shard_1(next_partial_sum) && !asked_of_shard_1(partial_sum));
 }
 
+// The compute side answers the slice that it summed for the others. It is that slice of the sum, whatever the step
+// waits for by then, and never the whole sum.
+TEST(node_keeps_a_computed_slice_as_that_slice_of_the_sum)
+{
+	OneNode fixture({ .layout = make_block_layout(2, 2, 9, 1), .id = 0, .own_allreduces = 1 });
+	const RequestId request_a{ 9, 1 };
+	const ValueName sum = sum_name(request_a, 0, 0, 0);
+	fixture.begin_request(
+		Request{ .id = request_a, .n_gen = 4, .chunk_len = 2, .prompt = std::vector<int32_t>(10, 11) });
+	fixture.node.input(at(fixture.now), PartialSumComputed(fixture.ticket(), 0, Bytes(8, 'm')));
+	fixture.node.input(at(fixture.now), SliceSumComputed(fixture.ticket(), 0, 1, Bytes(4, 's')));
+	const RunValues &values = fixture.lane.run()->values();
+	CHECK(values.find(slice_name(sum, 1)) && !values.find(sum));
+}
+
 // ---- the asks it keeps for others
 
 // Node 7 asks node 2 for its partial sum of the head's all-reduce, which is still to be produced. Then the sum comes

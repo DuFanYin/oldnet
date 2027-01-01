@@ -121,12 +121,14 @@ uint64_t FakeStorage::add_access_job(Priority priority, uint64_t bytes, std::fun
 
 // ---- the requests' logs and marks
 
-// A name that is written or being written is not written again.
 void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes, Priority priority)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
-	if (any_value(id, name))
+	if (any_value(id, name)) {
+		env_.record.record_failed_check(
+			device_.name(), std::format("{} appended to its log again", name.str()));
 		return;
+	}
 	const int of_shard = name.kind == ValueKind::partial_sum ? name.shard() : no_shard;
 	counts.values_logged[{ id.stage, of_shard }]++;
 	const size_t size = bytes->size();

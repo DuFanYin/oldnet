@@ -108,6 +108,8 @@ public:
 	void compute_head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
 	void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce,
 		protocol::AllreduceInput &&input) override;
+	void add_slices(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint8_t allreduce, int slice,
+		std::vector<std::vector<char>> &&slices) override;
 	void drop_kv_cache(uint32_t run_number) override;
 	void end_run(uint32_t run_number) override;
 	void load_shard(int shard, uint32_t load_epoch) override;
@@ -169,7 +171,7 @@ private:
 	// The sum, 8 bytes at least, or why they cannot be added ("": they are none, or not of one size).
 	std::expected<std::vector<char>, std::string> sum_of(
 		const std::vector<std::vector<char>> &partial_sums, uint8_t allreduce, size_t own_bytes) const;
-	void add_slice(const FakeStep &waiting, size_t slice, const std::vector<std::vector<char>> &slices);
+	std::optional<size_t> own_bytes_at(const protocol::StepJob &job, uint8_t allreduce) const;
 	void take_sum(FakeStep &waiting, const std::vector<char> &sum);
 
 	// ---- its answers
