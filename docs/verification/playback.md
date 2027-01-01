@@ -55,7 +55,7 @@ The verdict is a second judge, beside the oracle that watches a simulation from 
 
 `experiments.playback.timeline` puts the events of a record in the order of their times. It leaves out the counts, the sentences, and the events that the page does not draw: what a core does from one millisecond to the next, and what a run says of itself for its judges.
 
-Its first line is the run: what the `run` event carries, and what the events come to, which is the kind of run it is (undisturbed, nodes destroyed and nothing else, or other faults) and its recoveries. These are worked out by the same code that `experiments.record.recoveries` runs, so the page and the table cannot tell them differently. The text of the prompt and of the answer is added when it is given. The answer is known before the run, because a fault changes when a token comes and never which token.
+Its first line is the run: what the `run` event carries, and what the events come to, which is the kind of run it is (undisturbed, nodes destroyed and nothing else, or other faults and which) and its recoveries, with how long the request stood in each and the longest the run's bound lets it. These are worked out by the same code that `experiments.record.recoveries` and the verdict run, so the page, the table and the judge cannot tell them differently. The text of the prompt and of the answer is added when it is given. The answer is known before the run, because a fault changes when a token comes and never which token.
 
 `experiments.playback.pack` writes the page and one timeline as a single file, which opens with no server and no network. `experiments.playback.site` writes a directory for any file server: the page, the timelines of many runs, and the list of them from which the page's choices are made.
 
@@ -71,12 +71,12 @@ It is an instrument for looking at a run, any run, also one that got stuck. It c
 
 | place | what is there |
 |---|---|
-| left, above | the choice of the run, an option at a time: what the run is of (nodes destroyed, other faults, no fault); the stages and shards; the tokens in and out; the nodes; the percent destroyed, where MAX is the greatest share that leaves a node for each shard; in how many blows; and whether the data is a simulation's or an emulation's. A choice that has only one value may be left out |
-| left, below | the clock: the run's time, the time it takes to watch at this speed, play and pause, and the speed. A run opens standing still as its first request is made. At the speed it starts with, FIT, a token goes round the ring in half a second |
-| centre, above | the request: a lamp for the one state it is in (PREFILL, at its prompt; DECODE, at its answer; STALLED; DONE), the prompt, and the answer. The whole answer is there from the start, dim, and a piece lights as the requester gets its token. Without the text, each token is a blank that lights |
+| top | the clock: play and pause, the run's time, the time it takes to watch at this speed, and the speed. A run opens standing still as its first request is made. At the speed it starts with, FIT, a token goes round the ring in half a second |
+| left | the choice of the run, an option at a time: what the run is of (no fault, nodes destroyed, another fault and which); the stages and shards; the prompt's length; the nodes; the percent destroyed, where MAX is the greatest share that leaves a node for each shard; in how many blows; and whether the data is a simulation's or an emulation's. The choices are written in the page and not taken from the runs there are, so every option is always there and can be taken. Where there is no run of what is chosen, the page shows the nearest there is, the simulator's in place of the real processes' first, and says over the request in which choices it differs |
+| centre, above | the request: a lamp for the one state it is in (PREFILL, at its prompt; DECODE, at its answer; STALLED; DONE), the prompt, and the answer. The whole answer is there from the start, dim, and a piece lights as the requester gets its token. Without the text, each token is a blank that lights. Under them a line says the run's state in words: what the request does, the part a recovery is in with its numbers, and what else holds |
 | centre | the figure. A blow is said beside it as it falls: how many nodes, and what share of them |
-| right | the same moment in numbers. The request: its tokens, the time since the last one, the longest pause, where it is, the shards it waits for. A recovery's three parts: not noticed yet, getting weights, catching up. The nodes and the shards, each count beside the mark it has in the figure, so the counts are the figure's legend. Last, how many nodes store the shard that the fewest store: at 0, no node could serve it again |
-| below | the time axis: over its line a bar for each token, under it the shards that have no node, on it the blows and how long each pause was. It can be dragged. Space plays and pauses, and the arrow keys go to the mark before and after |
+| right | the same moment in numbers. The request: its tokens, the time since the last one, the longest pause, where it is, the shards it waits for. A recovery: its three parts (no node on its way, getting weights, catching up), how long the request has stood, and the longest the run's bound lets it stand. The nodes and the shards, each count beside the mark it has in the figure, so the counts are the figure's legend. Last, how many nodes store the shard that the fewest store: at 0, no node could serve it again |
+| below | the time axis: over its line a bar for each token, under it the shards that have no node, then each recovery as a band with a color for each part and a line as long as the bound; on it the blows, the other faults by name, and how long each pause was. It can be dragged. Space plays and pauses, and the arrow keys go to the mark before and after |
 
 ### The figure
 
@@ -92,14 +92,18 @@ A mark shows three things of a node, and they do not depend on each other.
 | its weights | grey. A grey frame while it gets them, filled as far as its storage has them; brighter once they are loaded |
 | its steps | green, and green stands for nothing else. It is at a step, and paler the longer the step waits for a sum. A green frame while it catches up, filled as far as it has the steps that its stage is through |
 
-**Rose is what is lacking**: a shard that no node serves, of which only the edge is left once a node is on its way, or while the request waits for the nodes there to catch up; the stage at which the request is stalled; and the broken frame of a node whose path is cut.
+**Rose is what is lacking**: a shard that no node serves, of which only the edge is left once a node is on its way, or while the request waits for the nodes there to catch up; the stage at which the request is stalled; the broken frame of a node whose path is cut; and the frame of a node that the run damaged.
 
 What lights does so at once, and what goes out fades for a short time, except that a process that ends is dark at once. Nothing moves but by the run's events. While the page stands still, the figure is the state at that moment and nothing else.
 
-Pointing at a node or a shard dims the rest. Of a node the page then says what it is doing and which shards it stores, and of a shard how many nodes serve it and how many store its weights.
+Pointing at a node or a shard dims the rest. Of a node the page then says what it is doing and which shards it stores, and of a shard how many nodes serve it and how many store its weights. Pressing it holds it: the right column becomes its card, with its own part of the run's whole time as a strip and, of a node, the last things it said.
+
+The address of the page is the shot: which run, from where to where, at what speed, and whether the columns are there (`view=film` leaves the request, the figure and the axis). [`timeline.md`](../../experiments/playback/timeline.md) has its form.
 
 ### What the page does not show
 
+- What a node believes of the others. The figure is what is so: a process that ended is dark at once, though the nodes that run act on it only once they have judged it gone.
+- Datagrams: who asks whom, and what goes between the shards.
 - Whether a node's core computes or waits. A node at a step is green throughout.
 - More than one request. When several are under way, the page follows the first that was asked and is not answered.
 - Whether the run passed. The verdict says that.

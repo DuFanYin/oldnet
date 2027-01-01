@@ -1,6 +1,6 @@
 /* The page's look, all of its colors here: black, neutral greys and one off-white, fine lines, small spaced capitals in a
    fixed-width face, and two colors, a meaning each (mint: steps, and the tokens that come of them; rose: what is lacking,
-   and what stops for it). figure.js and main.js read the colors from these variables. */
+   and what stops for it). What draws on a canvas reads the colors from these variables (dom.js). */
 :root {
   color-scheme: dark;
   --ground: #0b0b0c;
@@ -28,8 +28,16 @@ body {
 }
 button { font: inherit; letter-spacing: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 
-/* the top: the name */
-#top { display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--line); min-height: 44px; }
+/* the top: the name, and what plays the run: PLAY, the run's time and the wall's, the speed */
+#top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 28px; padding: 4px 16px; border-bottom: 1px solid var(--line); min-height: 60px; }
+#transport { display: flex; align-items: center; gap: 26px; }
+#transport em { font-style: normal; font-size: 9px; letter-spacing: 0.14em; color: var(--dim); margin-right: 12px; }
+#transport .clock { white-space: nowrap; font-size: 17px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.clock i { font-style: normal; margin-right: 8px; }
+.clock span { display: inline-block; min-width: 9ch; font-size: 10px; color: var(--dim); }
+#speed { display: flex; align-items: center; }
+#rate { min-width: 4ch; margin-right: 16px; font-weight: 400; font-size: 17px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+#speeds { width: 204px; }
 #name { display: flex; align-items: baseline; gap: 16px; }
 #name b { font-weight: 600; letter-spacing: 0.16em; font-size: 12px; }
 #name span { color: var(--dim); font-size: 10px; white-space: nowrap; }
@@ -42,7 +50,7 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 #state dt { color: var(--dim); font-size: 10px; letter-spacing: 0.02em; }
 #state dd { margin: 0; font-size: 14px; letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #parts .now dt, #parts .now dd { color: var(--text); }
-#parts .now:last-child dt, #parts .now:last-child dd { color: var(--mint); }
+#parts .now:nth-child(3) dt, #parts .now:nth-child(3) dd { color: var(--mint); }
 #parts .now:first-child dt, #parts .now:first-child dd { color: var(--rose); }       /* nobody is at work on it yet */
 /* a mark of the ring beside what it is and how many there are: lit while there are any */
 .marks dt { display: flex; align-items: center; gap: 9px; }
@@ -53,6 +61,7 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 .marks .k-coming { border: 1px solid color-mix(in srgb, var(--lit) 55%, transparent); background: linear-gradient(90deg, color-mix(in srgb, var(--lit) 39%, transparent) 55%, color-mix(in srgb, var(--lit) 10%, transparent) 55%); }
 .marks .k-gone { background: var(--off); border: 1px solid var(--line-strong); }
 .marks .k-stopped { border: 1px dashed var(--lit); background: color-mix(in srgb, var(--lit) 15%, transparent); }
+.marks .k-hurt { border: 1.5px solid var(--rose); background: color-mix(in srgb, var(--rose) 30%, color-mix(in srgb, var(--lit) 55%, var(--ground))); }
 .marks .k-cut { border: 1.5px dashed var(--rose); background: color-mix(in srgb, var(--lit) 55%, transparent); }
 .marks .k-line { background: linear-gradient(var(--lit) 0 0) center / 100% 1px no-repeat; }
 .marks .k-works { background: var(--mint); }
@@ -66,11 +75,27 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 #c-at .stage { width: 11px; height: 9px; }
 #c-at .circle { width: 10px; height: 10px; border-radius: 50%; }
 #c-at .stalled { border-color: var(--rose); }
-@media (max-height: 800px) { #state dl { margin-bottom: 12px; } #state dl div { padding: 2px 0; } #state dd { font-size: 12px; } }
+@media (max-height: 900px) { #state { padding-top: 10px; } #state dl { margin-bottom: 10px; } #state dl div { padding: 1px 0; } #state dd { font-size: 12px; } }
+/* in place of the numbers, while a node or a shard is held: its card */
+#card { display: none; }
+#state.held #card { display: block; }
+#state.held #numbers { display: none; }
+#card h3 { display: flex; align-items: baseline; justify-content: space-between; }
+#card-name { font-weight: 600; font-size: 14px; letter-spacing: 0.06em; color: var(--text); }
+#card-close { font-size: 9px; letter-spacing: 0.14em; color: var(--dim); border: 1px solid var(--line); padding: 3px 7px; }
+#card-close:hover { color: var(--text); border-color: var(--line-strong); }
+#state #card-lines div { display: block; }
+#card-lines dt { font-size: 9px; letter-spacing: 0.14em; }
+#state #card-lines dd { font-size: 11px; letter-spacing: 0.02em; white-space: normal; }
+#life { display: block; width: 100%; height: 50px; margin: 0 0 16px; }
+#card-events { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); font-size: 10px; letter-spacing: 0.02em; color: var(--dim); }
+#card-events li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+#card-events li:first-child { color: var(--text); }
+#card-events b { display: inline-block; min-width: 7ch; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--faint); }
 
 /* the middle: the choices on the left, the figure */
 #middle { display: grid; grid-template-columns: 236px minmax(0, 1fr) 236px; min-height: 0; }
-#side { background: var(--panel); border-right: 1px solid var(--line); padding: 14px 16px 0; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+#side { background: var(--panel); border-right: 1px solid var(--line); padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
 #choices { display: flex; flex-direction: column; gap: 16px; }
 .choice h3 { margin: 0 0 6px; font-size: 9px; font-weight: 400; letter-spacing: 0.14em; color: var(--dim); }
 .choice div { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
@@ -78,10 +103,20 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 .choice button { border: 1px solid var(--line); padding: 7px 0; color: var(--dim); text-align: center; white-space: nowrap; letter-spacing: 0; }
 .choice button:hover { color: var(--text); border-color: var(--line-strong); }
 .choice button.on { color: var(--text); border-color: var(--line-strong); background: color-mix(in srgb, var(--lit) 11%, transparent); }
+.choice button.none { color: var(--faint); border-style: dashed; }          /* there is no run of it yet */
+.choice button.none.on { color: var(--text); }
 .choice button:disabled { color: var(--line-strong); border-color: var(--line); cursor: not-allowed; }
+/* a choice of many options: its name, and a list that opens */
+.choice.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.choice.row h3 { margin: 0; white-space: nowrap; }
+.choice select {
+  min-width: 0; flex: 1; max-width: 138px; font: inherit; letter-spacing: 0; color: var(--text); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 0; padding: 5px 4px; cursor: pointer;
+}
+.choice select:hover { border-color: var(--line-strong); }
 .choice h3 b { float: right; font-weight: 400; font-size: 17px; line-height: 14px; letter-spacing: 0; color: var(--text); }
-.choice .bar { --of: var(--rose); --track: 28px; display: block; position: relative; height: calc(var(--track) + 30px); cursor: pointer; touch-action: none; user-select: none; }
-.choice .bar.nodes { --of: var(--dim); --track: 12px; }
+.bar { --of: var(--rose); --track: 28px; display: block; position: relative; height: calc(var(--track) + 30px); cursor: pointer; touch-action: none; user-select: none; }
+.bar.nodes { --of: var(--dim); --track: 12px; }
 .bar span { position: absolute; top: var(--track); transform: translateY(-50%); }
 .bar .track { left: 0; right: 0; height: 4px; background: var(--line-strong); border-radius: 2px; }
 .bar .fill { left: 0; height: 4px; background: var(--of); border-radius: 2px; }
@@ -100,37 +135,35 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 .bar button.end { transform: translateX(-100%); margin-left: 4px; }
 .bar button.on { color: var(--of); }
 .bar.nodes button.on { color: var(--text); }
-/* what plays it: after the choices, and laid out as they are */
-#transport { display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--line); padding-top: 18px; }
-#transport h3 { margin-bottom: 10px; }
-#transport .clock { font-variant-numeric: tabular-nums; }
-.clock i { font-style: normal; margin-right: 8px; }
-.clock span { display: inline-block; min-width: 9ch; text-align: right; font-size: 10px; color: var(--dim); }
-#rate { font-variant-numeric: tabular-nums; }
-/* the speed's bar: its stops' names under it; over it the one that goes with the run, a point of another shape, and
-   the bar lit while it is there */
-.choice .bar.speed { --of: var(--dim); --track: 22px; }
-.choice .bar.speed.fit { --of: var(--lit); }
+/* the speed's bar, at the top: its stops' names under it; over it the one that goes with the run, a point of another
+   shape, and the bar lit while it is there */
+.bar.speed { --of: var(--dim); --track: 20px; height: 50px; }
+.bar.speed.fit { --of: var(--lit); }
 .bar .point.fit { border-radius: 1px; border-color: var(--text); transform: translateY(-50%) rotate(45deg); }
-.bar.speed button.on { color: var(--text); }
-/* at the column's foot: whose data it is. A simulation's is said in a frame, an emulation's filled */
-#data { margin-top: auto; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 12px 0 14px; font-size: 9px; letter-spacing: 0.14em; color: var(--dim); }
-#data b { font-weight: 400; font-size: 10px; padding: 4px 8px; border: 1px solid var(--line-strong); color: var(--text); }
-#data.emulation b { color: var(--ground); background: var(--dim); border-color: var(--dim); }
-@media (max-height: 800px) {
-  #side, #choices, #transport { gap: 10px; }
-  #transport { padding-top: 12px; }
-  #data { padding: 8px 0; }
-}
-/* the one that is filled in its column, and without light or color: those are the state's */
-#play { width: 100%; display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--ground); background: var(--dim); border-color: var(--dim); font-weight: 600; letter-spacing: 0.12em; }
+.bar.speed button { color: var(--dim); }
+.bar.speed button:hover, .bar.speed button.on { color: var(--text); }
+@media (max-height: 900px) { #side, #choices { gap: 10px; } }
+/* the one that is filled, and without light or color: those are the state's */
+#play { width: 118px; padding: 8px 0; display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--ground); background: var(--dim); border: 1px solid var(--dim); font-weight: 600; letter-spacing: 0.12em; }
 #play:hover { color: var(--ground); background: var(--lit); border-color: var(--lit); }
 #play i { width: 9px; height: 11px; background: var(--ground); clip-path: polygon(0 0, 100% 50%, 0 100%); }
 #play.playing i { clip-path: polygon(0 0, 34% 0, 34% 100%, 66% 100%, 66% 0, 100% 0, 100% 100%, 0 100%); }
 
 /* between the columns, over the figure: the request, which all the rest is for. One frame, of the color of the state it is
-   in: its lamp, what it asked, and, largest, the answer as it comes; the token it waits for has a frame of its own */
-#centre { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+   in: its lamp, what it asked, and, largest, the answer as it comes; the token it waits for has a frame of its own.
+   Under them, across the frame, the line that says the run's state in words */
+#centre { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+/* over it, when the run shown is not of what is chosen: that it stands in for it, and in which choices it differs */
+#instead { grid-row: 1; }
+#request { grid-row: 2; }
+#figure { grid-row: 3; }
+#legend { grid-row: 4; }
+#instead {
+  margin: 14px 16px 0; padding: 7px 13px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px;
+  border: 1px dashed var(--lit); background: color-mix(in srgb, var(--lit) 8%, var(--ground)); font-size: 11px; letter-spacing: 0.02em; color: var(--dim);
+}
+#instead b { font-weight: 600; letter-spacing: 0.12em; color: var(--text); }
+#instead i { font-style: normal; color: var(--text); padding: 1px 7px; border: 1px solid var(--line-strong); }
 #request {
   --of: var(--line-strong); --size: 19px; display: grid; grid-template-columns: 206px minmax(0, 1fr); margin: 14px 16px 0;
   border: 1px solid color-mix(in srgb, var(--of) 70%, var(--ground)); background: color-mix(in srgb, var(--of) 5%, var(--ground));
@@ -153,8 +186,13 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 #prompt { color: var(--dim); font-size: 13px; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #prompt-tokens { flex: none; margin-left: auto; color: var(--dim); font-size: 10px; letter-spacing: 0.1em; }
 #answer {
-  flex: 1; min-width: 0; height: 2.9em; margin-left: -3px; padding: 0 3px; overflow: hidden; white-space: pre-wrap;
+  flex: 1; min-width: 0; min-height: 2.9em; max-height: 4.35em; margin-left: -3px; padding: 0 3px; overflow: hidden; white-space: pre-wrap;
   font-size: var(--size); line-height: 1.45; letter-spacing: 0; color: var(--line-strong);
+}
+#line {
+  grid-column: 1 / -1; margin: 0; padding: 7px 13px; min-height: 2.5em; display: flex; align-items: center;
+  border-top: 1px solid color-mix(in srgb, var(--of) 35%, var(--ground));
+  font-size: 13px; line-height: 1.35; letter-spacing: 0.01em; color: var(--text);
 }
 #answer .got { color: var(--mint); }
 #answer .next { color: var(--text); background: color-mix(in srgb, var(--of) 22%, transparent); box-shadow: 0 0 0 1px var(--of); }
@@ -177,20 +215,29 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 #rings { position: absolute; bottom: 12px; left: 16px; right: 16px; margin: 0; display: flex; justify-content: space-between; color: var(--faint); font-size: 10px; letter-spacing: 0.02em; pointer-events: none; }
 #rings b { margin-right: 9px; font-weight: 400; letter-spacing: 0.12em; color: var(--dim); }
 @media (max-width: 1450px) { #pop b { font-size: 31px; } }
+/* the ring's legend in a line: only where the numbers, which are its legend, are not on the page */
+#legend { display: none; margin: 0; padding: 6px 16px 8px; justify-content: center; flex-wrap: wrap; gap: 6px 22px; color: var(--dim); font-size: 10px; letter-spacing: 0.02em; }
+#legend span { display: inline-flex; align-items: center; gap: 8px; }
 #tip {
   position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line-strong);
   padding: 6px 9px; font-size: 10px; letter-spacing: 0.03em; white-space: nowrap; z-index: 2;
 }
 #tip b { font-weight: 400; color: var(--dim); }
 /* with no run to show, the note alone; while another run loads, the one before stands back */
-.no-run #request, .no-run #state > *, .no-run #transport, .no-run #axis, .no-run #figure > :not(#note) { visibility: hidden; }
+.no-run #instead, .no-run #request, .no-run #state > *, .no-run #transport, .no-run #axis, .no-run #legend, .no-run #figure > :not(#note) { visibility: hidden; }
 #centre, #state, #bottom { transition: opacity 0.15s; }
 .loading #centre, .loading #state, .loading #bottom { opacity: 0.35; transition-delay: 0.15s; }
 #note { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); text-align: center; padding: 40px; }
 
 /* the bottom: the run's whole time */
 #bottom { background: var(--ground); border-top: 1px solid var(--line); }
-#axis { display: block; width: calc(100% - 32px); height: 84px; margin: 4px 16px; cursor: pointer; }
+#axis { display: block; width: calc(100% - 32px); height: 106px; margin: 4px 16px; cursor: pointer; }
+
+/* the page as a film: the request, the figure with its legend, and the axis; nothing to choose and no numbers */
+.film { grid-template-rows: 1fr auto; }
+.film #top, .film #side, .film #state, .film #rings { display: none; }
+.film #middle { grid-template-columns: minmax(0, 1fr); }
+.film #legend { display: flex; }
 
 @media (max-width: 900px) {
   body { overflow: auto; grid-template-rows: auto auto auto; }

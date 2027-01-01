@@ -7,8 +7,8 @@ those of one output or of several put in the order of their times, an event a li
 An output is as experiments.record reads it: a file a process wrote, or a real run's directory. The timeline goes to
 stdout. It has every event but those the page does not draw (NOT_FOR_THE_PAGE).
 Its first line is the run (the event `run`, which whoever ran the experiment wrote), with what the events come to
-(`scene`, and `recoveries`: experiments.record.recoveries), the all-reduces that are not a stage's own, and what only
-the one who makes the timeline knows: --title, --version, and the request's text: --said, a file of
+(`scene`; `recoveries` and their `stalls`: experiments.record.recoveries), the all-reduces that are not a stage's own,
+and what only the one who makes the timeline knows: --title, --version, and the request's text: --said, a file of
 experiments.playback.request_text's for a prompt as long as the run's; or, of a real run's directory, --model, the
 model's file, by whose vocabulary the run's own prompt and reference are turned into text. experiments.playback.site
 makes the timelines of many runs at once.
@@ -26,35 +26,63 @@ from common import line
 from experiments import playback, record
 from experiments.playback.request_text import text_of
 from experiments.record.recoveries import Recovery, recoveries
+from experiments.record.verdict import limits
 
 # the events that the page does not draw: a core's, which computes for a millisecond at a time; and what the run says
 # of itself for whoever judges it (experiments/record)
 NOT_FOR_THE_PAGE = ("core", "expected", "bound", "problem", "part", "unjudged")
 
-# what whoever runs the experiment does to a run besides destroying nodes: a run with one of these is of "faults"
-OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "restarts")
+# What whoever runs the experiment does to a run besides destroying nodes, as the page's choices name it and in their
+# order: the simulator's kinds of fault (simulator/cluster/faults.h), and `requester`, anything done to a requester.
+BLOW_S = 0.5  # processes that end within so long of a blow's first are of that blow
+FAULTS = ("restart", "wipe", "stop", "freeze", "cut", "oneway", "unread", "corrupt", "hang", "forget", "requester")
+
+
+def fault_of(event: dict[str, Any]) -> str | None:
+    """the fault that an event says was done to the run, one of FAULTS; None: it says none (a node's process ended,
+    which is the scene "destroyed"; or a fault is over, as `cont` and `heal` say)"""
+    kind = event["e"]
+    if kind in ("off", "stop") and "node" not in event:
+        return "requester"
+    if kind == "on":
+        return "wipe" if event.get("wiped") else "restart"
+    if kind == "stop":
+        return "freeze" if event.get("frozen") else "stop"
+    if kind == "cut":
+        return "oneway" if event.get("oneway") else "cut"
+    if kind in ("unreadable", "restarts"):  # a node whose storage failed says `restarts`, whatever made it fail
+        return "unread"
+    return kind if kind in ("corrupt", "hang", "forget") else None
 
 
 def scene_of(events: Sequence[dict[str, Any]], nodes: int) -> dict[str, Any]:
     """What the run is of, for the page's choices, by its events: nodes destroyed and nothing else is the scene
-    "destroyed", with the percent of the nodes and the number of blows (the times); nothing done to it, "undisturbed";
-    anything else, "faults"."""
+    "destroyed", with the percent of the nodes and the number of blows; nothing done to it, "undisturbed"; anything
+    else, "faults", with each kind of fault that was done to it, in the order of FAULTS. A blow is the processes that
+    ended within half a second of its first, as the page's fold counts them (page/timeline.js): real processes killed
+    at once do not end at one instant."""
+    done = {fault_of(e) for e in events} - {None}
+    if done:
+        return {"name": "faults", "faults": [fault for fault in FAULTS if fault in done]}
     off = [e for e in events if e["e"] == "off"]
-    if any(e["e"] in OTHER_FAULTS for e in events) or any("node" not in e for e in off):
-        return {"name": "faults"}
     if not off:
         return {"name": "undisturbed"}
+    blows: list[float] = []  # when each began
+    for time in sorted(e["t"] for e in off):
+        if not blows or time - blows[-1] >= BLOW_S:
+            blows.append(time)
     return {
         "name": "destroyed",
         "destroyed": round(100 * len({e["node"] for e in off}) / nodes),
-        "blows": len({e["t"] for e in off}),
+        "blows": len(blows),
     }
 
 
 def timeline_of(lines: list[line.Line]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """(run, events) of a run's Lines: the timeline's first line, and its events, each {"t", "e": its kind, and what
     it carries}; a node's event has its `node`. The run's `recoveries` are each [[when, the part it is in from then],
-    ...], with part -1 from its end, if it ended. ValueError when no `run` event says what the run is."""
+    ...], with part -1 from its end, if it ended, and its `stalls` are each recovery's (stalls_of). ValueError when no
+    `run` event says what the run is."""
     run, events = None, []
     for x in lines:
         if x.is_counts or x.kind in NOT_FOR_THE_PAGE:
@@ -71,7 +99,10 @@ def timeline_of(lines: list[line.Line]) -> tuple[dict[str, Any], list[dict[str, 
     run["prompt"] = {"tokens": run["prompt"]}
     run["allreduces"] = {"handoff": record.HANDOFF_ALLREDUCE, "head": record.HEAD_ALLREDUCE}
     run["scene"] = scene_of(events, run["nodes"])
-    run["recoveries"] = [parts_of(found) for found in recoveries(record.Run(lines))]
+    read = record.Run(lines)
+    found = recoveries(read)
+    run["recoveries"] = [parts_of(recovery) for recovery in found]
+    run["stalls"] = [stalls_of(read, recovery) for recovery in found]
     return run, events
 
 
@@ -79,6 +110,21 @@ def parts_of(recovery: Recovery) -> list[list[float]]:
     """a recovery for the page: [[when, the part it is in from then], ...], the last with part -1 if it ended"""
     ended = [[recovery.ends, -1]] if recovery.ends == recovery.ends else []
     return [[since, part] for since, part in recovery.parts] + ended
+
+
+def stalls_of(run: record.Run, recovery: Recovery) -> list[list[float | None]]:
+    """a recovery's stalls for the page, one after another: [[since, until (None: the run's record ends first), how
+    long the request may stand there at the most by the run's bound (None: no bound holds, as the recovery is not
+    timed or the run gives none)], ...]. The bound is the one the run is judged by (experiments.record.verdict)."""
+    timed = recovery.is_timed and bool(run.bound)
+    return [
+        [
+            stall.since,
+            stall.until if stall.until == stall.until else None,
+            round(sum(limits(run, recovery, stall)), 3) if timed else None,
+        ]
+        for stall in recovery.stalls
+    ]
 
 
 def said_of(run: dict[str, Any], texts: Iterable[dict[str, Any]]) -> dict[str, Any] | None:

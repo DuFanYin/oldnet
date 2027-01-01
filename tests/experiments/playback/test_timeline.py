@@ -17,6 +17,7 @@ from pathlib import Path
 from common import line
 from experiments import ROOT, playback, record
 from experiments.playback import timeline
+from experiments.playback.request_text import asked
 
 # what a simulator's run printed with --verbose: events, counts, and lines that are neither
 PRINTED = (
@@ -71,6 +72,7 @@ class Timeline(unittest.TestCase):
                 "allreduces": {"handoff": 254, "head": 255},
                 "scene": {"name": "destroyed", "destroyed": 25, "blows": 1},
                 "recoveries": [],
+                "stalls": [],
             },
         )
         self.assertEqual(events[0], {"t": 0.005, "e": "start", "node": 1, "incarnation": 1, "logs": 0, "values": 0})
@@ -89,6 +91,14 @@ class Timeline(unittest.TestCase):
         run, events = playback.read(out.getvalue().splitlines())
         self.assertEqual((run["scene"]["name"], len(events)), ("destroyed", 15))
 
+    def test_a_prompt_in_the_chat_format_reads_as_what_was_asked(self):
+        chat = "<|im_start|>user\nWhy keep spares?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        self.assertEqual(asked(chat), "Why keep spares?")
+        self.assertEqual(
+            asked("<|im_start|>user\none<|im_end|>\n<|im_start|>user\ntwo\nlines<|im_end|>\n"), "two\nlines"
+        )
+        self.assertEqual(asked("In a small village by the sea"), "In a small village by the sea")
+
     def test_not_a_runs_output(self):
         with self.assertRaisesRegex(ValueError, "no `run` event"):
             timeline.timeline_of(lines_of("     0.005 node 1: ready shard=1\n"))
@@ -102,13 +112,34 @@ class Timeline(unittest.TestCase):
         self.assertEqual(scene((1.0, "ready", {"node": 1})), {"name": "undisturbed"})
         blows = [(5.0, "off", {"node": 1}), (5.0, "off", {"node": 2}), (9.0, "off", {"node": 3})]
         self.assertEqual(scene(*blows), {"name": "destroyed", "destroyed": 38, "blows": 2})
-        for other in (
-            (6.0, "on", {"node": 1, "wiped": 0}),
-            (6.0, "stop", {"node": 4, "frozen": 0}),
-            (6.0, "cut", {"id": 0, "a": [1], "b": []}),
-            (6.0, "off", {"requester": 8}),
+        # processes killed at once end within a moment of each other: one blow
+        at_once = [
+            (5.0, "off", {"node": 1}),
+            (5.2, "off", {"node": 2}),
+            (5.4, "off", {"node": 3}),
+            (5.6, "off", {"node": 4}),
+        ]
+        self.assertEqual(scene(*at_once), {"name": "destroyed", "destroyed": 50, "blows": 2})
+        self.assertEqual(scene(*at_once[:3]), {"name": "destroyed", "destroyed": 38, "blows": 1})
+        # anything else done to it, each kind by its name, in the order the page lists them
+        for other, fault in (
+            ((6.0, "on", {"node": 1, "wiped": 0}), "restart"),
+            ((6.0, "on", {"node": 1, "wiped": 1}), "wipe"),
+            ((6.0, "stop", {"node": 4, "frozen": 0}), "stop"),
+            ((6.0, "stop", {"node": 4, "frozen": 1}), "freeze"),
+            ((6.0, "cut", {"id": 0, "a": [1], "b": []}), "cut"),
+            ((6.0, "cut", {"id": 0, "a": [1], "b": [2], "oneway": 1}), "oneway"),
+            ((6.0, "unreadable", {"node": 2}), "unread"),
+            ((6.0, "hang", {"node": 2}), "hang"),
+            ((6.0, "off", {"requester": 8}), "requester"),
         ):
-            self.assertEqual(scene(*blows, other), {"name": "faults"})
+            self.assertEqual(scene(*blows, other), {"name": "faults", "faults": [fault]})
+        several = [
+            (6.0, "cut", {"id": 0, "a": [1], "b": []}),
+            (7.0, "heal", {"id": 0}),
+            (8.0, "on", {"node": 1, "wiped": 0}),
+        ]
+        self.assertEqual(scene(*blows, *several), {"name": "faults", "faults": ["restart", "cut"]})
 
     def test_a_run_directorys_outputs_in_the_order_of_time(self):
         with tempfile.TemporaryDirectory() as d:
@@ -149,7 +180,7 @@ class Timeline(unittest.TestCase):
                 [p.name for p in record.outputs(d)], ["run.log", "node0.log", "node10.log", "requester0.log"]
             )
             run, events = timeline.timeline_of(record.read(d).lines)
-        self.assertEqual((run["source"], run["scene"]), ("processes", {"name": "faults"}))
+        self.assertEqual((run["source"], run["scene"]), ("processes", {"name": "faults", "faults": ["stop"]}))
         # at one time: the experiment's before the others'
         self.assertEqual(
             [(e["t"], e["e"]) for e in events],
@@ -206,11 +237,17 @@ class Recoveries(unittest.TestCase):
         text = "\n".join(line.write(time, who, kind, **values) for time, who, kind, values in whole)
         run, _ = timeline.timeline_of(record.in_time(line.read_all(text)))
         self.assertEqual(run["recoveries"], [[[4.5, 0], [5.5, 1], [8.0, 2], [8.4, -1]]])
+        # its stalls, one after another from where it began: [since, until, the longest the run's bound lets it be]
+        stalls = run["stalls"][0]
+        self.assertEqual((len(run["stalls"]), stalls[0][0]), (1, 4.5))
+        self.assertTrue(all(len(stall) == 3 and stall[1] is not None for stall in stalls), stalls)
+        self.assertEqual([a[1] for a in stalls[:-1]], [b[0] for b in stalls[1:]])
         text = "\n".join(
             line.write(time, who, kind, **values) for time, who, kind, values in whole[: -len(of.COMES) + 1]
         )  # one that did not end
         run, _ = timeline.timeline_of(record.in_time(line.read_all(text)))
         self.assertEqual(run["recoveries"], [[[4.5, 0], [5.5, 1]]])
+        self.assertIsNone(run["stalls"][0][-1][1])  # it stands when the record ends
 
 
 if __name__ == "__main__":

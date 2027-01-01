@@ -1,89 +1,129 @@
 'use strict';
-// The choices: a run is chosen by what it is of, an option at a time; none is typed. They read as a sentence: a request
-// of so many tokens in and so many out, on so many nodes, so many of them destroyed, in so many blows; then whose data
-// it is, the real processes' or the simulator's, when there is more than one. What is chosen is worked out here, and
-// main.js draws it.
-//
-// A choice is there whatever the runs are, and so is each of its options: one that no run has, with the other choices
-// as they are or at all, is an option that cannot be taken, and is not left out. So the column looks the same from run
-// to run, and shows what there is no run of.
-//
-// Every run can be come to. An option takes, of the runs that have it, the one that keeps the most of the choices as
-// they are, those that come first before those that come after: so whoever sets a run's choices one after another, in
-// their order, arrives at it.
+// The column of choices, on the left: each choice of the catalog (catalog.js) as buttons, as a list, or, when it is an
+// amount, as a bar with a point for each option, at which it stops. Every option is there and can be taken; one that
+// there is no run of is paler, and says so when pointed at. And over the request, when the run shown is not of what
+// is chosen, in which choices it is not.
 const Choices = (() => {
-  const short = n => n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}K`;
-  const MANY = 1e6;                         // a request's two lengths as one number, in order of the first
-  // a timeline's source (timeline.md), as the page names it: its class, its name, and what it is
-  const DATA = {simulator: ['simulation', 'SIMULATION', 'a run of the simulator'],
-                processes: ['emulation', 'EMULATION', 'a run of the real processes']};
-  const GROUPS = [
-    ['scene', 'RUN', v => ({destroyed: 'DESTROYED', faults: 'OTHER FAULTS', undisturbed: 'NO FAULT'}[v]
-                           || String(v).toUpperCase())],
-    ['layout', 'STAGES × SHARDS', String],
-    ['request', 'TOKENS IN → OUT', v => `${short(Math.floor(v / MANY))} → ${v % MANY}`],
-    ['nodes', 'NODES', String],             // by how many a shard has; a bar, as the next
-    ['destroyed', 'DESTROYED', String],     // a percent, or Infinity: MAX
-    ['blows', 'IN', v => v === 1 ? 'ONE BLOW' : `${v} BLOWS`],
-    ['source', 'DATA', v => DATA[v]?.[1] ?? String(v).toUpperCase()],
-  ];
-  const KEYS = GROUPS.map(([key]) => key);
+  const {$, make} = Dom;
+  let take = () => {}, pick = () => {};     // what an option does: take(key, value); and one of those alike: pick(run)
 
-  // the percent of its nodes that a run's request can go on after at the most: a node is left for each shard
-  const most = r => Math.round(100 * (r.nodes - r.stages * r.shards_per_stage) / r.nodes);
-  // what a run is of, by choice; of an undisturbed run none of the nodes are destroyed, in no blow
-  function of(r) {
-    const quiet = r.scene?.name === 'undisturbed', destroyed = quiet ? 0 : r.scene?.destroyed;
-    return {scene: r.scene?.name ?? 'other', layout: `${r.stages} × ${r.shards_per_stage}`, source: r.source,
-            request: r.prompt?.tokens && r.tokens ? r.prompt.tokens * MANY + r.tokens : undefined,
-            nodes: Math.floor(r.nodes / (r.stages * r.shards_per_stage)),
-            destroyed: !quiet && destroyed === most(r) ? Infinity : destroyed, blows: r.scene?.blows};
+  // an option: lit when it is what is chosen, paler when there is no run of it; `does` when it is pressed (none: it
+  // cannot be)
+  function button(label, on, has, why, does) {
+    const b = make('button', {textContent: label, className: `${on ? 'on' : ''}${has ? '' : ' none'}`, disabled: !does, title: why});
+    b.onclick = does;
+    return b;
   }
 
-  // the run that an option takes: of those with this value, the one that keeps the choices of `chosen` best
-  function take(runs, chosen, key, value) {
-    const now = of(chosen), real = r => r.source === 'processes';
-    const kept = r => KEYS.filter(k => k !== key).map(k => of(r)[k] === now[k]);
-    const better = (a, b) => {
-      const x = kept(a), y = kept(b), i = x.findIndex((is, i) => is !== y[i]);
-      return i < 0 ? real(b) - real(a) : y[i] - x[i];
+  // A bar. points: {v, at (percent of the bar), has, can: it can be taken, why, names: [[text, where it is said, its
+  // title]]}; at: where the bar is now; beyond: from where on too few nodes would be left
+  let drag = null;                          // the bar's choice, points and place, while it is held
+  function bar(key, now, points, at, beyond) {
+    const box = make('div', {className: `bar ${key}`}), part = (name, style) => {
+      const el = make('span', {className: name});
+      Object.assign(el.style, style);
+      box.append(el);
+      return el;
     };
-    return runs.filter(r => of(r)[key] === value).sort(better)[0];
-  }
-  // whether run r has the choices of `chosen` that come before this one, but which run it is: an amount destroyed says
-  // that itself
-  function keepsBefore(r, chosen, key) {
-    const a = of(r), b = of(chosen);
-    return KEYS.slice(0, KEYS.indexOf(key)).every(k => k === 'scene' || a[k] === b[k]);
-  }
-
-  // The choices as they stand with `chosen`: [{key, title, label, now: its value (undefined: the run has none of this
-  // choice), options: [{v, run: the one it takes, undefined when there is none}]}], the options in order. An amount
-  // destroyed is of the nodes chosen, and whose data it is is of the run chosen: each takes only a run that keeps the
-  // choices before it; max is among the amounts whether or not a run has it, and both kinds of data are there. Only
-  // which run and which layout are left out, when every run is of one.
-  const ALWAYS = {destroyed: [Infinity], source: Object.keys(DATA)};
-  function groups(runs, chosen) {
-    const now = of(chosen), out = [];
-    for (const [key, title, label] of GROUPS) {
-      const values = [...new Set([...runs.map(r => of(r)[key]), ...(ALWAYS[key] ?? [])])]
-        .filter(v => v !== undefined).sort((a, b) => a > b ? 1 : a < b ? -1 : 0);
-      if (['scene', 'layout'].includes(key) && values.length < 2) continue;
-      const options = values.map(v => ({v, run: take(runs, chosen, key, v)}));
-      if (key in ALWAYS) for (const x of options) if (x.run && !keepsBefore(x.run, chosen, key)) x.run = undefined;
-      out.push({key, title, label, now: now[key], options});
+    part('track', {});
+    part('fill', {width: `${at}%`});
+    if (beyond !== undefined) part('beyond', {left: `${beyond}%`}).title = 'too few nodes would be left: the request could not be answered';
+    for (const x of points) {
+      part(`point${x.has ? '' : ' none'}`, {left: `${x.at}%`});
+      for (const [label, where, title] of x.names) {
+        const b = button(label, x.v === now, x.has, [title, x.why].filter(Boolean).join('\n'), x.can ? () => take(key, x.v) : null);
+        if (where) b.classList.add(where);
+        b.style.left = `${x.at}%`;
+        box.append(b);
+      }
     }
-    return out;
+    part('knob', {left: `${at}%`});
+    box.onpointerdown = e => {
+      if (e.target.tagName === 'BUTTON') return;
+      const r = box.getBoundingClientRect();
+      drag = {key, v: now, left: r.left, width: r.width, points: points.filter(x => x.can)};
+      slide(e);
+    };
+    return box;
   }
-  // the runs that the choices do not tell from `chosen` (other faults, other seeds), itself among them
-  const alikes = (runs, chosen) => runs.filter(r => KEYS.every(k => of(r)[k] === of(chosen)[k]));
+  function slide(e) {
+    if (!drag?.points.length) return;
+    const at = 100 * (e.clientX - drag.left) / drag.width;
+    const x = drag.points.reduce((a, b) => Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a);
+    if (x.v === drag.v) return;
+    drag.v = x.v;
+    take(drag.key, x.v);
+  }
+  addEventListener('pointermove', slide);
+  for (const ends of ['pointerup', 'pointercancel']) addEventListener(ends, () => { drag = null; });
 
-  // the run the page opens with: a real one before a simulated one, then the most nodes, the most destroyed, in the
-  // fewest blows
-  const first = runs => [...runs].sort((a, b) => (b.source === 'processes') - (a.source === 'processes') || b.nodes - a.nodes
-    || (b.scene?.destroyed ?? 0) - (a.scene?.destroyed ?? 0) || (a.scene?.blows ?? 0) - (b.scene?.blows ?? 0))[0];
+  // how many nodes there are, by how many a shard has (k)
+  function nodesBar({now, options}) {
+    const at = k => 100 * k / options.at(-1).v;
+    return bar('nodes', now, options.map(x => ({...x, can: true, at: at(x.v), names: [[x.label, at(x.v) === 100 ? 'end' : '', x.what]]})),
+               at(now));
+  }
 
-  return {DATA, groups, alikes, first, most};
+  // the share of them destroyed, of all of them (Catalog.amounts): its percent under each point, aside from one that
+  // is too near for both; MAX has its name over it as well. One past the most is taken only when there is a run of it
+  function destroyedBar({now, options}, want) {
+    const limit = Catalog.mostOf(want.nodes), points = Catalog.amounts(options, want);
+    const MOST = 'the most the request can go on after: a node left for each shard';
+    for (const x of points) {
+      const next = points.some(y => y.at > x.at && y.at - x.at < 13), last = points.some(y => y.at < x.at && x.at - y.at < 13);
+      x.can = x.has || !x.past;
+      x.names = [[`${x.at}%`, last ? 'after' : next ? 'before' : '', x.max ? MOST : '']];
+      if (x.max) x.names.push(['MAX', 'over', MOST]);
+    }
+    const at = points.find(x => x.v === now)?.at ?? 0;
+    return [bar('destroyed', now, points, at, limit), at];
+  }
+
+  // a choice of many options, as a list that opens: the one chosen, or a line when none of this choice is
+  function list(key, {now, options}) {
+    const select = make('select', {}, make('option', {textContent: '–', value: '', disabled: true, selected: now === undefined}));
+    options.forEach((x, i) => select.append(
+      make('option', {textContent: x.has ? x.label : `${x.label} ·`, value: String(i), selected: x.v === now, title: x.what})));
+    select.title = [options.find(x => x.v === now)?.what, 'a point after a name: no run of it yet'].filter(Boolean).join('\n');
+    select.onchange = () => { const x = options[Number(select.value)]; if (x) take(key, x.v); };
+    return select;
+  }
+
+  // runs: those there are; want: what is chosen; shown: {run, lacks} (Catalog.show); taken(key, value): what taking an
+  // option does; picked(run): what choosing one of those alike does
+  function draw(runs, want, shown, taken, picked) {
+    const box = $('#choices'), S = shown.run.stages * shown.run.shards_per_stage;
+    [take, pick] = [taken, picked];
+    box.textContent = '';
+    const add = (title, content, row) => box.append(
+      make('div', {className: `choice${row ? ' row' : ''}`}, make('h3', {innerHTML: title}), content));
+    const buttons = items => {
+      // two to a line, when they are too many for one line, or too long
+      const two = items.length > 3 || (items.length > 2 && items.some(([label]) => label.length > 9));
+      return make('div', {className: two ? 'two' : ''}, ...items.map(args => button(...args)));
+    };
+    for (const group of Catalog.groups(runs, want)) {
+      const {key, title, as, now, options} = group;
+      if (key === 'nodes') add(`${title}<b>${now * S}</b>`, nodesBar(group));
+      else if (key === 'destroyed') {
+        const [amount, at] = destroyedBar(group, want);
+        add(`${title}<b>${now === undefined ? '–' : `${at}%`}</b>`, amount);
+      } else if (as === 'list') add(title, list(key, group), true);
+      else add(title, buttons(options.map(x => [x.label, x.v === now, x.has, [x.what, x.why].filter(Boolean).join('\n'), () => take(key, x.v)])));
+    }
+    // those the choices do not tell apart: each by its number, its arguments when pointed at
+    const alikes = Catalog.alikes(runs, shown.run, want.fault);
+    add('OF THESE', buttons(alikes.map((r, i) => [String(i + 1), r === shown.run, true, r.command ?? r.file ?? '', () => pick(r)])));
+
+    // the run shown is not of what is chosen: in which choices, what was chosen and what it is of
+    const place = $('#instead');
+    place.hidden = !shown.lacks.length;
+    place.textContent = '';
+    if (shown.lacks.length) {
+      place.append(make('b', {textContent: 'NO RUN OF THIS YET'}), make('span', {textContent: 'shown in its place, the nearest there is:'}),
+                   ...shown.lacks.map(x => make('i', {textContent: `${x.title} ${x.shown}, not ${x.wanted}`})));
+    }
+  }
+
+  return {draw};
 })();
-
-if (typeof module !== 'undefined') module.exports = Choices;

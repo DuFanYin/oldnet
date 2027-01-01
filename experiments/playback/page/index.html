@@ -10,31 +10,27 @@
 
 <header id="top">
   <div id="name"><b>PLAYBACK</b><span id="what"></span></div>
+  <div id="transport">
+    <button id="play" title="space; ← and → go to the next mark"><i></i><span>PLAY</span></button>
+    <div class="clock" id="at" title="the run's own seconds"><em>RUN TIME</em><i></i><span></span></div>
+    <div class="clock" id="wall" title="the seconds it takes to watch, at this speed"><em>WALL CLOCK</em><i></i><span></span></div>
+    <div id="speed"><em>SPEED</em><b id="rate" title="seconds of the run a second"></b><div id="speeds" class="bar speed"></div></div>
+  </div>
 </header>
 
 <main id="middle">
   <aside id="side">
     <div id="choices"></div>
-    <div id="transport">
-      <div class="choice">
-        <h3 title="the run's own seconds">RUN TIME<b class="clock" id="at"><i></i><span></span></b></h3>
-        <h3 title="the seconds it takes to watch, at this speed">WALL CLOCK<b class="clock" id="wall"><i></i><span></span></b></h3>
-        <button id="play" title="space; ← and → go to the next mark"><i></i><span>PLAY</span></button>
-      </div>
-      <div class="choice">
-        <h3>SPEED<b id="rate" title="seconds of the run a second"></b></h3>
-        <div id="speeds" class="bar speed"></div>
-      </div>
-    </div>
-    <div id="data" hidden><span>DATA</span><b></b></div>
   </aside>
   <div id="centre">
+    <p id="instead" hidden></p>
     <section id="request">
       <div id="lamp"><i></i><b></b><span></span></div>
       <div id="said">
         <div><span class="k">PROMPT</span><span id="prompt"></span><span id="prompt-tokens"></span></div>
         <div><span class="k">ANSWER</span><div id="answer"></div></div>
       </div>
+      <p id="line"></p>
     </section>
     <section id="figure">
       <canvas id="ring"></canvas>
@@ -43,40 +39,58 @@
       <div id="tip" hidden></div>
       <div id="note" hidden></div>
     </section>
+    <p id="legend" class="marks">
+      <span><i class="k-ready"></i>runs</span><span><i class="k-gone"></i>ended</span>
+      <span><i class="k-works"></i>at a step</span><span><i class="k-coming"></i>gets weights</span>
+      <span><i class="k-catches"></i>catches up</span><span><i class="k-cell k-none"></i>shard with no node</span>
+      <span><i class="k-cell k-lacks"></i>node on its way</span>
+    </p>
   </div>
   <aside id="state">
-    <h3>REQUEST</h3>
-    <dl>
-      <div><dt>tokens</dt><dd id="c-tokens"></dd></div>
-      <div><dt>since the last one</dt><dd id="c-pause"></dd></div>
-      <div><dt>longest pause</dt><dd id="c-longest"></dd></div>
-      <div title="the stage its earliest step has come to; or the next token, which is chosen by a part of every shard"><dt>is at</dt><dd id="c-at"><i></i><span></span></dd></div>
-      <div title="the shards it needs something of there that cannot give it: no node serves them, or those that do have yet to catch up"><dt>waits for</dt><dd id="c-waits"></dd></div>
-    </dl>
-    <h3>RECOVERY</h3>
-    <dl id="parts">
-      <div title="shards have no node, and nobody has acted on it yet"><dt>not noticed yet</dt><dd></dd></div>
-      <div title="nodes are on those shards, and load their weights, or pull them first when their storage lacks them"><dt>getting weights</dt><dd></dd></div>
-      <div title="every shard has a node again; those that came compute the steps their stage was through already"><dt>catching up</dt><dd></dd></div>
-    </dl>
-    <h3>NODES</h3>
-    <dl class="marks">
-      <div class="on"><dt><i class="k-ready"></i>running</dt><dd id="c-nodes"></dd></div>
-      <div><dt><i class="k-gone"></i>not running</dt><dd id="c-gone"></dd></div>
-      <div title="of those running: at a step that their stage is at"><dt><i class="k-works"></i>at a step</dt><dd id="c-works"></dd></div>
-      <div title="of those at a step: they have done their part of it, and wait for a sum that others give a part of"><dt><i class="k-waits"></i>waiting for others</dt><dd id="c-waiting"></dd></div>
-      <div title="started, or gone to another shard, and its weights not loaded yet"><dt><i class="k-coming"></i>getting weights</dt><dd id="c-coming"></dd></div>
-      <div title="their weights are loaded, and they compute the steps that their stage is through already"><dt><i class="k-catches"></i>catching up</dt><dd id="c-catching"></dd></div>
-      <div title="they serve another shard than the one they started on: a line joins a node's two marks"><dt><i class="k-line"></i>on another shard</dt><dd id="c-moved"></dd></div>
-      <div title="their processes stopped and not ended: they go on where they were"><dt><i class="k-stopped"></i>stopped for a while</dt><dd id="c-stopped"></dd></div>
-      <div title="cuts of the network now: no datagram arrives between a cut's two sides, or from one to the other"><dt><i class="k-cut"></i>paths cut</dt><dd id="c-cuts"></dd></div>
-    </dl>
-    <h3>SHARDS</h3>
-    <dl class="marks">
-      <div title="no node serves them, and none is on its way"><dt><i class="k-cell k-none"></i>with no node</dt><dd id="c-none"></dd></div>
-      <div title="a node gets their weights; or it has them, and the request waits until it has caught up"><dt><i class="k-cell k-lacks"></i>node on its way</dt><dd id="c-lacks"></dd></div>
-      <div class="on" title="the shard whose weights the fewest nodes left still store, as the nodes say what their storages hold: at 0, no node could serve it again"><dt><i></i>fewest storing one</dt><dd id="c-copies"></dd></div>
-    </dl>
+    <div id="numbers">
+      <h3>REQUEST</h3>
+      <dl>
+        <div><dt>tokens</dt><dd id="c-tokens"></dd></div>
+        <div><dt>since the last one</dt><dd id="c-pause"></dd></div>
+        <div><dt>longest pause</dt><dd id="c-longest"></dd></div>
+        <div title="the stage its earliest step has come to; or the next token, which is chosen by a part of every shard"><dt>is at</dt><dd id="c-at"><i></i><span></span></dd></div>
+        <div title="the shards it needs something of there that cannot give it: no node serves them, or those that do have yet to catch up"><dt>waits for</dt><dd id="c-waits"></dd></div>
+      </dl>
+      <h3>RECOVERY</h3>
+      <dl id="parts">
+        <div title="shards have no node, and no node is on its way to one"><dt>no node on its way</dt><dd id="part-0"></dd></div>
+        <div title="nodes are on those shards, and load their weights, or pull them first when their storage lacks them"><dt>getting weights</dt><dd id="part-1"></dd></div>
+        <div title="every shard has a node again; those that came compute the steps their stage was through already"><dt>catching up</dt><dd id="part-2"></dd></div>
+        <div title="how long the request has stood since it last went on; of a recovery that is over, its longest stand"><dt>stood</dt><dd id="c-stood"></dd></div>
+        <div title="the longest the run's bound lets it stand there: the bound the run is judged by"><dt>at most</dt><dd id="c-bound"></dd></div>
+      </dl>
+      <h3>NODES</h3>
+      <dl class="marks">
+        <div class="on"><dt><i class="k-ready"></i>running</dt><dd id="c-nodes"></dd></div>
+        <div><dt><i class="k-gone"></i>not running</dt><dd id="c-gone"></dd></div>
+        <div title="of those running: at a step that their stage is at"><dt><i class="k-works"></i>at a step</dt><dd id="c-works"></dd></div>
+        <div title="of those at a step: they have done their part of it, and wait for a sum that others give a part of"><dt><i class="k-waits"></i>waiting for others</dt><dd id="c-waiting"></dd></div>
+        <div title="started, or gone to another shard, and its weights not loaded yet"><dt><i class="k-coming"></i>getting weights</dt><dd id="c-coming"></dd></div>
+        <div title="their weights are loaded, and they compute the steps that their stage is through already"><dt><i class="k-catches"></i>catching up</dt><dd id="c-catching"></dd></div>
+        <div title="they serve another shard than the one they started on: a line joins a node's two marks"><dt><i class="k-line"></i>on another shard</dt><dd id="c-moved"></dd></div>
+        <div title="their processes stopped and not ended: they go on where they were"><dt><i class="k-stopped"></i>stopped for a while</dt><dd id="c-stopped"></dd></div>
+        <div title="what the run did to them since their processes started: their KV caches changed, their compute side hung, their logs lost or unreadable"><dt><i class="k-hurt"></i>damaged</dt><dd id="c-hurt"></dd></div>
+        <div title="cuts of the network now: no datagram arrives between a cut's two sides, or from one to the other"><dt><i class="k-cut"></i>paths cut</dt><dd id="c-cuts"></dd></div>
+      </dl>
+      <h3>SHARDS</h3>
+      <dl class="marks">
+        <div title="no node serves them, and none is on its way"><dt><i class="k-cell k-none"></i>with no node</dt><dd id="c-none"></dd></div>
+        <div title="a node gets their weights; or it has them, and the request waits until it has caught up"><dt><i class="k-cell k-lacks"></i>node on its way</dt><dd id="c-lacks"></dd></div>
+        <div class="on" title="the shard whose weights the fewest nodes left still store, as the nodes say what their storages hold: at 0, no node could serve it again"><dt><i></i>fewest storing one</dt><dd id="c-copies"></dd></div>
+      </dl>
+    </div>
+    <section id="card">
+      <h3><b id="card-name"></b><button id="card-close" title="back to the numbers">CLOSE</button></h3>
+      <dl id="card-lines"></dl>
+      <h3 title="its own part of the run's whole time; the line is the clock">OVER THE RUN</h3>
+      <canvas id="life"></canvas>
+      <ol id="card-events"></ol>
+    </section>
   </aside>
 </main>
 
@@ -84,9 +98,18 @@
   <canvas id="axis"></canvas>
 </footer>
 
+<script src="dom.js"></script>
+<script src="words.js"></script>
 <script src="timeline.js"></script>
+<script src="catalog.js"></script>
+<script src="view.js"></script>
 <script src="figure.js"></script>
+<script src="axis.js"></script>
 <script src="choices.js"></script>
+<script src="clock.js"></script>
+<script src="telling.js"></script>
+<script src="numbers.js"></script>
+<script src="card.js"></script>
 <script src="main.js"></script>
 </body>
 </html>

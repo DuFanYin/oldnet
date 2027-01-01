@@ -5,13 +5,14 @@ together, the page folds them to what the run says of its own end and plays them
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
 
+import io
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from experiments import BUILD, ROOT, playback, record
-from experiments.playback import timeline
+from experiments.playback import PAGE, pack, timeline
 from experiments.record import verdict
 
 # nodes destroyed, one restarted, one stopped for a while, a cut: every kind of thing done to a run
@@ -31,7 +32,8 @@ class Page(unittest.TestCase):
             self.assertTrue(verdict.passed(read), verdict.verdict(read))
             run, of_run = timeline.timeline_of(read.lines)
             self.assertEqual(len(run["recoveries"]), 1)  # of the shard whose two nodes are killed
-            self.assertEqual(run["scene"], {"name": "faults"})
+            self.assertEqual(run["scene"], {"name": "faults", "faults": ["restart", "stop", "cut"]})
+            self.assertEqual(len(run["stalls"]), 1)
             for kind in (
                 "off",
                 "on",
@@ -56,6 +58,22 @@ class Page(unittest.TestCase):
             )
         self.assertEqual(page.returncode, 0, page.stdout + page.stderr)
         self.assertRegex(page.stdout, r"page-tests: \d+ tests, 0 failed")
+
+    def test_the_page_as_one_file_has_every_script_and_fetches_nothing(self):
+        out = io.StringIO()
+        playback.write(
+            {"source": "simulator", "stages": 1, "shards_per_stage": 1, "nodes": 1}, [{"t": 0.5, "e": "end"}], out
+        )
+        html = pack.packed(out.getvalue())
+        self.assertNotRegex(html, r"<(script|link)[^>]*\b(src|href)=")
+        self.assertIn('<script id="packed" type="text/plain">\n{"timeline":2,', html)
+        scripts = sorted(PAGE.glob("*.js"))
+        self.assertGreater(len(scripts), 5)
+        for script in scripts:  # each is in the file, and index.html names each
+            self.assertIn(script.read_text().splitlines()[1], html, script.name)
+        self.assertLess(html.index('id="packed"'), html.index(scripts[0].read_text().splitlines()[1]))
+        with self.assertRaisesRegex(ValueError, "empty timeline"):
+            pack.packed("")
 
 
 if __name__ == "__main__":

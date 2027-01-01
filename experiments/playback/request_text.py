@@ -5,12 +5,14 @@ model, its tokens turned back into text with the model's own vocabulary.
 
 tokens.txt is dump-ref's (experiments/llama/dump_ref.cpp): the prompt's tokens on its first line, then the token
 decoded at each step, first on its line. The vocabulary is read from the model file's metadata (the first file of a
-model in several); nothing else of the model is read. What is written: the prompt's text and how many tokens it is,
-and the answer a piece a token. experiments.playback.timeline --said gives it to a run of a prompt as long: the
-simulator's model has a token's cost and not its text, and which tokens come is the same with or without faults."""
+model in several); nothing else of the model is read. What is written: the prompt's text (of a prompt in the model's
+chat format, what the user's turn says) and how many tokens it is, and the answer a piece a token.
+experiments.playback.timeline --said gives it to a run of a prompt as long: the simulator's model has a token's cost
+and not its text, and which tokens come is the same with or without faults."""
 
 import argparse
 import json
+import re
 import struct
 import sys
 from collections.abc import Iterable, Sequence
@@ -75,10 +77,17 @@ def pieces(tokens: Iterable[int], vocab: Sequence[str]) -> list[str]:
     return out
 
 
+def asked(text: str) -> str:
+    """What a prompt asks: of one in the model's chat format, what its last user's turn says, without the format's
+    marks around it; any other prompt as it is."""
+    turns = re.findall(r"<\|im_start\|>user\n(.*?)<\|im_end\|>", text, flags=re.DOTALL)
+    return turns[-1].strip() if turns else text
+
+
 def text_of(prompt: Sequence[int], answer: Sequence[int], model: str | Path) -> dict[str, Any]:
     """a timeline's `prompt` of a request's tokens and its answer's, by the vocabulary of the model's file"""
     vocab = vocabulary(model)
-    return {"tokens": len(prompt), "text": "".join(pieces(prompt, vocab)), "answer": pieces(answer, vocab)}
+    return {"tokens": len(prompt), "text": asked("".join(pieces(prompt, vocab))), "answer": pieces(answer, vocab)}
 
 
 def main() -> None:

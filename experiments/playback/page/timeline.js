@@ -42,21 +42,27 @@ const Timeline = (() => {
     p.usual = median(between.map(([a, b]) => b - a));
     p.pauses = between.filter(([a, b]) => b - a > 1.5 * p.usual);
 
-    // Folded once: the blows (nodes' processes ended within half a second of each other); how many shards had no node,
-    // as it changed; when the last request was answered; when something else was done to the run (a process stopped
-    // for a while or going on, a path cut or whole again); and the run's state every KEEP events, for going back
-    p.blows = []; p.empty = []; p.others = []; p.kept = [];
+    // Folded once: the blows (nodes' processes ended within half a second of each other), and until when each is the
+    // last thing that happened (a node goes to another shard, or a token comes); what else was done to the run (acts:
+    // {t, what, n: to how many at that time}); how many shards had no node, as it changed; when the last request was
+    // answered; and the run's state every KEEP events, for going back
+    p.blows = []; p.blowUntil = []; p.acts = []; p.empty = []; p.kept = [];
     const c = new Cursor(p);
     let was = -1;
     for (const e of events) {
       if (c.i % KEEP === 0) p.kept.push(own(c));
-      const ran = e.e === 'off' && e.node !== undefined && c.on[e.node];
+      const ran = e.e === 'off' && e.node !== undefined && c.on[e.node], what = act(e);
       c.apply(e); c.i++;
       if (ran) {
         const b = p.blows[p.blows.length - 1];
-        if (b && e.t - b.t < 0.5) b.n++; else p.blows.push({t: e.t, n: 1});
+        if (b && e.t - b.t < 0.5) b.n++; else { p.blows.push({t: e.t, n: 1}); p.blowUntil.push(Infinity); }
       }
-      if (OTHERS.has(e.e)) p.others.push(e.t);
+      if (p.blows.length && p.blowUntil[p.blows.length - 1] === Infinity && !ran
+          && (e.e === 'token' || (e.e === 'assigned' && e.was >= 0))) p.blowUntil[p.blows.length - 1] = e.t;
+      if (what) {
+        const a = p.acts[p.acts.length - 1];
+        if (a && a.t === e.t && a.what === what) a.n++; else p.acts.push({t: e.t, what, n: 1});
+      }
       if (c.done && p.doneAt === undefined) p.doneAt = e.t;
       if (c.empty !== was) {
         if (p.empty.length && p.empty[p.empty.length - 1][0] === e.t) p.empty[p.empty.length - 1][1] = c.empty;
@@ -69,12 +75,27 @@ const Timeline = (() => {
     const full = p.empty.findIndex(([, n]) => n === 0);
     p.empty = full < 0 ? [] : p.empty.slice(full);
     p.emptyMost = Math.max(1, ...p.empty.map(([, n]) => n));
-    p.marks = [...new Set([0, ...p.blows.map(b => b.t), ...p.others, ...(p.tokens.length ? [p.tokens[0]] : []),
+    p.marks = [...new Set([0, ...p.blows.map(b => b.t), ...p.acts.map(a => a.t), ...(p.tokens.length ? [p.tokens[0]] : []),
                            ...(p.doneAt !== undefined ? [p.doneAt] : []), p.duration])].sort((a, b) => a - b);
+    // Of each recovery, as the first line gives them: when it ended and the first token from then on, between which
+    // it is the last thing that happened ([begun, ended, the token's time]; null: it did not end); and the longest of
+    // its stalls that a bound holds for ({since, until, limit}; null: none)
+    const ends = r => r[r.length - 1][1] < 0 ? r[r.length - 1][0] : null;
+    p.resumed = (run.recoveries ?? []).map(r => ends(r) === null ? null
+      : [r[0][0], ends(r), p.tokens.find(t => t >= ends(r)) ?? Infinity]);
+    p.bounds = (run.recoveries ?? []).map((_, i) => (run.stalls?.[i] ?? []).filter(s => s[2] !== null)
+      .map(([since, until, limit]) => ({since, until: until ?? p.duration, limit}))
+      .reduce((a, b) => a && a.until - a.since >= b.until - b.since ? a : b, null));
     return p;
   }
 
-  const OTHERS = new Set(['stop', 'cont', 'cut', 'heal']);
+  // What the run did to a node that a node is not built to withstand, or that cost it its storage, by the event that
+  // says it: a node's mark has it until its process starts again (Cursor.hurt: its place here; 0: nothing)
+  const HURT = ['', 'corrupt', 'hang', 'forget', 'unreadable'];
+  // what an event says was done to the run besides a node's process ended, as the time axis names it; null: nothing
+  const act = e => e.e === 'on' ? (e.wiped ? 'WIPED' : 'RESTART') : e.e === 'stop' ? (e.frozen ? 'FREEZE' : 'STOP')
+    : e.e === 'cont' ? 'CONT' : e.e === 'cut' ? (e.oneway ? 'ONE WAY' : 'CUT') : e.e === 'heal' ? 'HEAL'
+    : e.e === 'off' && e.node === undefined ? 'REQUESTER OFF' : HURT.indexOf(e.e) > 0 ? e.e.toUpperCase() : null;
   // A run's state is kept every so many events: to go back in time is to fold again from the last one kept, not from
   // the start. (From the start, 220,000 events of 1,600 nodes take 30 to 50 ms, two or three frames, each time the
   // clock is dragged back; from a state kept, 2 to 5 ms.)
@@ -95,6 +116,8 @@ const Timeline = (() => {
       // A node. Its process runs from its `start` to its `off`; before its first it is in its home's cell, dark
       this.on = new Uint8Array(N);
       this.stopped = new Uint8Array(N);          // ... and is stopped for a while (stop, cont): it serves nobody
+      this.frozen = new Uint8Array(N);           // ... its kernel with it: what arrives meanwhile is lost
+      this.hurt = new Uint8Array(N);             // what the run did to it since its process started (HURT; 0: nothing)
       this.ready = new Uint8Array(N);            // it has its shard's weights loaded; until then, on, it is getting them
       this.shard = Int32Array.from(home);        // the shard whose cell its mark is in: while it runs, the one it is on
                                                  // (-1: none, between its `start` and its first `assigned`)
@@ -129,6 +152,22 @@ const Timeline = (() => {
       this.requests = new Map();
       this.answered = 0; this.done = false;      // how many requests are; all of them
       this.cuts = new Map();                     // the paths cut now, by the cut's number: {a, b, oneway}
+      this.gone = new Map();                     // the requesters whose processes ended: when
+      this.held = new Map();                     // the requesters stopped for a while: since when
+    }
+
+    // which of the run's recoveries is told of at this time: the first begun that has not ended, or else the last
+    // begun; -1: none has begun
+    told() {
+      const t = this.t, all = this.p.run.recoveries ?? [];
+      let last = -1;
+      for (let i = 0; i < all.length; i++) {
+        const r = all[i], end = r[r.length - 1];
+        if (r[0][0] > t) continue;
+        if (!(end[1] < 0 && end[0] <= t)) return i;
+        last = i;
+      }
+      return last;
     }
 
     // The recovery at this time, as the run's first line gives its recoveries (each [[t, the part it is in from t],
@@ -137,9 +176,7 @@ const Timeline = (() => {
     // nodes are getting their weights, 2 every shard has one again and those that came catch up with their stage; -1:
     // none), spent: its time in each part up to now, which stays after it until the next one}
     recovery() {
-      const t = this.t, ended = r => r[r.length - 1][1] < 0 && r[r.length - 1][0] <= t;
-      const begun = (this.p.run.recoveries ?? []).filter(r => r[0][0] <= t);
-      const found = begun.find(r => !ended(r)) ?? begun[begun.length - 1], spent = [0, 0, 0];
+      const t = this.t, found = this.p.run.recoveries?.[this.told()], spent = [0, 0, 0];
       let now = -1;
       for (let i = 0; found && i < found.length && found[i][0] <= t; i++) {
         const [since, part] = found[i];
@@ -147,6 +184,17 @@ const Timeline = (() => {
         if (part >= 0) spent[part] += Math.min(t, found[i + 1]?.[0] ?? t) - since;
       }
       return {since: now >= 0 ? found[0][0] : -1, now, spent};
+    }
+
+    // The stall to tell of, of that recovery, as the first line gives its stalls ([since, until, the longest the run's
+    // bound lets the request stand; null: no bound holds]): the one the request is in, or its longest up to now once
+    // the last of them is over. {since, stood: for how long up to now, limit}; null: the run gives none that has begun
+    stall() {
+      const t = this.t, begun = (this.p.run.stalls?.[this.told()] ?? []).filter(s => s[0] <= t);
+      if (!begun.length) return null;
+      const last = begun[begun.length - 1], stood = s => Math.min(s[1] ?? t, t) - s[0];
+      const s = last[1] !== null && last[1] <= t ? begun.reduce((a, b) => stood(b) > stood(a) ? b : a) : last;
+      return {since: s[0], stood: stood(s), limit: s[2]};
     }
 
     // the request the page tells of: the first asked that is not answered, or the last when all are; null before any
@@ -288,12 +336,14 @@ const Timeline = (() => {
           this.change(n, () => {
             this.vacate(n); this.ready[n] = this.stopped[n] = 0; this.alive += !this.on[n]; this.on[n] = 1;
           });
+          this.frozen[n] = this.hurt[n] = 0;
           this.stored[n] = []; this.pull[n] = null; this.asks[n] = -1; this.empties(n, 1);
           break;
-        case 'off':                              // (a requester's is not drawn. `on` is the experiment's mark only:
-          if (n === undefined || !this.on[n]) break;                    // the node's own `start` follows it)
+        case 'off':                              // (`on` is the experiment's mark only: the node's own `start`
+          if (n === undefined) this.gone.set(e.requester, e.t);         // follows it)
+          if (n === undefined || !this.on[n]) break;
           this.rest(n);
-          this.change(n, () => { this.on[n] = this.ready[n] = this.stopped[n] = 0; });
+          this.change(n, () => { this.on[n] = this.ready[n] = this.stopped[n] = this.frozen[n] = 0; });
           this.alive--; this.offAt[n] = e.t; this.pull[n] = null;
           break;
         case 'assigned':
@@ -331,8 +381,13 @@ const Timeline = (() => {
           if (e.step >= r.through[g]) this.joins[n] = 0;
           break;
         }
-        case 'stop': case 'cont':                // (a requester's is not drawn)
-          if (n !== undefined) this.change(n, () => { this.stopped[n] = e.e === 'stop'; });
+        case 'stop': case 'cont':
+          if (n === undefined) { if (e.e === 'stop') this.held.set(e.requester, e.t); else this.held.delete(e.requester); break; }
+          this.change(n, () => { this.stopped[n] = e.e === 'stop'; });
+          this.frozen[n] = e.e === 'stop' && e.frozen ? 1 : 0;
+          break;
+        case 'corrupt': case 'hang': case 'forget': case 'unreadable':
+          if (n !== undefined) this.hurt[n] = HURT.indexOf(e.e);
           break;
         case 'cut': this.cuts.set(e.id, {a: e.a, b: e.b, oneway: Boolean(e.oneway)}); break;
         case 'heal': this.cuts.delete(e.id); break;
@@ -375,7 +430,43 @@ const Timeline = (() => {
     }
   }
 
-  return {parse, prepare, Cursor};
+  // Node n's own part of the run, for whoever looks at that node alone: {runs: [[from, to]], while its process ran
+  // (to the run's end, of one that did not end); stops: the same of when it was stopped; stays: [{shard, from, ready:
+  // when its weights were loaded (null: never there), to}], a stay on a shard each; steps: when its KV cache came to
+  // include a further step; events: its events but those of its sums, in order}
+  function life(p, n) {
+    const out = {runs: [], stops: [], stays: [], steps: [], events: []};
+    const open = list => list.length && list[list.length - 1][1] === null ? list[list.length - 1] : null;
+    const close = (list, t) => { const span = open(list); if (span) span[1] = t; };
+    const leave = t => { const stay = out.stays[out.stays.length - 1]; if (stay && stay.to === null) stay.to = t; };
+    for (const e of p.events) {
+      if (e.node !== n) continue;
+      if (e.e !== 'allreduce_started' && e.e !== 'allreduce_done') out.events.push(e);
+      if (e.e === 'start') { close(out.runs, e.t); leave(e.t); out.runs.push([e.t, null]); }
+      else if (e.e === 'off') { close(out.runs, e.t); close(out.stops, e.t); leave(e.t); }
+      else if (e.e === 'stop') out.stops.push([e.t, null]);
+      else if (e.e === 'cont') close(out.stops, e.t);
+      else if (e.e === 'assigned') { leave(e.t); out.stays.push({shard: e.shard, from: e.t, ready: null, to: null}); }
+      else if (e.e === 'ready') { const stay = out.stays[out.stays.length - 1]; if (stay && stay.to === null) stay.ready = e.t; }
+      else if (e.e === 'step_done' || e.e === 'installed') out.steps.push(e.t);
+    }
+    close(out.runs, p.duration); close(out.stops, p.duration); leave(p.duration);
+    return out;
+  }
+
+  // Shard q's own part of the run: [[t, how many nodes serve it from then, how many get its weights]], as either changed
+  function served(p, q) {
+    const c = new Cursor(p), out = [];
+    for (const e of p.events) {
+      c.apply(e);
+      const last = out[out.length - 1];
+      if (last && last[1] === c.count[q] && last[2] === c.coming[q]) continue;
+      if (last && last[0] === e.t) { last[1] = c.count[q]; last[2] = c.coming[q]; } else out.push([e.t, c.count[q], c.coming[q]]);
+    }
+    return out;
+  }
+
+  return {parse, prepare, Cursor, HURT, life, served};
 })();
 
 if (typeof module !== 'undefined') module.exports = Timeline;
