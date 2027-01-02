@@ -4,6 +4,7 @@
                 wrote, in the order of their times
   request_text  writes a request's prompt and answer as text, for a timeline
   pack          writes the page that plays timelines (page/) with one of them, as one HTML file
+  serve         serves the page with the runs a directory holds, and those that come to it while it is up
   site          writes the page with the runs it offers, of their own outputs, as a directory for a file server
 
 Here: a timeline as a file, and where the page is."""

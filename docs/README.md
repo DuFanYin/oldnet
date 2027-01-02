@@ -9,7 +9,7 @@ Everything in the design follows from one fact and one rule.
 
 So no node is needed for its role. What a request needs is one copy of each shard's weights in the storage of some surviving node, and as many surviving nodes as there are shards. Every other node is a spare, and any spare can take over any shard.
 
-The documents give the rules and the reasons. The exact conditions stand in the code they name. What was measured is not written in them: each number comes out of a command, and [`running.md`](running.md) says which.
+The documents give the rules and the reasons. The exact conditions stand in the code they name. What was measured is not written in them: each number comes out of a command, and [`running.md`](running.md) says which. The one exception is the article, [`articles/oldnet.md`](articles/oldnet.md) (in Chinese, [`articles/oldnet.zh.md`](articles/oldnet.zh.md)), which tells the whole of it in one piece and gives the numbers as they were when it was written.
 
 ## What to read
 

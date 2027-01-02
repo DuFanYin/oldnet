@@ -99,6 +99,7 @@ run's.
 
 Plain HTML, CSS and JavaScript, drawn on a canvas; no framework, no build, nothing fetched from outside.
 
+    uv run -m experiments.playback.serve runs/
     uv run -m experiments.playback.pack run.timeline -o run.html
     uv run -m experiments.playback.site out/ run.events runs/runtime/<run> run.timeline ...
 

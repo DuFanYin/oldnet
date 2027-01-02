@@ -57,7 +57,7 @@ The verdict is a second judge, beside the oracle that watches a simulation from 
 
 Its first line is the run: what the `run` event carries, and what the events come to, which is the kind of run it is (undisturbed, nodes destroyed and nothing else, or other faults and which) and its recoveries, with how long the request stood in each and the longest the run's bound lets it. These are worked out by the same code that `experiments.record.recoveries` and the verdict run, so the page, the table and the judge cannot tell them differently. The text of the prompt and of the answer is added when it is given. The answer is known before the run, because a fault changes when a token comes and never which token.
 
-`experiments.playback.pack` writes the page and one timeline as a single file, which opens with no server and no network. `experiments.playback.site` writes a directory for any file server: the page, the timelines of many runs, and the list of them from which the page's choices are made.
+`experiments.playback.serve` is the playback as a service: it serves the page with the runs that a directory holds, makes each run's timeline when the run is first found, and looks through the directory again whenever the page asks which runs there are, so a run made while it is up is among the choices. `experiments.playback.pack` writes the page and one timeline as a single file, which opens with no server and no network. `experiments.playback.site` writes a directory for any file server: the page, the timelines of many runs, and the list of them from which the page's choices are made.
 
 [`experiments/playback/timeline.md`](../../experiments/playback/timeline.md) has the form of the file, and how the page folds events into the state of the run at a time.
 

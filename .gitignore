@@ -3,8 +3,9 @@
 # Working notes, kept out of the repository
 /local/
 
-# Run state and raw output; conclusions go into docs/
-/runs/
+# Run state and raw output; conclusions go into docs/. The directory itself is tracked, so that it is there to write into.
+/runs/*
+!/runs/.gitkeep
 
 # Built binaries
 build/

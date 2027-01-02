@@ -1,22 +1,27 @@
 """experiments.playback.timeline: a run's timeline of the events its processes wrote, one output or several; what the
 run is of (its scene) by its events; and its recoveries, as experiments.record.recoveries tells them.
 experiments.playback.site: the page's directory made of runs' outputs, and made again of others.
+experiments.playback.serve: the page served with a directory's runs, as they are there and as they come.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
 
+import contextlib
 import gzip
 import io
 import json
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from common import line
 from experiments import ROOT, playback, record
-from experiments.playback import timeline
+from experiments.playback import serve, timeline
 from experiments.playback.request_text import asked
 
 # what a simulator's run printed with --verbose: events, counts, and lines that are neither
@@ -226,6 +231,47 @@ class Site(unittest.TestCase):
             self.assertEqual((d / "work" / "notes").read_text(), "kept")
             self.assertIn("several runs of one name", self.make(d / "page", d / "a.events", d / "a.events").stderr)
             self.assertFalse((d / "page").exists())
+
+
+class Serve(unittest.TestCase):
+    def test_the_runs_of_a_directory_as_they_are_and_as_they_come(self):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()) as said:
+            d = Path(d)
+            (d / "a.events").write_text(PRINTED)
+            (d / "none.events").write_text("     0.005 node 1: ready shard=1\n")  # no run: left out, and said
+            (d / "notes.txt").write_text("not a run's output")
+            service = serve.Service(("127.0.0.1", 0), serve.Runs(d, [], None))
+            threading.Thread(target=service.serve_forever, daemon=True).start()
+
+            def get(path):
+                with urllib.request.urlopen(f"http://127.0.0.1:{service.server_address[1]}{path}") as answer:
+                    return answer.read()
+
+            try:
+                runs = json.loads(get("/runs.json"))["runs"]
+                self.assertEqual([run["file"] for run in runs], ["runs/a.timeline.gz"])
+                self.assertEqual((runs[0]["nodes"], runs[0]["prompt"]), (4, {"tokens": 7}))
+                run, events = playback.read(gzip.decompress(get("/runs/a.timeline.gz")).decode().splitlines())
+                self.assertEqual((run["source"], events[-1]["e"]), ("simulator", "end"))
+                for page in ("/", "/index.html"):
+                    self.assertEqual(get(page), (playback.PAGE / "index.html").read_bytes())
+                self.assertEqual(get("/main.js"), (playback.PAGE / "main.js").read_bytes())
+                self.assertIn("none.events: no `run` event", said.getvalue())
+
+                (d / "b.events").write_text(PRINTED)  # a run that comes while the service is up
+                (d / "runtime" / "c").mkdir(parents=True)  # a real run's directory, of one log
+                (d / "runtime" / "c" / "node0.log").write_text(PRINTED)
+                files = [run["file"] for run in json.loads(get("/runs.json"))["runs"]]
+                self.assertEqual(files, ["runs/a.timeline.gz", "runs/b.timeline.gz", "runs/c.timeline.gz"])
+                # each output's timeline is made once: a's and the one that is no run are not tried again
+                self.assertEqual(said.getvalue().count("the timeline of"), 4)
+
+                for path in ("/runs/none.timeline.gz", "/runs/../a.events", "/runs/a.timeline.gz.new", "/notes.txt"):
+                    with self.assertRaises(urllib.error.HTTPError, msg=path):
+                        get(path)
+            finally:
+                service.shutdown()
+                service.server_close()
 
 
 class Recoveries(unittest.TestCase):

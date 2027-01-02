@@ -14,12 +14,12 @@ The Dockerfile has the compiler and the tools. The container needs no capabiliti
 
 ```bash
 docker build -t oldnet:26.04 - < Dockerfile
-docker run -d --name oldnet --init -v $PWD:$PWD -w $PWD oldnet:26.04 sleep infinity
+docker run -d --name oldnet --init -p 127.0.0.1:8000:8000 -v $PWD:$PWD -w $PWD oldnet:26.04 sleep infinity
 docker exec oldnet sh -c 'cmake -S . -B build && cmake --build build -j'
 docker exec oldnet uv sync
 ```
 
-The build fetches nothing: it builds the protocol, the planning and the simulator with their tests, and says so. Without Docker the same two `cmake` commands do, with GCC 15 and CMake 3.20 or later (Clang 21 builds it too, with a few warnings of its own, and a simulation comes out the same, byte for byte); the Python is run with [uv](https://docs.astral.sh/uv/) (`pyproject.toml`, `uv.lock`), and the specifications need Java 21 and TLC (`TLA_JAR=/path/to/tla2tools.jar`, [`spec/README.md`](../spec/README.md)). The commands below are written for the container; outside it, leave `docker exec oldnet` out.
+The published port is the playback's, below. The build fetches nothing: it builds the protocol, the planning and the simulator with their tests, and says so. Without Docker the same two `cmake` commands do, with GCC 15 and CMake 3.20 or later (Clang 21 builds it too, with a few warnings of its own, and a simulation comes out the same, byte for byte); the Python is run with [uv](https://docs.astral.sh/uv/) (`pyproject.toml`, `uv.lock`), and the specifications need Java 21 and TLC (`TLA_JAR=/path/to/tla2tools.jar`, [`spec/README.md`](../spec/README.md)). The commands below are written for the container; outside it, leave `docker exec oldnet` out.
 
 ```bash
 docker exec oldnet sh -c 'cd build && ctest'               # the unit tests and the simulator's scenarios
@@ -35,12 +35,21 @@ docker exec oldnet uv run -m formulas.ideal_time           # how fast a token co
 This one has 64 nodes on 16 shards, and half of them are destroyed 8 seconds in:
 
 ```bash
-mkdir -p runs
 docker exec oldnet ./build/simulate --stages 4 --shards-per-stage 4 --replication 4 --shards-per-node 4 \
   --n-gen 12 --fault killrand:0.5@8 --seed 1 --events runs/small.events
 ```
 
-It takes about a second and prints one line, `simulation-result:`, with `ok=1` if the run passed. The events that it wrote say the rest:
+It takes about a second and prints one line, `simulation-result:`, with `ok=1` if the run passed. `runs/` is where every run's output goes, and nothing in it is tracked.
+
+To watch the run, start the playback, which serves the page with the runs that `runs/` holds, and open http://localhost:8000/:
+
+```bash
+docker exec -it oldnet uv run -m experiments.playback.serve
+```
+
+It stays up. A run made meanwhile is among the page's choices when the page is loaded again, so the simulator can be run again with other arguments and another name for its events file ([`verification/playback.md`](verification/playback.md)).
+
+The events that a run wrote say the rest:
 
 ```bash
 docker exec oldnet uv run -m experiments.record.verdict runs/small.events      # whether it passed, rule by rule
@@ -49,11 +58,10 @@ docker exec oldnet uv run -m experiments.record.recoveries runs/small.events   #
 docker exec oldnet uv run -m experiments.record.steps runs/small.events        # where the time of the steps went
 ```
 
-To watch the run, make the page that plays it back and open it from any file server, or as one file that opens from a disk ([`verification/playback.md`](verification/playback.md)):
+Where no service can run, the same page is made as a directory for any file server, or with one run as a single file that opens from a disk:
 
 ```bash
 docker exec oldnet uv run -m experiments.playback.site runs/page runs/small.events
-python3 -m http.server -d runs/page 8000
 ```
 
 More simulations:
@@ -94,7 +102,7 @@ docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --r
 docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # its summary again; nothing is run
 ```
 
-A run's directory, `runs/runtime/<run>`, can be given to `experiments.record` and `experiments.playback.site` in place of an events file.
+A run's directory, `runs/runtime/<run>`, can be given to `experiments.record` and `experiments.playback.site` in place of an events file, and the playback offers the runs under `runs/runtime/` with the others.
 
 Every node loads its shard from the model's files, and a shared disk can turn seconds into minutes. A RAM disk keeps load times steady; the experiments read from `/models-ram` when it is there, otherwise from `weights/`. It is mounted after every start of the container, and needs root in it:
 
@@ -112,7 +120,7 @@ The emulator makes each node a small device: a network namespace with a shaped l
 ```bash
 docker run -d --name oldnet --init --cpuset-cpus <the CPUs> --memory <the memory> --memory-swap <the same> \
   --pids-limit 100000 --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
-  -v $PWD:$PWD -w $PWD oldnet:26.04 sleep infinity
+  -p 127.0.0.1:8000:8000 -v $PWD:$PWD -w $PWD oldnet:26.04 sleep infinity
 docker exec -u root oldnet uv run -m emulator cginit --test 30   # once per container: delegate cgroup controllers
 ```
 
@@ -155,7 +163,7 @@ docker exec oldnet spec/run.py --all                              # every config
 
 ## Where the numbers are
 
-What was measured is not written in the repository's documents. It changes with the program, and each number comes out of a command:
+What was measured is not written in the design documents, and the article's numbers are those of the day it was written. A number changes with the program, and each comes out of a command:
 
 | the question | where the answer is printed |
 |---|---|

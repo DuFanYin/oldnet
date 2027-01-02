@@ -46,6 +46,12 @@ def make_run(output: Path, out: Path, version: str | None, texts: Sequence[dict[
     return run
 
 
+def entry(file: str, run: dict[str, Any]) -> dict[str, Any]:
+    """What runs.json says of the run whose timeline is file: its first line, with how long the prompt is and not its
+    text, which stays in the timeline (the choices need only its length)."""
+    return {"file": file, **run, "prompt": {"tokens": run["prompt"]["tokens"]}}
+
+
 def made_before(output: Path) -> bool:
     """output is a timeline, as it is or compressed, and not a run's own output"""
     return output.name.endswith((".timeline", ".timeline.gz"))
@@ -83,8 +89,7 @@ def main() -> None:
             run = make_run(output, new / file, args.version, texts, args.model)
         except ValueError as e:
             raise SystemExit(f"experiments.playback.site: {output}: {e}") from e
-        # a request's text stays in its timeline: the choices need how long its prompt is
-        listed.append({"file": file, **run, "prompt": {"tokens": run["prompt"]["tokens"]}})
+        listed.append(entry(file, run))
     with open(new / "runs.json", "w") as to:
         json.dump({"runs": listed}, to, indent=1)
     if out.exists():
